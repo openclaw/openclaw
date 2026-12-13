@@ -1,6 +1,3 @@
-/**
- * Builds and sanitizes bootstrap context inserted into embedded-agent sessions.
- */
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -12,14 +9,8 @@ import { DEFAULT_BOOTSTRAP_MAX_CHARS } from "./bootstrap-limits.js";
 import type { EmbeddedContextFile } from "./context-file.js";
 
 const DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS = 60_000;
-// USER.md stays directive-sized so profile guidance cannot crowd out project
-// rules or durable facts from the shared bootstrap budget.
 export const USER_BOOTSTRAP_MAX_CHARS = 4_000;
 const MIN_BOOTSTRAP_FILE_BUDGET_CHARS = 64;
-// Ratios split `contentBudget` (= maxChars − marker.length − join separators), not `maxChars`.
-// The marker and "\n" separators are already reserved before this split runs; these ratios
-// only divide what's left between head and tail. Ratios sum to 1.0 — the iteration loop,
-// post-loop guard, and final `truncateUtf16Safe` clamp absorb any `Math.floor` residue.
 const BOOTSTRAP_HEAD_RATIO = 0.75;
 const BOOTSTRAP_TAIL_RATIO = 0.25;
 const MIN_BOOTSTRAP_TRIMMED_CONTENT_CHARS = 16;
@@ -41,8 +32,6 @@ type TrimBootstrapResult = {
   originalLength: number;
 };
 
-// Rendered text is bounded; compact warning identities live for the process so
-// cache eviction or a session reset cannot re-emit the same truncation warning.
 const trimmedBootstrapCache = new Map<string, TrimBootstrapResult>();
 const MAX_TRIMMED_BOOTSTRAP_ENTRIES = 256;
 const warnedBootstrapTruncations = new Set<string>();
@@ -136,7 +125,6 @@ function trimAgentsBootstrapContent(trimmed: string, maxChars: number): string {
   let headChars = Math.floor(maxChars * AGENTS_POLICY_HEAD_RATIO);
   let tailChars = Math.floor(maxChars * AGENTS_POLICY_TAIL_RATIO);
   let digestBudget = Math.floor(maxChars * AGENTS_POLICY_DIGEST_RATIO);
-  // Budget refinement reselects these distinct source-ordered lines without reparsing them.
   const candidates: PolicyDigestCandidate[] = [];
   if (!(digestBudget <= 0)) {
     let lastProseLine: string | null = null;
@@ -147,11 +135,9 @@ function trimAgentsBootstrapContent(trimmed: string, maxChars: number): string {
         continue;
       }
       if (/^\s*(?:`{3,}|~{3,})/u.test(line)) {
-        // Framing cannot cross a fence boundary.
         lastProseLine = null;
       } else if (isPolicyDigestCandidate(line)) {
         candidates.push({
-          // Select framing and its candidate as one indivisible text unit.
           text: lastProseLine === null ? line : `${lastProseLine}\n${line}`,
           highPriority: AGENTS_POLICY_DIGEST_HIGH_PRIORITY_PATTERN.test(line),
         });
@@ -350,7 +336,6 @@ export function buildBootstrapContextFiles(
         ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
         : maxChars;
     const fileMaxChars = Math.max(1, Math.min(fileBudget, remainingTotalChars));
-    // Personal instructions are indivisible: never turn a cut-off directive into new policy.
     if (file.personalUser && (file.content ?? "").trimEnd().length > fileMaxChars) {
       opts?.warn?.("Personal USER.md exceeds the bootstrap budget; using shared defaults.");
       continue;
@@ -383,7 +368,6 @@ export function buildBootstrapContextFiles(
   return result;
 }
 
-/** Builds bounded context files from already-resolved bootstrap file metadata. */
 export function buildBootstrapContextForFiles(
   bootstrapFiles: WorkspaceBootstrapFile[],
   params: {
