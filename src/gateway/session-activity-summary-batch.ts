@@ -101,16 +101,19 @@ export function selectActivitySummaryBatch(params: {
     }
   }
   const lastSeq = page.events.at(-1)?.seq ?? 0;
-  const current = recovery
-    .result()
-    .messages.filter((message) => (readChatHistoryMessageSeq(message) ?? Infinity) <= lastSeq)
-    .map((message) =>
+  const current = [];
+  for (const message of recovery.result().messages) {
+    if ((readChatHistoryMessageSeq(message) ?? Infinity) > lastSeq) {
+      continue;
+    }
+    current.push(
       message.role === "assistant" &&
-      Array.isArray(message.content) &&
-      extractAssistantTextForPhase(message, { phase: "final_answer" })
+        Array.isArray(message.content) &&
+        extractAssistantTextForPhase(message, { phase: "final_answer" })
         ? { ...message, content: sanitizeAssistantPhasedContentBlocks(message.content) }
         : message,
     );
+  }
   const visible = projectRecoveredChatMessages(current, display).messages;
   const entries = new Map<number, { role: string; answer?: string; progress: string[] }>();
   for (const message of visible) {

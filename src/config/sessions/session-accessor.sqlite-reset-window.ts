@@ -601,16 +601,17 @@ export function readVisibleConversationPrefix(
   const validity = transcriptPredicateSql(database.db, "navigation_valid", "event");
   const role = transcriptPredicateSql(database.db, "message_role", "event");
   const positions: number[] = [];
+  let remaining = maxBytes;
   ranges: for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
     const query = selectMessageMetadata(selectMessageRows(database, resolved.sessionId, range))
       .select(validity.as("navigation_valid"))
       .where((eb) => eb.or([eb(role, "in", ["user", "assistant"]), eb(validity, "=", 0)]));
     for (const row of iterateSqliteQuerySync(database.db, query)) {
       assertTranscriptNavigationValid(row.navigation_valid);
-      if (row.serialized_bytes > maxBytes) {
+      if (row.serialized_bytes > remaining) {
         break ranges;
       }
-      maxBytes -= row.serialized_bytes;
+      remaining -= row.serialized_bytes;
       positions.push(row.message_position);
     }
   }
