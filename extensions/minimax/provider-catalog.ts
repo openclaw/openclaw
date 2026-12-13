@@ -1,6 +1,7 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { MINIMAX_API_BASE_URL, buildMinimaxApiModelDefinition } from "./model-definitions.js";
-import { MINIMAX_TEXT_MODEL_ORDER } from "./provider-models.js";
+import { resolveMiniMaxRegionFromBaseUrl } from "./oauth-region.js";
+import { MINIMAX_TEXT_MODEL_ORDER, isMinimaxCnOnlyModelId } from "./provider-models.js";
 
 export function resolveMinimaxCatalogBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const url = URL.parse(env.MINIMAX_API_HOST?.trim() ?? "");
@@ -15,10 +16,14 @@ export function resolveMinimaxCatalogBaseUrl(env: NodeJS.ProcessEnv = process.en
 }
 
 export function buildMinimaxProvider(env?: NodeJS.ProcessEnv): ModelProviderConfig {
+  const baseUrl = resolveMinimaxCatalogBaseUrl(env);
+  const region = resolveMiniMaxRegionFromBaseUrl(baseUrl);
   return {
-    baseUrl: resolveMinimaxCatalogBaseUrl(env),
+    baseUrl,
     api: "anthropic-messages",
     authHeader: true,
-    models: MINIMAX_TEXT_MODEL_ORDER.map(buildMinimaxApiModelDefinition),
+    models: MINIMAX_TEXT_MODEL_ORDER.filter(
+      (modelId) => region === "cn" || !isMinimaxCnOnlyModelId(modelId),
+    ).map(buildMinimaxApiModelDefinition),
   };
 }
