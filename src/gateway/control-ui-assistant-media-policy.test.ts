@@ -636,6 +636,21 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it("reads a Windows device file URL exactly like its drive path", async () => {
+  entry.permissionMode = "full";
+  const folder = "C:\\work\\project";
+  entry.deviceFolder = { deviceId: "paired-device", path: folder };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/mobile.png", deviceRoot);
+  const context = deviceContext(deviceRoot, undefined, folder);
+  const devicePaths = () =>
+    context.commands.splice(0).map((input) => JSON.parse(input).path as string | undefined);
+  await expectBytes("C:/work/project/docs/mobile.png", { context }, PNG, "image/png");
+  const drive = devicePaths();
+  await expectBytes("file:///C:/work/project/docs/mobile.png", { context }, PNG, "image/png");
+  expect(devicePaths()).toEqual(drive);
+});
+
 it("matches message-scoped device-folder media by the device's path rules", async () => {
   entry.permissionMode = "full";
   const folder = "C:\\work\\project";

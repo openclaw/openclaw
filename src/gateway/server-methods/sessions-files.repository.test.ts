@@ -958,6 +958,17 @@ it("opens a home @ file in a device folder that contains home", async () => {
   expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
     "literal at\n",
   );
+  fs.mkdirSync(workspaceFile("~team"));
+  writeFile("~team/@report.txt", "team at\n");
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    return currentReader(
+      input.path === "~/../~team/@report.txt"
+        ? { ...command, input: JSON.stringify({ ...input, path: "./~team/@report.txt" }) }
+        : command,
+    );
+  });
+  expect((await files.ok("get", "~/../~team/@report.txt")).file.content).toBe("team at\n");
   run.mockImplementation(homeReader("./alex/report.txt"));
   await expect(files.request("get", "~/@report.txt")).rejects.toThrow(
     "rename the file without the leading @",
