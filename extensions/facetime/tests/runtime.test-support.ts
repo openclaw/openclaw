@@ -229,6 +229,7 @@ export const createRuntime = (
   });
 
 export function createTalkDriver(params: {
+  providerConnected?: () => Promise<void>;
   readyForAudio?: () => Promise<void>;
   order?: string[];
 }) {
@@ -239,6 +240,10 @@ export function createTalkDriver(params: {
   return {
     callUUID: "call-1",
     recentTalkEvents: [],
+    providerConnected: vi.fn(async () => {
+      params.order?.push("provider-readiness");
+      await params.providerConnected?.();
+    }),
     readyForAudio: vi.fn(async () => {
       params.order?.push("provider-and-route-readiness");
       await params.readyForAudio?.();

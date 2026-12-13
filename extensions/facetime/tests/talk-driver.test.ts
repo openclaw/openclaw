@@ -119,6 +119,31 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(driver.realtimeActive()).toBe(true);
   });
 
+  it("reports provider connection without waiting for microphone routing", async () => {
+    const connect = createDeferred<void>();
+    const route = createDeferred<void>();
+    mocks.bridge.connect.mockReturnValueOnce(connect.promise);
+    mocks.pump.routeReady.mockReturnValueOnce(route.promise);
+    const driver = await startFaceTimeTalkDriver(startParams());
+    let connected = false;
+    const providerConnected = driver.providerConnected().then(() => {
+      connected = true;
+    });
+
+    await vi.waitFor(() => expect(mocks.bridge.connect).toHaveBeenCalledOnce());
+    connect.resolve();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(connected).toBe(false);
+
+    mocks.sessionParams?.onReady();
+    await providerConnected;
+    expect(connected).toBe(true);
+    expect(mocks.pump.routeReady).not.toHaveBeenCalled();
+    route.resolve();
+  });
+
   it("keeps the carrier alive for a recoverable provider error after readiness", async () => {
     const onFailure = vi.fn(async () => true);
     const driver = await startReadyFaceTimeTalkDriver(startParams({ onFailure }));

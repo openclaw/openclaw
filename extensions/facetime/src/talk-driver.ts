@@ -620,6 +620,9 @@ export async function startFaceTimeTalkDriver(params: {
     get recentTalkEvents() {
       return talk.recentEvents;
     },
+    async providerConnected() {
+      await providerConnect;
+    },
     async readyForAudio() {
       audioReadyPromise ??= providerConnect.then(async () => {
         await Promise.race([pump?.routeReady(), mediaSuspendedPromise]);

@@ -2,6 +2,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   isActiveCall,
+  isActiveCallStatus,
   isEndedCall,
   isIncomingRingingCall,
   isOutgoingRingingCall,
@@ -154,12 +155,23 @@ export function createFaceTimeCallEventHandler(params: {
     let answerAttempted = false;
     try {
       await params.callControl.startCallTalk(call);
+      await call.talk?.providerConnected();
       if (
         call.lifecycleAbort.signal.aborted ||
         params.calls.active !== call ||
         call.carrierHangupPending
       ) {
         throw new Error("FaceTime call closed before answer");
+      }
+      if (
+        call.phase !== "ringing" ||
+        call.carrierCallUUID !== callUUID ||
+        isActiveCallStatus(call.callStatus)
+      ) {
+        params.logger.info(
+          "[facetime] skipped answer; the FaceTime call became active while the provider connected",
+        );
+        return;
       }
       const generation = call.beginAnswering();
       answerAttempted = true;
@@ -173,7 +185,7 @@ export function createFaceTimeCallEventHandler(params: {
       params.logger.info("[facetime] answered authorized FaceTime call");
     } catch (error) {
       params.logger.warn(`[facetime] failed to answer FaceTime call: ${formatErrorMessage(error)}`);
-      if (answerAttempted) {
+      if (answerAttempted || (call.talk && call.carrierHangupPending)) {
         await params.callControl.attemptCarrierHangup(call, "answer-failed");
         return;
       }
