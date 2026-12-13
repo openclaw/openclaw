@@ -25,7 +25,6 @@ export type HostDesktopAcquireResult = {
   auth: "vnc-password" | "ard-account";
   vncPassword?: string;
   resolveAudio?: () => DesktopAudioSource | undefined;
-  /** Internal setup detail; project only a fixed availability code to viewers. */
   readonly audioUnavailableReason?: string;
 };
 
@@ -111,7 +110,6 @@ type HostDesktopProbeAuthority = {
   signal?: AbortSignal;
 };
 
-/** Probes the configured host desktop and does not return password material. */
 export async function inspectHostDesktop(
   params: HostDesktopInspectionParams,
   authority?: HostDesktopProbeAuthority,
@@ -129,7 +127,6 @@ export async function inspectHostDesktop(
   return inspectConfiguredHostDesktop(params, true, authority);
 }
 
-/** Setup inspection discovers a source without enabling access or starting a desktop. */
 export async function inspectHostDesktopSetup(
   params: Omit<HostDesktopInspectionParams, "managedDesktop">,
 ): Promise<NonNullable<EnvironmentSummary["desktopSetup"]>> {
@@ -179,8 +176,6 @@ async function inspectConfiguredHostDesktop(
 ): Promise<HostDesktopInspection> {
   const port = params.config?.port ?? DEFAULT_HOST_DESKTOP_PORT;
   const platform = params.platform ?? process.platform;
-  // Disabled setup discovery stays credential-free. Enabled readiness finishes
-  // VncAuth when the password file can be read, so TigerVNC does not blacklist it.
   authority?.assertCurrent?.();
   const configuredPassword = authenticate
     ? await readConfiguredVncPassword(params.config?.passwordFile)
@@ -247,7 +242,6 @@ async function inspectConfiguredHostDesktop(
   return unavailable(detail, "unsupported", security);
 }
 
-/** Creates the host acquisition hook consumed by the source-agnostic desktop registry. */
 export function createHostDesktopSource(params: {
   config: DesktopHostConfig;
   platform?: NodeJS.Platform;
@@ -355,7 +349,6 @@ export function createHostDesktopSource(params: {
 
 export type HostDesktopService = ReturnType<typeof createHostDesktopService>;
 
-/** Combines host acquisition, registry ownership, and observer-token minting. */
 export function createHostDesktopService(params: {
   getConfig: () => DesktopHostConfig | undefined;
   registry: DesktopSessionRegistry;
@@ -390,7 +383,6 @@ export function createHostDesktopService(params: {
     if (!runtime || isCurrent(runtime)) {
       return;
     }
-    // Revoke tickets before waiting for acquisition and managed-process cleanup.
     runtime.controller.abort();
     if (!runtime.stopping) {
       runtime.stopping = params.registry.stop("host", runtime.ownerEpoch).then(
@@ -477,7 +469,6 @@ export function createHostDesktopService(params: {
         preauth = { auth: "ard-account", credentials: { username, password } };
       }
       if (audio && auth === "vnc-password" && acquired.vncPassword) {
-        // The audio grant shares this screen authentication outcome; it cannot bypass VNC.
         preauth = { auth, credentials: { password: acquired.vncPassword } };
       }
       const minted = mintDesktopObserverToken({

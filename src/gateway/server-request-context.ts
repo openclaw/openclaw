@@ -216,8 +216,6 @@ function canDeliverApprovals(
   if (!hasApprovalScope) {
     return false;
   }
-  // Scope grants approval access; it does not prove the client renders this approval kind.
-  // Stable ids preserve shipped clients while explicit caps describe newer non-UI bridges.
   return (
     gatewayClient.internal?.approvalRuntime === true ||
     gatewayClient.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI ||
@@ -285,17 +283,10 @@ export function createGatewayRequestContext(
     }
   }
   const context: GatewayRequestContext = {
-    // The close sequence drains received connection work (closing the scope)
-    // before plugin-service cleanup runs. Dispatches issued from the close's
-    // own shutdown-cleanup chain are not "received" work: they track into the
-    // caller's scope (the close's cleanup work), never the drained connection
-    // scope, so owner-bound cleanup RPCs stay admissible through the drain.
     trackExecution: (run) =>
       isInsideGatewayShutdownCleanupChain() ? trackAsyncWork(run) : connectionWork.track(run),
     deps: runtime.deps,
     configRevisionProjector: params.configRevisionProjector,
-    // Keep cron reads live so config hot reload can swap cron/store state without rebuilding
-    // every handler closure that already holds this request context.
     get cron() {
       return runtimeState.cronState.cron;
     },
@@ -453,8 +444,6 @@ export function createGatewayRequestContext(
     },
     refreshConnectedUserProfile: (profile) => {
       let presenceChanged = false;
-      // Prepare every recipient before any presence or session refresh can fan out.
-      // A merge may change peers other than the profile edited by the current RPC.
       for (const gatewayClient of clients) {
         prepareGatewayRecipientProfile(gatewayClient);
       }
@@ -478,8 +467,6 @@ export function createGatewayRequestContext(
             : canonicalProfileId
               ? getResidentUserProfileDisplay(canonicalProfileId)
               : undefined;
-          // Global invalidation must not renew unchanged presence rows. Explicit
-          // callbacks can arrive after their caller has attached the new profile.
           if (
             !currentProfile ||
             (profile === undefined &&
@@ -514,8 +501,6 @@ export function createGatewayRequestContext(
       const reason = opts?.reason ?? "device-invalidated";
       invalidateGatewayDeviceRevocation(context, deviceId, opts?.role);
       for (const gatewayClient of deviceClients(deviceId, opts?.role)) {
-        // Retire node-owned projections and pending invokes synchronously; socket
-        // close remains separate so already-buffered requests fail authorization.
         if (gatewayClient.connId) {
           nodeRegistry.invalidateConnectionForPairingChange(gatewayClient.connId, reason);
         }
@@ -609,7 +594,6 @@ export function createGatewayRequestContext(
       sessionMessageSubscribers.unsubscribeAll(connId);
       runtime.toolEventRecipients.removeConnection(connId);
       sessionObserver.removeConnection(connId);
-      // PR replace-sets share this websocket cleanup boundary with session events.
       runtimeState.controlUiSessionPullRequests?.unsubscribe(connId);
       runtimeState.sessionViewerPresence?.unsubscribe(connId);
     },

@@ -158,7 +158,7 @@ describe("session-owned spill reads", () => {
 
   it("admits a successfully created stream only to its owner", async () => {
     const owner = freshOwner();
-    const output = openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    const output = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
     cleanupPaths.push(output.path);
     output.write("streamed content\n");
     expect(await output.close()).toBe(true);
@@ -182,11 +182,10 @@ describe("session-owned spill reads", () => {
     expect(await resolveOwnSpillFile(owner, file)).toBeUndefined();
   });
 
-  // A footer names the file for later turns; a Gateway restart must not make it unreadable.
   it("still admits a spill after the process forgets everything in memory", async () => {
     const owner = freshOwner();
     const file = await spill(owner);
-    const output = openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    const output = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
     cleanupPaths.push(output.path);
     output.write("streamed\n");
     expect(await output.close()).toBe(true);
@@ -198,8 +197,6 @@ describe("session-owned spill reads", () => {
     );
   });
 
-  // Another local user can learn the folder name once it exists; a link swapped in for it must not
-  // admit files elsewhere that the Gateway user can read.
   it("denies files behind a spill folder replaced by a link", async () => {
     const owner = freshOwner();
     const file = await spill(owner);

@@ -4,7 +4,6 @@ import path from "node:path";
 import { readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { root as createRoot } from "@openclaw/fs-safe/root";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
 import {
   resolveSandboxFsPreparation,
@@ -52,6 +51,7 @@ import type {
   SkillsDiscoveryResult,
   SkillsSourcePlanInput,
 } from "./discovery-worker-contract.js";
+import { openSkillReadRoot } from "./resource-root.js";
 
 function applyEnvironment(environment: SkillsDiscoveryEnvironment) {
   applyProcessEnvKeys(Object.keys(environment), environment);
@@ -98,7 +98,6 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
     return skill.resourceRootIdentity;
   }
   try {
-    // Follow the permitted root link; descendants remain confined by Root.read.
     const identity = await readDirectoryIdentity(`${path.dirname(skill.filePath)}${path.sep}.`);
     return {
       realPath: identity.realPath,
@@ -110,17 +109,17 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
   }
 }
 
-/**
- * Mirrors `copySkillTree` selection: an unchanged digest proves a sandbox copy is still current.
- * Any read failure yields no digest, which the owner treats as a change.
- */
-async function digestSyncedSkillTree(root: string): Promise<string | undefined> {
+async function digestSyncedSkillTree(
+  root: string,
+): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
+  const stamp = createHash("sha256");
   const visit = async (file: string, relative: string): Promise<void> => {
     if (!shouldSyncSkillPath(file)) {
       return;
     }
-    const stat = await fs.lstat(file);
+    const stat = await fs.lstat(file, { bigint: true });
+    stamp.update(`${stat.dev}\0${stat.ino}\0${stat.ctimeNs}\0`);
     if (stat.isDirectory()) {
       hash.update(`directory\0${relative}\0${stat.mode}\0`);
       for (const name of (await fs.readdir(file)).toSorted()) {
@@ -129,13 +128,13 @@ async function digestSyncedSkillTree(root: string): Promise<string | undefined> 
     } else if (stat.isSymbolicLink()) {
       hash.update(`link\0${relative}\0${await fs.readlink(file)}\0`);
     } else if (stat.isFile()) {
-      const { digest } = await sha256File(file, { maxBytes: stat.size });
+      const { digest } = await sha256File(file, { maxBytes: Number(stat.size) });
       hash.update(`file\0${relative}\0${stat.mode}\0${digest}\0`);
     }
   };
   try {
     await visit(root, "");
-    return hash.digest("hex");
+    return { digest: hash.digest("hex"), stamp: stamp.digest("hex") };
   } catch {
     return undefined;
   }
@@ -149,16 +148,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   channel?.consumeInput();
   if (request.kind === "companion") {
     return (async () => {
-      const resource = await createRoot(request.directoryPath);
-      const admitted = await resource.stat(".");
-      if (
-        resource.rootReal !== request.identity.realPath ||
-        admitted.exactIdentity?.dev.toString() !== request.identity.dev ||
-        admitted.exactIdentity.ino.toString() !== request.identity.ino
-      ) {
-        throw new Error("Skill resource directory changed after preparation");
-      }
-      // This same Root rejects replacement between its identity check and the read.
+      const resource = await openSkillReadRoot(request);
       const { buffer } = await resource.read(request.relativePath, {
         maxBytes: request.maxBytes,
         symlinks: "reject",
@@ -249,7 +239,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
     const { resolvedSkills, discoverySkills, ...snapshot } = buildSkillSnapshotProjection(
       request.input,
     );
-    // Return selection, not another resident copy of the caller's parsed catalog.
     const indices = new Map(request.input.eligible.map((entry, index) => [entry.skill, index]));
     const discoverable = new Set(discoverySkills);
     return Promise.all(
@@ -276,10 +265,9 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   } else {
     process.env.PATH = request.path;
   }
-  // Share physical inventory facts across workspaces, then discard them for the next pass.
   const pluginCache = createPluginCache();
   const sourceReads = new Map<string, SkillSourceReadBatch>();
-  const syncedTreeDigests = new Map<string, Promise<string | undefined>>();
+  const syncedTreeDigests = new Map<string, ReturnType<typeof digestSyncedSkillTree>>();
   const plans = new Map<string, ReturnType<typeof resolveInputPlan>>();
   const selectPlan = (sourceInput: SkillsSourcePlanInput) => {
     const key = JSON.stringify(sourceInput);
@@ -289,7 +277,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   };
   return (async () => {
     const results: SkillsDiscoveryResult[] = [];
-    // Each read must finish before the next workspace replaces process.env.
     for (const { key, environment, selection } of request.requests) {
       applyEnvironment(environment);
       const { plan: resolvedPlan, agentSkillContainers } =
@@ -317,16 +304,13 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           skill.resourceRootIdentity = await prepareResourceRootIdentity(skill);
         }),
       );
-      // Fingerprints need precedence winners, not collision diagnostics.
       const entries = mergeSkillRecords(sources.entries, key, false);
       appendLowerPrecedenceSkillRecords(
         entries,
         mergeSkillRecords(sources.executionEntries, key, false),
         () => {},
       );
-      // Generated plugin links are shared outputs; watch their canonical sources instead.
       const watchDirectories = new Set([
-        // A bundle's admitted container covers existing children and future siblings.
         ...(agentSkillContainers ?? []),
         ...sourceRequest.sourcePlan.roots.flatMap(
           ({ dir, terminal }: Pick<ResolvedPluginSkillRoot, "dir" | "terminal">) =>
@@ -339,7 +323,6 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           : []),
       ]);
       const physicalRoots = [...watchDirectories].map((directory) => tryRealpath(directory));
-      // Workspace entries retain configured paths; watch their admitted physical targets.
       for (const { skill } of [...sources.entries, ...sources.executionEntries]) {
         const target = tryRealpath(skill.baseDir);
         if (
@@ -354,14 +337,19 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
           .filter(({ skill }) => !skill.filePath.startsWith("node://"))
           .map((entry) => entry.syncSourceDir ?? entry.skill.baseDir),
       );
-      const syncedDigests: Array<[string, string | undefined]> = [];
+      const syncedDigests: Array<[string, string]> = [];
+      const syncedStamps: string[] = [];
       for (const root of [...syncedRoots].toSorted()) {
         let digest = syncedTreeDigests.get(root);
         if (!digest) {
           digest = digestSyncedSkillTree(root);
           syncedTreeDigests.set(root, digest);
         }
-        syncedDigests.push([root, await digest]);
+        const observed = await digest;
+        if (observed) {
+          syncedDigests.push([root, observed.digest]);
+          syncedStamps.push(observed.stamp);
+        }
       }
       results.push({
         key,
@@ -369,8 +357,11 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
         watchDirectories: [...watchDirectories],
         plan: selection.plan ? resolvedPlan : undefined,
         fingerprint: sha256Hex(JSON.stringify([entries, sources.runtime])),
-        ...(syncedDigests.every(([, digest]) => digest !== undefined)
-          ? { syncedContentDigest: sha256Hex(JSON.stringify(syncedDigests)) }
+        ...(syncedDigests.length === syncedRoots.size
+          ? {
+              syncedContentDigest: sha256Hex(JSON.stringify(syncedDigests)),
+              syncedContentStamp: sha256Hex(JSON.stringify(syncedStamps)),
+            }
           : {}),
       });
     }

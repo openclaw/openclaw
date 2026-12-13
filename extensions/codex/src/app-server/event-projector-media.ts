@@ -110,8 +110,6 @@ export class CodexGeneratedMediaProjection {
     if (item?.type !== "imageGeneration") {
       return;
     }
-    // Image generation is already a billable side effect even if its remote
-    // artifact cannot be transferred into this gateway's media store.
     this.generatedMediaObserved = true;
     this.itemIds.add(item.id);
     const savedPath = readString(item, "savedPath")?.trim();
@@ -184,10 +182,6 @@ export class CodexGeneratedMediaProjection {
     }
     if (type === "function_call_output") {
       const outputIds = readRawToolOutputIds(item);
-      // Function outputs also carry OpenClaw dynamic-tool results. Only a
-      // correlated Codex-native imageView may promote its model input into a
-      // reply attachment; unknown and explicitly host-owned calls
-      // fail closed so media.outbound=false cannot be bypassed.
       if (outputIds.some((id) => this.hostDynamicToolCallIds.has(id))) {
         return;
       }
@@ -205,10 +199,6 @@ export class CodexGeneratedMediaProjection {
       if (sourcePath) {
         await this.materializePreparedToolOutputImages(images, sourcePath);
       } else {
-        // Prepared bytes have already passed the same projection-wide count
-        // and decoded-byte budgets as immediately materialized images. Keep
-        // them only until a matching native imageView or host dynamic call
-        // establishes ownership for this turn.
         this.pendingFunctionToolOutputs.set(outputId, { outputIds, images });
       }
       return;
@@ -349,8 +339,6 @@ export class CodexGeneratedMediaProjection {
       if (this.gatewayMaterializedItemIds.has(params.itemId)) {
         return;
       }
-      // A malformed, oversized, or failed sibling event must not suppress a
-      // valid completion carrying the same Codex image item.
       pending = this.pendingMaterializationsByItemId.get(params.itemId);
     }
 
@@ -402,8 +390,6 @@ export class CodexGeneratedMediaProjection {
         asset.fileName,
       );
       this.gatewayMaterializedItemIds.add(params.itemId);
-      // Both Codex event shapes can carry a DevBox-local savedPath; channel
-      // delivery must always use the copy materialized on this gateway.
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
@@ -455,7 +441,6 @@ export class CodexGeneratedMediaProjection {
           continue;
         }
         if (delivery.kind === "sourceReply") {
-          // The source reply already owns its real attachment and transcript mirror.
           pendingMedia.delete(projectedUrl);
         } else {
           const targetUrls = projectedUrlsByTarget.get(delivery.target) ?? new Set<string>();
@@ -467,11 +452,13 @@ export class CodexGeneratedMediaProjection {
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
     const generatedUrls: string[] = [];
+    const inspectedUrls: string[] = [];
     for (const [mediaUrl, generated] of pendingMedia) {
-      // A screenshot can accompany an ordinary reply, not one the message tool already sent
-      // or a silent reply: the model only looked at it.
       if (!generated && (params.finalSourceReplyDelivered || params.silentReply)) {
         continue;
+      }
+      if (!generated && !mediaUrls.has(mediaUrl)) {
+        inspectedUrls.push(mediaUrl);
       }
       mediaUrls.add(mediaUrl);
       if (generated) {
@@ -480,6 +467,7 @@ export class CodexGeneratedMediaProjection {
     }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
+      ...(inspectedUrls.length ? { inspectedImageUrls: inspectedUrls } : {}),
       hostOwnedToolMediaUrls: generatedUrls.length > 0 ? generatedUrls : undefined,
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {

@@ -115,20 +115,23 @@ jobs:
           . "$RUNNER_TEMP/github-api-backoff.sh"
           if [[ "$EVENT_NAME" == "push" ]]; then
             main_ref="$TRIGGER_SHA"
+            main_version="$(jq -r '.version // empty' package.json)"
             releases_file="$RUNNER_TEMP/published-releases.json"
             gh_with_retry release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 \
               --json tagName,isPrerelease,publishedAt > "$releases_file"
-            tag="$(RELEASES_FILE="$releases_file" node --input-type=module <<'NODE'
+            tag="$(MAIN_VERSION="$main_version" RELEASES_FILE="$releases_file" node --input-type=module <<'NODE'
           import { readFileSync } from "node:fs";
           import { classifyReleaseTrain, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
 
+          const mainVersion = process.env.MAIN_VERSION;
           const releases = JSON.parse(readFileSync(process.env.RELEASES_FILE, "utf8"));
           const candidates = releases
-            .filter((release) => release?.isPrerelease === false)
+            .filter((release) => release?.isPrerelease === false && release.publishedAt)
             .filter((release) => {
               const tag = typeof release?.tagName === "string" ? release.tagName : "";
               const parsed = tag.startsWith("v") ? parseReleaseVersion(tag.slice(1)) : null;
-              return parsed !== null && classifyReleaseTrain(parsed) === "stable";
+              return parsed !== null && classifyReleaseTrain(parsed) === "stable" &&
+                (tag === `v${mainVersion}` || parsed.baseVersion === mainVersion);
             })
             .toSorted((left, right) => String(left.publishedAt).localeCompare(String(right.publishedAt)));
           process.stdout.write(candidates.at(-1)?.tagName ?? "");
@@ -255,7 +258,6 @@ jobs:
             ROLLBACK_DRILL_DATE="$existing_closeout_rollback_drill_date"
             repair_partial_closeout=true
           elif [[ "$EVENT_NAME" == "push" ]]; then
-            main_version="$(jq -r '.version // empty' package.json)"
             if [[ "$main_version" != "$release_package_version" &&
               "$main_version" != "$fallback_package_version" ]]; then
               echo "should_closeout=false" >> "$GITHUB_OUTPUT"

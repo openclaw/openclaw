@@ -1,7 +1,3 @@
-/**
- * Gateway request context construction tests.
- */
-
 import { writeFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -147,9 +143,6 @@ describe("createGatewayRequestContext", () => {
   });
 
   it("tracks shutdown cleanup chain executions into the caller scope after connection work drains", async () => {
-    // The close sequence drains received connection work before the gateway
-    // close step runs plugin-service cleanup. Owner-bound cleanup RPCs dispatched
-    // from the shutdown cleanup chain must not land in the drained scope.
     const connectionWork = new AsyncWorkScope();
     await connectionWork.drain();
     const context = createGatewayRequestContext(
@@ -318,6 +311,7 @@ describe("createGatewayRequestContext", () => {
         throw new Error("unused");
       }),
       list: vi.fn(() => []),
+      listClosedPermanent: vi.fn(() => []),
       listWorkerPortals: vi.fn(() => []),
       close: vi.fn(async () => {}),
       closeWorkerPortals: vi.fn(async () => {}),

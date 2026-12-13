@@ -39,19 +39,14 @@ export function DetailView(
     mode: CronPanelMode;
   },
 ) {
-  // Keep control placement on the same breakpoint as cron.css.
   const phoneLayout = createMediaQuery("(max-width: 640px)");
-  // Status refresh updates the selected job's runtime facts in place.
   const selectedJob = createMemo(
     () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
     { equals: false },
   );
-  // A saved automation opens on its prompt and history; Edit (the settings tab) swaps in the form.
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
   const attentionJob = () => {
     const job = selectedJob();
-    // Show compares its condition by identity. Wrap the retained job so runtime
-    // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
   };
   const historyEmptyHint = () => {
@@ -90,7 +85,11 @@ export function DetailView(
           selectedJob={selectedJob()}
         />
         <AdminRequired {...props} />
-        <ErrorBanner error={props.error} reads={editing() ? props.reads : undefined} />
+        <ErrorBanner
+          error={props.error}
+          statusError={props.statusError}
+          reads={editing() ? props.reads : undefined}
+        />
         <NoticeBanner notice={props.notice} />
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (
@@ -109,19 +108,20 @@ export function DetailView(
                         job={current().job}
                         onReviewRun={(() => {
                           const currentJob = current().job;
-                          // A retained blocker may predate the last quiet run. Only execution
-                          // failures identify that last run; never link an old result to it.
                           if (resolveCronJobAttention(currentJob) !== "error") {
                             return undefined;
                           }
                           const runId = failedRunId(currentJob);
-                          return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
+                          return runId
+                            ? () => props.onRunsFiltersChange({ cronRunsRunId: runId })
+                            : undefined;
                         })()}
                       />
                     )}
                   </Show>
                   <RunHistory
                     {...props}
+                    job={job()}
                     runsInProgress={
                       isCronJobRunning(job())
                         ? [{ ...job(), runningAtMs: job().state.runningAtMs }]
@@ -150,15 +150,14 @@ function DetailHeader(
 ) {
   const title = () =>
     props.mode === "job"
-      ? (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
+      ? props.editing && props.canManage
+        ? t("cron.detail.editTitle")
+        : (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
       : t("cron.detail.newTitle");
   const reading = () => props.mode === "job" && !props.editing;
   const description = () => (reading() ? props.selectedJob?.description?.trim() : undefined);
   const editStatus = () =>
     props.editing ? describeEditedOneShotStatus(props.selectedJob, props.form) : undefined;
-  // Header describes the SAVED job (schedule + next run); the form's live
-  // summary describes unsaved edits, so the two never contradict each other.
-  // The cadence reads as the Automations sidebar does ("Daily"); event triggers keep their source.
   const subtitle = () => {
     const job = props.selectedJob;
     return reading() && job
@@ -182,6 +181,37 @@ function DetailHeader(
             {editStatus()}
           </div>
         ) : undefined}
+        <Show when={props.selectedJob?.pendingOwnerProfileId}>
+          {(pending) => (
+            <div class="cron-detail-description" data-test-id="cron-transfer-pending">
+              {t("cron.form.transferOffered", {
+                name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
+              })}
+              <Show
+                when={
+                  (pending() === props.gateway?.snapshot.selfUser?.id ||
+                    props.selectedJob?.ownerProfileId === props.gateway?.snapshot.selfUser?.id) &&
+                  props.selectedJob &&
+                  props.onAcceptTransfer
+                }
+              >
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  data-test-id="cron-accept-transfer"
+                  disabled={props.busy || !props.connected}
+                  onClick={() => props.selectedJob && props.onAcceptTransfer?.(props.selectedJob)}
+                >
+                  {t(
+                    pending() === props.gateway?.snapshot.selfUser?.id
+                      ? "cron.form.acceptTransfer"
+                      : "cron.form.cancelTransfer",
+                  )}
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
         {description() ? (
           <div class="cron-detail-description" data-test-id="cron-detail-description">
             {description()}
@@ -223,7 +253,6 @@ function DetailHeader(
     </div>
   );
 }
-/** The saved prompt, read-only, on the composer's sheet; the tray says when and how it runs. */
 function SavedPrompt(props: CronProps & { job: CronJob }) {
   const saved = createMemo(() => jobToForm(props.job, props.form));
   const delivery = () => {
@@ -282,7 +311,7 @@ function SavedPrompt(props: CronProps & { job: CronJob }) {
             type="button"
             class="btn btn--sm cron-prompt__edit"
             data-test-id="cron-edit"
-            onClick={() => props.onDetailTabChange("settings")}
+            onClick={() => props.onOpenJobSettings(props.job)}
           >
             <Icon name={props.canManage ? "pencil" : "settings"} />{" "}
             {t(props.canManage ? "cron.detail.edit" : "cron.detail.settingsTab")}

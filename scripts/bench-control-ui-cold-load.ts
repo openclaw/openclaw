@@ -1341,7 +1341,7 @@ try {
           route === "new"
             ? ".new-session-page__message"
             : route === "sessions"
-              ? ".sessions-toolbar__refresh"
+              ? ".sessions-select"
               : route === "settings"
                 ? "#settings-font-chat"
                 : ".chat-pane-cache__pane--active .chat-virtual-row .chat-text";
@@ -1353,7 +1353,7 @@ try {
               Reflect.get(activePane, "transcriptReady") === true &&
               activePane.querySelector("textarea:not(:disabled)")
             : route === "sessions"
-              ? document.querySelector("openclaw-sessions-page .session-link")
+              ? document.querySelector("openclaw-sessions-page .session-row__main")
               : readyControl;
         if (
           milestones.firstRouteReadyMs === null &&
@@ -1895,7 +1895,7 @@ try {
           route === "new"
             ? ".new-session-page__message"
             : route === "sessions"
-              ? ".sessions-toolbar__refresh"
+              ? ".sessions-select"
               : "#settings-font-chat";
         await page.locator(selector).waitFor();
         await page.waitForFunction((readySelector) => {

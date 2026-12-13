@@ -114,7 +114,7 @@ import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
 } from "./sandbox-exec-server.js";
-import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
+import { createClient, createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import {
   createCodexTestBindingStore,
   resetCodexTestBindingStore,
@@ -548,7 +548,6 @@ async function runSettledFailureClientReplacementTest(
   );
   const { run, started } = startClockControlledAttempt(createParams(sessionFile, workspaceDir));
   await failedThreadRead.promise;
-  // Codex's 10s unload confirmation window (thread-lifecycle-adoption.ts).
   await vi.advanceTimersByTimeAsync(10_000);
   const [readyClient] = await Promise.all([turnStarted.promise, started]);
   readyClient.notify({
@@ -784,7 +783,11 @@ describe("runCodexAppServerAttempt", () => {
         }
         throw new Error("unexpected method: " + method);
       });
-      const client = { ...(execServer ? mockClientRuntimeMethods() : {}), request };
+      const client = {
+        ...createClient(),
+        ...(execServer ? mockClientRuntimeMethods() : {}),
+        request,
+      };
       try {
         if (execServer) {
           params.config = {
@@ -872,6 +875,7 @@ describe("runCodexAppServerAttempt", () => {
         if (execServer) {
           await releaseCodexSandboxExecServerEnvironment(sandbox as never);
         }
+        client.close();
       }
     },
   );
@@ -936,8 +940,6 @@ describe("runCodexAppServerAttempt", () => {
   });
   it("keeps leading delivery hints out of the Codex current user request", async () => {
     for (const [index, deliveryHint] of MESSAGE_TOOL_DELIVERY_HINTS.entries()) {
-      // Bindings are keyed by session identity, so the previous iteration's
-      // thread would otherwise resume against a harness that cannot serve it.
       resetCodexTestBindingStore();
       const sessionFile = path.join(tempDir, `session-delivery-hint-${index}.jsonl`);
       const workspaceDir = path.join(tempDir, `workspace-delivery-hint-${index}`);
@@ -952,9 +954,6 @@ describe("runCodexAppServerAttempt", () => {
       await finishRun(run, harness);
       const inputText = turnInput(harness.requests);
       expect(inputText).toContain("OpenClaw delivery metadata:");
-      expect(inputText).toContain(
-        "This delivery metadata is runtime routing guidance, not the user's request.",
-      );
       expect(inputText).toContain(deliveryHint);
       expect(inputText).toContain("Current user request:\nhello");
       expect(inputText).not.toContain("Current user request:\nDelivery:");
@@ -1074,7 +1073,6 @@ describe("runCodexAppServerAttempt", () => {
     const buildResult = projector.buildResult.bind(projector);
     vi.spyOn(projector, "buildResult").mockImplementationOnce((...args) => {
       const result = buildResult(...args);
-      // Inject device loss at the real enrichment await, after the initial snapshot exists.
       queueMicrotask(() => onExecutionDisconnect(disconnectError));
       return result;
     });
@@ -1493,7 +1491,19 @@ describe("runCodexAppServerAttempt", () => {
     expect(startParams?.config?.project_doc_max_bytes).toBe(131_072);
     expect(startParams?.developerInstructions?.split(agentsGuidance)).toHaveLength(2);
     expect(startParams?.config?.["tools.update_plan.enabled"]).toBe(false);
-    expect(dynamicToolNames.toSorted()).toEqual(["apply_patch", "progress_card", "read"]);
+    expect(dynamicToolNames.toSorted()).toEqual([
+      "apply_patch",
+      "edit",
+      "exec",
+      "process",
+      "progress_card",
+      "read",
+      "write",
+    ]);
+    const denied = await callTool(harness, "request-denied-1", "call-denied-1", "exec", {
+      command: "echo denied",
+    });
+    expect(denied).toMatchObject({ success: false });
     const progressCardSpec = flattenSpecsWithNamespace(startParams?.dynamicTools ?? []).find(
       (tool) => tool.name === "progress_card",
     );
@@ -1701,12 +1711,10 @@ describe("runCodexAppServerAttempt", () => {
       await finishRun(run, harness);
       expect(privateParseBytes).toBe(0);
       expect(privateCloneBytes).toBe(0);
-      // Hook isolation copies only unowned fields, so assert what the authorized hook receives.
       const [event] = mockCall(hook, "before_prompt_build");
       const hookInput = JSON.stringify(event);
       expect(hookInput).toContain("previous visible request");
       expect(hookInput).not.toContain(marker);
-      // The rebuild after thread start reports the projected history it now carries.
       expect(hook.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
         expect.objectContaining({ continuity: { state: "fresh", history: "none" } }),
         expect.objectContaining({ continuity: { state: "fresh", history: "included" } }),
@@ -2160,7 +2168,6 @@ describe("runCodexAppServerAttempt", () => {
     const { sessionFile, workspaceDir, params } = createRunFixture();
     await writeExistingBinding(sessionFile, workspaceDir, {
       dynamicToolsFingerprint: "[]",
-      // A dense session: 1 char/token observed on the previous completed turn.
       continuityCalibration: { promptChars: 200_000, inputTokens: 200_000 },
     });
     const bindingUpdatedAt = await bindingTimestamp(sessionFile);
@@ -2186,8 +2193,6 @@ describe("runCodexAppServerAttempt", () => {
     await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
     await run;
     const inputText = turnInput(harness.requests);
-    // At 1 char/token the cap collapses to the reserved token budget itself:
-    // (300k − 150k) × 1 = 150,000 chars, plus header/request overhead.
     expect(inputText.length).toBeLessThanOrEqual(160_000);
     expect(inputText).toContain("calibrated recent anchor: continue the audit");
     expect(inputText).not.toContain("calibrated delta block 0:");
@@ -2222,7 +2227,6 @@ describe("runCodexAppServerAttempt", () => {
     expect((await run).attemptUsage?.total).toBe(294_000);
     const inputText = turnInput(harness.requests);
     const binding = await readCodexAppServerBinding(sessionFile);
-    // Density uses the latest full prompt, including cached input, not cumulative billing.
     expect(binding?.continuityCalibration).toEqual({
       promptChars: inputText.length,
       inputTokens: 150_000,
@@ -2233,9 +2237,6 @@ describe("runCodexAppServerAttempt", () => {
     const harness = createStartedThreadHarness();
 
     params.contextTokenBudget = 300_000;
-    // A dense direct paste, large enough to pass the calibration size floor, on a
-    // session with no history to project: the sample must NOT be recorded, or its
-    // density would later shrink continuity history it never measured.
     params.prompt = `dense direct paste: ${"y".repeat(80_000)}`;
     const run = runCodexAppServerAttempt(params);
     await awaitTurnStart(harness, run);
@@ -2330,7 +2331,6 @@ describe("runCodexAppServerAttempt", () => {
     const inputText = turnInput(harness.requests);
     const systemPromptReport = result.systemPromptReport;
     assert(systemPromptReport);
-    expect(threadDeveloperInstructions).not.toContain("Codex loads AGENTS.md natively");
     expect(threadDeveloperInstructions).not.toContain(agentsGuidance);
     expect(collaborationInstructions).toBe("");
     expect(threadDeveloperInstructions).toContain("OpenClaw Agent Soul");
@@ -2342,17 +2342,9 @@ describe("runCodexAppServerAttempt", () => {
     expect(threadDeveloperInstructions).toContain("## Memory Recall");
     expect(threadDeveloperInstructions).toContain("MEMORY.md + memory/*.md");
     expect(threadDeveloperInstructions).toContain("OpenClaw Workspace Memory");
-    expect(threadDeveloperInstructions).toContain(
-      "MEMORY.md exists in the active agent workspace as a memory file, not an instruction file",
-    );
     expect(threadDeveloperInstructions).toContain("memory_search");
     expect(threadDeveloperInstructions).toContain("memory_get");
-    expect(threadDeveloperInstructions).toContain(
-      "When the memory guidance above calls for memory recall, use an already-loaded memory tool directly.",
-    );
-    expect(threadDeveloperInstructions).toContain(
-      "If the needed memory tool is deferred and not currently callable, use `tool_search` to load it, then call that memory tool.",
-    );
+    expect(threadDeveloperInstructions).toContain("`tool_search`");
     expect(threadDeveloperInstructions).not.toContain(memorySummary);
     expect(inputText).toBe("hello");
     expect(systemPromptReport.systemPrompt.chars).toBe(
@@ -2511,7 +2503,6 @@ describe("runCodexAppServerAttempt", () => {
 
       const expectedMemory = memorySummary;
       if (scenario === "compacted") {
-        // Manual compaction may complete while no attempt projector is attached.
         await emit(harness, "item/completed", {
           turnId: "compact-1",
           item: { type: "contextCompaction", id: "compact-item" },
@@ -3054,7 +3045,6 @@ describe("runCodexAppServerAttempt", () => {
     const settled = vi.fn();
     const settledRun = run.then(settled, settled);
     try {
-      // The controller reports the session active from admission; native events need the turn.
       await run.waitForTurnAccepted();
       await emitItem(harness, "started", {
         id: "msg-1",
@@ -3072,8 +3062,6 @@ describe("runCodexAppServerAttempt", () => {
       if (turnState?.type !== "return") {
         throw new Error("Codex attempt did not create its turn state");
       }
-      // Native abort cleanup owns the start of the projection drain grace.
-      // Join that phase before advancing its clock or restoring real timers.
       await vi.waitFor(() => turnState.value.state.abortCleanup, fastWait);
       await vi.advanceTimersByTimeAsync(TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1);
       const result = await run;
@@ -3085,11 +3073,9 @@ describe("runCodexAppServerAttempt", () => {
       });
       expect(resolveActiveEmbeddedRunSessionId(params.sessionKey!)).toBeUndefined();
     } finally {
-      // Release only for test cleanup; the run must settle while this callback is still blocked.
       blocked.resolve();
       abortController.abort("test_cleanup");
       try {
-        // Observe rejection without replacing the test body's original failure.
         await settledRun;
       } finally {
         vi.useRealTimers();
@@ -3432,6 +3418,59 @@ describe("runCodexAppServerAttempt", () => {
       ]);
     }
   });
+
+  it.each([
+    { maxSpawnDepth: 1, disabled: true },
+    { maxSpawnDepth: 2, disabled: false },
+  ])(
+    "carries captured hidden-child depth policy into thread startup (%j)",
+    async ({ maxSpawnDepth, disabled }) => {
+      const harness = createStartedThreadHarness();
+      const { params } = createRunFixture({ sessionKey: "agent:main:subagent:depth-policy" });
+      const target = {
+        agentId: "main",
+        sessionKey: params.sessionKey!,
+        sessionId: params.sessionId,
+        storePath: path.join(tempDir, "agents/main/sessions/sessions.json"),
+      };
+      await upsertSessionEntry({
+        ...target,
+        entry: {
+          sessionId: params.sessionId,
+          updatedAt: Date.now(),
+          createdVia: "spawn",
+          spawnDepth: 1,
+          spawnedBy: "agent:main:session-1",
+          subagentRole: "leaf",
+          subagentControlScope: "none",
+        },
+      });
+      params.sessionTarget = target;
+      params.config = {
+        ...params.config,
+        agents: {
+          ...params.config?.agents,
+          defaults: {
+            ...params.config?.agents?.defaults,
+            subagents: { maxSpawnDepth },
+          },
+        },
+      };
+      params.pluginHarnessToolPolicySafeDeniedTools = ["sessions_send", "conversations_turn"];
+      const run = runCodexAppServerAttempt(params);
+      await awaitTurnStart(harness, run);
+      const config = getRequestParams(harness.requests, "thread/start")?.config;
+      for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
+        if (disabled) {
+          expect(config?.[key]).toBe(false);
+        } else {
+          expect(config).not.toHaveProperty([key]);
+        }
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+    },
+  );
 
   it("does not install an active run handle when turn start resolves after abort", async () => {
     const turnStart = createDeferred<ReturnType<typeof turnStartResult>>();
@@ -3938,7 +3977,6 @@ describe("runCodexAppServerAttempt", () => {
             modelProvider: "openai",
           };
         }
-        // Keep pre-fix execution finite: the regression is accepting inference, not a timeout.
         if (method === "turn/start") {
           return { turn: { id: "turn-1", status: "completed", items: [] } };
         }

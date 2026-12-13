@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -59,7 +60,6 @@ export function requireChatSessionAction(
   host: ChatCommandHost,
   action: "abort" | "compact" | "reset",
 ): boolean {
-  // Typed Stop is session-scoped, so it needs sessions.abort even while a run is local.
   const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), false, {
     session: host.sessionsResult?.sessions.find((row) =>
       visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),
@@ -192,8 +192,8 @@ export async function dispatchChatSlashCommand(
   try {
     const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
       await Promise.all([
-        import("./chat-command-dispatch.runtime.ts"),
-        import("../../i18n/locales/en-chat-command-results.ts"),
+        retryControlUiImport(() => import("./chat-command-dispatch.runtime.ts")),
+        retryControlUiImport(() => import("../../i18n/locales/en-chat-command-results.ts")),
       ]);
     registerChatCommandResultsEnglish();
     if (!isCurrent() || request?.signal.aborted) {

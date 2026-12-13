@@ -2,12 +2,13 @@ import {
   normalizeSortedUniqueTrimmedStringList,
   normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
-import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
+import { getCronFeedback, isCronMutationBlocked } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
+import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveTimezoneSuggestions } from "../../lib/timezone-suggestions.ts";
@@ -20,7 +21,6 @@ type CronModelSource = {
 
 export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const channels = page.inventories.channels.read();
-  // Event sources list MCP servers from the runtime config; track its arrival.
   page.inventories.runtimeConfig.read();
   const cron = page.cron();
   const agentsList = page.inventories.agents.read().agentsList;
@@ -31,12 +31,9 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   let accountSuggestions: string[] = [];
   let failureAlertToSuggestions: string[] = [];
   let deliveryToSuggestions: string[] = [];
-  // Only the editor consumes these inventories; list updates must not rebuild them.
   if (cron.cronCreateOpen || (cron.cronEditingJob && page.detailTab() !== "history")) {
     const conversations = page.deliveryDirectory.conversations;
     const accountId = page.cron().cronForm.deliveryAccountId.trim();
-    // The bounded directory cannot prove a unique account/topic route. Only the
-    // operator's explicit account supplies plain targets; never infer routing.
     const conversationTargets = accountId
       ? normalizeSortedUniqueTrimmedStringList(
           conversations
@@ -83,9 +80,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
   const ownerOptions = profiles.map((profile) => ({
     value: profile.id,
-    label:
-      userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
-      profile.id,
+    label: presenceViewerLabel(profilePresenceViewer(profile)),
   }));
   if (!selectedOwner || !profiles.some((profile) => profile.id === selectedOwner)) {
     ownerOptions.unshift({
@@ -115,23 +110,26 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     getActionRetired: page.getActionRetired,
     onRunMount: page.registerRun,
     listError: page.cron().cronJobsError,
-    /** Canonical gateway capability for every mutation-capable cron control. */
     canManage,
     ownerOptions,
     connected: page.cron().connected,
     status: page.cron().cronStatus,
+    statusError: page.cron().cronStatusError,
     jobs: page.cron().cronJobs,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
-    /** A copy starts from its source's name, so its create form shows the name field. */
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
     unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
-    error: page.cron().cronError ?? page.deliveryDirectory.error,
-    notice: page.cron().cronNotice,
-    busy: page.cron().cronBusy,
+    error: getCronFeedback(cron, "cronError") ?? page.deliveryDirectory.error,
+    notice: getCronFeedback(cron, "cronNotice"),
+    busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
+    toggleSavingJobId:
+      cron.cronEditingJob && cron.cronMutations.get(cron.cronEditingJob.id) === "toggle"
+        ? cron.cronEditingJob.id
+        : null,
     form: page.cron().cronForm,
     channels: channels.channelsSnapshot?.channelMeta?.length
       ? channels.channelsSnapshot.channelMeta.map((entry) => entry.id)
@@ -143,6 +141,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsError: page.cron().cronRunsError,
     highlightedRunId: page.cron().cronRunsRunId,
     runsHasMore: page.cron().cronRunsHasMore,
+    scriptOffer: page.cron().cronRunsScriptOffer,
     runsLoadingMore: page.cron().cronRunsLoadingMore,
     runsStatuses: page.cron().cronRunsStatuses,
     runsDeliveryStatuses: page.cron().cronRunsDeliveryStatuses,

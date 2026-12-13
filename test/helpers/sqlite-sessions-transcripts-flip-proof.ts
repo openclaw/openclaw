@@ -647,7 +647,28 @@ function ownProofChild(context: ProofContext, child: ProofChildProcess): () => P
   });
 }
 
-async function seedLegacySessionStore(context: ProofContext): Promise<void> {
+export async function prepareReleaseDoctorMigrationFixture(stateDir: string) {
+  const context = buildProofContext(stateDir);
+  // A newer harness must not pre-create a database its released reader cannot open.
+  await seedLegacySessionStore(context, { filesOnly: true });
+  return () => {
+    const rows = readSqliteEvidence(context.agentDbPath, SCALE_SESSION_KEYS).trackedEntries;
+    return {
+      failedExpectation:
+        rows.length !== SCALE_SESSION_KEYS.length ||
+        rows.some((row) => row.transcriptEvents < SCALE_EVENTS_PER_SESSION)
+          ? "Doctor did not migrate the seeded sessions and events"
+          : undefined,
+      importedSessions: rows.length,
+      importedEvents: rows.reduce((sum, row) => sum + row.transcriptEvents, 0),
+    };
+  };
+}
+
+async function seedLegacySessionStore(
+  context: ProofContext,
+  options?: { filesOnly: boolean },
+): Promise<void> {
   await fs.mkdir(context.activeSessionsDir, { recursive: true });
   await fs.mkdir(path.join(context.stateDir, "agent"), { recursive: true });
   const now = Date.now();
@@ -741,6 +762,15 @@ async function seedLegacySessionStore(context: ProofContext): Promise<void> {
     type: "event",
     id: "cold-archive",
   });
+  if (options?.filesOnly) {
+    await writeMessageTranscript(
+      activeDir,
+      "sqlite-partial-import",
+      "sqlite-partial-import-1",
+      "already imported",
+    );
+    return;
+  }
   await importProofSession(
     context,
     "agent:main:partial-direct",

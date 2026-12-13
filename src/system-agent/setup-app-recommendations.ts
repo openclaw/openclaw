@@ -23,9 +23,6 @@ import { completeSetupInference } from "./setup-inference.js";
 const CLAWHUB_SEARCH_CONCURRENCY = 4;
 const CLAWHUB_SEARCH_LIMIT = 3;
 const CLAWHUB_SEARCH_TIMEOUT_MS = 5_000;
-// Overall budget for the ClawHub phase: with per-request timeouts an
-// unreachable host would otherwise stall onboarding ~(apps/4)*5s. Apps past
-// the deadline keep their official-catalog candidates and skip hub search.
 const CLAWHUB_SEARCH_TOTAL_BUDGET_MS = 20_000;
 const CANDIDATE_SOURCE_ORDER: Record<SetupAppCandidateSource, number> = {
   "official-plugin": 0,
@@ -45,15 +42,12 @@ type SetupAppCandidateGroup = {
 
 export type SetupAppRecommendationMatch = OnboardingRecommendationMatch;
 
-/** Describes the long-running recommendation scan phase visible to callers. */
 export type SetupAppScanPhase =
   | { kind: "candidates"; appCount: number; sampleLabels: string[] }
   | { kind: "matching"; appCount: number };
 
 export type SetupAppRecommendationsResult = Awaited<ReturnType<typeof getSetupAppRecommendations>>;
 
-// Tolerant on purpose: models add extra keys and overlong reasons; a strict
-// schema here would turn one sloppy field into a feature-wide "model-failed".
 const MatcherOutputSchema = z.object({
   matches: z.array(
     z.object({
@@ -176,9 +170,6 @@ async function gatherSetupAppCandidates(
   const channels = listOfficialExternalChannelCatalogEntries();
   const providers = listOfficialExternalProviderCatalogEntries();
   const allEntries = listOfficialExternalPluginCatalogEntries();
-  // Catalog entries are package manifests without a stable top-level `id`;
-  // key everything by the resolved plugin id or the map collapses to one
-  // undefined-keyed entry and no official candidate is ever produced.
   const entryKey = (entry: OfficialExternalPluginCatalogEntry): string | undefined =>
     resolveOfficialExternalPluginId(entry) ?? entry.name;
   const channelIds = new Set(channels.map(entryKey));
@@ -212,8 +203,6 @@ async function gatherSetupAppCandidates(
           (match === "whole" ? whole : partial).push(candidate);
         }
       }
-      // Only a whole app name establishes identity. An incidental shared word
-      // must not hide a renamed app from the matcher.
       const appName = app.label.toLocaleLowerCase("en-US");
       const hasExactName = whole.some(
         ({ id, displayName }) =>
@@ -253,8 +242,6 @@ async function gatherSetupAppCandidates(
   );
 }
 
-// Models routinely wrap JSON in markdown fences or prose despite "JSON only"
-// instructions; parse the first complete object instead of the raw text.
 function parseMatcherJson(text: string): unknown {
   const json = extractBalancedJsonPrefix(text, { openers: ["{"] })?.json;
   return json ? (safeParseJson(json) ?? null) : null;
@@ -310,7 +297,6 @@ export async function getSetupAppRecommendations(params: {
   if (!parsed.success) {
     return { status: "skipped" as const, reason: "model-failed" as const };
   }
-  // Case-insensitive lookups: models normalize label/id casing in their output.
   const matches = parsed.data.matches.flatMap((match): SetupAppRecommendationMatch[] => {
     const appKey = match.appLabel.toLocaleLowerCase("en-US");
     const candidateKey = match.candidateId.toLocaleLowerCase("en-US");

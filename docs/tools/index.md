@@ -163,10 +163,24 @@ as Discord guild and role fields, come from the owning channel plugin, so a turn
 carries them only when that channel is in scope and advertises an action that
 reads them.
 
+For `message` actions `read` and `channel-list`, pass `output: "file"` to save
+one complete structured JSON result instead of returning it inline. A successful
+capture returns `{ path, bytes }`; open that file to inspect messages, channel
+IDs and pagination, or pass it directly to an ingestion script. Follow pagination
+with another call: each file contains one action result, not an entire channel.
+The tool chooses a private session-owned path or stages the file in the agent's
+sandbox. Captures use the existing tool-output file lifecycle, not permanent
+archival storage. Treat captured channel content as untrusted source data.
+
+File output does not change channel permissions, account selection or token
+choice. Failed reads and dry runs do not return a capture, and a file-write
+failure fails the call. Without `output`, results stay inline. This option is
+for the agent's `message` tool; CLI `message read --json` remains unchanged.
+
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
-`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)`,
+`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)` (or a `sandbox:/` path link),
 and remote Markdown images use the normal outbound media policy. File links become
 attachments, not browser-local download URLs. Local files supplied through `media`,
 `attachments`, `MEDIA:`, or file links must be within the allowed
@@ -214,7 +228,11 @@ automation `toolsAllow` lists.
 ## Large tool results
 
 Every tool result has a size limit before the model sees it. This applies to core
-tools, MCP tools, and plugin tools. The limit depends on the model's context
+tools, MCP tools, and plugin tools, and also to errors the tool never produced
+(invalid arguments, a blocked call), to text that a result hook adds or
+replaces (including `tool_result_persist` and `before_message_write`, which
+change the saved transcript), and to the result OpenClaw records for a call
+that got none. The limit depends on the model's context
 window: 16,000 characters below 100,000 tokens, 32,000 from 100,000 tokens, and
 64,000 from 200,000 tokens. It is never more than 30% of the window.
 

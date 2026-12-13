@@ -1,6 +1,3 @@
-/**
- * Shared fixtures for gateway request-context construction tests.
- */
 import { vi } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,

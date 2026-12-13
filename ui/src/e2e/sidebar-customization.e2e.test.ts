@@ -1,6 +1,8 @@
-// Control UI tests cover customizable sidebar navigation and persistence.
+import path from "node:path";
+import { withTimeout } from "@openclaw/fs-safe/advanced";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
   controlUiBundledGatewayUrl,
@@ -21,7 +23,6 @@ import { expandSidebarSessions } from "./sidebar-session-pagination.test-support
 const suite = createControlUiE2eSuite({
   name: "Control UI sidebar customization mocked Gateway E2E",
   startServerBeforeBrowser: true,
-  // Pointer coverage needs visible native scrollbars with a measurable gutter.
   browserLaunchOptions: {
     ignoreDefaultArgs: ["--hide-scrollbars"],
     args: ["--disable-features=OverlayScrollbar,OverlayScrollbars"],
@@ -86,7 +87,6 @@ suite.define(() => {
           const bounds = await body.boundingBox();
           expect(bounds).not.toBeNull();
           const width = await roundedWidth(nav);
-          // The center of a 16px folding control at the content edge stays clickable.
           expect(
             await page.locator("main.content").evaluate((element, pageDirection) => {
               const rect = element.getBoundingClientRect();
@@ -123,7 +123,6 @@ suite.define(() => {
           const resizeX = resizeBounds!.x + resizeBounds!.width / 2;
           await page.mouse.move(resizeX, y);
           await page.mouse.down();
-          // Preserve the existing physical-delta resize contract in both directions.
           await page.mouse.move(resizeX + 60, y, { steps: 6 });
           await page.mouse.up();
           await expect.poll(() => roundedWidth(nav)).toBe(width + 60);
@@ -154,7 +153,6 @@ suite.define(() => {
           });
           await seedChatSettings(page, suite.server.baseUrl, {
             sidebarAgentsMode: "roster",
-            // Workboard moves up within the pins below the rail separator.
             railShortcuts: [
               "route:sessions",
               "route:systems",
@@ -173,7 +171,6 @@ suite.define(() => {
             { entry: "plugin:workboard/workboard", label: "Workboard" },
           ]) {
             if (label === "Workboard") {
-              // Workboard lists its boards in its own sidebar.
               await sidebar
                 .locator('.sidebar-rail__pin[data-sidebar-entry="plugin:workboard/workboard"] a')
                 .first()
@@ -236,7 +233,6 @@ suite.define(() => {
               await operationsEntry
                 .getByRole("link", { name: "Operations", exact: true })
                 .waitFor();
-              // The Workboard sidebar lists the section and each board.
               expect(
                 await section
                   .locator('[data-sidebar-entry^="plugin:workboard/"] a')
@@ -246,7 +242,6 @@ suite.define(() => {
                       .toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
                   ),
               ).toEqual(["/workboard", "/workboard/default", "/workboard/ops"]);
-              // The pages menu lists only the section, so it does not grow with every board.
               const pages = await openSidebarPages(page);
               expect(
                 await pages.getByRole("link", { name: "Workboard", exact: true }).count(),
@@ -385,14 +380,37 @@ suite.define(() => {
       },
     });
 
+    const visitChat = async (visit: "initial" | "from-custodian" | "from-usage") => {
+      await context.tracing.start({ title: `Sidebar pinning: /chat (${visit})`, snapshots: true });
+      try {
+        await page.goto(`${suite.server.baseUrl}chat`);
+      } catch (error) {
+        console.error(`[sidebar-pinning] /chat navigation failed: ${visit}`);
+        try {
+          const dir = createControlUiE2eArtifactDir(
+            `failure-sidebar-pinning-${visit}`,
+            process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR,
+          );
+          await withTimeout(
+            context.tracing.stop({ path: path.join(dir, "sidebar-pinning.trace.zip") }),
+            5_000,
+            "sidebar pinning trace capture",
+          );
+        } catch (captureError) {
+          console.error("[sidebar-pinning] trace capture failed:", captureError);
+        }
+        throw error;
+      }
+      await context.tracing.stop();
+    };
+
     try {
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("initial");
 
       const sidebar = page.locator("openclaw-app-sidebar");
       const pinnedItems = sidebar.locator(
         '.sidebar-rail__pin[data-sidebar-entry^="route:"] .nav-item',
       );
-      // A rail without saved shortcuts starts with the default pins; clear them to start empty.
       await expect
         .poll(() => trimmedTextContents(pinnedItems))
         .toEqual(["Automations", "Customize", "Usage"]);
@@ -401,7 +419,6 @@ suite.define(() => {
         await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
       }
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual([]);
-      // Desktop renders no topbar row: the sidebar owns navigation.
       await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
       const shellNav = page.locator(".shell-nav");
       const sidebarResizer = page.getByRole("separator", { name: "Resize sidebar" });
@@ -432,7 +449,6 @@ suite.define(() => {
 
       await page.reload();
       await expect.poll(() => roundedWidth(shellNav)).toBe(410);
-      // Persisted shell width is restored before the reloaded chat route commits.
       await waitForControlUiRoute(page, { pathnamePrefix: "/chat", routeId: "chat" });
       await page.setViewportSize({ height: 900, width: 1300 });
       await expect.poll(() => roundedWidth(shellNav)).toBe(410);
@@ -441,9 +457,6 @@ suite.define(() => {
       await expect.poll(() => roundedWidth(shellNav)).toBe(292);
       await page.keyboard.press("End");
       await expect.poll(() => roundedWidth(shellNav)).toBe(452);
-      // Settings takes over the whole app: the regular sidebar yields to the
-      // settings sidebar until "Back to app" (or Escape) exits. Settings opens
-      // through the footer identity card's account utility menu.
       const identityCard = sidebar.locator(".sidebar-identity-card");
       const openSettingsFromIdentity = async () => {
         await identityCard.click();
@@ -492,8 +505,6 @@ suite.define(() => {
       await expect.poll(() => browserResult.isVisible()).toBe(true);
       await browserResult.click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/infrastructure");
-      // Browser is an advanced-tier section: search navigation
-      // carries the advanced=1 reveal intent.
       await expect.poll(() => new URL(page.url()).search).toBe("?section=browser&advanced=1");
       await expect.poll(() => new URL(page.url()).hash).toBe("#config-section-browser");
       await expect.poll(() => page.locator("#config-section-browser").isVisible()).toBe(true);
@@ -579,14 +590,13 @@ suite.define(() => {
       await expect
         .poll(() => page.locator(".shell").getAttribute("class"))
         .not.toContain("shell--onboarding");
-      // Settings replaces the session panel while retaining the desktop navigation rail.
       await expect.poll(() => settingsSidebar.isVisible()).toBe(true);
       await expect.poll(() => sidebar.locator(".sidebar-shell").isVisible()).toBe(false);
       await expect.poll(() => sidebar.locator(".sidebar-rail").isVisible()).toBe(true);
       await expect
         .poll(() => page.getByRole("button", { name: "Exit setup" }).isVisible())
         .toBe(false);
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("from-custodian");
 
       const pagesButton = sidebar.getByRole("button", { name: "Pages", exact: true });
       let pages = await openSidebarPages(page);
@@ -601,8 +611,6 @@ suite.define(() => {
         .filter({ has: page.getByRole("link", { name: "Usage", exact: true }) });
       await usage.getByRole("button", { name: "Pin", exact: true }).click();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual(["Usage"]);
-      // A pinned page keeps a filled pin at rest, and hovering the pin keeps the
-      // whole entry, pin included, inside the row highlight.
       const usagePin = usage.getByRole("button", { name: "Unpin", exact: true });
       await page.mouse.move(900, 600);
       await expect
@@ -620,21 +628,18 @@ suite.define(() => {
       const railUsage = pinnedItems.first();
       await railUsage.click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/usage");
-      await page.goto(`${suite.server.baseUrl}chat`);
+      await visitChat("from-usage");
       await page.reload();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual(["Usage"]);
-      // The transient selected view resets, but saved personal pins do not.
       await expect.poll(() => pagesButton.getAttribute("aria-expanded")).toBe("false");
       pages = await openSidebarPages(page);
       expect(await pages.getByRole("link", { name: "Usage", exact: true }).isVisible()).toBe(true);
       const pinMenu = await openSidebarPinMenu(page, "route:usage");
       await pinMenu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
       await expect.poll(() => trimmedTextContents(pinnedItems)).toEqual([]);
-      // The pin menu took the pointer, so the page menu closed; Usage stays listed there.
       pages = await openSidebarPages(page);
       expect(await pages.getByRole("link", { name: "Usage", exact: true }).isVisible()).toBe(true);
 
-      // The rail search button is the command palette entry point.
       const searchButton = page.locator(".sidebar-brand__search");
       await searchButton.click();
       const paletteInput = page.locator("#cmd-palette-input");
@@ -642,9 +647,6 @@ suite.define(() => {
       await page.keyboard.press("Escape");
       await expect.poll(() => paletteInput.isVisible()).toBe(false);
 
-      // Collapsing the list retains the personal icon rail; its view buttons
-      // provide the matching expand controls. The panel owns collapse; the
-      // agent avatar only opens the agent menu.
       const collapseButton = sidebar.getByRole("button", { name: "Collapse sidebar", exact: true });
       await collapseButton.click();
       await expect
@@ -663,7 +665,6 @@ suite.define(() => {
       await expect.poll(() => sidebar.locator(".sidebar-rail").isVisible()).toBe(true);
       await expect.poll(() => pagesButton.isVisible()).toBe(true);
       await page.reload();
-      // Sidebar visibility is tab-local and intentionally not persisted; width is.
       await expect.poll(() => collapseButton.isVisible()).toBe(true);
       await expect
         .poll(() => page.locator(".shell").getAttribute("class"))
@@ -697,11 +698,8 @@ suite.define(() => {
           page.locator(".shell-nav").evaluate((element) => element.getBoundingClientRect().left),
         )
         .toBe(0);
-      // Narrow Chat merges navigation controls into its title bar.
       await expect.poll(() => page.locator(".agent-chat__header--mobile").isVisible()).toBe(true);
 
-      // Widening with the drawer open must not leave its stale state blocking
-      // the desktop collapse control.
       await page.setViewportSize({ height: 900, width: 1440 });
       await collapseButton.click();
       await expect
@@ -745,7 +743,6 @@ suite.define(() => {
             { hasActiveRun: true, key: "main", kind: "direct", status: "running", updatedAt: 100 },
           ],
         });
-        // Seed the outbox owner; shell commits replace direct sidebar property assignments.
         await page.addInitScript((gatewayOwner) => {
           const recoveryScope = "e2e-recovery-scope";
           const sessionKey = "agent:main:main";
@@ -782,7 +779,6 @@ suite.define(() => {
         await expect.poll(() => home.isVisible()).toBe(true);
 
         const activity = home.locator(".session-glyph");
-        // Usage is one of the rail's default pins.
         const shortcut = sidebar
           .locator('.sidebar-rail__pin[data-sidebar-entry="route:usage"]')
           .getByRole("link", { name: "Usage", exact: true });

@@ -70,7 +70,7 @@ function seedCleanSession(db: DatabaseSync, sessionId: string) {
   db.prepare(`INSERT INTO session_transcript_active_events
     (session_id, active_position, event_seq, context_eligible) VALUES (?, 0, 0, 1)`).run(sessionId);
   db.prepare(`INSERT INTO session_transcript_index_state
-    (session_id, indexed_seq, updated_at) VALUES (?, 0, 1)`).run(sessionId);
+    (session_id, indexed_seq, active_event_count, updated_at) VALUES (?, 0, 1, 1)`).run(sessionId);
 }
 
 function expectStatus(
@@ -219,6 +219,23 @@ it("does not reconcile an empty transcript because of orphaned or another sessio
   expect(sessionTranscriptIndexNeedsReconcile(db, "other")).toBe(true);
 });
 
+it("queues invalid projection positions while leaving healthy, empty, and cold sessions alone", () => {
+  const db = createDatabase();
+  for (const sessionId of ["gap", "overflow", "healthy", "empty", "cold"]) {
+    seedCleanSession(db, sessionId);
+  }
+  db.exec(`UPDATE session_transcript_index_state SET active_event_count = 0 WHERE session_id = 'overflow';
+    DELETE FROM session_transcript_active_events WHERE session_id IN ('gap', 'cold');
+    DELETE FROM transcript_events WHERE session_id = 'empty';`);
+  db.prepare(`INSERT INTO session_transcript_cold_archives
+    (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
+     archive_bytes, last_seq, archived_at, storage)
+    VALUES ('cold', 'g', 'cold.zst', ?, 1, 0, 0, 0, 0, 'file')`).run("0".repeat(64));
+
+  expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
+  expect(maintain(db).sessionIds).toEqual(["gap", "overflow"]);
+});
+
 it("bounds admission and detects writes behind its cursor without starving later sessions", () => {
   const db = createDatabase();
   seedSessions(db, "z-");
@@ -293,7 +310,6 @@ it("classifies a pending batch with bounded SQL and preserves later projection c
   try {
     expectStatus(maintain(db), sessionIds);
     expect(statements.counts.status).toBe(0);
-    // Classification and queue consumption are bounded commands, not commands per session.
     expect(statements.counts.all + statements.counts.status).toBeLessThanOrEqual(16);
   } finally {
     statements.restore();
@@ -412,7 +428,6 @@ it("bounds empty-window projection probes by maintenance page, not session count
 it("limits orphan deletion per table while completing all sessions and FTS content", () => {
   const db = createDatabase();
   expectStatus(settle(db));
-  // Simulate a foreign repair that left invalid derived rows with FK enforcement disabled.
   db.exec("PRAGMA foreign_keys = OFF");
   transaction(db, () => {
     const active = db.prepare(`INSERT INTO session_transcript_active_events
@@ -474,7 +489,6 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
   db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'z-299'");
   siblingRevision.unknown = true;
   try {
-    // Mirrors the reconcile backlog loop: each pass resumes from the previous traversal.
     let traversal: TranscriptProjectionPublicationOperations["preflight"]["output"]["traversal"];
     for (let pass = 0; pass < 3; pass++) {
       const status = await drainTranscriptIndexStatus(

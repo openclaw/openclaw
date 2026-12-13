@@ -1,4 +1,3 @@
-// Google Meet plugin entrypoint registers its OpenClaw integration.
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import { registerMeetingPluginRuntime } from "openclaw/plugin-sdk/meeting-plugin-entry";
@@ -56,8 +55,6 @@ export default definePluginEntry({
       createRuntime: createGoogleMeetRuntime,
       transcriptSource: { id: "google-meet", aliases: ["googlemeet", "meet"], name: "Google Meet" },
     });
-    // Mirror the runtime cache so gateway shutdown can drain only an already
-    // initialized runtime instead of instantiating one just to find no sessions.
     let initializedRuntime: ReturnType<typeof baseEnsureRuntime> | undefined;
     const ensureRuntime = async () => {
       initializedRuntime = baseEnsureRuntime();
@@ -264,13 +261,9 @@ export default definePluginEntry({
           try {
             const { normalizeAgentId, parseAgentSessionKey } =
               await import("openclaw/plugin-sdk/routing");
-            // Agent ownership comes from trusted tool context, never model-supplied params.
-            // Some harnesses omit agentId but still provide its canonical session key.
             const contextAgentId =
               toolContext.agentId ?? parseAgentSessionKey(requesterSessionKey)?.agentId;
             const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
-            // Main-agent sessions belong to the persistent Gateway runtime. Only
-            // non-default identities need trusted in-process routing metadata.
             const needsTrustedAgentRouting = Boolean(agentId && agentId !== "main");
             const useTrustedRuntime = needsTrustedAgentRouting
               ? await api.runtime.gateway.isAvailable()
@@ -330,8 +323,15 @@ export default definePluginEntry({
                 return json(await queryActions[raw.action](raw));
               case "export": {
                 const helpers = await loadGoogleMeetPluginHelpers();
+                const { fsPolicy } = toolContext;
+                const rootDir = fsPolicy?.workspaceOnly
+                  ? (fsPolicy.root ?? toolContext.workspaceDir)
+                  : undefined;
+                if (fsPolicy?.workspaceOnly && !rootDir) {
+                  throw new Error("Google Meet export has no session workspace to write in.");
+                }
                 return json(
-                  await helpers.exportGoogleMeetBundleFromParams(config, raw, api.runtime),
+                  await helpers.exportGoogleMeetBundleFromParams(config, raw, api.runtime, rootDir),
                 );
               }
               case "participate":
@@ -378,9 +378,6 @@ export default definePluginEntry({
     });
     api.registerNodeInvokePolicy(createLazyGoogleMeetNodeInvokePolicy(config));
 
-    // Gateway restart must not orphan active captures: drain them through the same
-    // leave path as an explicit `googlemeet.leave` so durable transcripts finalize
-    // (stoppedAt + summary) and transports/browser tabs are released before exit.
     api.registerService({
       id: "google-meet",
       start: () => {},

@@ -65,7 +65,11 @@ enum PhotoAlbumFixture {
         } else if !args.contains("--openclaw-photo-album-no-text") {
             content.append(.init(type: "text", text: "Compare the first image with the last one."))
         }
-        return .init(role: user ? "user" : "assistant", content: content, timestamp: timestamp)
+        return .init(
+            role: user ? "user" : "assistant",
+            content: content,
+            timestamp: timestamp,
+            transcriptMessageID: "fixture-album")
     }
 
     static func image(id: String, side: Int) -> OpenClawChatMediaData? {
@@ -121,6 +125,7 @@ extension LocalFixtureChatTransport {
         kind: OpenClawChatMediaKind,
         playback _: OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
     {
+        if let media = try await ResourceTileFixture.media(id: artifactId) { return media }
         guard kind == .image else { return nil }
         let image = SinglePhotoFixture.current?.image(id: artifactId) ?? PhotoAlbumFixture.image(
             id: artifactId,

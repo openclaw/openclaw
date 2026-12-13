@@ -1,5 +1,4 @@
 import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-runtime";
-// Google Meet tests cover the registered shutdown service drain behavior.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import * as pluginRegistration from "./src/plugin-registration.js";

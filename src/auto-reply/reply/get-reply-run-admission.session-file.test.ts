@@ -111,6 +111,7 @@ async function createAdmissionFixture() {
     resetTriggered: false,
     systemSent: true,
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     sessionId,
     storePath,
     sessionStore: { [sessionKey]: entry },

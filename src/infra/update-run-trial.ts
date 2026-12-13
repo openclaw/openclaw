@@ -4,11 +4,11 @@ import { getUpdateRunAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 import {
   finishUpdateRunAsync,
+  recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
   recordUpdateRunVerificationAsync,
 } from "./update-run-write.async.js";
 
-/** A saved trial proves its historical outcome; only readiness supplies live verification. */
 export async function settleTrialHistory(
   trial: Trial | null,
   verification?: UpdateRunRecord["verification"],
@@ -19,8 +19,6 @@ export async function settleTrialHistory(
   }
   const record = await getUpdateRunAsync(trial.runId, { env });
   if (record?.status !== "running") {
-    // Preparation can finish history before this Gateway reaches readiness.
-    // Preserve that outcome while recording the serving process's own observation.
     if (record && verification) {
       return recordUpdateRunVerificationAsync(trial.runId, verification, { env });
     }
@@ -28,6 +26,33 @@ export async function settleTrialHistory(
   }
   const outcome = trial.outcome;
   const succeeded = outcome.status === "succeeded";
+  const downtimeMs =
+    typeof outcome.downtimeMs === "number" &&
+    Number.isSafeInteger(outcome.downtimeMs) &&
+    outcome.downtimeMs >= 0
+      ? outcome.downtimeMs
+      : undefined;
+  const restartedAtMs = downtimeMs === undefined ? undefined : outcome.at - downtimeMs;
+  await recordUpdateRunPhaseAsync(
+    trial.runId,
+    "restarting",
+    {
+      step: {
+        step: "restarting",
+        status: "completed",
+        startedAtMs: restartedAtMs,
+        endedAtMs: outcome.at,
+      },
+    },
+    { env },
+  );
+  if (restartedAtMs !== undefined) {
+    await recordUpdateRunStepAsync(
+      trial.runId,
+      { step: "activating", status: "completed", endedAtMs: restartedAtMs },
+      { env },
+    );
+  }
   if (!succeeded && outcome.stderrTail) {
     const stderrTail = redactSensitiveText(outcome.stderrTail, { mode: "tools" });
     await recordUpdateRunStepAsync(
@@ -54,7 +79,6 @@ export async function settleTrialHistory(
           }
         : {}),
     },
-    // Live readiness remains valid if preparation finishes the row during this call.
     { env, ...(!verification ? { onlyIfRunning: true as const } : {}) },
   );
   return finishUpdateRunAsync(
@@ -75,6 +99,8 @@ export async function settleTrialHistory(
               ? `v${verification.runningVersion} is still running`
               : "the previous release was restored",
           ].join("; "),
+      ...(succeeded && downtimeMs !== undefined ? { downtimeMs } : {}),
+      ...(!succeeded ? { diagnostics: { failure: { step: "activated-gateway-startup" } } } : {}),
     },
     { env },
   );

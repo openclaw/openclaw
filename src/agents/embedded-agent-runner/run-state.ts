@@ -65,26 +65,21 @@ export type AbandonedEmbeddedRun = {
   sessionKey?: string;
   sessionFile?: string;
   abandonedAtMs: number;
-  reason: "timeout" | "recovering_timeout";
+  reason: "timeout";
 };
 
 const EMBEDDED_RUN_STATE_KEY = Symbol.for("openclaw.embeddedRunState");
 
-// Lazy imports and reloads in one Gateway process must retain the same run owners.
 const embeddedRunState = resolveGlobalSingleton(EMBEDDED_RUN_STATE_KEY, () => ({
   detachedAttempts: new Set<DetachedEmbeddedRunAttachment>(),
   activeRunsByRunId: new Map<string, ActiveEmbeddedRunAttachment>(),
-  // Talk prepares before registration; only the matching live run promotes this
-  // one-shot final-delivery claim. Replacement or lifecycle rotation revokes it.
   completionClaims: new Set<EmbeddedRunCompletionClaim>(),
   snapshots: new Map<ActiveEmbeddedRunAttachment, ActiveEmbeddedRunSnapshot>(),
   runsByFile: new Map<string, ActiveEmbeddedRunAttachment>(),
   abandonedRuns: new Map<SessionControllerEntry | string, AbandonedEmbeddedRun>(),
-  // The exact handle owns forced cleanup so a stale session id cannot release a replacement turn.
   forcedTerminalSettlements: new WeakMap<EmbeddedAgentQueueHandle, () => Promise<void>>(),
 }));
 
-// Sessionless attempts only; scoped attempts live on their exact controller turn.
 const detachedAttempts = embeddedRunState.detachedAttempts;
 
 export function getControllerEmbeddedAttachment(
@@ -140,7 +135,6 @@ export function getActiveNativeAttempt(sessionId: string): EmbeddedAgentQueueHan
   return getDetachedNativeAttachment(sessionId)?.handle;
 }
 
-/** Captured owners do not depend on an unambiguous session-ID projection. */
 export function isCurrentEmbeddedRunAttachment(attachment: ActiveEmbeddedRunAttachment): boolean {
   return (
     getEmbeddedRunAttachment(attachment.handle) === attachment &&
@@ -175,7 +169,6 @@ export function detachNativeAttempt(attachment: ActiveEmbeddedRunAttachment): vo
   }
 }
 
-/** Joins the exact native attachment, generation cleanup, and controller owner. */
 export async function waitForEmbeddedRunOwnerSettlement(
   attachment: ActiveEmbeddedRunAttachment,
 ): Promise<void> {
@@ -189,7 +182,6 @@ export async function waitForEmbeddedRunOwnerSettlement(
 export const ACTIVE_EMBEDDED_RUNS_BY_RUN_ID = embeddedRunState.activeRunsByRunId;
 export const EMBEDDED_RUN_COMPLETION_CLAIMS = embeddedRunState.completionClaims;
 
-/** Identity-only dispatch must resolve the exact registered host authority. */
 function captureActiveEmbeddedRunToolAuthority(
   identity: AgentRuntimeIdentity,
   options?: { allowMissingRegistry?: boolean },
@@ -201,12 +193,10 @@ function captureActiveEmbeddedRunToolAuthority(
   }
   const handle = registration.handle;
   const toolAuthority = registration.toolAuthority;
-  // Session fencing only applies to runs that admitted personal-tool participants.
   if (options?.allowMissingRegistry && !toolAuthority?.personalToolParticipants) {
     return undefined;
   }
   const delegatedAuthority = registration.delegatedAuthority;
-  // Message identities use the policy session; their source owns the executing run.
   const executionSessionKey =
     identity.messageActionContext?.sourceReplySessionKey ?? identity.sessionKey;
   const ownsRegistration = () =>
@@ -238,7 +228,6 @@ function captureActiveEmbeddedRunToolAuthority(
   return { toolAuthority, sessionId: registration.sessionId, assertCurrent };
 }
 
-/** Identity-only dispatch must resolve the same participant owner as in-process tools. */
 export function captureActiveEmbeddedRunPersonalToolParticipants(
   identity: AgentRuntimeIdentity,
   options?: { allowMissingRegistry?: boolean },
@@ -252,9 +241,7 @@ export function captureActiveEmbeddedRunPersonalToolParticipants(
     : undefined;
 }
 
-/** Only a validated registered host run can attest that an exec request was clamped. */
 export function captureActiveEmbeddedRunParticipation(identity: AgentRuntimeIdentity) {
-  // Ordinary and native approvals keep their existing authority checks.
   if (
     !ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(identity.operationalRunInstance.runId)?.toolAuthority
       ?.operatorAuthority?.participationCeiling
@@ -272,7 +259,6 @@ export function captureActiveEmbeddedRunParticipation(identity: AgentRuntimeIden
   return { ceiling, sessionId: captured.sessionId, assertCurrent: captured.assertCurrent };
 }
 
-/** Only an accepted question's exact admitted owner may suppress stale-work recovery. */
 export function registerActiveEmbeddedRunHumanInputWait(
   authority: AgentRunDelegatedAuthority,
   isPending: () => boolean,
@@ -319,7 +305,6 @@ export function registerActiveEmbeddedRunHumanInputWait(
   };
 }
 
-/** Tool-side waits know only their run id; the live registration supplies its authority. */
 export function registerActiveEmbeddedRunHumanInputWaitForRun(
   runId: string,
   isPending: () => boolean,
@@ -334,7 +319,6 @@ type EmbeddedRunRecoveryBlocker =
   | "stale_session_state"
   | undefined;
 
-/** Re-read at the recovery action, including after queued/lazy recovery dispatch. */
 export function resolveActiveEmbeddedRunRecoveryBlocker(
   sessionId: string,
 ): EmbeddedRunRecoveryBlocker {
@@ -350,7 +334,6 @@ export function resolveActiveEmbeddedRunRecoveryBlocker(
     : undefined;
 }
 
-/** The native owner decides wait protection using its exact current registration. */
 export function resolveRegisteredEmbeddedRunRecoveryBlocker(
   registration: ActiveEmbeddedRunAttachment,
   isCurrent: () => boolean,
@@ -363,7 +346,6 @@ export function resolveRegisteredEmbeddedRunRecoveryBlocker(
     return undefined;
   }
   for (const isPending of registration.humanInputWaits ?? []) {
-    // Question validation can synchronously close authority or replace the run.
     const pending = isPending() && !handle.isAborted?.();
     if (!isCurrent() || !registration.humanInputWaits?.has(isPending)) {
       return "stale_session_state";
@@ -376,10 +358,7 @@ export function resolveRegisteredEmbeddedRunRecoveryBlocker(
   try {
     ownsLiveness =
       handle.ownsLiveness?.() === true && !handle.isAborted?.() && !handle.isStopped?.();
-  } catch {
-    // A failed runtime probe cannot exempt work from recovery.
-  }
-  // Runtime probes may synchronously replace a handle or close its admission.
+  } catch {}
   if (!isCurrent()) {
     return "stale_session_state";
   }
@@ -425,8 +404,6 @@ function evictPriorLifecycleEmbeddedRuns(): void {
     }
     handle.closeDiagnostics?.();
     staleHandles.add(handle);
-    // This index only gates the separately owned chat abort controller; absence
-    // is abortable. Keeping it would let stale ownership influence new work.
     if (ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(runId) === attachment) {
       ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.delete(runId);
     }
@@ -443,11 +420,8 @@ function evictPriorLifecycleEmbeddedRuns(): void {
     }
   }
   const abortErrors: unknown[] = [];
-  // Remove stale ownership first so synchronous abort callbacks may register a
-  // replacement without the cleanup above erasing that current-generation run.
   for (const handle of staleHandles) {
     if (controllerOwnedHandles.has(handle)) {
-      // The controller cancels its attached backend; only detached/superseded abort here.
       continue;
     }
     try {

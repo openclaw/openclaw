@@ -80,7 +80,6 @@ struct ChatToolRepeats: Equatable {
 
     /// A row whose every call is drawn in another row has nothing left to show.
     func absorbsAll(of message: OpenClawChatMessage) -> Bool {
-        guard !self.absorbed.isEmpty else { return false }
         let items = ChatToolActivity.items(message: message)
         return !items.isEmpty && items.allSatisfy { self.absorbed.contains($0.id) }
     }
@@ -165,27 +164,24 @@ struct ChatTranscriptPresentation {
         #endif
         private var prefix: SettledPrefix?
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
-        private var replies: (history: HistorySource, lines: [UUID: ChatReplyLine])?
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             let prepared: PreparedHistory
+            var replyLines: [UUID: ChatReplyLine]?
             if let last, last.inputs.history == inputs.history {
                 if last.inputs.state == inputs.state { return last.presentation }
                 prepared = last.prepared
+                replyLines = last.presentation.replyLines
             } else if let last, let suffix = inputs.history.plainAppend(after: last.inputs.history) {
                 prepared = PreparedHistory(
                     rows: last.prepared.rows + suffix.compactMap(ChatTranscriptRow.init),
-                    repeats: last.prepared.repeats)
+                    repeats: last.prepared.repeats,
+                    reusedRowCount: last.prepared.rows.count)
             } else {
                 prepared = self.prepare(inputs.history)
             }
             var presentation = self.projectTail(inputs, prepared: prepared)
-            if let replies, replies.history == inputs.history {
-                presentation.replyLines = replies.lines
-            } else {
-                presentation.replyLines = ChatReplyAttribution.lines(in: prepared.rows)
-                self.replies = (inputs.history, presentation.replyLines)
-            }
+            presentation.replyLines = replyLines ?? ChatReplyAttribution.lines(in: prepared.rows)
             self.last = (inputs, prepared, presentation)
             return presentation
         }
@@ -200,7 +196,8 @@ struct ChatTranscriptPresentation {
                 let prepared = history.prepare(messages: Array(tail))
                 return PreparedHistory(
                     rows: prefix.rows + prepared.rows,
-                    repeats: prefix.repeats.appending(prepared.repeats))
+                    repeats: prefix.repeats.appending(prepared.repeats),
+                    reusedRowCount: prefix.rows.count)
             }
             #endif
             let full = history.prepare()
@@ -229,7 +226,8 @@ struct ChatTranscriptPresentation {
                                             last.inputs.history.searchActive == inputs.history.searchActive,
                                             last.inputs.state.displayOptions == inputs.state.displayOptions,
                                             last.inputs.state.collapsesWork == inputs.state.collapsesWork,
-                                            prefix.source == prior
+                                            prefix.source.count == cut,
+                                            cut <= prepared.reusedRowCount || prefix.source == prior
             {
                 prefix
             } else {
@@ -330,6 +328,7 @@ struct ChatTranscriptPresentation {
     fileprivate struct PreparedHistory {
         let rows: [ChatTranscriptRow]
         let repeats: ChatToolRepeats
+        var reusedRowCount = 0
     }
 
     /// A change in live text visibility or run ownership can reclassify existing rows without
@@ -357,7 +356,7 @@ struct ChatTranscriptPresentation {
             self.messages = messages
             self.searchActive = searchActive
             #if os(iOS)
-            self.calls = includesTools ? model.toolActivities : []
+            self.calls = includesTools ? model.transcriptTools : []
             #endif
         }
     }
@@ -493,6 +492,7 @@ extension ChatToolRepeats {
         let merged = ChatTranscriptRow.retiringDispatchEnvelopes(in: ChatTranscriptRow.mergeToolResults(in: messages))
         #if os(iOS)
         let repeats = searchActive ? Self.none : Self.project(merged)
+        guard !repeats.absorbed.isEmpty else { return (merged, repeats) }
         return (merged.filter { !repeats.absorbsAll(of: $0) }, repeats)
         #else
         return (merged, .none)

@@ -140,7 +140,6 @@ describe("reset boundary planning", () => {
     });
   });
 
-  // Sessions without a placement marker keep the same tail as before reset planning read facts.
   const call = (callId: string) => ({
     role: "assistant",
     content: [{ type: "toolCall", id: callId, name: "exec", arguments: {} }],

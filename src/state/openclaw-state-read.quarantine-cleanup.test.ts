@@ -41,8 +41,10 @@ vi.mock("./openclaw-agent-db-lease.js", async (importOriginal) => ({
   claimOpenClawAgentDatabaseLease: mock.claimAgentLease,
   releaseOpenClawAgentDatabaseLease: vi.fn(),
 }));
+// mock-isolation: Quarantine cleanup runs against a fake state reader, not a real SQLite connection.
 vi.mock("./openclaw-state-db-read-connection.js", () => ({
   closeRetainedOpenClawStateReadConnections: vi.fn(),
+  closeIdleOpenClawStateReadConnections: vi.fn(),
   withOpenClawStateReadOnlyLocation: (operation: (source: { db: object }) => unknown) =>
     operation({ db: {} }),
 }));
@@ -81,7 +83,6 @@ function request(): OpenClawStateReadRequest {
   const root = tempDirs.make("openclaw-quarantine-cleanup-");
   const state = path.join(root, "state");
   fs.mkdirSync(state);
-  // Only existence/identity are real; every SQLite connection is a plain mocked object.
   fs.writeFileSync(path.join(state, "openclaw-quarantine.sqlite"), "mock quarantine store");
   const databasePath = path.join(state, "openclaw.sqlite");
   fs.writeFileSync(databasePath, "mock state source");

@@ -49,6 +49,7 @@ struct HealthSnapshot: Codable {
     }
 
     let ok: Bool?
+    let coreReady: Bool?
     let ts: Double
     let durationMs: Double
     let channels: [String: ChannelSummary]
@@ -95,6 +96,7 @@ final class HealthStore {
         let revision: UInt64?
         var lease: GatewayConnection.ServerLease?
         var snapshot: HealthSnapshot?
+        var snapshotLease: GatewayConnection.ServerLease?
         var lastError: String?
     }
 
@@ -102,6 +104,13 @@ final class HealthStore {
     private var activeRefresh: GatewayStoreRefresh?
     var snapshot: HealthSnapshot? {
         self.sourceIsCurrent ? self.output.snapshot : nil
+    }
+
+    var coreReady: Bool? {
+        // Channel details can survive a reconnect. Readiness belongs to the server that answered.
+        guard self.output.lastError == nil, let lease = self.output.snapshotLease,
+              self.gateway.serverLeaseMatchesCurrentState(lease) else { return nil }
+        return self.output.snapshot?.coreReady
     }
 
     var lastError: String? {
@@ -241,6 +250,7 @@ final class HealthStore {
             guard self.refreshIsCurrent(refresh) else { return }
             if let decoded = decodeHealthSnapshot(from: data) {
                 self.output.snapshot = decoded
+                self.output.snapshotLease = lease
                 self.output.lastError = nil
                 if previousError != nil {
                     Self.logger.info("health refresh recovered")

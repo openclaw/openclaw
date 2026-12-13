@@ -27,6 +27,17 @@ type Box = Awaited<ReturnType<typeof layoutBox>>;
 export const right = (box: Box) => box.x + box.width;
 export const bottom = (box: Box) => box.y + box.height;
 
+export async function selectTextAndReleasePointer(target: Locator) {
+  await target.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  });
+  await target.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+}
+
 export const twoFrames = (page: Page) =>
   page.evaluate(
     () =>

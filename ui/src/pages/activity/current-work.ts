@@ -25,7 +25,6 @@ export function currentWorkIdentity(session: {
 }): string {
   const identity = resolveUiConversationIdentity({}, session.key, session.agentId ?? undefined);
   const agentId = session.agentId ?? identity.agentId;
-  // A raw global in one agent and a literal agent:<id>:global are different sessions.
   return JSON.stringify([
     agentId ? normalizeAgentId(agentId) : null,
     identity.sessionKey,
@@ -64,7 +63,6 @@ export function readCurrentWorkChanges(payload: unknown): CurrentWorkChange[] {
   return snapshots.flatMap((snapshot) => {
     const change = readCurrentWorkChange(snapshot);
     if (change?.snapshot) {
-      // Flattened ancestors retain the original event's coverage, including grandparents.
       change.ancestorSnapshots = snapshots;
     }
     return change ? [change] : [];
@@ -83,19 +81,31 @@ export function isOlderCurrentWorkChange(
 
 export function reconcileCurrentWork(
   result: SessionsListResult,
-  changes: Iterable<CurrentWorkChange>,
+  changes: readonly CurrentWorkChange[],
+  source: "list" | "event",
 ) {
+  const singleIdentity =
+    source === "event" && changes.length === 1 ? currentWorkIdentity(changes[0]!) : undefined;
+  const heldIndex = singleIdentity
+    ? result.sessions.findIndex((row) => currentWorkIdentity(row) === singleIdentity)
+    : -1;
+  const held = result.sessions[heldIndex];
   const rows = new Map(
-    result.sessions.map((row) => [currentWorkIdentity(row), { row, requiresRefresh: false }]),
+    (held ? [held] : result.sessions).map((row) => [
+      currentWorkIdentity(row),
+      { row, requiresRefresh: false },
+    ]),
   );
   let requiresAncestorRefresh = false;
   let requiresMembershipRefresh = false;
   for (const change of changes) {
-    const identity = currentWorkIdentity(change);
+    const identity = singleIdentity ?? currentWorkIdentity(change);
     const state = rows.get(identity);
-    // A stale read can seed a retired child whose lineage still identifies held parents.
     const lineage =
-      state?.row ?? result.sessions.find((row) => currentWorkIdentity(row) === identity);
+      state?.row ??
+      (!singleIdentity
+        ? result.sessions.find((row) => currentWorkIdentity(row) === identity)
+        : undefined);
     if (!lineage || !isOlderCurrentWorkChange(change, lineage)) {
       requiresAncestorRefresh ||= !hasSessionChangedAncestorCoverage(
         result.sessions,
@@ -128,7 +138,6 @@ export function reconcileCurrentWork(
         continue;
       }
       if (change.isAncestorReference) {
-        // An unchanged reference for an entirely unheld target changes no query membership.
         continue;
       }
       if (
@@ -183,7 +192,6 @@ export function reconcileCurrentWork(
       next.hasActiveRun = true;
       next.status = activeStatus ?? (row.status === "queued" ? "queued" : "running");
       if (change.activeRunIds !== undefined) {
-        // Null explicitly retires a previously exact set when only liveness is known.
         next.activeRunIds = change.activeRunIds ?? undefined;
       } else if (change.runId && !row.activeRunIds?.includes(change.runId)) {
         next.activeRunIds = undefined;
@@ -195,7 +203,6 @@ export function reconcileCurrentWork(
         change.runId &&
         !row.activeRunIds?.includes(change.runId)
       ) {
-        // A single old run cannot retire a replacement or an unidentified active run.
         state.requiresRefresh = true;
         continue;
       }
@@ -222,7 +229,15 @@ export function reconcileCurrentWork(
     state.requiresRefresh = false;
   }
   const current = [...rows.values()].filter(({ row }) => row.hasActiveRun === true);
-  const sessions = current.map(({ row }) => row).toSorted(compareSessionRowsByUpdatedAt);
+  const retained = current[0]?.row;
+  let sessions = result.sessions;
+  if (!held) {
+    sessions = current.map(({ row }) => row).toSorted(compareSessionRowsByUpdatedAt);
+  } else if (!retained) {
+    sessions = sessions.toSpliced(heldIndex, 1);
+  } else if (retained !== held) {
+    sessions = sessions.with(heldIndex, retained).toSorted(compareSessionRowsByUpdatedAt);
+  }
   const canPublish = !current.some((state) => state.requiresRefresh);
   const requiresRefresh =
     requiresAncestorRefresh ||
@@ -230,12 +245,15 @@ export function reconcileCurrentWork(
     !canPublish ||
     (result.hasMore === true && sessions.length < result.sessions.length);
   return {
-    result: {
-      ...result,
-      count: sessions.length,
-      ...(!result.hasMore ? { totalCount: sessions.length } : {}),
-      sessions,
-    },
+    result:
+      sessions === result.sessions
+        ? result
+        : {
+            ...result,
+            count: sessions.length,
+            ...(!result.hasMore ? { totalCount: sessions.length } : {}),
+            sessions,
+          },
     requiresRefresh,
     canPublish,
   };

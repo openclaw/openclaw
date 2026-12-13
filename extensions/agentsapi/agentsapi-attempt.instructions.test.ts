@@ -56,8 +56,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
 }));
 
-// Keep workspace preparation and the SDK request real; unrelated turn projection,
-// Gateway tool execution, and output transfers have their own boundary tests.
 vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async () => {
   const bootstrap = await vi.importActual<
     typeof import("openclaw/plugin-sdk/agent-harness-runtime")
@@ -376,7 +374,6 @@ it.each([false, true])(
       "AGENTS.md": updated + (blank ? "" : "\n"),
       "SOUL.md": "Use the updated fixture voice.",
     });
-    // A resumed attempt needs only its binding, with no local instruction cache.
     const resumedBinding = structuredClone(binding);
     await fixture.run(resumedBinding);
     expect(fixture.requests).toHaveLength(2);
@@ -393,8 +390,6 @@ it.each([false, true])(
 
 it("forwards the selected personal profile and serializes its prepared persona", async () => {
   const fixture = await createFixture({ bootstrapUserProfileId: "alice" });
-  // The shared owner tests authenticated selection and precedence. This seam
-  // protects the adapter's profile forwarding and native instruction carrier.
   prepareAgentWorkspaceContextMock.mockResolvedValueOnce({
     ...emptyWorkspaceContext(),
     personaInstructions: "Prepared shared and personal fixture preferences.",
@@ -478,7 +473,6 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
   });
   expect(promptFixture.turnInputs[1]).toContain("Current date: 2026-09-26");
   expect(promptFixture.turnInputs[1]).toContain("Use `message(action=send)`");
-  expect(promptFixture.turnInputs[1]).toContain("A send ends this turn only with `final=true`.");
   expect(promptFixture.turnInputs[1]).toContain("Watched fixture session: fixture-two");
   expect(watchedSessionsContextMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -572,7 +566,6 @@ async function createFixture(
     timeoutMs: 60_000,
     modelId: "model-fixture",
     model: createModel({ id: "model-fixture" }),
-    // Credentials and catalog are unused by the stubbed Gateway tool surface.
     authStorage: {} as AgentHarnessAttemptParamsV2["authStorage"],
     modelRegistry: {} as AgentHarnessAttemptParamsV2["modelRegistry"],
     ...overrides,
@@ -915,7 +908,9 @@ describe("Agents API attempt environment selection", () => {
         const request = (await requestBody(1)) as {
           events: Array<{ input: Array<{ content: Array<{ text: string }> }> }>;
         };
-        const text = request.events[0]!.input[0]!.content[0]!.text;
+        const content = request.events[0]!.input[0]!.content;
+        expect(content).toEqual([{ type: "input_text", text: expect.any(String) }]);
+        const text = content[0]!.text;
         const attachmentPaths = [...text.matchAll(/\[media attached: ([^\]]+)\]/gu)].map(
           (match) => match[1]!,
         );
@@ -924,15 +919,6 @@ describe("Agents API attempt environment selection", () => {
         for (const [index, attachmentPath] of attachmentPaths.entries()) {
           expect(attachmentPath.startsWith(`${fixture.remoteRoot}${path.sep}`)).toBe(true);
           expect(await fs.readFile(attachmentPath)).toEqual(contents[index]);
-        }
-        if (images) {
-          expect(text).toContain("The Agents API harness does not support inline image inputs.");
-          expect(text).toContain(
-            "Original attachments are available at the prepared execution paths above.",
-          );
-          expect(text).toContain(
-            "inspect those files with available tools to try another approach",
-          );
         }
         expect(media).toEqual(originalMedia);
         binding ??= submitted.bind.mock.calls[0]![0];
@@ -1011,7 +997,6 @@ async function attempt({
   target?: Parameters<typeof runAgentsApiAttempt>[5];
 } = {}) {
   const params = createAttemptParams({
-    // Per-run plugin overrides do not own live plugin settings.
     config: {
       plugins: { entries: { agentsapi: { config: { environment: "invalid-run-override" } } } },
     },

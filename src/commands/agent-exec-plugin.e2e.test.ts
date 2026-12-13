@@ -18,7 +18,6 @@ let cleanupFixture: (() => Promise<void>) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
-      // afterEach precedes onTestFinished; transport cleanup still needs its files.
       await cleanupFixture?.();
     } finally {
       cleanupFixture = undefined;
@@ -248,6 +247,7 @@ if (process.argv[2] === "--version") {
       ],
       {
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_PATH_BOOTSTRAPPED: "1",
         HOME: root,
         USERPROFILE: root,
         OPENCLAW_STATE_DIR: root,
@@ -267,11 +267,9 @@ if (process.argv[2] === "--version") {
         try {
           await fs.writeFile(stopPath, "");
         } catch (error) {
-          // Even a failed stop marker must not strand fixture descendants.
           await Promise.all(pids.map(async (pid) => killPidIfAlive(pid)));
           throw error;
         } finally {
-          // Cleanup hang guard after the owner signalled/killed transports, not a readiness race.
           await Promise.all(
             pids.map((pid) => waitForDead(pid, AbortSignal.timeout(TRANSPORT_CLEANUP_GUARD_MS))),
           );
@@ -289,7 +287,6 @@ if (process.argv[2] === "--version") {
         receipts.flatMap(({ pids }) => pids.map((pid) => waitForDead(pid, signal))),
       );
     } finally {
-      // Assert extinction before asking any leaked fixture children to exit.
       await cleanup();
     }
   },

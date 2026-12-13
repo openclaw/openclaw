@@ -7,16 +7,12 @@ import type { MemoryIndexWorkItem, MemorySyncProviderGeneration } from "./manage
 export type PreparedMemoryIndexEntry = {
   entry: MemoryIndexWorkItem["entry"];
   source: MemorySource;
-  /** Chunks to embed and write; an incremental replacement leaves out retained chunks. */
   chunks: IndexedMemoryChunk[];
-  /** Retained chunks whose small metadata changed. */
   retained?: IndexedMemoryChunk[];
-  /** Present for incremental replacement, including when no rows were removed. */
   removedIds?: string[];
   structuredInputBytes?: number;
 };
 
-// The index owner plans once; publication consumes the plan without rereading it.
 export async function retainIndexedSessionChunks(
   prepared: PreparedMemoryIndexEntry,
   database: MemoryIndexDatabase,
@@ -24,7 +20,6 @@ export async function retainIndexedSessionChunks(
   assertCurrent: () => void,
 ): Promise<PreparedMemoryIndexEntry> {
   const { entry, source, chunks } = prepared;
-  // Rebuild groups replace their private shadow rows as a unit.
   if (entry.kind === "multimodal" || chunks.length === 0 || database.isShadow) {
     return prepared;
   }
@@ -32,7 +27,6 @@ export async function retainIndexedSessionChunks(
     { type: "source.chunks", input: { source, path: entry.path } },
     assertCurrent,
   );
-  // Rows without stored embeddings are rewritten once a provider is available.
   const semantic = generation?.kind === "semantic";
   const keep = new Map(
     indexed.filter((row) => row.embedded || !semantic).map((row) => [row.id, row]),
@@ -43,8 +37,6 @@ export async function retainIndexedSessionChunks(
   const model = generation?.provider?.model ?? "fts-only";
   const written: IndexedMemoryChunk[] = [];
   const retained: IndexedMemoryChunk[] = [];
-  // Repeated text yields identical rows under one id. Plan each id
-  // once so a duplicate cannot rewrite the row this delta retains.
   const planned = new Set<string>();
   for (const chunk of chunks) {
     const id = memoryChunkRowId(source, entry.path, chunk, model);
@@ -66,9 +58,6 @@ export async function retainIndexedSessionChunks(
       }
     }
   }
-  // An edit near the top of a memory file shifts every later line range and
-  // changes every id. Complete replacement then clears the path with one
-  // bounded vector scan, where a delta would issue scalar deletes per row.
   if (source === "memory" && written.length === planned.size) {
     return prepared;
   }

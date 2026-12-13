@@ -143,7 +143,6 @@ describe("Gateway request entry lifetime", { concurrent: false }, () => {
     kernel.kernel.setDispatchReady(true);
   });
   afterEach(async () => {
-    // Release gates and join requests before disposing the kernel, even after an assertion fails.
     releases.forEach((release) => release());
     try {
       await Promise.all(pending);
@@ -354,9 +353,6 @@ describe("Gateway request entry lifetime", { concurrent: false }, () => {
       context: kernel.gatewayRequestContext,
       methodRegistry,
     };
-    // Real restart ordering: draining fences ordinary roots, then the close
-    // prelude (inside prepareClose) aborts request entry before plugin-service
-    // cleanup begins.
     await kernel.prepareClose();
     markGatewayRestartDraining();
     try {
@@ -369,7 +365,6 @@ describe("Gateway request entry lifetime", { concurrent: false }, () => {
       );
       expect(result).toMatchObject({ ok: true, payload: { cleaned: true } });
       expect(handler).toHaveBeenCalledOnce();
-      // External requests stay fenced before, during, and after cleanup.
       await expect(dispatchGatewayRequestInProcessRaw("test.cleanup", {}, options)).rejects.toThrow(
         /closed|draining/i,
       );

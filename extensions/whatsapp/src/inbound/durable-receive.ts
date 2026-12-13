@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { WAMessage } from "baileys";
 import {
   createChannelIngressMonitor,
@@ -6,6 +5,7 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -44,15 +44,11 @@ type WhatsAppIngressFacts = {
   laneKey: string;
 };
 
-function hashNamespacePart(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
-}
-
 export function createWhatsAppDurableInboundMessageId(params: {
   remoteJid: string;
   id: string;
 }): string {
-  return createHash("sha256").update(`${params.remoteJid}\n${params.id}`).digest("hex");
+  return sha256Hex(`${params.remoteJid}\n${params.id}`);
 }
 
 function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts {
@@ -72,10 +68,9 @@ function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts
 
 export type WhatsAppDurableInboundQueue = ChannelIngressQueue<WhatsAppDurableInboundPayload>;
 
-/** Account-scoped queue shared with the pre-drain WhatsApp receive journal. */
 export function createWhatsAppDurableInboundQueue(accountId: string): WhatsAppDurableInboundQueue {
   return getWhatsAppRuntime().state.openChannelIngressQueue<WhatsAppDurableInboundPayload>({
-    accountId: hashNamespacePart(accountId),
+    accountId: sha256Hex(accountId).slice(0, 24),
     stateDir: getWhatsAppRuntime().state.resolveStateDir(),
   });
 }
@@ -86,7 +81,6 @@ function resolveWhatsAppIngressNonRetryableFailure(error: unknown) {
     : null;
 }
 
-/** Shared monitor with per-conversation lanes and completion at reply-lane adoption. */
 export function createWhatsAppIngressMonitor(params: {
   queue: WhatsAppDurableInboundQueue;
   dispatch: (
@@ -117,8 +111,6 @@ export function createWhatsAppIngressMonitor(params: {
         message: deserializeWhatsAppDurableInboundMessage(payload.message),
       }),
       encode: ({ body }) => body,
-      // This shipped queue shape predates the shared envelope. Treat it as v1
-      // without rewriting or rejecting durable rows accepted by the beta.
       decode: (payload) => ({ version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION, body: payload }),
       createClaimError: (kind) =>
         new WhatsAppIngressPermanentError(
@@ -128,8 +120,6 @@ export function createWhatsAppIngressMonitor(params: {
             : "WhatsApp ingress row identity does not match its transport message key",
         ),
     },
-    // WhatsApp can retain adoption for its debounce/reply lane. Require an explicit
-    // outcome so a retained callback cannot fall through to the monitor's terminal default.
     deliver: (admission, lifecycle) => params.dispatch(admission, lifecycle),
     pollIntervalMs: params.pollIntervalMs,
     retention: {
@@ -138,7 +128,6 @@ export function createWhatsAppIngressMonitor(params: {
       failedMaxEntries: 450,
     },
     drain: {
-      // Debounce candidates share a reply lane, but retain separate durable claims.
       deferredLaneOccupancy: "release",
       resolveNonRetryableFailure: resolveWhatsAppIngressNonRetryableFailure,
       deriveLaneKey: (record) => {

@@ -130,6 +130,12 @@ Worker providers must declare each `api.registerWorkerProvider(...)` id in `cont
 
 `contracts.gatewayMethodDispatch` accepts a single value, `"authenticated-request"`. It is an API hygiene gate for authenticated native plugin HTTP routes and registered RPC handlers that intentionally dispatch Gateway methods in-process, not a sandbox against malicious native plugins. Dispatch retains the original authenticated client and profile, applies the target method’s scopes, and never creates a synthetic caller. Use it only for tightly reviewed surfaces. RPC handlers still pass ordinary Gateway admission; this contract adds no suspension bypass. An entitled route remains reachable while Gateway root-work admission is closed only when it also declares `auth: "gateway"` and the route-specific `gatewayRuntimeScopeSurface: "trusted-operator"`; ordinary sibling routes from the same plugin remain behind the admission boundary. This keeps suspension status and resume reachable without granting the whole plugin an admission bypass. Keep parsing and response shaping bounded outside dispatch; substantive or mutating work must go through Gateway method dispatch, which owns admission and scope enforcement.
 
+`contracts.selectDictationOnInstall` takes one ID from the same plugin’s `contracts.realtimeTranscriptionProviders`, for example `"selectDictationOnInstall": ["parakeet-local"]`. Approving a fresh, direct install that enables the plugin replaces `talk.transcription.provider` for chat dictation. Selection does not mean the provider is ready. Live Talk, Voice Call, and voice notes keep their settings. Updates and re-enabling the plugin leave later choices alone. Older hosts ignore the opt-in.
+
+To request a one-time model and runtime download, also set `"downloadDictationModelOnInstall": ["parakeet-local"]` and use the `voice` category for catalog card disclosure. The Install button discloses both effects. Declare an optional `dictationInstallRequest` object in the plugin config schema with three required strings: `id` (unique request ID), `provider`, and `version`. OpenClaw writes it with the selection, including when that provider is already selected.
+
+Before starting work, use `api.runtime.config.mutateConfigFile` to remove the matching request from `plugins.entries.<id>.config`. Only act after a successful write that consumed that ID, for the declared provider and matching `api.version`. Discard stale requests. Never infer download consent from the selected provider. The plugin owns download, activation, and readiness.
+
 `contracts.conversationAccess` accepts a single value, `"read"`. It puts conversation access in the capability review shown when the plugin is installed or enabled, and approving that review grants it: no `plugins.entries.<id>.hooks.allowConversationAccess` config change is needed. The grant binds to the approved install, so it applies only while that install is what loads, including through a `plugins.load.paths` entry that points at it. A workspace plugin, a load path that is not the recorded install, or a plugin whose approval is missing or edited still needs the config setting. An explicit `allowConversationAccess` value always wins, so `false` revokes the grant. A later version that adds the request re-prompts like any widened capability.
 
 Worker providers may set `allowsDesktopResize: true` when their desktop endpoints are safe to resize, such as dedicated virtual displays. Omission or `false` does not grant permission. An endpoint can further restrict this provider-wide permission with `allowsResize: false`, for example for a native display. Core carries this fact as optional `canResize` in desktop observation results for both SSH and node transports. It is permission to request a resize, not negotiated VNC support. The viewer must also hold control and complete authentication before requesting a resize.
@@ -204,6 +210,8 @@ model descriptor.
 
 ## Tool metadata reference
 
+For a [grouped feature tool](/plugins/feature-plugins#define-operations-once), `policyOperations` lists its additional plugin-local operation IDs. Profiles and plugin groups include those operations; an exact tool-name policy still grants only the matching operation.
+
 `toolMetadata` uses the same `configSignals` and `authSignals` shapes as generation provider metadata, keyed by tool name. `contracts.tools` declares ownership. `toolMetadata` declares cheap availability evidence so OpenClaw can avoid importing a plugin runtime just to have its tool factory return `null`.
 
 ```json
@@ -245,6 +253,7 @@ model descriptor.
 - `optional`: marks the tool as non-required for plugin activation.
 - `replaySafe`: marks tool execution as safe to repeat during live model retry or overflow handling in the same process. It does not enable execution replay after a Gateway restart.
 - `sideEffecting`: marks execution as potentially changing durable or external state.
+- `loading`: `"always"` keeps the tool's schema loaded when [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded) or Code Mode defers the rest, so the model can call it without searching first. Omit it, or use `"deferred"`, for the default. Mark only the few tools the model uses most; each plugin that marks tools gets an equal share of one size budget, and its marked tools take that share in their `contracts.tools` order. `openclaw plugins build` keeps that order.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 
@@ -284,6 +293,11 @@ Every plugin should set `activation.onStartup` intentionally. Set it to `true` o
 | `onRoutes`         | No       | `string[]`                                           | Route kinds that should include this plugin in activation/load plans.                                                                                                                       |
 | `onConfigPaths`    | No       | `string[]`                                           | Root-relative config paths that should include this plugin in startup/load plans when the path is present and not explicitly disabled.                                                      |
 | `onCapabilities`   | No       | `Array<"provider" \| "channel" \| "tool" \| "hook">` | Broad capability hints used by control-plane activation planning. Prefer narrower fields when possible.                                                                                     |
+
+With `activation.agentHarnessesUseProviderId: true`, an unloaded harness in
+`onAgentHarnesses` retains its saved runtime for the provider with the same ID.
+For a different provider, the route policy must explicitly list the runtime in
+`compatibleIds`. Once registered, the harness’s `supports` method checks the selected route.
 
 Activation planner consumers:
 

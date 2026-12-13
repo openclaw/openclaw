@@ -19,7 +19,6 @@ describe("failover user copy", () => {
     const login = (provider: string) =>
       renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });
     expect(login("claude-cli")).toMatch(/^Claude CLI is asking us to slow down/);
-    // An operator-defined provider without a name has only its id.
     expect(login("workstation")).toMatch(/^workstation is asking us to slow down/);
     expect(billingCopy({ provider: "openrouter", model: "kimi-k3", authMode: "oauth" })).toMatch(
       /^⚠️ OpenRouter \(kimi-k3\) returned a billing error/,
@@ -138,7 +137,6 @@ describe("failover user copy", () => {
 
   it("parses a complete bounded HTTP 400 JSON body in both failover and reply copy", () => {
     const raw = http400(700);
-    // 700 bytes of padding keeps this above the old 512-byte truncation boundary.
     expect([rate(raw), reply({ message: raw })]).toEqual([promptCopy, promptCopy]);
   });
 

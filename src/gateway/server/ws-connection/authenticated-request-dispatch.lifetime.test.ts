@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveStateDir } from "../../../config/paths.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
+import type { SessionRowProjection } from "../../session-row-projection.js";
 import { dispatchProfile } from "../client-fixtures.test-support.js";
 import { createRequestGate } from "./authenticated-request-dispatch.fixtures.test-support.js";
 
@@ -82,6 +83,114 @@ describe("authenticated request completion", { concurrent: false }, () => {
     expect(starts).toEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
   });
 
+  it("answers a never-published projection with a startup refusal the client retries", async () => {
+    const { sessionProjectionNotReady } = await import("../../session-projection-work.js");
+    // mock-isolation: The handler fails as a cold session projection read does.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async () => {
+        throw sessionProjectionNotReady();
+      },
+    }));
+    const { isRetryableGatewayStartupUnavailableError } =
+      await import("../../../../packages/gateway-protocol/src/startup-unavailable.js");
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    await harness.dispatcher.dispatch(
+      requestFrame("cold", "sessions.list"),
+      createOperatorWsClient(),
+    );
+    const { error } = await harness.awaitResponseFrame("cold");
+    expect(isRetryableGatewayStartupUnavailableError(error)).toBe(true);
+    expect(error?.details).toMatchObject({ method: "sessions.list" });
+  });
+
+  it("answers a full worker queue retryably without worker internals", async () => {
+    const { WorkerTaskError } = await import("../../../infra/worker-task-pool.js");
+    // mock-isolation: The handler fails as a request refused by a full worker queue does.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async () => {
+        throw new WorkerTaskError("worker task capacity reached [task=t pool]", "overloaded");
+      },
+    }));
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    await harness.dispatcher.dispatch(
+      requestFrame("busy", "sessions.create"),
+      createOperatorWsClient(),
+    );
+    const { error } = await harness.awaitResponseFrame("busy");
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { method: "sessions.create" },
+    });
+    expect(error?.message).not.toContain("worker task");
+  });
+
+  it("frees preparation starts held on a never-published projection at the cold deadline", async () => {
+    let now = performance.now();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { listProjectedSessions } = await import("../../session-utils-list.js");
+    const entered = createDeferredCore();
+    let reads = 0;
+    const projection = {
+      withSelectionPreparation: (run: () => Promise<unknown>) => run(),
+      prepareSelection: () => {
+        if (++reads === 4) {
+          entered.resolve();
+        }
+        return new Promise<never>(() => {});
+      },
+      needsSelectionPreparation: () => true,
+      membershipPublished: false,
+      dirtyRowCount: 0,
+      materializedCount: 0,
+    } as unknown as SessionRowProjection;
+    // mock-isolation: Snapshot subscriptions read the never-publishing projection.
+    vi.doMock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+      handleGatewayRequest: async ({ req, respond }: GatewayRequestOptions) => {
+        if (req.method === "sessions.subscribe") {
+          await listProjectedSessions({ projection, opts: {} });
+        }
+        respond(true);
+      },
+    }));
+    const { isRetryableGatewayStartupUnavailableError } =
+      await import("../../../../packages/gateway-protocol/src/startup-unavailable.js");
+    const { createDispatchTestHarness, createOperatorWsClient, requestFrame } =
+      await import("./authenticated-request-dispatch.test-support.js");
+    const harness = createDispatchTestHarness();
+    const client = createOperatorWsClient();
+    const heldIds = ["held-0", "held-1", "held-2", "held-3"];
+    try {
+      for (const id of heldIds) {
+        void harness.dispatcher.dispatch(
+          requestFrame(id, "sessions.subscribe", { limit: 100 }),
+          client,
+        );
+      }
+      void harness.dispatcher.dispatch(requestFrame("catalog", "models.list"), client);
+      const held = Promise.all(heldIds.map((id) => harness.awaitResponseFrame(id)));
+      const catalog = harness.awaitResponseFrame("catalog");
+      await entered.promise;
+      now += 10_000;
+      await vi.advanceTimersByTimeAsync(10_000);
+      now += 30_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const next = await catalog;
+      expect(next.error).toBeUndefined();
+      expect(next.ok).toBe(true);
+      for (const { error } of await held) {
+        expect(isRetryableGatewayStartupUnavailableError(error)).toBe(true);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.for(["lazy import", "start scheduler"] as const)(
     "rejects access revoked during %s before entering the handler",
     async (stage, { signal }) => {
@@ -123,7 +232,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
       const finished = createDeferredCore();
       const initialRoot = path.join(os.tmpdir(), "dispatch-lifetime", "fixture");
       const restoredRoot = path.join(os.tmpdir(), "dispatch-lifetime", "restored");
-      // Exercise late path selection without opening a store or changing process selectors.
       const selection = { OPENCLAW_STATE_DIR: initialRoot };
       let selectedRoot: string | undefined;
       let dispatched = false;
@@ -140,8 +248,6 @@ describe("authenticated request completion", { concurrent: false }, () => {
       };
       mockDispatchStage(stage, gate.wait, handleGatewayRequest);
       if (stage === "profile authorization") {
-        // This admin auxiliary request has no session target or personal-caller policy.
-        // Keep the real router/profile fence without loading those unrelated runtimes.
         vi.doMock("../../session-sharing.js", async () => {
           const { SessionMutationAuthorizationChangedError } =
             await import("../../session-mutation-authorization-error.js");

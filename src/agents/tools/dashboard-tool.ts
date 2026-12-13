@@ -100,7 +100,6 @@ const DashboardToolSchema = Type.Object(
 type DashboardToolOptions = {
   agentSessionKey?: string;
   agentId?: string;
-  /** Fails once the board's owner no longer authorizes this run, checked again inside each board write. */
   assertTargetCurrent?: () => void;
   callGateway?: InProcessGatewayCaller;
   emitCommand?: typeof emitBoardCommand;
@@ -300,7 +299,6 @@ export function createDashboardTool(opts: DashboardToolOptions = {}): AnyAgentTo
         );
       }
       if (action === "focus_tab" || action === "set_presentation") {
-        // Keep the shipped BoardCommand wire format; the panel owns its dock position.
         const command: BoardCommand =
           action === "focus_tab"
             ? { kind: "focus_tab", tabId: readTabId(params) }

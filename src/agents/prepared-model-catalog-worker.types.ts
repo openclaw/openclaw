@@ -92,10 +92,11 @@ export type PreparedModelWorkerOutcome =
               profileDefaultBindings?: readonly ProfileDefaultBinding[];
               runtimeModels: Map<string, Model[]>;
               providerExpiries: Map<string, number>;
-              /** Planned generated catalogs; only the main thread persists them. */
+              refreshedResponseKeys?: ReadonlySet<string>;
               pluginCatalogs: readonly PersistedPluginModelCatalog[];
               configuredRuntimeModels: PreparedModelRuntimeCatalogFacts["configuredRuntimeModels"];
               providerAuthLabels: ModelCatalogAuthLabels;
+              oauthRefreshProviders: readonly string[];
             }
           | { kind: "auth-refresh" }
         )

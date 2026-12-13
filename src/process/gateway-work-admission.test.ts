@@ -1,4 +1,3 @@
-// Covers root work counting and reversible suspension admission transitions.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -781,7 +780,6 @@ it("admits shutdown cleanup chains while restart drain keeps fencing ordinary ro
 
   const observations: Array<{ ownsRoot: boolean } | null> = [];
   await runWithGatewayShutdownCleanupAdmission(async () => {
-    // A gateway request dispatched from this chain sees the cleanup root and is admitted.
     const nested = tryBeginGatewayRootWorkAdmission("ws:browser.request");
     observations.push(nested && { ownsRoot: nested.ownsRoot });
     nested?.release();
@@ -790,7 +788,6 @@ it("admits shutdown cleanup chains while restart drain keeps fencing ordinary ro
   }, "test:shutdown-cleanup");
 
   expect(observations).toEqual([{ ownsRoot: false }]);
-  // The cleanup root settles and ordinary admission stays closed for new roots.
   expect(getActiveGatewayRootWorkCount()).toBe(0);
   expect(tryBeginGatewayRootWorkAdmission("ws:browser.request")).toBeNull();
   expect(tryBeginGatewayIndependentRootWorkAdmission("outside")).toBeNull();

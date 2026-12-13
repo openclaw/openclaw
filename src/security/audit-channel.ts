@@ -16,7 +16,6 @@ import { inspectReadOnlyChannelAccount } from "../channels/read-only-account-ins
 import { isDangerousNameMatchingEnabled } from "../config/dangerous-name-matching.js";
 import { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { parseToolsBySenderTypedKey } from "../config/types.tools.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   listExactDirectMessageBindingPeerIds,
@@ -25,6 +24,7 @@ import {
 } from "../routing/resolve-route.js";
 import { parseSessionDeliveryRoute, resolveLinkedDirectPeerId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import { collectMutableToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 
 type DmPrincipalRoute = {
@@ -32,37 +32,6 @@ type DmPrincipalRoute = {
   logicalPrincipalKey: string;
   bucketKey: string;
 };
-
-/** Finds toolsBySender keys that only match mutable sender attributes. */
-function* mutableToolsBySenderKeys(
-  value: unknown,
-  path: string,
-  isAccountRoot = true,
-): Generator<{ path: string; key: string }> {
-  const record = asNullableRecord(value);
-  if (!record) {
-    return;
-  }
-  for (const [key, child] of Object.entries(record)) {
-    if (key === "toolsBySender") {
-      const policies = asNullableRecord(child);
-      for (const senderKey of Object.keys(policies ?? {})) {
-        const typed = parseToolsBySenderTypedKey(senderKey);
-        if (typed?.type === "name" || typed?.type === "username") {
-          yield { path: `${path}.toolsBySender`, key: typed.type };
-        }
-      }
-      continue;
-    }
-    // Top-level `accounts` maps are audited separately per account; nested
-    // room/channel entries literally named "accounts" (e.g. channels.slack.channels.accounts)
-    // are normal policy scopes and must still be traversed.
-    if (isAccountRoot && key === "accounts") {
-      continue;
-    }
-    yield* mutableToolsBySenderKeys(child, `${path}.${key}`, false);
-  }
-}
 
 function hasExplicitProviderAccountConfig(
   cfg: OpenClawConfig,
@@ -177,9 +146,6 @@ export async function collectChannelSecurityFindingsCore(params: {
       };
     }
     const useSourceUnavailableAccount = Boolean(
-      // Secret resolution can replace a configured account with an unresolved
-      // placeholder. Use source config when needed so audits still explain the
-      // originally configured credential surface.
       sourceInspectedAccount &&
       hasConfiguredUnavailableCredentialStatus(sourceInspectedAccount) &&
       (!hasResolvedCredentialValue(resolvedAccount) ||
@@ -189,7 +155,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     const selectedInspection = useSourceUnavailableAccount ? sourceInspection : resolvedInspection;
     const accountRecord = asNullableRecord(account);
     const accountFlags = { enabled: true, configured: true };
-    // Preserve synchronous enabled evaluation and await only the configured hook.
     for (const field of ["enabled", "configured"] as const) {
       const inspected = selectedInspection?.[field];
       if (typeof inspected === "boolean") {
@@ -230,8 +195,6 @@ export async function collectChannelSecurityFindingsCore(params: {
     normalizeEntry?: (raw: string) => string;
   }) => {
     const policyPath = input.policyPath ?? `${input.allowFromPath}policy`;
-    // DM allowlist audit may need channel-specific normalization and async
-    // account ownership checks before classifying open/multi-user exposure.
     const auditState = await resolveDmAllowAuditState({
       provider: input.provider,
       accountId: input.accountId,
@@ -330,34 +293,20 @@ export async function collectChannelSecurityFindingsCore(params: {
         account,
       });
       const nameMatchingEnabled = isDangerousNameMatchingEnabled(accountConfig);
-      const mutableToolKeys = [
-        ...mutableToolsBySenderKeys(
-          accountConfig,
-          hasExplicitAccountPath
+      findings.push(
+        ...collectMutableToolsBySenderFindings({
+          value: accountConfig,
+          path: hasExplicitAccountPath
             ? `channels.${plugin.id}.accounts.${accountId}`
             : `channels.${plugin.id}`,
-        ),
-      ];
-      if (mutableToolKeys.length > 0) {
-        const uniqueScopes = [...new Set(mutableToolKeys.map((entry) => entry.path))];
-        findings.push({
           checkId: `channels.${plugin.id}.toolsBySender.mutable_entries`,
-          severity: "warn",
           title: `${plugin.meta.label ?? plugin.id} toolsBySender uses mutable sender keys${accountNote}`,
-          detail: `${mutableToolKeys.length} toolsBySender ${mutableToolKeys.length === 1 ? "entry" : "entries"} in ${uniqueScopes
-            .slice(0, 3)
-            .join(
-              ", ",
-            )}${uniqueScopes.length > 3 ? ", …" : ""} match mutable username:/name: sender attributes. Because group members can change their display names or handles, another sender could select that tool policy override.`,
-          remediation:
-            "Prefer stable id: keys in toolsBySender, especially for entries that grant extra tools or override group deny rules.",
-        });
-      }
+        }),
+      );
       const configuredEntries = (dmPolicy?.allowFrom ?? [])
         .map(String)
         .filter((raw) => raw.trim() !== "*");
       const mutableEntries = configuredEntries.filter(
-        // Symbolic groups resolve membership separately; they are not identifier entries.
         (raw) =>
           parseAccessGroupAllowFromEntry(raw) === null &&
           dmPolicy?.classifyEntryAuthentication?.(raw) === "mutable",
@@ -411,8 +360,6 @@ export async function collectChannelSecurityFindingsCore(params: {
                 })
               : []),
           ]);
-          // Missing ownership is an audit finding, not an execution request. Keep
-          // checking bound principals and sibling accounts without inventing a route.
           for (const principalId of [
             ...admittedPrincipals,
             ...(auditState.hasWildcard ? [undefined] : []),
@@ -528,8 +475,6 @@ export async function collectChannelSecurityFindingsCore(params: {
           }
           findings.push({
             checkId: `channels.${plugin.id}.warning.${findings.length + 1}`,
-            // The legacy collectWarnings contract records warnings only. Producers that need
-            // critical or informational severity must return a structured audit finding.
             severity: "warn",
             title: `${plugin.meta.label ?? plugin.id} security warning`,
             detail: trimmed.replace(/^-\s*/, ""),

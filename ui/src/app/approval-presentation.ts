@@ -1,12 +1,23 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ApprovalScope } from "../../../src/infra/approval-scope.ts";
+import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import {
   formatKeyboardShortcutParts,
   isApplePlatform,
   KEYBOARD_SHORTCUT_COMBOS,
 } from "../lib/keyboard-shortcut-contract.ts";
-import type { ExecApprovalDecision } from "./exec-approval.ts";
+import type { ExecApprovalDecision, ExecApprovalRequest } from "./exec-approval.ts";
+
+export function approvalReviewPath(
+  approval: Pick<ExecApprovalRequest, "id" | "urlPath">,
+  basePath = "",
+): string {
+  return (
+    approval.urlPath ??
+    `${normalizeBasePath(basePath)}${CONTROL_UI_DOCUMENT_ROUTE_PATHS.approval}/${encodeURIComponent(approval.id)}`
+  );
+}
 
 export function summarizeApprovalScopeLabel(scope: ApprovalScope): string {
   switch (scope.kind) {

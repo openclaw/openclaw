@@ -1,14 +1,15 @@
-import { connect } from "node:net";
+import { Agent } from "node:http";
 import path from "node:path";
+
+export function isValidUnixGatewaySocketPath(socketPath: string): boolean {
+  return path.isAbsolute(socketPath) && !/[\r\n\0?:]/u.test(socketPath);
+}
 
 export function formatUnixGatewayUrl(socketPath: string, requestPath = "/"): string {
   const hasHash = socketPath.includes("#");
   if (
     socketPath.includes(":") ||
-    (hasHash &&
-      (process.platform === "win32" ||
-        !socketPath.startsWith("/") ||
-        /[\r\n\0?]/u.test(socketPath)))
+    (hasHash && (process.platform === "win32" || !isValidUnixGatewaySocketPath(socketPath)))
   ) {
     throw new Error("invalid Unix Gateway URL");
   }
@@ -16,18 +17,16 @@ export function formatUnixGatewayUrl(socketPath: string, requestPath = "/"): str
 }
 
 export function unixWebSocketOptions(socketPath: string) {
-  // ws URL-encodes spaces in its default Unix dialer. The filesystem path is already literal.
-  return { createConnection: () => connect(socketPath), followRedirects: false };
+  const options = { socketPath, keepAlive: false };
+  return { agent: new Agent(options), followRedirects: false };
 }
 
-/** Local, filesystem-authorized WebSocket transport. Never a TCP fallback. */
 export function parseUnixGatewayUrl(url: string): { socketPath: string; path: string } | undefined {
   if (!url.startsWith("ws+unix:")) {
     return undefined;
   }
   const separator = url.indexOf(":", "ws+unix:".length);
   const socketPart = url.slice("ws+unix:".length, separator);
-  // Only the encoded Unix form escapes the leading slash. A literal %23 stays literal.
   const socketPath =
     process.platform !== "win32" && socketPart.startsWith("%2F")
       ? decodeURIComponent(socketPart)
@@ -35,9 +34,8 @@ export function parseUnixGatewayUrl(url: string): { socketPath: string; path: st
   const requestPath = url.slice(separator + 1);
   if (
     separator < 0 ||
-    !path.isAbsolute(socketPath) ||
+    !isValidUnixGatewaySocketPath(socketPath) ||
     !requestPath.startsWith("/") ||
-    /[\r\n\0?:]/u.test(socketPath) ||
     socketPart.includes("#")
   ) {
     throw new Error("invalid Unix Gateway URL");

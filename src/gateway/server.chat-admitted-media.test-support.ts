@@ -42,7 +42,6 @@ export function registerChatAdmittedMediaTests(harness: {
     await harness.withChatSession(async (scope) => {
       await writeStoredMainSession({ modelProvider: "test-provider", model: "vision-model" });
       const context = createDirectChatContext({
-        // addChatRun runs after durable input admission but before the ACK.
         addChatRun: vi.fn(() => {
           throw new Error("setup exploded before ack");
         }),
@@ -211,15 +210,27 @@ export function registerChatAdmittedMediaTests(harness: {
             expect.objectContaining({
               path: expect.any(String),
               contentType: "image/png",
-              ...(vision
-                ? { hydrationSuppressed: true }
-                : { url: expect.stringMatching(/^media:\/\/inbound\//u), fileName: "dot.png" }),
+              hydrationSuppressed: true,
             }),
           ]);
           const media = expectDefined(
             input.ctx.media?.[0],
             "accepted image must retain its media fact",
           );
+          const recordedMedia = readPersistedMediaFacts(
+            expectDefined(
+              await input.replyOptions?.userTurnTranscriptRecorder?.resolveMessage(),
+              "accepted image must retain its canonical user turn",
+            ),
+          );
+          expect(recordedMedia).toEqual([
+            expect.objectContaining({
+              url: expect.stringMatching(/^media:\/\/inbound\//u),
+              contentType: "image/png",
+              fileName: "dot.png",
+            }),
+          ]);
+          expect(recordedMedia?.[0]).not.toHaveProperty("hydrationSuppressed");
           expect(media.workspaceDir).toBeUndefined();
           expect(media.staged).not.toBe(true);
           expect(
@@ -236,8 +247,6 @@ export function registerChatAdmittedMediaTests(harness: {
     },
   );
 
-  // An idle OpenClaw session commits the input in chat.send; a new session key
-  // leaves the commit to the runtime, after dispatch starts.
   test.each([
     ["an existing session", { sessionId: "sess-main" }],
     ["a new session", undefined],
@@ -264,7 +273,6 @@ export function registerChatAdmittedMediaTests(harness: {
           const dispatched = createDeferred<string | undefined>();
           dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
             const params = args as { ctx: MsgContext };
-            // Snapshot at dispatch: the prompt is built from this text.
             dispatched.resolve(params.ctx.BodyForAgent);
           });
           const responses: CapturedChatResponse[] = [];

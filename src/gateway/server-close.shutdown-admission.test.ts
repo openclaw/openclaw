@@ -34,7 +34,6 @@ function createGatewayCloseHandler(params: GatewayCloseParams) {
 
 const createGatewayCloseTestDeps = createGatewayCloseTestDepsFactory(mocks);
 
-// Registered server.close, routed by vitest.gateway-server.config.ts to gateway-server.
 it("keeps plugin service cleanup admitted after restart draining fences ordinary requests", async () => {
   const probeResults: boolean[] = [];
   const requestEntryLifetime = new GatewayRequestEntryLifetime();
@@ -52,10 +51,6 @@ it("keeps plugin service cleanup admitted after restart draining fences ordinary
     id: "shutdown-admission-probe",
     start: async () => {},
     stop: async () => {
-      // Real request-entry boundary: the close prelude already aborted the
-      // entry lifetime, so this enter (and the nested router probe) succeeds
-      // only while the chain owns the shutdown cleanup root — the same path a
-      // Meet drain's browser.request/voicecall.end dispatch takes.
       enterAsExternalRequest().release();
       const nested = tryBeginGatewayRootWorkAdmission("ws:browser.request");
       probeResults.push(nested !== null);
@@ -71,11 +66,8 @@ it("keeps plugin service cleanup admitted after restart draining fences ordinary
   setActivePluginRegistry(registry);
   const pluginServices = await startPluginServices({ registry, config: {} });
   markGatewayRestartDraining("restart (SIGTERM)");
-  // The real close prelude aborts request entry before prepare/complete close.
   requestEntryLifetime.beginClose();
   try {
-    // Ordinary new roots stay fenced for the whole drain, and external
-    // request entry stays closed.
     expect(tryBeginGatewayRootWorkAdmission("ws:browser.request")).toBeNull();
     expect(enterAsExternalRequest).toThrow("Gateway request entry is closed");
     const result = await createGatewayCloseHandler(
@@ -88,7 +80,6 @@ it("keeps plugin service cleanup admitted after restart draining fences ordinary
     });
     expect(result.warnings).toStrictEqual([]);
     expect(probeResults).toEqual([true]);
-    // External requests stay fenced after cleanup as well.
     expect(enterAsExternalRequest).toThrow("Gateway request entry is closed");
   } finally {
     resetGatewayWorkAdmission();

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import postcss from "postcss";
 
-// Include lazy palettes and merge repeated :root blocks without erasing tokens.
 export function readThemeBlocks(stylesDir: string): Map<string, Map<string, string>> {
   const themesDir = path.join(stylesDir, "..", "..", "public", "themes");
   const files = [
@@ -111,7 +110,6 @@ function mixColors(first: Color, firstWeight: number, second: Color): Color {
   if (alpha === 0) {
     return { rgb: [0, 0, 0], alpha };
   }
-  // CSS color-mix weights translucent operands by their alpha too.
   const channel = (index: 0 | 1 | 2): number =>
     (first.rgb[index] * first.alpha * firstWeight +
       second.rgb[index] * second.alpha * secondWeight) /

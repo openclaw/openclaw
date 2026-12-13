@@ -25,12 +25,9 @@ import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 const DEFAULT_OUTPUT_LIMIT_CHARS = 16 * 1024 * 1024;
 
 export interface ExecOptions {
-  /** AbortSignal to cancel the command */
   signal?: AbortSignal;
-  /** Timeout in milliseconds */
   timeout?: number;
   cwd?: string;
-  /** Optional maximum retained stdout/stderr characters per stream. */
   maxOutputChars?: number;
 }
 
@@ -110,7 +107,6 @@ export async function execCommand(
       terminationStarted = true;
       adapter.kill("SIGTERM");
       if (process.platform === "win32") {
-        // The ordinary Windows child fallback has no native graceful-stop escalation.
         cancelForceKill = scheduleAbsoluteDeadline(
           performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS,
           () => adapter?.kill("SIGKILL"),
@@ -281,7 +277,6 @@ export async function execCommand(
         }
       };
       const cleanup = settle();
-      // A successful root may leave background work; custody follows its retained anchor.
       if (killed || commandFailed) {
         await cleanup;
       } else {
