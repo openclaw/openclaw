@@ -78,6 +78,7 @@ const enChatMessageMetadata = {
       interSessionUpdatesFrom: "{count} updates from",
       interSessionUpdate: "1 update",
       interSessionUpdates: "{count} updates",
+      repliedTo: "Replied to",
       forwardedAutomation: "Automation",
       forwardedFromAgent: "Forwarded from {agentId}",
       forwardedMessage: "Forwarded message",

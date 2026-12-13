@@ -41,6 +41,8 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
     humanAddressed?: true;
     /** Input text originated from an agent-authored widget prompt; command interpretation stays off. */
     widgetPrompt?: true;
+    /** Display fact: this input's own run answers the source session, not this chat's readers. */
+    repliesToSource?: true;
     /** Accepted delivery intent; readmission still checks the sender's current authority. */
     chatSendDelivery?: {
       deliver?: boolean;
@@ -70,6 +72,8 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   mentions?: readonly HumanMention[];
   /** The selected people are the recipients; no agent turn runs for this input. */
   humanAddressed?: true;
+  /** This input's own run answers `provenance.sourceSessionKey`, not this chat's readers. */
+  repliesToSource?: true;
   /** Display-only credit for the author of an approved suggestion; never model text. */
   suggestedBy?: { id: string; name?: string };
   media?: readonly PersistedUserTurnMediaInput[] | null;

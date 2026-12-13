@@ -13,6 +13,7 @@ import {
   chatItemStartsUserTurn,
   hasForwardedSource,
   assistantGroupIsIndependentBoundary,
+  isSessionReplyGroup,
   readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
 import {
@@ -369,6 +370,13 @@ export function coalesceAgentRunFrames(
         boundaryId = undefined;
         segmentId = item.key;
       }
+      continue;
+    }
+    // A reply addressed to another session is not this chat's answer: it closes
+    // the run's frame and renders as its own collapsed row after it.
+    if (item.kind === "group" && isSessionReplyGroup(item)) {
+      flush();
+      result.push(item);
       continue;
     }
     // A later reply owns completed work; recovered failures remain in the log,

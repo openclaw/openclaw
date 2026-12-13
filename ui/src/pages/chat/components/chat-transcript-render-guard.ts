@@ -31,6 +31,7 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
     group.senderSession?.sessionKey,
     group.senderSession?.agentId,
     group.senderSession?.label,
+    group.recipientSession?.sessionKey,
     JSON.stringify(group.sender),
     messageClientSourcesKey(group.sourceClients ?? []),
     JSON.stringify(group.replyToSender),

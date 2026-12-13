@@ -406,6 +406,8 @@ export type MessageGroup = {
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  /** Assistant reply the Gateway returns to the session that requested it, not to this chat. */
+  recipientSession?: { sessionKey: string };
   sender?: SenderIdentity;
   /** Author credited on an approved suggestion; the sender is the approver. */
   suggestedBy?: SenderIdentity;

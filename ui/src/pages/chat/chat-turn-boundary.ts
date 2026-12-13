@@ -1,5 +1,6 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
@@ -64,6 +65,36 @@ export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolea
     assistantGroupIsForwardedBoundary(group) ||
     group.messages.some(({ message }) => assistantMessageIsAutomationResult(message))
   );
+}
+
+/**
+ * A peer `sessions_send` request whose own run answers the requesting session.
+ * Only the Gateway's recorded fact counts: the same provenance also marks
+ * steers and self-sends, whose replies belong to this chat.
+ */
+export function readSourceReplyRun(
+  message: unknown,
+): { runId: string; sessionKey: string } | undefined {
+  const record = asRecord(message);
+  const provenance = asRecord(record?.provenance);
+  const sessionKey = provenance?.sourceSessionKey;
+  if (
+    asRecord(record?.["__openclaw"])?.repliesToSource !== true ||
+    provenance?.kind !== "inter_session" ||
+    provenance.sourceTool !== "sessions_send" ||
+    typeof sessionKey !== "string" ||
+    !sessionKey
+  ) {
+    return undefined;
+  }
+  const inputKey = readChatThreadMessageIdentity(message)?.idempotencyKey;
+  const runId = inputKey?.endsWith(":user") ? inputKey.slice(0, -":user".length) : undefined;
+  return runId ? { runId, sessionKey } : undefined;
+}
+
+/** A settled reply addressed to another session renders collapsed. */
+export function isSessionReplyGroup(group: MessageGroup): boolean {
+  return Boolean(group.recipientSession) && !group.isStreaming;
 }
 
 export function isInterSessionMessage(message: unknown): boolean {

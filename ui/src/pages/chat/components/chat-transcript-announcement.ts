@@ -8,8 +8,9 @@ import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-norma
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import {
-  isSessionActivityGroup,
   isInterSessionMessage,
+  isSessionReplyGroup,
+  isSessionActivityGroup,
   readInterSessionSummary,
 } from "../chat-turn-boundary.ts";
 import { attachmentFailureReason } from "./chat-message-attachment-status.ts";
@@ -114,6 +115,12 @@ export function latestTranscriptAnnouncement(
           return announcement(
             group.messages.at(-1)?.key ?? group.key,
             source ? `${label} ${source}` : label,
+          );
+        }
+        if (isSessionReplyGroup(group)) {
+          return announcement(
+            group.messages.at(-1)?.key ?? group.key,
+            `${t("chat.messages.repliedTo")} ${group.recipientSession?.sessionKey}`,
           );
         }
         if (group.role.toLowerCase() !== "assistant") {
