@@ -46,10 +46,10 @@ export async function persistUpdatedJob(params: {
   >;
   agentId?: string;
   preconditionJob?: CronJob;
-  jobMutation: CronJobMutation;
+  jobMutation: Exclude<CronJobMutation, { kind: "remove" }>;
   jobMutationSnapshot: CronJobMutationSnapshot;
 }) {
-  const { state, previousJob, nextJob } = params;
+  const { state, previousJob, nextJob, jobMutation } = params;
   const defaultAgentId = state.deps.resolveDefaultAgentId
     ? state.deps.resolveDefaultAgentId()
     : state.deps.defaultAgentId;
@@ -98,7 +98,7 @@ export async function persistUpdatedJob(params: {
     agentId: params.agentId,
     preconditionJob: params.preconditionJob,
     expectedJob: { id: previousJob.id, configRevision: previousRevision },
-    jobMutation: params.jobMutation,
+    jobMutation,
     jobMutationSnapshot: params.jobMutationSnapshot,
     suppressScheduledJobId: nextJob.id,
     receiptMutation: {
@@ -121,38 +121,36 @@ export async function persistUpdatedJob(params: {
         const sameWatcher =
           runningOnce &&
           !ownerChanged &&
-          // A browser save can attach the first source or reseal the same device for the new schedule.
-          // A replacement or removed source still belongs to the newer edit.
           (!oldSource ||
-            isDeepStrictEqual(
-              oldSource,
-              newSource?.kind === "gateway"
-                ? { ...newSource, sourceRunId: oldSource.sourceRunId }
-                : newSource,
-            )) &&
+            (newSource &&
+              isDeepStrictEqual(oldSource, {
+                ...newSource,
+                sourceRunId: oldSource.sourceRunId,
+              }))) &&
           resolveCronJobRunRevision({
             ...committedJob,
             name: previousJob.name,
             schedule: previousJob.schedule,
           }) === resolveCronJobRunRevision(previousJob);
         if (scheduleChanged || !sameWatcher) {
-          const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+          const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
+          const previous = previousJob.schedule;
+          const requested = edit.schedule;
           const schedule = committedJob.schedule;
           const cadenceOnly =
             sameWatcher &&
-            ((previousJob.schedule.kind === "every" &&
-              patch?.schedule?.kind === "every" &&
-              patch.schedule.everyMs !== previousJob.schedule.everyMs &&
-              patch.schedule.anchorMs === undefined) ||
-              (previousJob.schedule.kind === "cron" &&
-                patch?.schedule?.kind === "cron" &&
+            edit.state === undefined &&
+            previousJob.state.runningScheduleChangeId === undefined &&
+            ((previous.kind === "every" &&
+              requested?.kind === "every" &&
+              requested.everyMs !== previous.everyMs &&
+              requested.anchorMs === undefined) ||
+              (previous.kind === "cron" &&
+                requested?.kind === "cron" &&
                 schedule.kind === "cron" &&
-                schedule.expr !== previousJob.schedule.expr &&
-                schedule.tz === previousJob.schedule.tz &&
-                (patch.schedule.staggerMs === undefined ||
-                  schedule.staggerMs === previousJob.schedule.staggerMs))) &&
-            patch.state === undefined &&
-            previousJob.state.runningScheduleChangeId === undefined;
+                schedule.expr !== previous.expr &&
+                schedule.tz === previous.tz &&
+                (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
           noteActiveCronJobScheduleMutation(
             nextJob.id,
             cadenceOnly ? committedJob.state.runningScheduleChangeId : undefined,
@@ -163,8 +161,8 @@ export async function persistUpdatedJob(params: {
         if (ownerChanged) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
         } else if (
-          params.jobMutation.kind === "update"
-            ? params.jobMutation.patch.enabled === false
+          jobMutation.kind === "update"
+            ? jobMutation.patch.enabled === false
             : isJobEnabled(previousJob) && !isJobEnabled(nextJob)
         ) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");

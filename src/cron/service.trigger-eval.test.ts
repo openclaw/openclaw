@@ -582,19 +582,32 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
-  it.each([{ staggerMs: 0 }, {}])(
-    "disarms after a cron expression edit during the run (%j)",
-    async (timing) => {
-      const pending = await pendingWatcher({
+  it.each(["default stagger", "rename", "redeclaration"])(
+    "disarms after a cron expression edit during the run (%s)",
+    async (edit) => {
+      const timing = edit === "default stagger" ? {} : { staggerMs: 0 };
+      const original = watcher({
+        declarationKey: edit === "redeclaration" ? "watch-build" : undefined,
+        trigger: { script: "fire", once: true },
+        delivery: { mode: "none" },
         schedule: { kind: "cron", expr: "0 * * * *", ...timing },
       });
+      const pending = await pendingWatcher(original);
+      const { h, jobId } = pending;
       const schedule = { kind: "cron", expr: "15 * * * *", ...timing } as const;
-      await pending.h.cron.update(pending.jobId, { schedule });
-      if ("staggerMs" in timing) {
-        await pending.h.cron.update(pending.jobId, { name: "Renamed watcher" });
+      if (original.declarationKey) {
+        expect(await h.cron.add({ ...original, schedule })).toMatchObject({
+          id: jobId,
+          updated: true,
+        });
+      } else {
+        await h.cron.update(jobId, { schedule });
+      }
+      if (edit === "rename") {
+        await h.cron.update(jobId, { name: "Renamed watcher" });
       }
       await finishWatcherRun({ ...pending, recover: false });
-      const job = pending.h.cron.getJob(pending.jobId);
+      const job = h.cron.getJob(jobId);
       expect(job).toMatchObject({ schedule, enabled: false });
       expect(job?.state.nextRunAtMs).toBeUndefined();
     },
@@ -628,33 +641,67 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it("keeps a watcher armed when a later save replaces its execution source", async () => {
-    const pending = await pendingWatcher({ schedule: originalCron });
-    const { h, jobId } = pending;
-    const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
-      ...h.cron.getJob(jobId)!,
-      schedule: editedCron,
-    });
-    for (const device of ["first", "replacement"]) {
-      const patch = device === "first" ? { schedule: editedCron } : {};
-      const saved = await h.cron.update(jobId, patch, {
-        operatorSource: {
-          version: 1,
-          kind: "gateway",
-          agentId: "main",
-          sourceRunId: device,
-          snapshot: operatorRecoverySnapshotFixture("owner", device),
+  it.each(["renew", "replace"])(
+    "respects the saved session source after a cron edit (%s)",
+    async (edit) => {
+      const sessionKey = "agent:main:main";
+      const operatorSource = {
+        version: 1,
+        agentId: "main",
+        sessionKey,
+        sourceRunId: "first",
+        snapshot: operatorRecoverySnapshotFixture("owner", "device"),
+      } as const;
+      const pending = await pendingWatcher(
+        { schedule: originalCron, owner: { sessionKey, accountId: "work" } },
+        {
+          operatorSource,
+          sourceConversation: { sessionKey, sessionId: "parent" },
+          scheduledToolPolicy: {
+            version: 1,
+            mode: "account",
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "work",
+          },
         },
-        operatorSourceExecutionRevision,
+      );
+      const { h, jobId } = pending;
+      const current = h.cron.getJob(jobId)!;
+      expect(current.operatorSource?.source.sourceRunId).toBe("first");
+      const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
+        ...current,
+        schedule: editedCron,
       });
-      expect(saved.operatorSource?.source.sourceRunId).toBe(device);
-    }
-    await finishWatcherRun({ ...pending, recover: false });
-    expect(h.cron.getJob(jobId)).toMatchObject({
-      enabled: true,
-      state: { nextRunAtMs: expect.any(Number) },
-    });
-  });
+      const saved = await h.cron.update(
+        jobId,
+        { schedule: editedCron },
+        {
+          operatorSource: { ...operatorSource, sourceRunId: "renewed" },
+          operatorSourceExecutionRevision,
+        },
+      );
+      expect(saved.operatorSource?.source.sourceRunId).toBe("renewed");
+      if (edit === "replace") {
+        const replaced = await h.cron.update(
+          jobId,
+          {},
+          {
+            operatorSource: {
+              ...operatorSource,
+              sourceRunId: "third",
+              snapshot: operatorRecoverySnapshotFixture("owner", "other-device"),
+            },
+            operatorSourceExecutionRevision,
+          },
+        );
+        expect(replaced.operatorSource?.source.sourceRunId).toBe("third");
+      }
+      await finishWatcherRun({ ...pending, recover: false });
+      const job = h.cron.getJob(jobId)!;
+      expect(job.enabled).toBe(edit === "replace");
+      expect(job.state.nextRunAtMs).toEqual(edit === "replace" ? expect.any(Number) : undefined);
+    },
+  );
 
   it.each([
     { once: false, recover: false },
