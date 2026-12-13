@@ -1,5 +1,3 @@
-// Android node capability required-command helper.
-
 export const ANDROID_NODE_REQUIRED_NON_INTERACTIVE_COMMANDS = [
   "device.health",
   "device.info",

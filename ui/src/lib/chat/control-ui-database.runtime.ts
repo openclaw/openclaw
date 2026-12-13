@@ -7,7 +7,6 @@ const OWNER_INDEX = "ownerKey";
 let databasePromise: Promise<IDBDatabase> | null = null;
 const once = { once: true };
 
-// Callers may observe the same handle independently; listeners stay additive.
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     listen(request, "success", () => resolve(request.result), once);
@@ -75,7 +74,6 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
           release();
           return;
         }
-        // Browser-forced closure does not emit versionchange; never reuse its dead handle.
         listen(database, "close", release, once);
         listen(database, "versionchange", () => {
           database.close();
@@ -98,8 +96,6 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
       request,
       "blocked",
       () => {
-        // Keep the rejected promise until this open finishes. A second open
-        // queues behind it and would otherwise wait forever without a blocked event.
         blocked = true;
         reject(new Error("IndexedDB upgrade was blocked"));
       },

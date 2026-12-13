@@ -16,7 +16,6 @@ export type McpAppContextEntry = {
   state: McpAppContextState;
 };
 
-/** Ephemeral presentation of Gateway-owned attachments, scoped to the exact connection. */
 const projections = new WeakMap<
   NonNullable<ApplicationGateway["snapshot"]["client"]>,
   Map<string, McpAppContextEntry>
@@ -95,7 +94,6 @@ export function mcpAppContextThumbnail(content: ContentBlock): string | null {
     : null;
 }
 
-/** Freeze the visible references when Send is pressed, rather than on later delivery. */
 export function captureMcpAppContext(
   client: ApplicationGateway["snapshot"]["client"],
   sessionKey: string,

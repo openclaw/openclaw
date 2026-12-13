@@ -503,8 +503,16 @@ The session display retains the device and folder path. Deleting the session
 does not remove the existing folder.
 
 Device-folder sessions cannot move to another device or continue on the Gateway.
-Attachment staging is not supported for these sessions; use a managed workspace
-when you need to upload attachments. The Gateway Files panel and workspace reveal
+In an open session you can paste, drop, or attach images: the model receives
+them directly, and OpenClaw never writes them into the folder. Images need a
+model with image input. The Gateway's attachment size limits apply, and the
+images in one message must fit the worker's 25 MiB input frame. If an image
+can't be decoded, the other images are still sent and the model is told to ask
+you to resend it. Other file attachments are refused because they would
+have to be copied into the folder; refer to files already in the folder by
+path, or use a managed workspace when you need to upload them. New Session
+doesn't accept attachments for an existing device folder: start the session
+without them, then send images in the chat. The Gateway Files panel and workspace reveal
 are unavailable for device-folder sessions; use the agent's file tools on the
 selected device instead. Gateway file operations reject these sessions rather
 than reading or writing a similarly named local workspace.

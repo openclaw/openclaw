@@ -1,7 +1,5 @@
 import type { CrabboxSourceCapsule } from "./crabbox-source-capsule.mts";
 
-// This program travels in the locally constructed command, independently of the
-// uploaded files. Neither receiver Git metadata nor the capsule can choose its identity.
 const receiver = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");

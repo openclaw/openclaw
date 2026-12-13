@@ -30,7 +30,6 @@ const scenario: ControlUiMockGatewayScenario = {
   },
 };
 
-// Playwright routing disables the browser HTTP cache, so a real proxy stands in for the edge.
 async function startReleaseSwitchProxy(
   upstream: URL,
   missing: RegExp,
@@ -48,7 +47,6 @@ async function startReleaseSwitchProxy(
     if (missing.test(pathname)) {
       misses.set(pathname, (misses.get(pathname) ?? 0) + 1);
       if (state.oldRelease) {
-        // The previous release lacks this chunk; the edge applies its default browser TTL.
         res.writeHead(404, { "content-type": "text/plain", "cache-control": "max-age=14400" });
         res.end("Not Found");
         return;
@@ -126,8 +124,6 @@ suite.define(() => {
             target
               .locator("openclaw-modal-dialog")
               .getByRole("button", { name: "Update and restart", exact: true });
-          // While the previous release serves, each failure shows guidance and schedules a
-          // guarded document reload, so read the message in the same poll that clicks.
           await page.goto(`${proxy.baseUrl}settings/updates`);
           const alert = page.locator(".updates-layout [role=alert]");
           let message = "";
@@ -152,7 +148,6 @@ suite.define(() => {
           expect(message).not.toContain("/assets/");
           expect(proxy.misses.size).toBeGreaterThan(0);
 
-          // The new release now serves every chunk, but the browser still holds the cached 404s.
           proxy.state.oldRelease = false;
           const current = await context.newPage();
           const before = new Map(proxy.misses);

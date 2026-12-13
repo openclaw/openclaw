@@ -387,10 +387,7 @@ export async function collectStateDeepFilesystemFindings(params: {
   if (agentIds.length > 0) {
     try {
       defaultAgentId = agentScope.resolveDefaultAgentId(params.cfg);
-    } catch {
-      // Security audits must still inspect known agent stores when a malformed
-      // roster prevents normal default selection; config findings report that defect.
-    }
+    } catch {}
   }
   const ids = uniqueStrings([
     LEGACY_IMPLICIT_AGENT_ID,
