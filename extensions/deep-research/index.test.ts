@@ -64,7 +64,6 @@ it("reports an incompatible Gateway before opening state and preserves invocatio
       stateDir: "/unused-research-state",
       logger: api.logger,
     };
-    // Reproduce a runtime host older than the typed SDK contract.
     Reflect.deleteProperty(context, "sessionWork");
     await expect(service.start(context)).rejects.toThrow(incompatible);
     expect(runtime.state.openKeyedStoreV2).not.toHaveBeenCalled();

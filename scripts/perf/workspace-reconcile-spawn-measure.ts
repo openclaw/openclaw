@@ -1,49 +1,3 @@
-/**
- * Real reconcile/result owners with a retained broker and synthetic large parent.
- * Prepare frozen source on the development checkout, then copy the proof and this
- * script into Linux with Git and Node 26.12+; no installed OpenClaw is required.
- *   node scripts/perf/workspace-reconcile-spawn-measure.ts --prepare /task/proof --base-ref HEAD --native-package /task/fs-safe-linux-arm64-gnu
- *   node workspace-reconcile-spawn-measure.ts --fixture /task/workspace
- *   node workspace-reconcile-spawn-measure.ts --compare /task/proof --fixture /task/workspace
- * Add --control for a separate A/A run. Defaults: five interleaved pairs, two warm
- * iterations, 8192 MiB touched ballast, 62k files/1.143 GB and a 620-file delta.
- * The bounded delta respects the production 768 MiB rollback limit. Empty-entry
- * reconciliation measures the directory-only case without inventing a new journal.
- *
- * Acceptance declared before measurement: byte-identical patch, tree, pack and
- * staged commit; zero candidate host launches; lower synchronous spawn blocking
- * and event-loop delay. No >=20% regression is accepted without explicit analysis.
- * Report cold-owner and warm separately, median/p95/range, and flag >=20% changes
- * in latency, CPU or allocation. First-owner is warm filesystem, not cold disk.
- * Timing includes the real Git worker and broker. Total CPU includes their threads
- * and reaped Git children. Allocation is main-isolate traffic only.
- * --counts installs FS/spawn counters in a separate run; timing/allocation runs install no
- * wrappers. Counter-mode cost metrics are instrumented diagnostics, never acceptance data.
- * syncFsCalls counts Node synchronous filesystem API calls during the owner operation;
- * it is a main-isolate work counter, not a kernel syscall or native-addon census. A separately
- * selected --cpu-profile writes profiles; never mix profiling into acceptance runs.
- * --workload reconcile runs the real staged-result apply, including materialization,
- * preflight, patch, conflict preservation, and accepted-manifest capture. Create its
- * fixture with the same flag and --changed 1, 20, or 200. It uses deep paths, three
- * 4 MiB files, mixed additions/removals/edits and (when changed > 1) a local conflict.
- * Both manifests bind a real Git base; an ignored local-only file stays excluded.
- * A placement-owned hash memo survives applies: first-owner starts empty; warm
- * reuses unchanged file hashes. Each row reports content hashes and memo hits.
- * Preparation/staging and fixture resets are outside the measured apply interval.
- * Comparison samples use fresh processes and one synthetic checkout. Before each row,
- * every initial manifest entry and byte digest plus Git HEAD are revalidated after reset;
- * the complete result checks reject extra eligible paths before that checkout is reused.
- * This mode also runs on macOS; there total CPU excludes unreaped Git children.
- * Correctness compares every accepted entry and each changed file byte digest.
- * Acceptance: identical results/conflicts, reduced main CPU/allocation, and no
- * >=20% process CPU, elapsed, or loop-tail regression without owner acceptance.
- * This is owner-level proof, not a booted Gateway or btrfs/agent-database proof.
- * These owners do not read session databases; database padding would add no work.
- * --native-package is the existing pinned fs-safe optional addon for the target.
- * Install that exact package in isolated proof storage and pass its package root.
- * Samples require it: a zero-path native metadata probe fails before measurement
- * if the addon is missing. No fallback timings qualify as production-shaped proof.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -130,8 +84,6 @@ type Measurement = {
 if (values.prepare) {
   const directory = path.resolve(values.prepare);
   fs.mkdirSync(directory);
-  // The production temp-root resolver loads this supported export dynamically.
-  // Preserve the pinned package instead of replacing the resolver in the owner.
   fs.cpSync(
     fs.realpathSync(path.join(sourceRoot, "node_modules/@openclaw/fs-safe")),
     path.join(directory, "node_modules/@openclaw/fs-safe"),
@@ -403,7 +355,6 @@ if (values.prepare) {
     result: { rows: Measurement[] };
   }> = [];
   const fingerprints = new Map<string, string>();
-  // Each row gets a fresh process; only the validated synthetic checkout is reused.
   const scratch =
     values.workload === "reconcile" && !values.repository
       ? fs.mkdtempSync(

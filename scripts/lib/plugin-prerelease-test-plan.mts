@@ -1,7 +1,5 @@
-// Defines the plugin prerelease validation surface and matching test lanes.
 import { BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS } from "./docker-e2e-scenarios.mts";
 
-/** Required behavioral surfaces that plugin prerelease validation must cover. */
 const PLUGIN_PRERELEASE_REQUIRED_SURFACES = Object.freeze([
   "package-artifact",
   "bundled-lifecycle",
@@ -132,7 +130,6 @@ const staticChecks = Object.freeze([
   },
 ]);
 
-/** Run daily extension batches on Bun and retain both runtimes for release proof. */
 export async function resolvePluginPrereleaseExtensionRuntime({
   fullReleaseValidation,
   env = process.env,
@@ -144,7 +141,6 @@ export async function resolvePluginPrereleaseExtensionRuntime({
   requires_bun: boolean;
 }> {
   const explicitPolicy = env.OPENCLAW_CI_TEST_RUNTIME_POLICY?.trim();
-  // Bounded static-planner copies need no test inventory for the event defaults.
   const policy = explicitPolicy
     ? (await import("./ci-test-runtime.mts")).resolveCiTestRuntimePolicy(env)
     : fullReleaseValidation
@@ -153,7 +149,6 @@ export async function resolvePluginPrereleaseExtensionRuntime({
   return { test_runtime_policy: policy, requires_bun: policy !== "node" };
 }
 
-/** Expand only runtimes with selected tests; policy continues to own coverage. */
 export async function resolvePluginPrereleaseExtensionRuntimes({
   planGroups,
   vitestArgs = [],
@@ -185,7 +180,6 @@ export async function resolvePluginPrereleaseExtensionRuntimes({
   }));
 }
 
-/** Build the plugin prerelease plan from Docker lanes and static checks. */
 export function createPluginPrereleaseTestPlan() {
   const dockerLanes = pluginPrereleaseDockerLanes.map((entry) => entry.lane);
   const allEntries = [...pluginPrereleaseDockerLanes, ...staticChecks];
@@ -203,7 +197,6 @@ export function createPluginPrereleaseTestPlan() {
   };
 }
 
-/** Assert that a plugin prerelease plan covers every required surface. */
 export function assertPluginPrereleaseTestPlanComplete(
   plan: ReturnType<typeof createPluginPrereleaseTestPlan> = createPluginPrereleaseTestPlan(),
 ) {

@@ -910,7 +910,7 @@ describe("authorized beta focused evidence", () => {
     expect(git(root, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
   });
 
-  it("fetches only the exact policy candidate when the release clone does not contain it", () => {
+  it.each([true, false])("fetches the pinned candidate with shallow=%s", (shallow) => {
     const { policy, root } = fixturePolicy();
     git(root, ["checkout", "--quiet", "--detach", policy.baseCandidateSha]);
     writeFileSync(join(root, "published.txt"), "divergent release\n");
@@ -921,8 +921,8 @@ describe("authorized beta focused evidence", () => {
       "clone",
       "--quiet",
       "--no-local",
-      "--depth",
-      "1",
+      "--single-branch",
+      ...(shallow ? ["--depth=1"] : []),
       "--branch",
       "release-candidate",
       root,
@@ -944,6 +944,10 @@ describe("authorized beta focused evidence", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(staged.markerPath)).toBe(true);
     expect(git(releaseRoot, ["rev-parse", "HEAD"])).toBe(releaseSha);
+    expect(git(releaseRoot, ["rev-parse", "--is-shallow-repository"])).toBe(String(shallow));
+    expect(git(releaseRoot, ["rev-list", "--count", policy.candidateSha])).toBe(
+      shallow ? "1" : git(root, ["rev-list", "--count", policy.candidateSha]),
+    );
     expect(git(releaseRoot, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
   });
 

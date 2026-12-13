@@ -35,7 +35,6 @@ function message(
   return { role, timestamp, content, __openclaw: { id, seq: timestamp }, ...extra };
 }
 
-// Older-page reuse loads on the first prepend, which takes the full build.
 beforeAll(async () => {
   resetChatThreadState();
   const recent = message("warm-recent", "user", 2, "Recent");
@@ -263,7 +262,6 @@ describe("incremental history build equivalence", () => {
     const withOlder = { ...base, messages: [...older, ...base.messages] };
     const props = withQuery(base);
     const prepended = withQuery(withOlder);
-    // New object identities guarantee cold normalization and turn-coalescing inputs.
     const coldInitial = buildChatItems(withQuery(structuredClone(base)));
     const coldPrepended = buildChatItems(withQuery(structuredClone(withOlder)));
     freezeNormalizedMessages(prepended);
@@ -372,7 +370,6 @@ it("retires superseded grouping snapshots when prepends extend a forwarded segme
     }
     preparation.mockClear();
     build(6);
-    // The old suffix must be rebuilt: its overlapping cached snapshot was retired.
     expect(preparation.mock.calls.reduce((count, [source]) => count + source.length, 0)).toBe(6);
     preparation.mockClear();
     build(24);
@@ -455,7 +452,6 @@ it("keeps one owned canvas while its answer shortcode streams", () => {
 });
 
 describe("older-page prepend reuse", () => {
-  // Fresh live arrays are a structural change: that pane always takes the full builder.
   const fresh = () => ({ toolMessages: [], streamSegments: [] });
   const shared = fresh();
   const build = (paneId: string, messages: unknown[], options: object, live = shared) =>
@@ -574,7 +570,6 @@ describe("older-page prepend reuse", () => {
       build("full", corpus.slice(split), options);
       expect(items).toEqual(build("full", corpus, options, fresh()));
     }
-    // Seams that cannot prove reuse fall back; the rest must not.
     expect(reused).toBeGreaterThanOrEqual(minimum);
     resetChatThreadState();
   });

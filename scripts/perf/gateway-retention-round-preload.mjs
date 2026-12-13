@@ -1,5 +1,3 @@
-// Synthetic Gateway-only per-round measurement. Retained sampling is cumulative
-// from the seeded baseline; allocation and uninstrumented timing use separate runs.
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -105,7 +103,6 @@ if (isMainThread && process.send) {
   async function observe(message) {
     const elapsedMs = startedAt === undefined ? 0 : performance.now() - startedAt;
     const used = cpu ? process.threadCpuUsage(cpu) : { user: 0, system: 0 };
-    // Drop the prior event-loop turn's handles and collect twice before measuring.
     await nextTurn();
     await inspector.post("HeapProfiler.collectGarbage");
     await nextTurn();

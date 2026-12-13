@@ -66,6 +66,7 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
+  iosCompletion?: NotificationRunFacts["iosCompletion"];
   detail?: string;
   summarySource?: NotificationSummarySource;
   readSummary?: () => Promise<string | undefined>;
@@ -229,6 +230,7 @@ export function resolveEventNotificationIntent(
       urgency: "normal",
       ...routing,
       sessionScoped: true,
+      ...(run.iosCompletion ? { iosCompletion: run.iosCompletion } : {}),
       ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
       ...(sessionKey && reply
         ? {

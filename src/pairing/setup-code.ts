@@ -211,8 +211,6 @@ function resolvePairingSetupAuthLabel(
     }
     return { label: mode };
   }
-  // Setup codes carry their own bounded bootstrap credential. Proxy-only
-  // ingress retains its label even when a password serves local direct callers.
   if (mode === "trusted-proxy") {
     return { label: "trusted-proxy" };
   }
@@ -260,7 +258,6 @@ export async function resolvePairingGatewayUrl(
       ? { url: publicOriginUrl, source: "gateway.publicOrigin" }
       : { error: "Configured gateway.publicOrigin is invalid." }
     : undefined;
-  // A phone needs the sign-in route, but a loopback origin points back at the phone itself.
   if (
     publicOriginResult &&
     opts.publicOriginPreference === "mobile" &&
@@ -390,8 +387,6 @@ export async function resolvePairingSetupFromConfig(
   if (!urlResult.url) {
     return { ok: false, error: urlResult.error ?? "Gateway URL unavailable." };
   }
-  // Mobile dashboards use the paired endpoint path as their Control UI mount.
-  // Explicit overrides, remote endpoints, and configured proxy paths stay authoritative.
   const basePath = normalizeControlUiBasePath(cfgForAuth.gateway?.controlUi?.basePath);
   if (basePath && !explicitPublicUrl && urlResult.source !== "gateway.remote.url") {
     const url = new URL(urlResult.url);
@@ -410,8 +405,6 @@ export async function resolvePairingSetupFromConfig(
       requestedBootstrapProfile,
       FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
     ) && !isFullAccessMobilePairingUrl(urlResult.url);
-  // Keep plaintext LAN routes useful for node/chat access, but reserve admin
-  // handoff for TLS or same-host loopback, where no LAN observer exists.
   const issuedBootstrapProfile = accessDowngraded
     ? PAIRING_SETUP_BOOTSTRAP_PROFILE
     : requestedBootstrapProfile;

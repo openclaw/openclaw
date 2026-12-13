@@ -1,4 +1,3 @@
-// Service-worker activation and notification lifecycle contracts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -540,10 +539,9 @@ it.each([
     const shown = await worker.dispatchPush({ title: "Done", body: "", completion });
     expect(shown.options.data).toMatchObject(completion ? { completion } : {});
     const active = expectDefined(worker.windowClients[0], "foreground chat client");
+    const delivery = { type: "openclaw-completion-delivered" };
     if (announced) {
-      expect(active.postMessage).toHaveBeenCalledExactlyOnceWith({
-        type: "openclaw-completion-delivered",
-      });
+      expect(active.postMessage).toHaveBeenCalledExactlyOnceWith(delivery, []);
       expect(worker.clients.matchAll).toHaveBeenCalledExactlyOnceWith({ type: "window" });
     } else {
       expect(active.postMessage).not.toHaveBeenCalled();
@@ -554,9 +552,7 @@ it.each([
       "SPA client with an earlier URL",
     );
     if (announced) {
-      expect(initiallySettings.postMessage).toHaveBeenCalledExactlyOnceWith({
-        type: "openclaw-completion-delivered",
-      });
+      expect(initiallySettings.postMessage).toHaveBeenCalledExactlyOnceWith(delivery, []);
     } else {
       expect(initiallySettings.postMessage).not.toHaveBeenCalled();
     }

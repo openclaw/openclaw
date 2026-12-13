@@ -16,15 +16,11 @@ export type CommandPaletteOpenInput = CommandPaletteInputSnapshot & {
   mode?: CommandPaletteMode;
   returnFocus?: HTMLElement | null;
   submitRequested?: true;
-  /** Position of an explicitly typed @ retained only during the cold-input handoff. */
   mentionTrigger?: number;
-  /** Dropped/clipboard Files remain in memory until the canonical draft admits and reads them. */
   attachmentFiles?: readonly File[];
-  /** Composer-ready attachments, such as a transcript excerpt, staged into the new draft. */
   attachments?: readonly ChatAttachment[];
 };
 
-/** Read the live cold input when replacement focus is accepted; undefined means retired. */
 export type CommandPaletteInputHandoff = () => CommandPaletteOpenInput | undefined;
 
 export const COMMAND_PALETTE_TARGET_EVENT = "openclaw-command-palette-target";
@@ -32,7 +28,6 @@ export const COMMAND_PALETTE_OPEN_EVENT = "openclaw:command-palette-open";
 
 type CommandPaletteOpenDetail = { attachments: readonly ChatAttachment[] };
 
-/** Opens the new-session launcher with attachments; the shell keeps them in memory only. */
 export function openCommandPaletteWithAttachments(attachments: readonly ChatAttachment[]): void {
   window.dispatchEvent(
     new CustomEvent<CommandPaletteOpenDetail>(COMMAND_PALETTE_OPEN_EVENT, {
@@ -105,7 +100,6 @@ export function applyCommandPaletteTargetEvent(
 export type CommandPaletteElement = HTMLElement & {
   custodianAvailable: boolean;
   desktopAvailable: boolean;
-  /** The native getter is installed by the first committed palette setup. */
   isOpen?: boolean;
   openPalette: (input?: CommandPaletteOpenInput | CommandPaletteInputHandoff) => void;
   togglePalette: () => void;

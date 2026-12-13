@@ -343,7 +343,6 @@ describe("command palette people mentions", () => {
     expect(f.palette.isOpen).toBe(false);
     expect(vi.mocked(f.context.sessions.createResult).mock.calls[0]?.[0]?.mentions).toHaveLength(1);
     await openPalette(f.palette);
-    // The pending start owns its recipients; the launcher is an empty, editable draft.
     expect(f.input).toMatchObject({ disabled: false, readOnly: false, value: "" });
     expect(f.recipients()).toHaveLength(0);
     pressKey(f.input, "Enter", { ctrlKey: true, cancelable: true });
@@ -354,7 +353,6 @@ describe("command palette people mentions", () => {
       initialRun: { status: "started", runId: "mention-run" },
     });
     await vi.advanceTimersByTimeAsync(0);
-    // Acceptance never closes the next prompt.
     expect(f.palette.isOpen).toBe(true);
   });
 
@@ -391,7 +389,6 @@ describe("command palette people mentions", () => {
       }
       f.publish();
       await f.palette.updateComplete;
-      // An identity change closes the old draft before the next opening.
       if (!f.palette.isOpen) {
         await openPalette(f.palette);
       }

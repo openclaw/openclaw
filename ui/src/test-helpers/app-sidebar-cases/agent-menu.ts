@@ -242,7 +242,6 @@ describe("AppSidebar agent chip", () => {
 
     expect(context.agentSelection.state).toEqual({ selectedId: "research", scopeId: "research" });
     expect(dom.text(".sidebar-agent-card__name")?.trim()).toBe("research");
-    // Uncached agents resume Home and ask the Gateway to derive the face.
     expect(setSessionKey).toHaveBeenCalledWith("agent:research:main");
     expect(onNavigate).toHaveBeenCalledWith("chat", {
       pathname: "/chat/research",

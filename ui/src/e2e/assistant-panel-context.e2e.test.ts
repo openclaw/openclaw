@@ -73,7 +73,6 @@ suite.define(() => {
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
         await gateway.waitForRequest("sessions.messages.subscribe", { match: { key: workKey } });
-        // Click the glyph, not the button padding: session attention must not intercept Home.
         await page.locator(".sidebar-footer-bar__home .session-glyph__content").click();
         const panel = page.locator("openclaw-assistant-panel");
         await panel.locator("openclaw-chat-pane").waitFor();

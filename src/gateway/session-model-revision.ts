@@ -11,6 +11,7 @@ export function sessionModelRevision(
   workerInference?: "worker",
   runtimeOwnership?: AgentHarnessSessionRuntimeOwnership | null,
 ): string | undefined {
+  // Native bindings live outside the row; only their owner can certify an unchanged selection.
   if (resolveSessionPinnedHarnessId(entry) && runtimeOwnership === undefined) {
     return undefined;
   }

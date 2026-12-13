@@ -344,7 +344,6 @@ it("routes current mobile PRs to Checks and rejects hidden or superseded navigat
   expect(checksPage.querySelector("openclaw-chat-ci-details")).toBe(checksOwner);
   expect(query("openclaw-chat-ci-automation")).toBeNull();
   const staleChecks = button("Checks");
-  // Native receipts change synchronously; the previous rendered handler must retire before flush.
   element.details = details({ pullRequests: [pullRequest({ title: "Replacement PR" })] });
   staleChecks.click();
   expect(navigate).toHaveBeenCalledTimes(2);
