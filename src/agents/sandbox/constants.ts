@@ -41,6 +41,7 @@ export const DEFAULT_TOOL_ALLOW = [
   "get_goal",
   "create_goal",
   "update_goal",
+  "goal_wait",
 ] as const;
 
 // Provider docking: keep sandbox policy aligned with provider tool names.

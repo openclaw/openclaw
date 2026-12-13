@@ -10,6 +10,10 @@ export class SessionGoalTransitionError extends Error {
 export type SessionGoalWaitRejection =
   | "goal-not-found"
   | "goal-not-active"
+  // Exactly one wait exists per goal: a stored wait is refused a second one until
+  // it is cleared (a user turn, update_goal, an operator pause/complete/block,
+  // /goal resume, or its own wake), so no two waits can ever be concurrent.
+  | "goal-wait-already-armed"
   | "same-reason"
   | "count-budget"
   | "time-budget";
@@ -238,6 +242,15 @@ export function buildSessionGoalWait(
     throw new SessionGoalWaitRejectionError(
       "goal-not-active",
       `goal is ${accounted.status}, not active; a wait never revives a stopped goal`,
+    );
+  }
+  // Exactly one wait per goal (design decision of this round): a stored wait is
+  // refused a second one, loudly and without touching the store, so two waits can
+  // never be concurrent. The refusal spends no wait budget.
+  if (accounted.wait) {
+    throw new SessionGoalWaitRejectionError(
+      "goal-wait-already-armed",
+      `a wait is already stored until ${new Date(accounted.wait.untilMs).toISOString()} (reason: ${accounted.wait.reason}); exactly one wait exists per goal`,
     );
   }
   if (accounted.lastWaitReason && accounted.lastWaitReason === options.reason) {

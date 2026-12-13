@@ -72,6 +72,17 @@ describe("tool-catalog", () => {
     expect(resolveCoreToolProfiles("read")).toEqual(["coding"]);
   });
 
+  it("lists the opt-in goal wait beside the other goal tools", () => {
+    // The feature switch decides whether the factory builds the tool; the shared
+    // coding profile and the catalog section decide whether a session can see it.
+    expect(isKnownCoreToolId("goal_wait")).toBe(true);
+    expect(resolveCoreToolProfiles("goal_wait")).toEqual(["coding"]);
+    expect(resolveCoreToolFacts("goal_wait")?.factoryFamily).toBe("openclaw");
+    expect(resolveCoreToolProfilePolicy("coding")?.allow).toContain("goal_wait");
+    const ids = listCoreToolSections().flatMap((section) => section.tools.map((tool) => tool.id));
+    expect(ids).toContain("goal_wait");
+  });
+
   it.each([
     ["personal_instructions", { personalInstructionsEnabled: true }],
     ["agents_wait", { swarmEnabled: true }],
@@ -121,7 +132,11 @@ describe("tool-catalog", () => {
 
   it.each([
     ["minimal", ["presence", "session_status", "gateway"], ["exec", "message", "sessions_create"]],
-    ["coding", ["read", "exec", "bundle-mcp", "sessions_create"], ["browser", "message"]],
+    [
+      "coding",
+      ["read", "exec", "bundle-mcp", "sessions_create", "goal_wait"],
+      ["browser", "message"],
+    ],
     ["messaging", ["message", "bundle-mcp", "sessions_create"], ["exec", "process", "write"]],
   ] as const)("keeps the %s capability boundary", (profile, allowed, denied) => {
     const policy = resolveCoreToolProfilePolicy(profile);

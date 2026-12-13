@@ -24,9 +24,13 @@ import {
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
+import { isGoalWaitInvocationEligible, type GoalWaitInvocation } from "../goal-wait-invocation.js";
 import { stringEnum } from "../schema/typebox.js";
+import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import {
   type AnyAgentTool,
   ToolInputError,
@@ -41,6 +45,12 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
+  /**
+   * Host classification of the run that assembled this tool surface. Absent
+   * means the adapter supplied no trustworthy invocation facts, which is
+   * refused exactly like a run the host classified as ineligible.
+   */
+  goalWaitInvocation?: GoalWaitInvocation;
 };
 
 const GetGoalToolSchema = Type.Object({});
@@ -202,6 +212,55 @@ const GoalWaitToolSchema = Type.Object({
 });
 
 /**
+ * A wait belongs to an eligible invocation on the session that owns the goal: the
+ * host classification says the run is a top-level conversation turn, and the
+ * session key plus stored entry say it is neither a cron run nor a subagent
+ * envelope. Both facts are required and both are checked before any state
+ * change (no wait, no timer, no budget), so a caller never stores a wait that
+ * its own run cannot serve.
+ *
+ * The classification is the primary gate: an in-session automation runs under
+ * its conversation's own key, so key shape alone cannot decide eligibility. The
+ * key-shape check stays as an independent second gate so a misclassified or
+ * unclassified adapter cannot widen the tool by omitting the classification.
+ */
+export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
+  "goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+
+/**
+ * Whether this session can take the wake that a stored wait would arm.
+ *
+ * The rule is the dispatcher's own classification, not a second notion of
+ * "session": refused are cron runs and *every* subagent-envelope session -
+ * hidden, nested, incognito, a visible spawn and a child with an active binding
+ * alike. Today the classification is key-shaped: an in-session automation that
+ * runs under its conversation's own key is not yet distinguished here, which is
+ * a known gap recorded in the ADR. Only a top-level session that owns the goal
+ * may wait.
+ */
+async function canTakeGoalWaitWake(params: {
+  sessionKey: string;
+  agentId: string;
+  storePath: string;
+  cfg: OpenClawConfig;
+}): Promise<boolean> {
+  const { sessionKey, cfg } = params;
+  if (isCronRunSessionKey(sessionKey)) {
+    return false;
+  }
+  // A visible spawn carries a dashboard key, and only the stored entry tells it
+  // apart from an interactive dashboard session: this is the dispatcher's own
+  // entry read (session-event-target uses the same helper), and the classifier
+  // needs the entry for exactly that key shape.
+  const entry = await readSessionEntryReadOnlyInWorker({
+    sessionKey,
+    agentId: params.agentId,
+    storePath: params.storePath,
+  });
+  return !isSubagentEnvelopeSession(sessionKey, { cfg, entry });
+}
+
+/**
  * The explicit, durable wait. Waiting is a deliberate choice, never a way to
  * dodge a blocker: the goal stays active, exactly one wake resumes it, and the
  * waits are counted and budgeted per goal.
@@ -220,12 +279,33 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       const settings = resolveGoalWaitSettings(options.config ?? {});
       if (!settings.enabled) {
         // Fails loudly instead of silently no-oping: with the switch off the tool
-        // is not in the catalog, so reaching this is already a caller error.
+        // is not on the agent-facing surface, so reaching this is a caller error.
         return jsonResult({
           status: "error",
           error:
             "goal_wait is disabled: agents.defaults.experimental.goalWait is not true. No wait was stored.",
           nextAction: "Continue the goal normally; do not wait.",
+        });
+      }
+      // Reachability is not enough: the invocation must be eligible and the
+      // session must be able to take the wake. Both checks run before any state
+      // change, so a refused run neither stores a wait nor arms a timer nor
+      // spends wait budget.
+      if (
+        !isGoalWaitInvocationEligible(options.goalWaitInvocation) ||
+        !(await canTakeGoalWaitWake({
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          cfg: options.config ?? {},
+        }))
+      ) {
+        return jsonResult({
+          status: "error",
+          code: "goal-wait-unwakeable-run",
+          error: GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL,
+          nextAction:
+            "Do not retry goal_wait here. Report the external condition and end this run; the session that owns the goal can wait.",
         });
       }
       const reason = readToolStringParam(params, "reason", { required: true });
@@ -258,9 +338,19 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           status: "error",
           error: result.error,
           code: result.code,
+          ...(result.existingWait
+            ? {
+                existingWait: {
+                  until: new Date(result.existingWait.untilMs).toISOString(),
+                  reason: result.existingWait.reason,
+                },
+              }
+            : {}),
           ...(result.attentionRecorded ? { attention: "wait-budget" as const } : {}),
           nextAction:
-            "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
+            result.code === "goal-wait-already-armed"
+              ? "Exactly one wait exists per goal, so no second wait was stored. The standing wait names itself above: a user turn, update_goal, an operator /goal pause|complete|block, /goal resume or its own wake clears it when that wake fires. Call goal_wait again only after that, and only for a NEW reason with new evidence."
+              : "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
         });
       }
       const until = result.goal.wait?.untilMs ?? request.untilMs;

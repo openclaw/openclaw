@@ -36,6 +36,7 @@ import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+import { createGoalWaitTool } from "./tools/goal-tools.js";
 import * as inProcessGateway from "./tools/in-process-gateway.js";
 
 vi.mock("./openclaw-plugin-tools.js", () => ({
@@ -973,5 +974,73 @@ describe("gateway client capability tool filtering", () => {
         "progress_card",
       ),
     ).toBe(false);
+  });
+});
+
+describe("openclaw-tools goal wait gating", () => {
+  const plan = createOpenClawOnlyToolConstructionPlan();
+  const codingTools = (config?: OpenClawConfig) =>
+    createOpenClawCodingTools({
+      ...(config ? { config } : {}),
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      wrapBeforeToolCallHook: false,
+      toolConstructionPlan: plan,
+    });
+
+  it("exposes goal_wait to a coding-profile run only while the switch is on", () => {
+    const enabled: OpenClawConfig = {
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
+      tools: { profile: "coding" },
+    };
+    const on = codingTools(enabled);
+    const off = codingTools({
+      agents: { entries: { main: {} } },
+      tools: { profile: "coding" },
+    });
+    expect(hasTool(on, "goal_wait")).toBe(true);
+    expect(hasTool(off, "goal_wait")).toBe(false);
+    for (const name of ["get_goal", "create_goal", "update_goal"]) {
+      expect(hasTool(on, name), name).toBe(true);
+    }
+  });
+
+  it("advertises no goal_wait that the handler would refuse (no resolved config)", async () => {
+    // Factory and handler read the same config. A run without a resolved config of
+    // its own must therefore advertise no goal_wait: the handler would answer
+    // "is disabled" - a tool that only refuses is worse than an absent one.
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
+      tools: { profile: "coding" },
+    });
+    const tools = codingTools();
+    expect(hasTool(tools, "goal_wait")).toBe(false);
+    // The invariant the absence encodes, taken straight from the handler.
+    const bare = createGoalWaitTool({
+      agentSessionKey: "agent:main:main",
+      runSessionKey: "agent:main:main",
+      sessionAgentId: "main",
+    });
+    const result = await bare.execute("call-no-config", { seconds: 60, reason: "waiting for CI" });
+    expect(result.details).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("goal_wait is disabled"),
+    });
+  });
+
+  it("keeps a run-specific false authoritative over the live runtime config", () => {
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
+      tools: { profile: "coding" },
+    });
+    const off = codingTools({
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: false } } },
+      tools: { profile: "coding" },
+    });
+    expect(hasTool(off, "goal_wait")).toBe(false);
+  });
+
+  it("allows goal_wait in the default sandbox policy", () => {
+    expect(resolveSandboxToolPolicyForAgent(undefined, "main").allow).toContain("goal_wait");
   });
 });

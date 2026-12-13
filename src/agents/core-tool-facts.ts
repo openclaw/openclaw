@@ -156,6 +156,9 @@ export const CORE_TOOL_DEFINITIONS = [
     ["get_goal", { replay: "both" }],
     ["create_goal"],
     ["update_goal"],
+    // Listed unconditionally like the other goal tools: the opt-in switch decides
+    // whether the factory builds it, and the shared coding profile decides exposure.
+    ["goal_wait"],
     ["progress_card"],
     ["ask_user", { profiles: ["coding", "messaging"] }],
     // Owned by the skill-workshop plugin; listed for profile and group membership.

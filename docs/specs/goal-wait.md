@@ -25,31 +25,77 @@ Add a model-facing tool `goal_wait` together with a persisted wait state on the 
 9. **Failure**: if the wait cannot be persisted, `goal_wait` fails loudly (never a silent no-op); likewise if no wake path can be armed or reconciled.
 10. **Audit / visibility**: `goal_changed` session-state event on set and clear (existing recorder, summary `goal waiting until <ISO>` / `goal wait cleared`), `get_goal` returns `wait`, and the operator surfaces show "waiting until X — reason" plus "waited: Nx / total". The wait text never carries the objective.
 
+### Measured boundary on this base (unchanged by this change)
+
+The wake mechanics in 4 and 8 are the base's (`pro/main`); this change does not touch them.
+Four independent review rounds measured that a wait can be delayed or lost while overlapping
+reads/writes race around the in-process timer (probes and raw evidence:
+`reports/2026-12-13-goal-wait-sol-review{,2,3,4,5}.md`): the newer wait can keep its stored
+state yet receive no wake until the next reconciliation (an admitted turn or a restart), and a
+stale pass can deliver late. Consequences kept honest: "exactly one wake" holds on the ordinary
+path; "no double wake" was verified for serial scans only. Reaching more sessions exposes that
+weakness - fix the wake path before relying on waits in production.
+
 ### Config
 
-`agents.defaults.experimental.goalWait` (boolean, default **false**) gates the tool's presence in the catalog (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals.
+`agents.defaults.experimental.goalWait` (boolean, default **false**) gates whether a run's agent-facing tool surface advertises `goal_wait` (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. With the switch off the tool is absent from the agent-facing surface; the static `tools.catalog` inventory still lists the id. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals - with one measured exception on this base: a timer that was already armed while the switch was on resolves its switch when it is armed, not when it fires, so it can still deliver once after the switch is turned off (probe in `reports/2026-12-13-goal-wait-sol-pr91.md`).
 
 ## Touched surfaces (verify each on this base)
 
-| Surface                                                             | Change                                                                                                        |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `src/agents/tools/goal-tools.ts`                                    | new `goal_wait` tool builder, catalog-visible only with the switch on                                         |
-| goal tool registration / descriptor / tool catalog                  | register next to the existing goal tools (name the exact file on this line)                                   |
-| `packages/gateway-protocol/src/schema/sessions-goal.ts`             | optional `wait` shape, goal-level wait counters, attention kind                                               |
-| config schema (experimental flags owner)                            | `goalWait`                                                                                                    |
-| `src/config/sessions/goals.ts` + goal transitions                   | persist/clear `wait`; clear on complete/blocked/pause/resume                                                  |
-| `src/auto-reply/reply/goal-continuation.ts`                         | wait-aware eligibility (3), prompt (5), one-wake (4)                                                          |
-| `src/auto-reply/reply/agent-runner-result.ts`, `followup-runner.ts` | call sites stay; wait logic lives in the coordinator, no duplicate owner                                      |
-| new `src/auto-reply/reply/goal-wait.ts`                             | wait state, wake prompt, process timer + reconciliation pass                                                  |
-| new `src/auto-reply/reply/goal-wait-startup.ts`                     | startup scan of a store's persisted waits (re-arm / wake)                                                     |
-| `src/gateway/server-startup-session-migration.ts`                   | calls the startup scan per admitted store when the switch is on                                               |
-| `src/auto-reply/reply/queue/state.ts`                               | unchanged (wake uses the existing queue)                                                                      |
-| `docs/tools/goal.md`, `docs/specs/goal-wait.md`                     | new section / this ADR                                                                                        |
-| tests                                                               | goal tools, goal continuation (wait suppression/cancel), wait unit tests, startup restart reconciliation test |
+| Surface                                                                                          | Change                                                                                                        |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `src/agents/tools/goal-tools.ts`                                                                 | new `goal_wait` tool builder, catalog-visible only with the switch on                                         |
+| goal tool registration / descriptor / tool catalog                                               | register next to the existing goal tools (name the exact file on this line)                                   |
+| `packages/gateway-protocol/src/schema/sessions-goal.ts`                                          | optional `wait` shape, goal-level wait counters, attention kind                                               |
+| config schema (experimental flags owner)                                                         | `goalWait`                                                                                                    |
+| `src/config/sessions/goals.ts` + goal transitions                                                | persist/clear `wait`; clear on complete/blocked/pause/resume                                                  |
+| `src/auto-reply/reply/goal-continuation.ts`                                                      | wait-aware eligibility (3), prompt (5), one-wake (4)                                                          |
+| `src/auto-reply/reply/agent-runner-result.ts`, `followup-runner.ts`                              | call sites stay; wait logic lives in the coordinator, no duplicate owner                                      |
+| new `src/auto-reply/reply/goal-wait.ts`                                                          | wait state, wake prompt, process timer + reconciliation pass                                                  |
+| new `src/auto-reply/reply/goal-wait-startup.ts`                                                  | startup scan of a store's persisted waits (re-arm / wake)                                                     |
+| new `src/agents/goal-wait-invocation.ts`                                                         | host classification of the run for `goal_wait` eligibility (fail-closed)                                      |
+| `src/agents/embedded-agent-runner/run/attempt-tool-prepare.ts`                                   | resolves that classification once per attempt from host-authored facts                                        |
+| `src/agents/core-tool-facts.ts`, `src/agents/tool-catalog.ts`, `src/agents/sandbox/constants.ts` | reachability: catalog fact + description, sandbox default allow                                               |
+| `src/gateway/server-startup-session-migration.ts`                                                | calls the startup scan per admitted store when the switch is on                                               |
+| `src/auto-reply/reply/queue/state.ts`                                                            | unchanged (wake uses the existing queue)                                                                      |
+| `docs/tools/goal.md`, `docs/specs/goal-wait.md`                                                  | new section / this ADR                                                                                        |
+| tests                                                                                            | goal tools, goal continuation (wait suppression/cancel), wait unit tests, startup restart reconciliation test |
 
 ## Regression guard
 
 Switch off by default and inert when off; the tool schema is built statically from config (prompt-prefix stability must stay green); no new owner beside the follow-up queue; the existing goal, goal-operation receipt and verification suites stay green with the switch off (`goals-operations.test.ts`), and `pnpm tsgo:core` stays green.
+
+## Reachability, eligibility and one wait per goal (implemented in `feat/goal-wait-reachability-eligibility`)
+
+This round makes `goal_wait` reachable and refuses runs that cannot serve its
+wake. It changes **no** wake-path code: `src/auto-reply/reply/goal-wait.ts`,
+`goal-wait-startup.ts` and `goal-continuation.ts` stay exactly as on `pro/main`.
+
+**Reachability.** Three facts must agree before a run can call the tool: the opt-in
+switch (unchanged), `goal_wait` in the `agents` core-tool catalog facts (shared
+`coding` profile, like `update_goal`), and admission in the sandbox default
+allowlist. With the switch off the tool is absent from the run's agent-facing
+surface; the static `tools.catalog` inventory still lists the id.
+
+**One wait per goal.** While a wait is stored, a second `goal_wait` is refused
+inside the same transaction that would have written it
+(`code: goal-wait-already-armed`), with the standing wait named back (its deadline
+and reason). Nothing changes: no wait, no counter, no attention marker, no wait
+budget. The model clears the standing wait first (a user turn, `update_goal`, an
+operator `/goal pause|complete|block` or `/goal resume`) and may then wait again.
+
+**Eligibility.** The host resolves the classification once per attempt from
+host-authored facts (`classifyGoalWaitInvocation`,
+`src/agents/goal-wait-invocation.ts`); the tool refuses before any state change.
+Only a top-level conversation turn (`trigger` `user`, or an unscheduled session
+event) is eligible. Refused with `code: goal-wait-unwakeable-run` are scheduler
+admissions (`admissionSource` `operator-schedule`/`requester-schedule`),
+scheduled-origin successors, cron envelopes (a cron trigger or the `operator.cron`
+start grant), every spawned run (hidden, nested, incognito, visible spawn, bound
+child - a binding changes nothing) and any run the host cannot classify
+(fail-closed). Session-key shape (`isCronRunSessionKey` and
+`isSubagentEnvelopeSession`, with the same session-entry read
+`session-event-target.ts` uses) is an independent second gate.
 
 ## Non-goals
 
