@@ -23,6 +23,24 @@ struct RootTabsPresentationTests {
             authorization: .notDetermined, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
     }
 
+    @Test func `failed notification registration stays on and recovers after a retry`() {
+        let failed = NotificationDeliveryInputs(
+            gatewayConnected: true, hasDeviceToken: true, registrationSubmitted: false)
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: failed) == .notReady)
+        var retried = failed
+        retried.registrationSubmitted = true
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .ready)
+        #expect(NotificationDeliveryState.resolve(choiceOn: false, inputs: failed) == .off)
+        #expect(NotificationDeliveryState.resolve(
+            choiceOn: true,
+            inputs: .init(gatewayConnected: false, hasDeviceToken: true, registrationSubmitted: false))
+            == .waitingForGateway)
+        #expect(NotificationDeliveryState.resolve(
+            choiceOn: true,
+            inputs: .init(gatewayConnected: true, hasDeviceToken: false, registrationSubmitted: false))
+            == .waitingForApple)
+    }
+
     @Test func `sidebar destinations resolve to native screens or dashboard routes`() {
         let expected: [RootTabs.SidebarDestination: RootTabs.SidebarScreen] = [
             .chat: .chat, .sessions: .sessions,

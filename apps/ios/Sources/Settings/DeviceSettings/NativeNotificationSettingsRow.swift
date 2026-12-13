@@ -21,12 +21,6 @@ struct NativeNotificationSettingsRow: View {
             (!PushBuildConfig.current.usesOpenClawHostedRelay || PushEnrollmentConsent.disclosureAccepted)
     }
 
-    private var registrationComplete: Bool {
-        guard let authorization else { return false }
-        return SettingsNotificationStatus(authorization).allowsNotifications &&
-            self.enrollmentEnabled && self.appModel.hasSubmittedNotificationRegistration
-    }
-
     /// The switch shows what this iPhone will do: on once iOS allows alerts and the app is set up
     /// to receive them. While a change is in flight it holds the value the person chose.
     private var isOn: Bool {
@@ -39,15 +33,61 @@ struct NativeNotificationSettingsRow: View {
             disclosureAccepted: PushEnrollmentConsent.disclosureAccepted)
     }
 
+    /// Setup progress once the choice is on. The switch keeps the person's choice; this line
+    /// says when this iPhone can't receive alerts yet.
+    private var delivery: NotificationDeliveryState {
+        NotificationDeliveryState.resolve(
+            choiceOn: self.isOn && self.pendingValue == nil,
+            inputs: .current(self.appModel))
+    }
+
     private var statusText: String? {
         if let errorText { return errorText }
-        guard self.isOn, self.pendingValue == nil, !self.registrationComplete else { return nil }
-        if !self.appModel.gatewayConnected { return String(localized: "Waiting for OpenClaw") }
-        if !self.appModel.hasAPNsDeviceToken { return String(localized: "Waiting for Apple") }
-        return nil
+        switch self.delivery {
+        case .off, .ready: return nil
+        case .waitingForGateway: return String(localized: "Waiting for OpenClaw")
+        case .waitingForApple: return String(localized: "Waiting for Apple")
+        case .notReady: return String(localized: "Not ready")
+        }
     }
 
     var body: some View {
+        Group {
+            self.toggle
+            // Registration didn't go through while everything it needs is here: retry it in place,
+            // without turning alerts off or unregistering this iPhone.
+            if self.delivery == .notReady {
+                Button {
+                    self.activate(openSettingsIfDenied: false)
+                } label: {
+                    Text("Try Again").font(SettingsType.label)
+                }
+                .disabled(self.actionTask != nil)
+                .accessibilityIdentifier("NativeSettings.Notifications.Retry")
+            }
+        }
+        .background(NativeNotificationConsentAnchor(view: self.consentAnchor))
+        .onAppear { self.isVisible = true }
+        .onDisappear {
+            self.isVisible = false
+            self.actionTask?.cancel()
+            self.actionTask = nil
+            self.pendingValue = nil
+            self.consent.cancel()
+        }
+        .task { await self.refreshAuthorization() }
+        .onChange(of: self.scenePhase) { _, phase in
+            guard phase == .active else { return }
+            if self.resumesActivation {
+                self.resumesActivation = false
+                self.activate(openSettingsIfDenied: false)
+            } else {
+                Task { await self.refreshAuthorization() }
+            }
+        }
+    }
+
+    private var toggle: some View {
         Toggle(isOn: Binding(
             get: { self.isOn },
             set: { enabled in
@@ -69,25 +109,6 @@ struct NativeNotificationSettingsRow: View {
             .tint(OpenClawBrand.switchOn)
                 .disabled(self.actionTask != nil)
                 .accessibilityIdentifier("NativeSettings.Notifications")
-                .background(NativeNotificationConsentAnchor(view: self.consentAnchor))
-                .onAppear { self.isVisible = true }
-                .onDisappear {
-                    self.isVisible = false
-                    self.actionTask?.cancel()
-                    self.actionTask = nil
-                    self.pendingValue = nil
-                    self.consent.cancel()
-                }
-                .task { await self.refreshAuthorization() }
-                .onChange(of: self.scenePhase) { _, phase in
-                    guard phase == .active else { return }
-                    if self.resumesActivation {
-                        self.resumesActivation = false
-                        self.activate(openSettingsIfDenied: false)
-                    } else {
-                        Task { await self.refreshAuthorization() }
-                    }
-                }
     }
 
     private func refreshAuthorization() async {
@@ -136,6 +157,7 @@ struct NativeNotificationSettingsRow: View {
             {
                 await self.appModel
                     .retryNotificationRegistration(shouldContinue: { !Task.isCancelled && self.isVisible })
+                NotificationDeliveryInputs.fixtureDidRetry()
             }
         }
     }

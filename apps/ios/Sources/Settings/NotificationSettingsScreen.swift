@@ -74,18 +74,25 @@ struct NotificationSettingsScreen: View {
 /// The Settings root row for Notifications. It says Off until iOS allows alerts and this iPhone is
 /// set up to receive them, and nothing once they work.
 struct NotificationSettingsHubRow: View {
+    @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(NotificationServingPreference.storageKey)
     private var servingEnabled = NotificationServingPreference.defaultEnabled
     @State private var authorization: UNAuthorizationStatus?
 
-    private var isOff: Bool {
-        guard let authorization else { return false }
-        return !NotificationDeliveryChoice.isOn(
+    /// Off until the choice is on, Not ready until this iPhone can receive alerts, then quiet.
+    private var value: LocalizedStringKey? {
+        guard let authorization else { return nil }
+        let choiceOn = NotificationDeliveryChoice.isOn(
             authorization: authorization,
             servingEnabled: self.servingEnabled,
             usesHostedRelay: PushBuildConfig.current.usesOpenClawHostedRelay,
             disclosureAccepted: PushEnrollmentConsent.disclosureAccepted)
+        switch NotificationDeliveryState.resolve(choiceOn: choiceOn, inputs: .current(self.appModel)) {
+        case .off: return "Off"
+        case .ready: return nil
+        case .waitingForGateway, .waitingForApple, .notReady: return "Not ready"
+        }
     }
 
     var body: some View {
@@ -96,9 +103,9 @@ struct NotificationSettingsHubRow: View {
                 } icon: {
                     NativeSettingsRowIcon(systemName: "bell")
                 }
-                if self.isOff {
+                if let value = self.value {
                     Spacer(minLength: 8)
-                    SettingsValueText("Off")
+                    SettingsValueText(.localized(value))
                 }
             }
         }
@@ -128,5 +135,56 @@ enum NotificationDeliveryChoice {
     {
         SettingsNotificationStatus(authorization).allowsNotifications && servingEnabled &&
             (!usesHostedRelay || disclosureAccepted)
+    }
+}
+
+/// What the app model knows about this iPhone's alert registration.
+struct NotificationDeliveryInputs: Equatable {
+    var gatewayConnected: Bool
+    var hasDeviceToken: Bool
+    var registrationSubmitted: Bool
+
+    @MainActor
+    static func current(_ appModel: NodeAppModel) -> Self {
+        #if DEBUG
+        if let fixture { return fixture }
+        #endif
+        return Self(
+            gatewayConnected: appModel.gatewayConnected,
+            hasDeviceToken: appModel.hasAPNsDeviceToken,
+            registrationSubmitted: appModel.hasSubmittedNotificationRegistration)
+    }
+
+    #if DEBUG
+    /// Screenshot fixture: registration fails until the person retries.
+    @MainActor private static var fixture: Self? =
+        ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-notification-registration-failure")
+        ? Self(gatewayConnected: true, hasDeviceToken: true, registrationSubmitted: false)
+        : nil
+    #endif
+
+    @MainActor
+    static func fixtureDidRetry() {
+        #if DEBUG
+        self.fixture?.registrationSubmitted = true
+        #endif
+    }
+}
+
+/// Setup progress for this iPhone once alerts are chosen.
+enum NotificationDeliveryState: Equatable {
+    case off
+    case waitingForGateway
+    case waitingForApple
+    /// Everything registration needs is here, but it hasn't been submitted.
+    case notReady
+    case ready
+
+    static func resolve(choiceOn: Bool, inputs: NotificationDeliveryInputs) -> Self {
+        guard choiceOn else { return .off }
+        if inputs.registrationSubmitted { return .ready }
+        if !inputs.gatewayConnected { return .waitingForGateway }
+        if !inputs.hasDeviceToken { return .waitingForApple }
+        return .notReady
     }
 }
