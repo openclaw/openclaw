@@ -44,7 +44,7 @@ export function buildContinuationLines(
   return [isMinimal ? "## Chain Delegation" : "## Continuation & Delegation", ...lines, ""];
 }
 
-export function continuationChoices(availableTools: ReadonlySet<string>, child = false): string[] {
+function continuationChoices(availableTools: ReadonlySet<string>, child = false): string[] {
   const work = availableTools.has("continue_work");
   const delegate = availableTools.has("continue_delegate");
   const lines = child ? subagentContinuationSections(work, delegate ? "tool" : undefined) : [];
