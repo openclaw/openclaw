@@ -7,7 +7,6 @@ import { ToolInputError } from "./tools/common.js";
 
 function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {
   const entries = ctx.catalogRef?.current?.entries ?? [];
-  // Resolve the effective binding before selecting the core tool so client shadows win.
   const processTool =
     !ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, "process")
       ? createCodeModeCatalogBindings(
@@ -26,7 +25,6 @@ function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {
   );
 }
 
-/** Resolves the parked run one wait may resume; only its own agent run and session may. */
 export function resolveCodeModeWaitRun(runId: string, ctx: ToolSearchToolContext) {
   if (resumingRunIds.has(runId)) {
     throw new ToolInputError(

@@ -46,7 +46,6 @@ const inputRecovery = new AsyncContext<{
   active: boolean;
 }>(Symbol("agentInputRecovery"));
 
-/** Recovery's own admission can cross its input wait, never native database admission. */
 export async function withAgentInputRecovery<T>(
   owner: AgentDatabasePreparation | undefined,
   agentId: string,
@@ -59,12 +58,10 @@ export async function withAgentInputRecovery<T>(
   try {
     return await inputRecovery.run(scope, run);
   } finally {
-    // Descendants resume ordinary observation after queue custody has transferred.
     scope.active = false;
   }
 }
 
-/** Carry readiness observation without borrowing startup's database access. */
 export function withAgentDatabasePreparationContext<T>(
   resolveOwner: () => AgentDatabasePreparation | undefined,
   run: () => T,
@@ -72,7 +69,6 @@ export function withAgentDatabasePreparationContext<T>(
   return preparation.getStore() === resolveOwner ? run() : preparation.run(resolveOwner, run);
 }
 
-/** Capture only the Gateway lifetime's observer, not the request's async context. */
 export function captureAgentDatabaseIntegrityObserver() {
   return preparation.getStore()?.()?.observePreparedIntegrity;
 }
@@ -84,7 +80,6 @@ export function waitForAgentDatabasePreparation(
   return preparation.getStore()?.()?.waitForAgentPreparation(agentId, options);
 }
 
-/** Wait before acquiring write/session authority; startup alone owns the completion and budget. */
 export function waitForAgentDatabaseWriteAdmission(
   agentId: string,
   options: {
@@ -103,7 +98,6 @@ export function waitForAgentDatabaseWriteAdmission(
   });
 }
 
-/** Wait for the logical agent's database and the selected physical store's retained inputs. */
 export function waitForAgentInputAdmission(
   agentId: string,
   options: (

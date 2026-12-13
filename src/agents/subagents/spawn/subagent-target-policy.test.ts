@@ -135,7 +135,6 @@ describe("subagent target policy", () => {
       allowAgents: ["main", "lead"],
       requireAgentId: false,
     });
-    // Each field falls back on its own: an override of one keeps the default of the other.
     expect(
       resolveSubagentSpawnTargetConfig(
         {

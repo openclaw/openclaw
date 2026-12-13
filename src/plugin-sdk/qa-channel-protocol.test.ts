@@ -37,7 +37,6 @@ it("loads natively when the private QA SDK alias selects its source", async () =
     compilerOptions: { paths: Record<string, string[]> };
   };
   const tsconfig = path.join(root, "tsconfig.json");
-  // Only the native resolver may supply SDK aliases; keep tsx's workspace imports.
   fs.writeFileSync(
     tsconfig,
     JSON.stringify({

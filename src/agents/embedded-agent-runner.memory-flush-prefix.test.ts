@@ -98,7 +98,7 @@ it.each([
         config.tools!.codeMode = true;
       }
       if (arm !== "overflow") {
-        delete config.tools!.toolSearch; // Use the built-in discovery profile.
+        delete config.tools!.toolSearch;
       }
       if (arm === "scheduled-unprofiled-write-only") {
         config.tools!.deny = ["read"];

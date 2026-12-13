@@ -41,7 +41,6 @@ it.each<{
   });
   expect(result.apiKey).toBe(expected);
   if (!expected) {
-    // EC2/ECS instance-role auth must not acquire a fabricated AWS_PROFILE marker.
     expect(result).toBe(provider);
   }
 });

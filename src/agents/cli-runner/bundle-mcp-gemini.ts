@@ -65,7 +65,6 @@ export async function writeGeminiSystemSettings(
       if (headers) {
         next.headers = Object.fromEntries(
           Object.entries(headers).map(([headerName, value]) => {
-            // Gemini needs concrete headers, using the inherited run env before process env.
             const decoded = decodeHeaderEnvPlaceholder(value);
             if (!decoded) {
               return [headerName, value];

@@ -76,7 +76,6 @@ afterEach(async () => {
     release();
   }
   await Promise.allSettled(pending.splice(0));
-  // Join the actual default-budget kicks too; this suite does not disable retention.
   let joined = -1;
   while (joined !== queued.mock.results.length) {
     joined = queued.mock.results.length;
@@ -146,7 +145,6 @@ function closeCold(f: ReturnType<typeof fixture>) {
 }
 
 function requireSchemaRepair(databasePath: string) {
-  // Missing uniqueness still requires native verification before updater admission.
   using database = openNodeSqliteDatabase(databasePath);
   database.exec("DROP INDEX idx_agent_transcript_message_idempotency");
 }
@@ -464,7 +462,6 @@ it.each(["dispose", "physical replacement"] as const)(
         fs.renameSync(replacementPath, f.databasePath);
       }
       gate.release.resolve();
-      // Native retirement can wrap the typed admission refusal before returning its result.
       await expect(operation).rejects.toSatisfy(
         (error: unknown) =>
           error instanceof Error &&
@@ -584,8 +581,6 @@ it.each(["relative native reopen"] as const)(
       operation,
       "Patch settled before its root-selection updater",
     );
-    // Control: unchanged caller inputs now resolve elsewhere; the operation must use
-    // its private resolved root, not repeat ambient selection after its await.
     expect(resolveStateDir(env)).toBe(path.join(successor, "state"));
     await expect(operation).resolves.toMatchObject({
       sessionId: "original",

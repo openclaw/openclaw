@@ -393,9 +393,28 @@ export async function discardResponse(response: Response): Promise<void> {
 }
 
 export async function readBoundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
+  const overflow = () => new ControlUiGitHubError(502, "GitHub response exceeded the size limit");
   try {
+    const length = response.headers.get("content-length");
+    const encoding = response.headers.get("content-encoding");
+    if (
+      response.type === "basic" &&
+      length !== null &&
+      /^\d+$/u.test(length) &&
+      !response.headers.has("transfer-encoding") &&
+      (encoding === null || encoding.toLowerCase() === "identity")
+    ) {
+      if (Number(length) > maxBytes) {
+        throw overflow();
+      }
+      const body = Buffer.from(await response.arrayBuffer());
+      if (body.byteLength > maxBytes) {
+        throw overflow();
+      }
+      return body;
+    }
     return await readResponseWithLimit(response, maxBytes, {
-      onOverflow: () => new ControlUiGitHubError(502, "GitHub response exceeded the size limit"),
+      onOverflow: overflow,
     });
   } finally {
     await discardResponse(response);
@@ -619,6 +638,7 @@ const jsonCaches = new WeakMap<
 >();
 const GITHUB_JSON_CACHE_BYTES = 8 * 1024 * 1024;
 const GITHUB_JSON_CACHE_ENTRIES = 128;
+const projectedJsonCaches = new WeakMap<(value: unknown) => unknown, typeof jsonCaches>();
 
 /** Revalidate every GET; only GitHub's 304 permits reuse, never a local TTL. */
 export async function fetchGitHubJsonPage(
@@ -631,11 +651,17 @@ export async function fetchGitHubJsonPage(
     beforeRedirect?: (url: URL) => Promise<void>;
     identity?: Parameters<typeof fetchGitHubApi>[4];
     signal?: AbortSignal;
+    project?: (value: unknown) => unknown;
   } = {},
 ): Promise<GitHubJsonPage> {
-  const { maxBytes = GITHUB_JSON_MAX_BYTES, apiBaseUrl = GITHUB_API_BASE_URL } = options;
-  const cache = jsonCaches.get(fetchImpl) ?? { pages: new Map(), bytes: 0 };
-  jsonCaches.set(fetchImpl, cache);
+  const { maxBytes = GITHUB_JSON_MAX_BYTES, apiBaseUrl = GITHUB_API_BASE_URL, project } = options;
+  let caches = jsonCaches;
+  if (project) {
+    caches = projectedJsonCaches.get(project) ?? new WeakMap();
+    projectedJsonCaches.set(project, caches);
+  }
+  const cache = caches.get(fetchImpl) ?? { pages: new Map(), bytes: 0 };
+  caches.set(fetchImpl, cache);
   const key = JSON.stringify([apiBaseUrl, rawUrl, githubApiCredentialCacheScope(token), maxBytes]);
   const cached = cache.pages.get(key);
   const remove = (entryKey: string) => {
@@ -677,7 +703,7 @@ export async function fetchGitHubJsonPage(
     const { value, bytes } = await readGitHubJsonBody(response, maxBytes);
     // Replace after body I/O so overlapping reads account only the retained page.
     remove(key);
-    const page = { value, link: response.headers.get("link") };
+    const page = { value: project ? project(value) : value, link: response.headers.get("link") };
     const etag = response.headers.get("etag");
     if (
       etag &&
@@ -687,7 +713,7 @@ export async function fetchGitHubJsonPage(
       !/\bno-store\b/iu.test(response.headers.get("cache-control") ?? "")
     ) {
       // JSON has no cycles or accessors. Iteration also accepts deeply nested input.
-      const pending = [value];
+      const pending = [page.value];
       while (pending.length > 0) {
         const item = pending.pop();
         if (item !== null && typeof item === "object") {

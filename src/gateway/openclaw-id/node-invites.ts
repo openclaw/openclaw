@@ -1,4 +1,3 @@
-// Node invitation operations reuse the authority owner's serialized load/commit lane.
 import {
   registerNodeInvite,
   submitNodeRedemption,
@@ -13,7 +12,6 @@ import type { StoredClaw } from "./claw-store.js";
 import { isPendingExpired } from "./invite-expiry.js";
 import { withSweptInvites } from "./invite-sweep.js";
 
-/** Public node invitation fields exposed only to owners; description is self-reported. */
 type NodeInviteView = {
   inviteId: string;
   label: string;
@@ -31,7 +29,6 @@ type NodeInviteView = {
     | undefined;
 };
 
-/** Owner-only node invitations, without the stored proof key. */
 export async function listNodeInviteViews(
   record: StoredClaw | undefined,
   now: number,
@@ -83,7 +80,6 @@ export function createNodeInviteOperations(owner: {
 }) {
   const { serialize, load, commit } = owner;
   return {
-    /** Registers an owner-signed node invitation directly, never from mailbox mail. */
     registerNodeInvite(
       input: { cap: unknown; proofKey: Uint8Array },
       channel: Channel,
@@ -103,7 +99,6 @@ export function createNodeInviteOperations(owner: {
           channel,
           now,
         });
-        // Tunnel HTTP requires both a valid signature and a still-current owner transport.
         if (isCallerOwner && !isCallerOwner()) {
           return {
             ok: false,
@@ -122,7 +117,6 @@ export function createNodeInviteOperations(owner: {
       });
     },
 
-    /** Records a W-signed accountless node request as pending; only owner approval admits it. */
     redeemNode(input: unknown): Promise<AuthorityAccepted | AuthorityRefusal> {
       return serialize(async () => {
         const stored = await load();

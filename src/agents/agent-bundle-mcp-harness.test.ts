@@ -439,7 +439,6 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       .mcpAppPreview?.mcpApp?.viewId;
     const view = getMcpAppViewLease(viewId!, runtime)!;
     expect(view.allowedAppToolNames).toEqual(new Set(["safe-app", "show"]));
-    // App calls recheck current policy, so the probe supplies the session's Gateway context.
     const cfg = { mcp: { apps: { enabled: true }, servers: { "user-mail": { command: "mail" } } } };
     const entry = { sessionId: runtime.sessionId, updatedAt: 1 };
     const projection = createSessionRowProjectionFixture({
@@ -618,8 +617,6 @@ describe("materializeRequesterScopedMcpToolsForHarnessRunCore", () => {
     expect(mocks.rememberAdvertisedScopedMcpCatalog).not.toHaveBeenCalled();
     await result!.dispose();
 
-    // A senderless turn lists the same sign-in tool, so the catalog stays stable,
-    // but it refuses without starting sign-in for anyone.
     startAuthorization.mockClear();
     mocks.resolveRuntime.mockResolvedValue(undefined);
     const senderless = await requesterTools("session-connect", {

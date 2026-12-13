@@ -191,7 +191,6 @@ it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     preparing = materializeBundleMcpToolsForRun(acquired);
     await listed.promise;
-    // Let the healthy listing finish before advancing the hung server's deadline.
     await acquired.runtime.listTools!("healthy");
     await vi.advanceTimersByTimeAsync(10_000);
     const prepared = await preparing;

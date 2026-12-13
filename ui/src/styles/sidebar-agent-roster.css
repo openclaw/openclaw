@@ -11,7 +11,6 @@ openclaw-sidebar-agent-roster {
   grid-template-rows: 46px;
   align-items: center;
   column-gap: 8px;
-  /* Reclaim the section inset so the fill runs flush with the session rows. */
   margin-inline: -8px;
   padding-inline: 8px 15px;
   border-radius: var(--radius-md);
@@ -38,12 +37,10 @@ openclaw-sidebar-agent-roster {
   font-size: 15px;
 }
 
-/* An emoji agent sits on the same disc as a photo avatar. */
 .sidebar-agent-roster__avatar .identity-avatar--agent.is-fallback {
   font-size: 17px;
 }
 
-/* Session rows in the roster keep the list's grid and stay on one line. */
 .sidebar-recent-session.sidebar-recent-session--team {
   gap: 0;
 }
@@ -86,7 +83,6 @@ openclaw-sidebar-agent-roster {
 .sidebar-recent-session--team:is(:hover, :focus-within) .sidebar-recent-session__title-row {
   padding-right: var(--session-row-actions-reserve);
 }
-/* The drawer menu is visible without hover, including with a mouse. */
 .shell--mobile-nav .sidebar-recent-session--team .sidebar-recent-session__title-row {
   padding-right: var(--session-row-actions-reserve);
 }
@@ -258,8 +254,6 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__group {
   margin-bottom: 2px;
 }
-/* Status sits inline after the name, centered on the row. The header only grows
-   a third track when there is a status, so plain rows keep their full width. */
 .sidebar-agent-roster__header:has(> .sidebar-agent-roster__signals .sidebar-session-team-state) {
   grid-template-columns: var(--roster-avatar-size) minmax(0, 1fr) auto;
 }
@@ -271,8 +265,6 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__signals:not(:has(.sidebar-session-team-state)) {
   display: none;
 }
-/* Revealed actions overlay the row end; step the status left of them instead of
-   reserving the same space again inside the link. */
 .sidebar-agent-roster__header:is(:hover, :focus-within):has(
     > .sidebar-agent-roster__signals .sidebar-session-team-state
   ) {

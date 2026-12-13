@@ -15,30 +15,20 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const EXTENSION_RUNTIME_FILE_EXTENSIONS = new Set([".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"]);
 const BUILTIN_MODULES = new Set(builtinModules.map((moduleId) => moduleId.replace(/^node:/, "")));
 const OPTIONAL_UNDECLARED_RUNTIME_IMPORTS = new Map<string, Set<string>>([
-  // @discordjs/voice still probes the native addon in its dependency report path.
   ["extensions/discord", new Set(["@discordjs/opus"])],
   ["extensions/qa-lab", new Set(["crabline"])],
 ]);
 const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
-  // MCP's server/zod-compat runtime path.
   ["extensions/browser", new Set(["zod"])],
-  // Baileys' optional audio decoder peer.
   ["extensions/whatsapp", new Set(["audio-decode"])],
-  // LanceDB's runtime peer.
   ["extensions/memory-lancedb", new Set(["apache-arrow"])],
-  // Generated memory runtime chunks parse JSON5 config.
   ["extensions/memory-core", new Set(["json5"])],
-  // Werift's packaged binary codec.
   ["extensions/openai", new Set(["@shinyoshiaki/binary-data"])],
-  // Bolt's Socket Mode requires its Undici 7 peer in the plugin package.
   ["extensions/slack", new Set(["undici"])],
-  // Bundled skill exposed by the Tlon manifest.
   ["extensions/tlon", new Set(["@tloncorp/tlon-skill"])],
 ]);
 const COMPUTED_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
-  // Built into the Activity shell by scripts/build-discord-activity-sdk.mts.
   ["extensions/discord", new Set(["@discord/embedded-app-sdk"])],
-  // External to the bundle: the computed core import resolves at runtime.
   ["extensions/lobster", new Set(["@clawdbot/lobster"])],
 ]);
 
@@ -78,7 +68,6 @@ function shouldSkipRuntimeFile(filePath: string): boolean {
     ["/node_modules/", "/dist/", "/coverage/", "/assets/"].some((part) =>
       normalized.includes(part),
     ) ||
-    // Bundler configs execute during asset preparation, not in the plugin runtime.
     normalized.endsWith("/web/vite.config.ts") ||
     normalized.endsWith("/rolldown.config.mjs")
   ) {
@@ -91,8 +80,6 @@ function shouldSkipRuntimeFile(filePath: string): boolean {
 
 function listRuntimeFiles(root: string): string[] {
   const manifest = readPackageManifest(path.join(root, "package.json"));
-  // Static assets execute from the packaged plugin even when a dirty remote sync has not added
-  // their new source paths to Git's index, so the manifest must remain an authoritative input.
   const staticAssetSources = (manifest.openclaw?.build?.staticAssets ?? []).flatMap((entry) => {
     const source = entry.source?.trim().replace(/^\.\/+/, "");
     if (!source || source.startsWith("../") || source.includes("/../")) {
@@ -200,7 +187,6 @@ function collectBundledRuntimeDependencies(root: string, manifest: PackageManife
     asset.source ? [path.resolve(REPO_ROOT, root, asset.source)] : [],
   );
   for (const filePath of Object.values(plan.entry)) {
-    // Copied assets still need installed dependencies; only emitted entrypoints bundle JS.
     if (
       staticAssets.some((asset) => filePath === asset || filePath.startsWith(`${asset}${path.sep}`))
     ) {

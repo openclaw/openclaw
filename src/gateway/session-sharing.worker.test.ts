@@ -158,7 +158,6 @@ it.each([
       });
       if (phase === "before") {
         retarget();
-        // Join any unexpectedly accepted reader so the negative control cannot leak custody.
         await expect(
           prepareSessionSharingSource(target, () => {}).then((prepared) => prepared.release()),
         ).rejects.toThrow("Session sharing source changed");
@@ -270,7 +269,6 @@ it.each([
     }),
 );
 
-// Warm entry receipts answer repeat reads in memory; these cases need the worker read.
 function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string }) {
   sessionChanges.invalidate({
     ...scope,

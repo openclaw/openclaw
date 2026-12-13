@@ -92,7 +92,6 @@ const userSystemdTarget = (env: NodeJS.ProcessEnv) => ({
   unitPath: resolveSystemdUnitPath(env),
 });
 
-// These fixtures author a user unit; do not discover real system units on the test host.
 const readUserSystemdServiceExecStart: typeof readSystemdServiceExecStart = (env, options) =>
   readSystemdServiceExecStart(env, {
     ...options,
@@ -109,7 +108,6 @@ async function readJson(filePath: string): Promise<Record<string, unknown>> {
 }
 
 async function createInstalledServiceCommand() {
-  // An installed service has already observed its config; include that health store in snapshots.
   await readConfigFileSnapshot();
   const programArguments = ["openclaw", "gateway", "run"];
   const environment = buildServiceEnvironment({
@@ -123,7 +121,6 @@ async function createInstalledServiceCommand() {
 function installedCommand(programArguments: string[], environment: NodeJS.ProcessEnv) {
   return {
     programArguments,
-    // Service readers return only persisted strings, including the host's required TLS CA bundle.
     environment: Object.fromEntries(
       Object.entries(environment).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -151,7 +148,6 @@ describe("runDaemonInstall integration", () => {
   }
 
   async function preparedSnapshotConfig() {
-    // Prime only the baseline; post-action observations must never repair state.
     await runtimePinState.withDaemonRuntimePinMigration(process.env, () => undefined);
     return snapshotConfig();
   }
@@ -194,7 +190,6 @@ describe("runDaemonInstall integration", () => {
     vi.spyOn(daemonExec, "execFileUtf8").mockImplementation(systemdManagerVersionProbe);
     resetRuntimeCapture();
     clearRuntimeConfigSnapshot();
-    // Keep these defined-but-empty so dotenv won't repopulate from local .env.
     process.env.OPENCLAW_GATEWAY_TOKEN = "";
     process.env.OPENCLAW_GATEWAY_PASSWORD = "";
     serviceMock.isLoaded.mockResolvedValue(false);
@@ -224,7 +219,6 @@ describe("runDaemonInstall integration", () => {
       throw new StateDatabaseOfflineMaintenanceError(pathname, "startup maintenance", 42, true);
     });
     await expect(runDaemonInstall({ json: true, force: true })).rejects.toThrow("__exit__:1");
-    // The copy needs no shared-state custody; Doctor retires the source row.
     const { readDaemonRuntimePinMigrationReceipt } =
       await import("../../daemon/runtime-pin-store.js");
     expect(readDaemonRuntimePinMigrationReceipt(process.env)?.phase).toBe("copied");
@@ -325,8 +319,6 @@ describe("runDaemonInstall integration", () => {
     { mode: "relocated home", reason: "non-default state dir or config path" },
     { mode: "sudo user manager", reason: "Refusing a sudo-to-root" },
   ])("preserves config and skips native inspection for $mode", async ({ mode, reason }) => {
-    // Keep the synthetic account fixed when the invocation relocates HOME.
-    // Following that override would erase the ownership mismatch being tested.
     const account = os.userInfo();
     vi.spyOn(os, "homedir").mockReturnValue(accountHome);
     vi.spyOn(os, "userInfo").mockReturnValue({ ...account, homedir: accountHome });

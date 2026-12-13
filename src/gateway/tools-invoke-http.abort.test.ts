@@ -206,8 +206,6 @@ describe("POST /tools/invoke request cancellation", () => {
   it("revokes the tool signal after a successful request and releases its disconnect watcher", async () => {
     const revoked = vi.fn();
     lifecycle.execute.mockImplementationOnce(async (_toolCallId, _args, signal) => {
-      // Observe while the tool owns the signal: Node 24 composites retain weak
-      // sources until subscribed, so a later getter can lose an aborted source to GC.
       signal?.addEventListener("abort", revoked, { once: true });
       return { ok: true };
     });
@@ -400,7 +398,6 @@ describe("POST /tools/invoke request cancellation", () => {
         const context = createGatewayRequestContext(makeContextParams());
         resolveGatewayContext = () => context;
         context.resolveGatewayContext = resolveGatewayContext;
-        // Replace only the test transport attribution; authentication and scope decisions are real.
         lifecycle.authorize.mockImplementation(async ({ req, res }) => {
           markGatewayIngressTransport(req, {
             kind: "openclaw-id-tunnel",

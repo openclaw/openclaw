@@ -77,7 +77,6 @@ export function isSameSessionObserverLifecycle(
 
 export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
-  /** Session selection at admission; streaming events never reload it to route model work. */
   sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
   sessionSelection?: ReturnType<typeof projectSessionUtilitySelection>;
   sessionKey: string;
@@ -98,7 +97,6 @@ export type SessionObserverState = SessionActivityNoteState & {
   lastPublishedPreambleHeadline?: string;
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
-  /** The session owner's authority, decided once when this run's observation starts. */
   ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   activeController?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
@@ -171,7 +169,6 @@ export function rememberSessionObserverDormantRun(
     }
     const [runId, evicted] = oldest.value;
     runs.delete(runId);
-    // Retain revision continuity so a later resume cannot restart below a broadcast revision.
     rememberSessionObserverRevisionFloor(
       floors,
       resolveSessionSubscriptionKey(evicted.sessionKey, evicted.agentId),
@@ -237,8 +234,6 @@ export type SessionObserverDeps = {
     sessionId?: string;
     agentId: string;
     digest: SessionObserverDigest;
-    /** Evaluated inside the entry updater so run rollover cannot commit a
-     * digest from a replaced run between acceptance and the async write. */
     stillCurrent?: () => boolean;
   }) => Promise<boolean | null>;
 };
@@ -266,7 +261,6 @@ const ModelDigestSchema = z.strictObject({
   headline: z.string().min(1),
   assessment: z.string().min(1).optional(),
   health: z.enum(SESSION_OBSERVER_HEALTH_VALUES),
-  // Plan progress comes from the run's plan events. A model copy is tolerated but ignored.
   planProgress: z
     .strictObject({
       completed: z.number().int().nonnegative(),
@@ -278,7 +272,6 @@ const ModelDigestSchema = z.strictObject({
 
 export function sanitizeSessionObserverModelText(value: string, maxChars: number): string {
   const normalized = value.replace(/\s+/gu, " ").trim();
-  // Persisted digest fields must not retain the full model reply backing string.
   return Buffer.from(truncateUtf16Safe(normalized, maxChars), "utf16le").toString("utf16le");
 }
 
@@ -287,8 +280,6 @@ export function defaultReadSession(
   agentId: string,
   storePath?: string,
 ): Promise<SessionEntry | undefined> {
-  // Read-only: observation must never materialize agent state (dirs, agent DB
-  // registration) for agents that are not configured.
   return readSessionEntryReadOnlyInWorker({
     sessionKey,
     agentId,
@@ -308,7 +299,6 @@ export async function defaultPersistDigest(params: {
   if (params.stillCurrent?.() === false) {
     return false;
   }
-  // Rejected reducers return the existing row; only a commit receipt marks acceptance.
   let applied = false;
   const patchEntry = params.target
     ? applySessionEntryTargetOperation.bind(undefined, params.target)
@@ -344,8 +334,6 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     agentId: string,
   ) => SessionEntry | undefined | Promise<SessionEntry | undefined>;
   persistDigest: NonNullable<SessionObserverDeps["persistDigest"]>;
-  /** Rechecked at persist time: rollover can admit a newer run between the
-   * synchronous synthesis start and the async write. */
   stillCurrent?: () => boolean;
 }): Promise<SessionObserverDigest | undefined> {
   const runId = params.source.event?.runId ?? params.source.state?.runId;
@@ -409,8 +397,6 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     );
   };
   if (previous.health === health) {
-    // The live broadcast already matched the terminal health; only the durable
-    // entry can lag behind the persist throttle. Catch it up without rebroadcast.
     if (previous.revision > (session?.observerDigest?.revision ?? 0)) {
       await persistBounded(previous);
     }
@@ -426,8 +412,6 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     revision: previous.revision + 1,
     updatedAt: Date.now(),
   };
-  // A rejected write (reset session, newer stored revision) must not surface
-  // to watchers as a committed terminal status.
   return (await persistBounded(digest)) ? digest : undefined;
 }
 
@@ -449,7 +433,6 @@ export function buildSessionObserverPrompt(
   });
 }
 
-/** Validates strict model JSON and applies the protocol's hard string caps. */
 export function normalizeSessionObserverModelOutput(text: string): {
   headline: string;
   assessment?: string;

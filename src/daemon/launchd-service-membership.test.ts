@@ -416,7 +416,6 @@ describe("launchd process ancestry guards", () => {
         mode: "kickstart",
         waitForPid: process.pid,
       });
-      // The second print compares the loaded command with the plist before choosing kickstart.
       expectServiceCalls("print", "print");
       expect(cleanStaleGatewayProcessesSync).not.toHaveBeenCalled();
     } else {

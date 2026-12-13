@@ -7,7 +7,6 @@ import { assertPersonalAuthProfileRuntime } from "./runtime-scope.js";
 import type { AuthProfileStore } from "./types.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
 
-/** Bind the physical owner before probing or yielding to its writer queue. */
 export function preparePersonalAuthProfileUsage(store: AuthProfileStore, profileId: string) {
   assertPersonalAuthProfileRuntime();
   const context = captureOpenClawStateWorkerContext();

@@ -18,7 +18,6 @@ import { resolveCandidateAgentRuntime } from "../thinking-runtime.js";
 
 export type RunEntryCandidateRoute = { kind: "cli"; backend: string } | { kind: "embedded" };
 
-/** Select a candidate's CLI route without reinterpreting a locked harness as a backend. */
 export function resolveRunEntryCliRuntime(params: {
   config: OpenClawConfig;
   provider: string;

@@ -6,7 +6,6 @@ import type { PreservedSessionWorktree } from "../../../packages/gateway-protoco
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { WorktreeRegistryPredicate } from "./types.js";
 
-/** Worker and child-process uncertainty both retain artifacts until native settlement. */
 export function hasWorktreeUnknownOutcome(error: unknown): boolean {
   return (
     hasCommandProcessCleanupError(error) ||
@@ -31,7 +30,6 @@ export type WorktreePreservationReason =
   | "repository-corrupt"
   | "permission-denied";
 
-/** The code survives the existing Git worker error transport. */
 export class WorktreePreservationError extends Error {
   constructor(
     readonly code: WorktreePreservationReason,
@@ -65,7 +63,6 @@ export class WorktreeRemovalLockError extends Error {
 
 export class SessionWorktreeSourceChangedError extends Error {}
 
-/** The id names no managed worktree record that the requested operation can act on. */
 export class WorktreeRecordNotFoundError extends Error {}
 
 export class WorktreeRestoreError extends Error {

@@ -1,4 +1,3 @@
-// Covers agent harness selection, fallback behavior, and compaction routing.
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Model } from "openclaw/plugin-sdk/llm";
@@ -329,8 +328,6 @@ function registerHarness(overrides: Partial<AgentHarness> = {}) {
 }
 
 function registerFailingCodexHarness(): void {
-  // Forces the selected plugin runtime to throw so fallback behavior is
-  // exercised through runAgentHarnessAttempt, not only selectAgentHarness.
   registerHarness({
     id: "codex",
     label: "Failing Codex",
@@ -353,8 +350,6 @@ function registerSuccessfulCodexHarness(): void {
 }
 
 function groupSenderDenyAllConfig(): OpenClawConfig {
-  // Mirrors Telegram sender policy shape used when selection must preserve
-  // channel/group sender tool constraints across fallback attempts.
   return {
     channels: {
       telegram: {
@@ -810,7 +805,6 @@ describe("runAgentHarnessAttempt", () => {
             if (!invoke) {
               throw new Error("Expected the selected harness's admitted node invocation scope");
             }
-            // Plugin initialization cannot widen the descriptor captured before its handoff.
             if (descriptor === "expanded") {
               requiredNodeCommands.push(unrelatedCommand);
             }
@@ -2595,8 +2589,6 @@ describe("selectAgentHarness", () => {
   });
 
   it("lets harness-owned compaction proceed without ambient auth when auth preparation fails", async () => {
-    // Model resolution must succeed so this test exercises the auth-preparation
-    // catch, not the model-resolution fallback covered above.
     compactAuthMocks.resolveModelAsync.mockResolvedValue({
       model: {
         id: "proxy-model",

@@ -1,10 +1,8 @@
-// Channel id tests cover identifier normalization and validation helpers.
 import { describe, expect, it, vi } from "vitest";
 import * as bundledChannelCatalog from "./bundled-channel-catalog-read.js";
 import { findChatChannelLabel, normalizeChatChannelId } from "./ids.js";
 
 vi.hoisted(() => {
-  // Runtime setup can import channel IDs before this file's schema guard.
   vi.resetModules();
 });
 

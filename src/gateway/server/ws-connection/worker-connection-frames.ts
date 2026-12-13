@@ -50,7 +50,6 @@ export function buildWorkerHello(identity: WorkerConnectionIdentity): WorkerHell
     ownerEpoch: identity.ownerEpoch,
     rpcSetVersion: identity.rpcSetVersion,
     protocolFeatures: [...identity.protocolFeatures],
-    // protocolFeatures echoes the worker build, not the Gateway's supported review fields.
     ...(identity.protocolFeatures.includes(WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE)
       ? { reportExecReviewEnvOrigin: true }
       : {}),

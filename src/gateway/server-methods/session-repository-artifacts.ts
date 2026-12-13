@@ -55,7 +55,6 @@ export function resolveRepositoryArtifactPath(requested: string): string | undef
     : normalized;
 }
 
-/** Only cumulative changed artifacts are retained; no repository checkout is materialized. */
 export async function listRepositoryArtifacts(
   access: StoredRepository,
   request: { path?: string; search?: string },
@@ -134,7 +133,6 @@ export async function getRepositoryArtifact(
     );
     access.assertCurrent();
     await populateSessionFilePreview(file, content);
-    // Accepted artifacts are immutable; editing resumes with the live worker checkout.
     delete file.hash;
   }
   access.assertCurrent();
@@ -162,7 +160,6 @@ export async function downloadRepositoryArtifact(access: StoredRepository, reque
   };
 }
 
-/** Accepted changed blobs are immutable. Never materialize a checkout or a whole blob. */
 export async function* streamRepositoryArtifact(
   access: StoredRepository,
   objectId: string,

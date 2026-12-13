@@ -107,7 +107,6 @@ describe("tools.effective global agent integration", () => {
     expectInventory("anthropic", "current-model");
   });
 
-  // The global agent override must not override ownership of a non-global key.
   it("rejects a mismatched configured agent for a non-global session key", async () => {
     await seedStores(false);
 

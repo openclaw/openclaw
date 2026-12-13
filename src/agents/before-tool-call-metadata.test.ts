@@ -82,7 +82,6 @@ it.each(["host", "plugin"] as const)(
     const original = wrap(source, { runId: "original-hooks" });
     const prepare = vi.fn((params: unknown) => params);
     const execute = vi.fn(async () => ({ content: [], details: { replacement: true } }));
-    // Owners mark replacements before execution metadata is copied.
     const replacement = markAgentToolExecutionUnavailable(
       copyAgentToolMetadata(
         original,
@@ -117,7 +116,6 @@ it.each(["module", "plugin"])("shares metadata through %s views", async (mode) =
   let reader = metadata;
   let copied: AnyAgentTool;
   if (mode === "module") {
-    // Independent SDK evaluation must share the compiled host's marker and state.
     vi.resetModules();
     reader = await import("./before-tool-call-metadata.js");
     copied = { ...wrapped };

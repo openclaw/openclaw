@@ -43,7 +43,6 @@ function receipt(
 beforeEach(() => {
   resetGatewayWorkAdmission();
   resetSystemEventsForTest();
-  // The real session queue, so replacement is checked by what stays pending.
   enqueue.mockReset().mockImplementation(realQueue.enqueueSystemEventEntry);
   handoff.mockClear();
   lookupSession.mockImplementation((key: string) => buildSessionLookup(key));

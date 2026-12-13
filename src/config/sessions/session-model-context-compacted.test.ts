@@ -154,7 +154,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 details: { private: "not-model-input" },
               });
               if (kind === "excluded-prefix" && turn < 70) {
-                // Long sessions accumulate excluded rows and settled placements before compaction.
                 message(`excluded-${turn}`, {
                   role: "user",
                   content: `Excluded ${turn}`,
@@ -276,7 +275,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
-    // The supported synchronous caller retains the original full-navigation implementation.
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
       JSON.stringify(
         runWithSessionTranscriptReadFence(request.admission, () =>
@@ -311,7 +309,6 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "excluded-prefix",
       ].includes(kind)
     ) {
-      // The cold read follows the window after the compaction, not the 240+ row prefix.
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
