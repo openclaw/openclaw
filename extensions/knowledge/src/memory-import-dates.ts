@@ -37,7 +37,7 @@ const calendar = new RegExp(
 );
 
 function statedDates(text: string) {
-  const dates: string[] = [];
+  const dates: { value: string; deadline: boolean }[] = [];
   for (const match of text.matchAll(calendar)) {
     const [raw, ordinal, first, month, last, year] = match;
     if ((first || ordinal) && last) {
@@ -52,15 +52,19 @@ function statedDates(text: string) {
     ) {
       continue;
     }
+    const deadline = /\b(?:due(?: on| at| by)?|deadline(?: is)?|by|no later than)[: ]*$/iu.test(
+      prefix,
+    );
     if (!month) {
-      dates.push(raw);
+      dates.push({ value: raw, deadline });
       continue;
     }
     const number = months.findIndex((name) => name.toLowerCase() === month.toLowerCase()) + 1;
     const day = ordinal ? String(ordinals.indexOf(ordinal.toLowerCase()) + 1) : (first ?? last);
-    dates.push(
-      `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : ""),
-    );
+    dates.push({
+      value: `${year}-${String(number).padStart(2, "0")}` + (day ? "-" + day.padStart(2, "0") : ""),
+      deadline,
+    });
   }
   return dates;
 }
@@ -132,13 +136,24 @@ export function memoryImportDates(learning: MemoryImportLearning, verified: bool
     }
     const statement = verified && citedStatement(learning.excerpt.trim(), statementText(item.text));
     const dates = statement ? statedDates(statement) : [];
+    const needsDeadlineEvidence =
+      dates.length > 1 ||
+      Boolean(statement && /[;\n]|\b(?:and|but|while|then|whereas)\b/iu.test(statement));
     for (const field of fields) {
       const value = proposed[field];
       if (value == null) {
         continue;
       }
       const match = supported(field, value, item)
-        ? dates.findIndex((date) => matchesDate(date, value))
+        ? dates.findIndex((date) => {
+            if (field === "due_at" && needsDeadlineEvidence && !date.deadline) {
+              return false;
+            }
+            if (field !== "due_at" && date.deadline) {
+              return false;
+            }
+            return matchesDate(date.value, value);
+          })
         : -1;
       if (match >= 0) {
         dates.splice(match, 1);

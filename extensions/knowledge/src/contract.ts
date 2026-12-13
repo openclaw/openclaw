@@ -382,7 +382,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches. For each date, copy the exact statement with its date into item text. Use occurred_at for events, due_at for deadlines, valid_from and expires_at for UTC validity. Keep source precision. Omit uncertain dates.",
+        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches. Quote one action per item with its date. Use occurred_at for the event, due_at for the quoted commitment deadline, valid_from and expires_at for UTC validity. Keep source precision. Omit uncertain dates.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {

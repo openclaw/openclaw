@@ -162,11 +162,19 @@ it("dates only the cited event when importing a Memory note", async () => {
   const renewal = "Dr. Chen renewed the permit in 2025-06.";
   const due = "File the report or request an extension by 2026-12-15.";
   const submit = "Submit the forms on 2026-12-16.";
+  const discussion = "We discussed filing on 2026-12-15 and agreed to file next Friday.";
   const sameDay = "On 2026-12-15 we agreed to submit the report by 2026-12-15.";
   const pass = "The permit is valid until 2035-01-01T00:00:00Z.";
-  const excerpt = [closed, `${opened} on March 2, 2022.`, renewal, due, submit, sameDay, pass].join(
-    " ",
-  );
+  const excerpt = [
+    closed,
+    `${opened} on March 2, 2022.`,
+    renewal,
+    due,
+    submit,
+    discussion,
+    sameDay,
+    pass,
+  ].join(" ");
   const { f, workspace, work, file } = await openImport(excerpt);
   await f.tool(progress, { operation: "check" });
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
@@ -184,12 +192,13 @@ it("dates only the cited event when importing a Memory note", async () => {
       { kind: "event", text: renewal, occurred_at: "2025-06" },
       { kind: "commitment", text: due, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "commitment", text: submit, due_at: "2026-12-16" },
+      { kind: "commitment", text: discussion, due_at: "2026-12-15" },
       { kind: "commitment", text: sameDay, due_at: "2026-12-15", occurred_at: "2026-12-15" },
       { kind: "fact", text: pass, expires_at: "2035-01-01T00:00:00Z" },
     ],
   };
   const complete = { operation: "complete", file, readReceipt, result };
-  expect(await f.tool(progress, complete)).toMatchObject({ saved: 7, completed: [file.path] });
+  expect(await f.tool(progress, complete)).toMatchObject({ saved: 8, completed: [file.path] });
   const records = (await f.tool("knowledge_records", { kind: "claim" })).records;
   const details = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
@@ -204,6 +213,7 @@ it("dates only the cited event when importing a Memory note", async () => {
     [renewal]: { event: "2025-06" },
     [due]: { due: "2026-12-15" },
     [submit]: { due: "2026-12-16" },
+    [discussion]: {},
     [sameDay]: { event: "2026-12-15", due: "2026-12-15" },
     [pass]: { expiry: "2035-01-01T00:00:00Z" },
   });
