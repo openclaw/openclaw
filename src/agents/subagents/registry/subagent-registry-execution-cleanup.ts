@@ -234,7 +234,12 @@ async function endedSubagentTask(entry: SubagentRunRecord) {
     );
   const matches = (session: ProcessSession) => {
     if (session.startedByTaskRunId !== undefined) {
-      return session.startedByTaskRunId === taskRunId && session.sessionKey === childSessionKey;
+      const scope = session.sessionKey ?? session.scopeKey;
+      return (
+        session.startedByTaskRunId === taskRunId &&
+        (scope === childSessionKey ||
+          (scope !== undefined && scope === entry.childSessionIdentity?.sessionId))
+      );
     }
     return (
       legacy &&
