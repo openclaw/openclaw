@@ -40,6 +40,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
   try {
+    const missing: string[] = [];
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
     do {
@@ -76,15 +77,18 @@ export async function refreshCostUsageCacheForAgent(params: {
         params.onRemaining?.(result.remainingFiles);
       }
       if (result.missingSessionFiles?.length) {
-        throw new MissingUsageTranscriptsError(result.missingSessionFiles);
+        missing.push(...result.missingSessionFiles);
       }
       if (params.maxFiles !== undefined) {
-        return "refreshed";
+        break;
       }
       // Files a batch could not reach keep their place ahead of files not yet listed.
       sessionFiles ??= [];
       sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);
+    if (missing.length > 0) {
+      throw new MissingUsageTranscriptsError(missing);
+    }
     return "refreshed";
   } catch (error) {
     if (!getAsyncWorkSignal()?.aborted) {

@@ -25,7 +25,10 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
-import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import {
+  refreshCostUsageCacheForAgent,
+  USAGE_COST_REFRESH_BATCH_SIZE,
+} from "./session-cost-usage-aggregation.js";
 import { requestCostUsageCacheRefresh } from "./session-cost-usage-cache-runtime.js";
 import {
   acquireUsageLock,
@@ -610,6 +613,12 @@ it.each(["queued", "direct"] as const)(
       const b = path.join(dir, "b.jsonl");
       await fs.mkdir(dir, { recursive: true });
       await Promise.all([a, b].map((file) => fs.writeFile(file, usageLine("priced"))));
+      const extra = mode === "direct" ? USAGE_COST_REFRESH_BATCH_SIZE - 1 : 0;
+      await Promise.all(
+        Array.from({ length: extra }, (_, i) =>
+          fs.writeFile(path.join(dir, `extra-${i}.jsonl`), usageLine("priced")),
+        ),
+      );
       const options = { config, agentId, startMs: 0, endMs: Date.now() };
       const scope = new AsyncWorkScope();
       const entered = createDeferred();
@@ -654,12 +663,12 @@ it.each(["queued", "direct"] as const)(
           release.resolve();
         }
         await expect(reading).resolves.toMatchObject({
-          totals: { totalCost: 1 },
+          totals: { totalCost: 1 + extra },
           cacheStatus: { status: "partial" },
         });
         await scope.runWhenIdle(() => undefined);
         await expect(loadCostUsageSummaryFromCache(options)).resolves.toMatchObject({
-          totals: { totalCost: 1 },
+          totals: { totalCost: 1 + extra },
           cacheStatus: { status: "fresh" },
         });
       } finally {
