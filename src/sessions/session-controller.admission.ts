@@ -212,6 +212,7 @@ export async function withSessionTurn<T>(
         });
     // A queued claim can start after its dispatcher's work scope retired; the mailbox owns it now.
     const admitted = claim;
+    void admitted.operation?.ownerSettlement.then(() => releaseSessionControllerClaim(admitted));
     return await runOutsideRetiredAsyncWorkScope(() => invoke(admitted));
   } catch (error) {
     if (claim?.operation && !claim.operation.result) {
