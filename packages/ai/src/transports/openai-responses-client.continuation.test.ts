@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toToolDefinitions } from "../../../../src/agents/agent-tool-definition-adapter.js";
@@ -354,6 +355,9 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply truncated",
     "fixed reply followed by truncation",
     "fixed reply with late reminder",
+    "fixed reply with copied payload",
+    "fixed reply with second reminder moved",
+    "fixed reply replaced in place",
     "fixed reply removed by adapter",
     "fixed reply truncated by adapter",
     "fixed reply reordered after user",
@@ -632,6 +636,33 @@ describe("native OpenAI Responses SSE continuation", () => {
       apiKey: "synthetic-key",
       sessionId: "session-1",
       [PROVIDER_STATE_SCOPE]: claimConversationProviderState("session-1"),
+      onPayload: (() => {
+        if (scenario === "fixed reply with copied payload") {
+          return (payload: unknown): unknown => {
+            const serialized = JSON.stringify(payload);
+            return JSON.parse(serialized);
+          };
+        }
+        if (
+          scenario === "fixed reply with second reminder moved" ||
+          scenario === "fixed reply replaced in place"
+        ) {
+          return (payload: unknown) => {
+            if (!isRecord(payload) || !Array.isArray(payload.input)) {
+              throw new Error("Expected Responses input");
+            }
+            if (scenario === "fixed reply with second reminder moved") {
+              const index = payload.input.findIndex((item) => item.id === "ctr_two");
+              expect(index).toBeGreaterThanOrEqual(0);
+              payload.input.push(...payload.input.splice(index, 1));
+            } else {
+              const reply = payload.input.findLast((item) => item.role === "assistant");
+              reply.content[0].text = "Different reply.";
+            }
+          };
+        }
+        return undefined;
+      })(),
     };
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
@@ -641,10 +672,13 @@ describe("native OpenAI Responses SSE continuation", () => {
       "already retained",
       "yield and failed wakes",
       "fixed reply before return",
+      "fixed reply with copied payload",
       "fixed reply followed by truncation",
     ].includes(scenario);
     if (!succeeds) {
       if (
+        scenario === "fixed reply replaced in place" ||
+        scenario === "fixed reply with second reminder moved" ||
         scenario === "fixed reply removed from request" ||
         scenario === "fixed reply removed by adapter" ||
         scenario === "fixed reply truncated by adapter"

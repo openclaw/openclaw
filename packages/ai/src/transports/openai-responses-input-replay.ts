@@ -2,6 +2,7 @@ import type { AssistantHistoryMessage, AssistantMessage, Model, Context } from "
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
+import { projectJsonObject } from "./openai-responses-json-projection.js";
 import {
   buildProviderReplayContext,
   isProviderReplayContext,
@@ -102,12 +103,17 @@ function deadlineOf(items: unknown[]) {
   );
 }
 
+export type CompactedDeadlineEvidence = {
+  timingIds: Set<string>;
+  completedReplies: Map<number, unknown>;
+};
+
 export function restoreCompactedResponsesDeadline(
   context: Context,
   model: Model,
   sessionId: string,
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
-  discardsTiming?: (ids: ReadonlySet<string>) => boolean,
+  discardsTiming?: (evidence: CompactedDeadlineEvidence) => boolean,
 ): Context {
   const first = context.messages.find((message) => message.role === "assistant");
   if (!first?.responseId) {
@@ -164,13 +170,14 @@ export function restoreCompactedResponsesDeadline(
     return { ...context, messages };
   }
   if (
-    discardsTiming?.(
-      new Set(
+    discardsTiming?.({
+      timingIds: new Set(
         items.flatMap((entry) =>
           isRecord(entry) && isTimingItem(entry.item) ? [entry.item.id] : [],
         ),
       ),
-    )
+      completedReplies: new Map(),
+    })
   ) {
     return context;
   }
@@ -208,6 +215,28 @@ export function responsesInputFingerprint(item: unknown): string {
     return sha256Hex(stableStringify({ type: item.type, call_id: item.call_id }));
   }
   return sha256Hex(stableStringify(item));
+}
+
+export function recordCompactedDeadlineEvidence(
+  evidence: CompactedDeadlineEvidence,
+  input: ResponseInput,
+  completed: ReadonlySet<ResponseInput[number]>,
+) {
+  evidence.completedReplies.clear();
+  let unanchored = true;
+  for (const [index, item] of input.entries()) {
+    const timing: unknown = item;
+    if (unanchored && isTimingItem(timing)) {
+      if (timing.type === "reasoning_deadline") {
+        unanchored = false;
+      } else {
+        evidence.timingIds.add(timing.id);
+      }
+    }
+    if (completed.has(item)) {
+      evidence.completedReplies.set(index, projectJsonObject(item));
+    }
+  }
 }
 
 export function createResponsesInputReplay(context: ProviderReplayContext) {

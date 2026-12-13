@@ -11,12 +11,12 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import {
-  RESPONSES_COMPLETED_REPLY,
-  type OpenAIResponsesRequestParams,
-  type OpenAIResponsesOptions,
+import type {
+  OpenAIResponsesRequestParams,
+  OpenAIResponsesOptions,
 } from "./openai-responses-contracts.js";
 import {
+  type CompactedDeadlineEvidence,
   isTimingItem,
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
@@ -734,22 +734,25 @@ function lastUnanchoredTiming(
 
 function persistentTransitionIndex(
   input: NonNullable<ResponsesContinuationRequest["input"]>,
-  requireCompletedReply = false,
+  completedReplies?: ReadonlyMap<number, unknown>,
 ): number | undefined {
   let start: number | undefined;
   let timed = false;
-  let reply: "completed" | "other" | undefined;
+  let replied = false;
   for (const [index, item] of input.entries()) {
     if ("role" in item && item.role === "user") {
-      if (reply && !timed && (!requireCompletedReply || reply === "completed")) {
+      if (replied && !timed) {
         start = index;
       }
       timed = false;
-      reply = undefined;
+      replied = false;
     } else if (isTimingItem(item)) {
       timed = true;
     } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-      reply = RESPONSES_COMPLETED_REPLY in item ? "completed" : "other";
+      const completed = completedReplies?.get(index);
+      replied =
+        !completedReplies ||
+        (completed !== undefined && projectedJsonEqual(completed, projectJsonObject(item)));
     }
   }
   return start;
@@ -770,23 +773,23 @@ export class PersistentResponsesTurn {
     options: OpenAIResponsesOptions,
   ) {
     let takeCompactedInput: TakeCompactedInput | undefined;
-    let missingDeadline: ReadonlySet<string> | undefined;
+    let missingDeadline: CompactedDeadlineEvidence | undefined;
     const restored = restoreCompactedResponsesDeadline(
       context,
       model,
       sessionId,
       readHistory,
-      (ids) => {
+      (evidence) => {
         const prepared = prepareCompactedInput(model, context, {
           ...options,
           sessionId,
-          missingCompactedDeadline: ids,
+          missingCompactedDeadline: evidence,
         });
-        if (!this.#discardsTiming(prepared.input, ids)) {
+        if (!this.#discardsTiming(prepared.input, evidence)) {
           return false;
         }
         takeCompactedInput = prepared.take;
-        missingDeadline = ids;
+        missingDeadline = evidence;
         return true;
       },
     );
@@ -795,10 +798,10 @@ export class PersistentResponsesTurn {
 
   #discardsTiming(
     input: NonNullable<ResponsesContinuationRequest["input"]>,
-    ids: ReadonlySet<string>,
+    evidence: CompactedDeadlineEvidence,
   ) {
-    const start = persistentTransitionIndex(input, true);
-    const last = lastUnanchoredTiming(input, ids);
+    const start = persistentTransitionIndex(input, evidence.completedReplies);
+    const last = lastUnanchoredTiming(input, evidence.timingIds);
     return (
       start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)
     );
@@ -806,14 +809,14 @@ export class PersistentResponsesTurn {
 
   wireRequest(
     request: OpenAIResponsesRequestParams,
-    missingDeadline?: ReadonlySet<string>,
+    missingDeadline?: CompactedDeadlineEvidence,
   ): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
     const transition =
       this.#transitionIndex ??
       (request.previous_response_id ? undefined : persistentTransitionIndex(input));
     if (missingDeadline) {
-      const last = lastUnanchoredTiming(input, missingDeadline);
+      const last = lastUnanchoredTiming(input, missingDeadline.timingIds);
       if (
         last >= 0 &&
         (request.previous_response_id || !this.#discardsTiming(input, missingDeadline))
@@ -862,7 +865,7 @@ export class PersistentResponsesTurn {
       request: ResponsesContinuationRequest;
       resumingTool: boolean;
       messages: readonly Message[];
-      missingDeadline?: ReadonlySet<string>;
+      missingDeadline?: CompactedDeadlineEvidence;
     },
   ) {
     if (

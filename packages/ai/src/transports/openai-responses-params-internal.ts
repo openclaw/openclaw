@@ -137,7 +137,7 @@ function responsesInputOptions(
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),
-    markCompletedReplies: options?.missingCompactedDeadline !== undefined,
+    missingCompactedDeadline: options?.missingCompactedDeadline,
     sessionId: options?.sessionId,
   };
 }

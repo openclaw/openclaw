@@ -34,7 +34,6 @@ export function isSafeResponsesReplayItemId(id: unknown): id is string {
 }
 
 export const RESPONSES_SYSTEM_PROMPT = Symbol("responsesSystemPrompt");
-export const RESPONSES_COMPLETED_REPLY = Symbol("responsesCompletedReply");
 export const OPENAI_RESPONSES_APIS: ReadonlySet<Api> = new Set([
   "openai-responses",
   "azure-openai-responses",
@@ -162,7 +161,7 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
   persistentReasoning?: import("./openai-responses-continuation.js").PersistentResponsesTurn;
-  missingCompactedDeadline?: ReadonlySet<string>;
+  missingCompactedDeadline?: import("./openai-responses-input-replay.js").CompactedDeadlineEvidence;
   takeCompactedInput?: import("./openai-responses-params-internal.js").TakeCompactedInput;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;

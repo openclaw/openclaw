@@ -31,14 +31,17 @@ import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   OPENAI_RESPONSES_REASONING_REPLAY_META_KEY,
   OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH,
-  RESPONSES_COMPLETED_REPLY,
   RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesReasoningReplayMetadata,
   type ReplayableResponseOutputMessage,
   type ReplayableResponseReasoningItem,
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { createResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  type CompactedDeadlineEvidence,
+  createResponsesInputReplay,
+  recordCompactedDeadlineEvidence,
+} from "./openai-responses-input-replay.js";
 import {
   readOpenAIResponsesItemRecoveryAnchor,
   resolveOpenAIResponsesItemRecovery,
@@ -222,7 +225,7 @@ export type ConvertResponsesMessagesOptions = {
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
   mutableInput?: boolean;
-  markCompletedReplies?: boolean;
+  missingCompactedDeadline?: CompactedDeadlineEvidence;
   onItemRecovery?: () => void;
 };
 
@@ -361,6 +364,9 @@ function convertResponsesMessagesWithStyle(
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
   const appendAssistant = createResponsesInputReplay(replayContext);
+  const completed = options?.missingCompactedDeadline
+    ? new Set<ResponseInput[number]>()
+    : undefined;
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
@@ -631,12 +637,12 @@ function convertResponsesMessagesWithStyle(
       output = cloneResponsesInputForPayloadHook(output);
     }
     if (msg.role === "assistant") {
-      if (options?.markCompletedReplies && msg.stopReason === "stop") {
-        output = output.map((item) =>
-          "role" in item && item.role === "assistant"
-            ? { ...item, [RESPONSES_COMPLETED_REPLY]: true }
-            : item,
-        );
+      if (completed && msg.stopReason === "stop") {
+        for (const item of output) {
+          if ("role" in item && item.role === "assistant") {
+            completed.add(item);
+          }
+        }
       }
       appendAssistant(messages, output, msg);
     } else {
@@ -645,6 +651,9 @@ function convertResponsesMessagesWithStyle(
     if (output.length > 0 || !providerStyle) {
       msgIndex += 1;
     }
+  }
+  if (completed && options?.missingCompactedDeadline) {
+    recordCompactedDeadlineEvidence(options.missingCompactedDeadline, messages, completed);
   }
   return messages;
 }
