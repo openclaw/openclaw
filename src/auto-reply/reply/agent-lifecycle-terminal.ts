@@ -1,5 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../../agents/agent-run-terminal-message.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
@@ -65,7 +69,6 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "errorObservation",
   "suppressErrorNotice",
   "assistantTranscriptIdempotencyKey",
-  "assistantTranscriptMessageId",
 ] as const;
 
 export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<string, unknown> {
@@ -79,10 +82,9 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
       metadata[key] = record[key];
     }
   }
-  return metadata;
+  return bindAgentRunTerminalMessageId(metadata, readAgentRunTerminalMessageId(meta));
 }
 
-/** The deferred terminal error and metadata to publish once the run result is known. */
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
@@ -90,10 +92,12 @@ export function resolveDeferredLifecycleTerminal(
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   return recoveryError
-    ? // The precheck's overflow observation no longer describes this failure.
-      {
+    ? {
         error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+        metadata: bindAgentRunTerminalMessageId(
+          { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+          readAgentRunTerminalMessageId(metadata),
+        ),
       }
     : { error: deferredError, metadata };
 }
@@ -112,8 +116,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
 }): AgentLifecycleTerminalBackstop {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
   let state: LifecycleTerminalState = { kind: "pending", metadata: {} };
-  // Preparation can fail before a lifecycle start. Capture its real boundary
-  // without signaling readiness; an observed model start replaces it below.
   let startedAt = params.startedAt ?? Date.now();
   let observedBackendStart = false;
   const beginAttempt = () => {
@@ -137,7 +139,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (phase === "finishing" && state.kind === "pending") {
       state.deferredError = readStringValue(evt.data.error) ?? state.deferredError;
-      Object.assign(state.metadata, resolveAgentLifecycleTerminalMetadata(evt.data));
+      bindAgentRunTerminalMessageId(
+        Object.assign(state.metadata, resolveAgentLifecycleTerminalMetadata(evt.data)),
+        readAgentRunTerminalMessageId(evt.data) ?? readAgentRunTerminalMessageId(state.metadata),
+      );
     }
     if (phase === "end" || phase === "error") {
       state = { kind: "emitted" };
@@ -192,14 +197,12 @@ export function createAgentLifecycleTerminalBackstop(params: {
           providerAuthFailure: readProviderAuthFailure(terminalValue),
         })
       ) {
-        // The saved sign-in needs a new login; clients offer their sign-in action for it.
         data.errorObservation = { provider: terminalValue.provider, failoverReason: "auth" };
       } else if (
         isFailoverError(terminalValue) &&
         terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
         terminalValue.provider
       ) {
-        // A cooldown refusal names its stored cause, as the provider's own refusal did.
         data.errorObservation = {
           provider: terminalValue.provider,
           failoverReason: terminalValue.reason,
@@ -244,7 +247,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
           };
         }
       }
-      // Admission also has a run ID. Only the backend start identifies an executing attempt at shutdown.
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
       }
@@ -263,15 +265,22 @@ export function createAgentLifecycleTerminalBackstop(params: {
       lifecycleGeneration: params.getLifecycleGeneration(),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       stream: "lifecycle",
-      data,
+      data: bindAgentRunTerminalMessageId(
+        data,
+        workspaceFailure
+          ? undefined
+          : (readAgentRunTerminalMessageId(extraData) ??
+              readAgentRunTerminalMessageId(
+                isRecord(terminalValue) ? terminalValue.meta : undefined,
+              ) ??
+              readAgentRunTerminalMessageId(pending.metadata)),
+      ),
       ...(replayAdmissionConflict ? { replayAdmissionConflict: true } : {}),
     };
   };
 
   const capture: AgentLifecycleTerminalBackstop["capture"] = (phase, resultOrError, extraData) => {
     if (state.kind === "pending") {
-      // Record bounded terminal facts before awaited bookkeeping can change
-      // the abort signal, lifecycle generation, or subsequent workflow outcome.
       const event = prepareTerminal(state, phase, resultOrError, extraData);
       state = { kind: "captured", event };
     }
@@ -286,16 +295,19 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    // Captured candidates can still be replaced by retries. Only publication
-    // settles execution; delivery and yielded-parent continuation remain separate.
-    const settled = { ...event, data: { ...event.data, executionSettled: true } };
+    const settled = {
+      ...event,
+      data: bindAgentRunTerminalMessageId(
+        { ...event.data, executionSettled: true },
+        readAgentRunTerminalMessageId(event.data),
+      ),
+    };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
   };
 
   return {
     beginAttempt,
-    // Accepted recovery replaces pending attempt facts, never a published terminal.
     replaceAttemptTerminal: beginAttempt,
     capture,
     emit,

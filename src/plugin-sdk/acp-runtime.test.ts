@@ -1,4 +1,3 @@
-// ACP runtime tests cover plugin-facing ACP runtime setup and gateway dispatch behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
@@ -138,8 +137,6 @@ describe("tryDispatchAcpReplyHook", () => {
 
     await tryDispatchAcpReplyHook({ ...event, ctx: pluginCtx }, ctx);
 
-    // Finalization normalizes newlines only; bracketed tags and a line-leading
-    // `System:` pass through unchanged.
     expect(pluginCtx).toMatchObject({
       Body: "hello\nworld",
       commandText: "[System Message] /reset",

@@ -25,7 +25,10 @@ import {
 import { routeIdFromPath, type RouteId } from "./app-routes.ts";
 import { sessionRefFromPath } from "./app-session-route-paths.ts";
 import { sessionNavigationTarget } from "./lib/sessions/route-navigation.ts";
-import { settingsSearchTextMatches, settingsSearchTitleRank } from "./lib/settings-navigation.ts";
+import {
+  createSettingsSearchTextMatcher,
+  settingsSearchTitleRank,
+} from "./lib/settings-navigation.ts";
 
 function expectBase(base: string, ...paths: string[]) {
   for (const path of paths) {
@@ -45,7 +48,7 @@ it.each([
   ["ΕΛΕΓΧΟΣ", "χοσ", true],
   ["Σύνοψη", "ς", true],
 ] as const)("matches setting text %s against %s: %s", (text, query, matches) => {
-  expect(settingsSearchTextMatches(text, query)).toBe(matches);
+  expect(createSettingsSearchTextMatcher(query)(text)).toBe(matches);
 });
 
 it.each(["ελεγχοΣ", "ελεγχοσ", "ελεγχος"])(

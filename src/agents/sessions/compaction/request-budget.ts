@@ -11,7 +11,6 @@ import {
 import { CHECKPOINT_BUDGET_TOKENS } from "./checkpoint.js";
 import type { CompactionRequestBudget } from "./preparation.types.js";
 
-/** Validation accepts checkpoints up to 1.5x the stated budget; ~4 chars per token. */
 const CHECKPOINT_MAX_CHARS = CHECKPOINT_BUDGET_TOKENS * 1.5 * 4;
 
 export function createCompactionRequestBudget(params: {
@@ -71,7 +70,6 @@ export function estimateCompactedRequestTokens(
   );
 }
 
-/** Lazy scalar estimates preserve the public array estimator's short-circuit call order. */
 export function assertCompactionRequestCanFitFromTokens(
   historyTokens: number | (() => number),
   budget: CompactionRequestBudget | undefined,
@@ -81,7 +79,6 @@ export function assertCompactionRequestCanFitFromTokens(
     return;
   }
   const hardLimit = compactionEstimateLimit(budget.contextWindow);
-  // Try useful history reduction for pending input; only fixed overhead is unreclaimable here.
   if (hasCompactableHistory && budget.fixedTokens <= hardLimit) {
     return;
   }
@@ -101,7 +98,6 @@ export function resolveCompactionRetentionBudgetFromTokens(
 ) {
   const requiredTokens = budget.fixedTokens + budget.pendingTokens;
   const preferredTokens = budget.contextWindow - budget.reserveTokens - requiredTokens;
-  // All compaction costs include the safety margin.
   const hardTokens = compactionEstimateLimit(budget.contextWindow) - requiredTokens;
   const shrinkingLimit = () =>
     Math.min(
@@ -112,7 +108,6 @@ export function resolveCompactionRetentionBudgetFromTokens(
   const summaryTokens = estimateCompactionHistoryTokens([
     {
       role: "compactionSummary",
-      // The cut keeps room for a checkpoint at its validated ceiling.
       summary: "x".repeat(CHECKPOINT_MAX_CHARS),
       tokensBefore: 0,
       timestamp: 0,
@@ -120,15 +115,12 @@ export function resolveCompactionRetentionBudgetFromTokens(
   ]);
   return {
     maxTokens,
-    // The cut first fits one complete entry (or tool exchange), then reserves
-    // both the summary and the preferred output room before keeping more history.
     reserveTokens: summaryTokens + (preferredTokens > 0 ? maxTokens - preferredTokens : 0),
     replacementLimit(emptyRequestTokens: number) {
       if (preferredTokens <= 0) {
         return requiredTokens + maxTokens;
       }
       const preferredLimit = requiredTokens + preferredTokens;
-      // Leave the summary one token plus the independent rounding allowance.
       if (Math.floor((preferredLimit - emptyRequestTokens) / SAFETY_MARGIN) > 1) {
         return preferredLimit;
       }

@@ -8,7 +8,6 @@ import {
   resolveConfiguredRealtimeTranscriptionProvider,
 } from "../session-config.js";
 
-/** A failed row must not release single-flight custody of its still-running siblings. */
 export async function settleTalkCatalogTasks<const T extends readonly Promise<unknown>[]>(
   tasks: T,
 ): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {
@@ -23,7 +22,6 @@ export async function resolveCatalogProviderSelection<T extends { provider: { id
   configuredProvider: string | undefined,
   resolveAutomaticProvider: () => Promise<T>,
 ) {
-  // Provider priority belongs to the runtime resolver; catalog consumers must not infer it from row order.
   try {
     const resolvedProvider = await resolveAutomaticProvider();
     return {
@@ -67,7 +65,6 @@ export async function buildTalkTranscriptionCatalog(
           }),
       );
   const activeTranscriptionProvider = transcriptionSelection.activeProvider;
-  // Project inactive streaming choices through the same resolver without changing the selected route.
   const streamingConfig =
     useMedia && config.talk?.transcription?.provider
       ? await buildTalkTranscriptionConfig(
@@ -131,8 +128,6 @@ export async function buildTalkTranscriptionCatalog(
       return entry;
     }),
   );
-  // Voice notes keep using the media-understanding models when Talk does not,
-  // so report their readiness for the picked model's warning.
   return {
     source: transcriptionConfig.source,
     ...(useMedia ? { streamingProviders } : {}),

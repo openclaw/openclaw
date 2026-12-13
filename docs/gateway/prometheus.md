@@ -1074,6 +1074,35 @@ sum by (request_class, phase) (rate(openclaw_worker_request_phase_seconds_sum[5m
 sum by (request_class) (rate(openclaw_worker_request_seconds_count{kind="stateRead"}[5m]))
 ```
 
+### Turn object retention
+
+The Gateway tracks selected turn allocations by object kind and fixed harness,
+trigger, and outcome labels. The Prometheus exporter reads these process-local
+gauges on scrape. The census starts with the Gateway and uses no separate
+configuration.
+
+| Gauge                                | Meaning                                                      |
+| ------------------------------------ | ------------------------------------------------------------ |
+| `openclaw_turn_objects_created`      | Objects registered in the process.                           |
+| `openclaw_turn_objects_finalized`    | Registered objects reported collected by V8.                 |
+| `openclaw_turn_objects_live`         | Created minus finalized.                                     |
+| `openclaw_turn_objects_live_settled` | Live objects more than ten minutes past observed settlement. |
+
+The `kind` values cover attempt contexts, session managers, prepared tool sets,
+model runtime generations, turn async stores, Codex host capability snapshots,
+decoded session patch entries, subagent run records, and reply operations.
+`harness` is one of `embedded`, `codex`, `cli`, or `acp`. `trigger` is one of
+`chat`, `subagent`, `announce`, `cron`, `heartbeat`, or `other`. `outcome` is
+one of `ok`, `error`, or `aborted`. Unknown harnesses and outcomes omit the
+corresponding label. In-flight counts can move to a classified series when the
+run settles.
+
+The JavaScript runtime delivers finalization asynchronously during normal
+garbage collection. Interpret a growing settled count over multiple collections.
+A shared model generation ages from its retirement, and the subagent
+registry may deliberately retain compact terminal records. The Gateway logs
+series with more than 50 aged objects on its 30-minute census check.
+
 ### Memory and process churn
 
 #### Heap headroom and a sustained-pressure alert

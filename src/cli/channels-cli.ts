@@ -78,9 +78,6 @@ async function resolveChannelsAddChannelFromArgv(argv: string[]): Promise<string
       continue;
     }
     if (arg.startsWith("-")) {
-      // Shipped `channels add` accepted channel flags before a positional id by registering every
-      // channel option. Lazily inspect serialized all-channel metadata for arity only; actual
-      // option registration remains scoped to the selected channel.
       if (!channelFlagArities) {
         const { resolveChannelSetupCliOptionMetadata } =
           await import("../channels/plugins/cli-add-options.js");
@@ -366,7 +363,6 @@ export async function registerChannelsCli(
   const legacyIntDefaultAttributeNames = new Set<string>();
   const selectedChannelId = await resolveChannelsAddChannelFromArgv(argv);
   let registerSetupOptions = options.includeSetupOptions;
-  // Channel-specific setup flags are expensive to load and only needed on channels add.
   if (!registerSetupOptions) {
     const { commandPath } = resolveCliArgvInvocation(normalizeWindowsArgv(argv));
     registerSetupOptions = commandPath[0] === "channels" && commandPath[1] === "add";
@@ -419,10 +415,6 @@ export async function registerChannelsCli(
             if (source === "cli") {
               return true;
             }
-            // Legacy plugins still install manifest defaults through Commander.
-            // Keep those values. Drop empty-string defaults only for int options so
-            // omitted ints are not treated as explicitly blank user input, while
-            // empty text defaults remain valid plugin metadata.
             if (!preserveLegacyDefaults || source !== "default" || value === undefined) {
               return false;
             }

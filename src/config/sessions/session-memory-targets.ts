@@ -16,7 +16,6 @@ export {
   unresolvedMemorySessionTarget,
 } from "./session-memory-targets-policy.js";
 
-/** Resolve explicit memory-forget selectors against authoritative session owners. */
 export function readMemorySessionTargets(
   params: MemorySessionSelectors & { env?: NodeJS.ProcessEnv },
   continuation?: CanonicalSessionReaderContinuation,

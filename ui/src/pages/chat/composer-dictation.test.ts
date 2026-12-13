@@ -122,7 +122,7 @@ function click(target: HTMLElement, detail = 1) {
 }
 
 type ControllerOptions = ConstructorParameters<typeof ComposerDictationOwner>[0];
-function controllerFixture(overrides: Omit<Partial<ControllerOptions>, "client"> = {}) {
+function createHarness(overrides: Omit<Partial<ControllerOptions>, "client"> = {}) {
   const callbacks = { onCommit: vi.fn(), onError: vi.fn() };
   const options = {
     client: createClient(),
@@ -136,27 +136,11 @@ function controllerFixture(overrides: Omit<Partial<ControllerOptions>, "client">
   controllers.push(controller);
   return { controller, options, ...callbacks };
 }
-function createHarness(overrides: Omit<Partial<ControllerOptions>, "client"> = {}) {
-  const harness = controllerFixture(overrides);
-  const target = document.createElement("button");
-  // Mirrors the microphone button: a tap starts dictation, the next tap stops and keeps it.
-  target.addEventListener("click", () => {
-    if (harness.controller.active) {
-      void harness.controller.finishActive();
-    } else {
-      harness.controller.startDirect();
-    }
-  });
-  document.body.append(target);
-  return { ...harness, target };
-}
 
-// Drives the shipped microphone button, whose click routing differs from the
-// controller-only harness above once dictation is active.
 function createButtonHarness() {
   const container = document.createElement("div");
   document.body.append(container);
-  const harness = controllerFixture();
+  const harness = createHarness();
   const { controller } = harness;
   mountSolid(
     () => {
@@ -181,12 +165,26 @@ async function startDirect(controller: ComposerDictationOwner) {
   assert.isDefined(started);
   await started.value;
 }
-async function startHold(target: HTMLElement): Promise<void> {
-  click(target);
+
+async function startUntilSessionRequest(controller: ComposerDictationOwner) {
+  expect(controller.startDirect()).toBe(true);
   await vi.advanceTimersByTimeAsync(0);
   await waitForFast(() =>
     expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
   );
+}
+
+async function startOverlappingRecordings() {
+  let created = 0;
+  request.mockImplementation(async (method) =>
+    method === "talk.session.create" ? sessionResult(`dictation-${++created}`) : { ok: true },
+  );
+  const harness = createHarness();
+  const { controller } = harness;
+  await startDirect(controller);
+  const first = controller.finishActive();
+  await startDirect(controller);
+  return { ...harness, first };
 }
 
 function captureStop() {
@@ -436,11 +434,11 @@ describe("ComposerDictationOwner", () => {
         }
         return { ok: true };
       });
-      const { controller, onCommit, onError, target, options } = createHarness({
+      const { controller, onCommit, onError, options } = createHarness({
         draftKey: "first",
         sessionKey: "first",
       });
-      await startHold(target);
+      await startUntilSessionRequest(controller);
       emit({ type: "partial", text: "Old draft preview" });
 
       const committed = controller.finishActive();
@@ -479,14 +477,7 @@ describe("ComposerDictationOwner", () => {
   it.each([false, true])(
     "keeps stopped dictation when a newer capture stops first: %s",
     async (stopNewer) => {
-      let created = 0;
-      request.mockImplementation(async (method) =>
-        method === "talk.session.create" ? sessionResult(`dictation-${++created}`) : { ok: true },
-      );
-      const { controller, onCommit, options } = createHarness();
-      await startDirect(controller);
-      const first = controller.finishActive();
-      await startDirect(controller);
+      const { controller, onCommit, options, first } = await startOverlappingRecordings();
       emit({ transcriptionSessionId: "dictation-2", type: "partial", text: "new preview" });
       const second = stopNewer ? controller.finishActive() : null;
       if (second) {
@@ -536,14 +527,7 @@ describe("ComposerDictationOwner", () => {
   it.each(["draft switch", "Escape", "dispose"])(
     "retires all pending recordings on %s",
     async (reason) => {
-      let created = 0;
-      request.mockImplementation(async (method) =>
-        method === "talk.session.create" ? sessionResult("dictation-" + ++created) : { ok: true },
-      );
-      const { controller, onCommit, options } = createHarness();
-      await startDirect(controller);
-      const first = controller.finishActive();
-      await startDirect(controller);
+      const { controller, onCommit, options, first } = await startOverlappingRecordings();
       const second = controller.finishActive();
       if (reason === "draft switch") {
         controller.update({ ...options, draftKey: "next" });
@@ -634,9 +618,9 @@ describe("ComposerDictationOwner", () => {
       error instanceof DOMException ? settings.realtimeTalkInputDeviceId : "selected-mic";
     patchSettings({ realtimeTalkInputDeviceId: device });
     getUserMedia.mockRejectedValueOnce(error);
-    const { controller, onError, target } = createHarness();
+    const { controller, onError } = createHarness();
     try {
-      click(target);
+      controller.startDirect();
       await waitForFast(() =>
         expect(onError).toHaveBeenCalledWith(message, { kind: "start", preservesText: false }),
       );
@@ -698,7 +682,7 @@ describe("ComposerDictationOwner", () => {
       order.push("microphone");
       return microphone(stopTrack);
     });
-    const { controller, onCommit, target } = createHarness({
+    const { controller, onCommit } = createHarness({
       sessionKey: "agent:researcher:conversation",
     });
 
@@ -742,7 +726,7 @@ describe("ComposerDictationOwner", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(request).not.toHaveBeenCalled();
 
-    click(target);
+    void controller.finishActive();
     // Further focus/visibility events must not discard or duplicate the stopped result.
     window.dispatchEvent(new Event("blur"));
     document.dispatchEvent(new Event("visibilitychange"));
@@ -857,8 +841,8 @@ describe("ComposerDictationOwner", () => {
   it("opens the microphone only after the Gateway admits the session", async () => {
     const created = createDeferred<ReturnType<typeof sessionResult>>();
     recordRequests(() => created.promise);
-    const { controller, target } = createHarness();
-    await startHold(target);
+    const { controller } = createHarness();
+    await startUntilSessionRequest(controller);
     await vi.advanceTimersByTimeAsync(0);
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(controller.connecting).toBe(true);
@@ -875,8 +859,8 @@ describe("ComposerDictationOwner", () => {
     const permission = createDeferred<ReturnType<typeof microphone>>();
     getUserMedia.mockReturnValueOnce(permission.promise);
     recordRequests();
-    const { controller, onError, target } = createHarness();
-    await startHold(target);
+    const { controller, onError } = createHarness();
+    await startUntilSessionRequest(controller);
     await waitForFast(() => expect(getUserMedia).toHaveBeenCalledOnce());
 
     emit({ type: "error", message: "Provider connection failed" });
@@ -901,8 +885,8 @@ describe("ComposerDictationOwner", () => {
         details: { code: "TALK_SESSION_CAPACITY" },
       });
     });
-    const { controller, onError, target } = createHarness();
-    await startHold(target);
+    const { controller, onError } = createHarness();
+    await startUntilSessionRequest(controller);
     await waitForFast(() =>
       expect(onError).toHaveBeenCalledExactlyOnceWith(
         "Dictation is busy finishing earlier recordings. Try again in a moment.",
@@ -915,11 +899,9 @@ describe("ComposerDictationOwner", () => {
 
   it("closes late session creation after the bounded Stop wait", async () => {
     const created = createDeferred<ReturnType<typeof sessionResult>>();
-    request = vi.fn(async (method: string) =>
-      method === "talk.session.create" ? created.promise : { ok: true },
-    );
-    const { controller, target } = createHarness();
-    await startHold(target);
+    recordRequests(() => created.promise);
+    const { controller } = createHarness();
+    await startUntilSessionRequest(controller);
     const finished = controller.finishActive();
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(finished).resolves.toBe(false);
@@ -931,7 +913,7 @@ describe("ComposerDictationOwner", () => {
 
   it("commits final text promptly when the Gateway disconnects during a partial drain", async () => {
     const harness = createHarness();
-    await startHold(harness.target);
+    await startUntilSessionRequest(harness.controller);
     transcript("keep this");
     emit({ type: "partial", text: "unfinished" });
 
@@ -971,7 +953,7 @@ describe("ComposerDictationOwner", () => {
         return {};
       });
       const onRecovered = vi.fn();
-      const { controller, options, onCommit } = controllerFixture({
+      const { controller, options, onCommit } = createHarness({
         sessionKey: "agent:main:dictation",
         recovery: {
           sessionId: "session-id",
@@ -1047,7 +1029,7 @@ describe("ComposerDictationOwner", () => {
       discard: vi.fn(async () => true),
       commit: vi.fn(async () => "saved" as const),
     };
-    const { controller, options } = controllerFixture({
+    const { controller, options } = createHarness({
       sessionKey: "agent:main:original",
       recovery,
     });
@@ -1070,7 +1052,7 @@ describe("ComposerDictationOwner", () => {
       request.mockImplementation(async (method) =>
         method === "talk.session.create" ? { ...sessionResult(), recoverDraft: true } : {},
       );
-      const { controller, onCommit } = controllerFixture({
+      const { controller, onCommit } = createHarness({
         sessionKey: "agent:main:dictation",
         recovery: {
           sessionId: "session-id",
@@ -1096,7 +1078,7 @@ describe("ComposerDictationOwner", () => {
       } else {
         const final = controller.finishActive();
         await vi.advanceTimersByTimeAsync(0);
-        emit({ type: "transcript", text: "Normal dictation", final: true });
+        transcript("Normal dictation");
         emit({ type: "close" });
         await expect(final).resolves.toBe(true);
         expect(onCommit).toHaveBeenCalledExactlyOnceWith("Normal dictation", true);

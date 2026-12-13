@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { readAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
 import {
   buildRunEntryTerminal,
   resolveRunEntryTerminalOutcome,
@@ -215,7 +216,8 @@ it("keeps saved reply identity out of live agent.wait receipts", async () => {
     requested: { provider: "openai", model: "gpt-5.4" },
     sessionId: "session-1",
   });
-  expect(terminal.metadata.assistantTranscriptMessageId).toBe("wait-saved-final");
+  expect(readAgentRunTerminalMessageId(terminal.metadata)).toBe("wait-saved-final");
+  expect(terminal.metadata).not.toHaveProperty("assistantTranscriptMessageId");
   lifecycle(fixture.runId, { phase: "end", startedAt: 100, endedAt: 200, ...terminal.metadata });
   fixture.complete();
   const waiter = fixture.wait();
@@ -559,7 +561,6 @@ it("expires terminal observations from their latest write without extending unre
   completeRun(dedupe, "cache-original");
   vi.setSystemTime(1_000_100);
   completeRun(dedupe, "cache-refreshed");
-  // Wall-clock correction can insert an earlier expiry after newer records.
   vi.setSystemTime(999_900);
   completeRun(dedupe, "cache-clock-correction");
 
@@ -773,7 +774,6 @@ it("retires only its scope's observer without ending the shared run", async () =
     await expect(second.wait).resolves.toMatchObject({ status: "ok", endedAt: 200 });
     await expect(job()).resolves.toMatchObject({ status: "ok", endedAt: 200 });
   } finally {
-    // The old owner has no shutdown observer: release it without waiting ten minutes.
     if (!first.settled.mock.calls.length || !second.settled.mock.calls.length) {
       complete();
     }
@@ -795,7 +795,6 @@ it.each([
     const timedOut = wait(timeoutMs, activeKind);
     await started;
     if (reset) {
-      // Native worker shutdown joins its exit through setImmediate.
       vi.useRealTimers();
       await drainGlobalSingletonLifecycleState("restart");
     } else {

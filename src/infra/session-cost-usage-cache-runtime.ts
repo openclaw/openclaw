@@ -52,8 +52,6 @@ const USAGE_COST_PUBLICATION_QUIET_MS = 30_000;
 const USAGE_COST_PUBLICATION_MAX_WAIT_MS = 5 * 60_000;
 const USAGE_COST_REFRESH_RETRY_MAX_MS = 5_000;
 const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
-// Reports wait this long for the refreshes they request; it stays inside the 15-second
-// usage request budget so a slow refresh still returns the report.
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
@@ -83,11 +81,9 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
   sessionActor?: SessionActorStorageBinding;
   sessionFiles?: string[];
   rebuildRows?: SessionCostUsageRollupRow[];
-  /** Coalesce transcript publications until an idle gap or deadline; reads flush them. */
   coalesce?: boolean;
 };
 
-// Only active queues retain their scope; one owner cannot adopt another owner's work.
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
 const usageCostMemoryFailures = new LruCache<number>(256);
 
@@ -103,11 +99,6 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
   return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
 }
 
-/**
- * Transcripts this scope's usage refresh of the database still owes rows for; a full refresh
- * counts once. Coalesced append publications are left out (the append transaction already
- * counted them), unless a reader since asked for the file (its pending entry is then immediate).
- */
 function usageCostRefreshQueueSize(databasePath: string): number {
   const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
   if (!state) {
@@ -144,7 +135,6 @@ async function flushPendingUsageCostRefresh(
     if (!state) {
       continue;
     }
-    // Aggregate reads flush dirty publications; keyed reads need only their sessions.
     for (const file of sessionFiles ?? state.dirtySessionFiles) {
       if (
         !state.fullRefreshRequested &&
@@ -169,8 +159,6 @@ async function flushPendingUsageCostRefresh(
   if (pending.length === 0) {
     return;
   }
-  // Reports can serve the last committed projection after their wait budget;
-  // exact reads keep awaiting their selected sessions. Publication owns the refresh.
   const waiting = new AbortController();
   const stopWaiting = () => waiting.abort();
   signal?.addEventListener("abort", stopWaiting, { once: true });
@@ -268,7 +256,6 @@ async function loadAggregateCostUsageSummary(
         cacheStatus.staleFiles > 0 &&
         result.staleSessionFiles.length === 0
   ) {
-    // Private sessions report counts without files; refresh the whole actor.
     requestCostUsageCacheRefresh({
       config: params.config,
       agentId: params.agentId,
@@ -290,12 +277,6 @@ async function loadAggregateCostUsageSummary(
   return summary;
 }
 
-/**
- * Run a cache report so it covers current transcripts. Pending transcript publications
- * land first; sessions the report finds unsummarized, invalid or older than their
- * transcript are refreshed by the refresh owner, then the report runs once more. A
- * refresh that outlasts the wait leaves the second answer partial; it is not retried.
- */
 export async function runUsageReportAfterRefresh<
   T extends { staleSessionFiles: string[]; invalidRows: SessionCostUsageRollupRow[] },
 >(
@@ -427,12 +408,6 @@ export async function loadCapturedSessionCostSummariesFromCache(
   return result;
 }
 
-/**
- * Read the Usage overview from committed quarter rows: one worker pass per agent,
- * folded per family. Refresh missing or stale instances in the background; waiting
- * here makes report latency depend on transcript size and can exhaust its budget
- * before a large transcript publishes any progress.
- */
 export async function loadSessionUsageOverviewFromCache(params: {
   families: UsageCostWorkerSession[][];
   config?: OpenClawConfig;
@@ -448,7 +423,6 @@ export async function loadSessionUsageOverviewFromCache(params: {
     sessionFiles: sessions.map((session) => session.sessionFile),
   });
   if (prepared.memory) {
-    // Private sessions keep whole rollups in process memory without month partitions.
     return foldUsageOverviewFamilies(
       params.families,
       await loadCapturedSessionCostSummariesFromCache(
@@ -492,18 +466,12 @@ export async function loadSessionUsageOverviewFromCache(params: {
   return { ...status, usage: { kind: "packed", batch, refreshing } };
 }
 
-/** The SQL overview of one agent and its usage refresh queue after the request. */
 export type UsageOverviewSqlLoad =
   | Extract<UsageCostWorkerResult, { kind: "overview-sql"; refusal: unknown }>
   | (Extract<UsageCostWorkerResult, { kind: "overview-sql"; report: unknown }> & {
       queued: number;
     });
 
-/**
- * The overview of one agent summed in SQL, or why its sessions need per-session rows:
- * private stores and the refusals of `readUsageOverviewSqlInDatabase`. Sessions without rows
- * refresh in the background.
- */
 export async function loadUsageOverviewSqlFromCache(params: {
   config?: OpenClawConfig;
   agentId: string;
@@ -551,10 +519,6 @@ export async function loadUsageOverviewSqlFromCache(params: {
   return { ...result, queued: usageCostRefreshQueueSize(prepared.location.databasePath) };
 }
 
-/**
- * Read-time turn latency of one agent: the range p95 and each row's exact p95. Private
- * (memory) stores return nothing and keep the p95 their summaries carry.
- */
 export async function loadUsageLatencyFromCache(params: {
   config?: OpenClawConfig;
   agentId: string;
@@ -641,7 +605,6 @@ function enqueueUsageCostCacheRefresh(params: UsageCostRefreshRequest): boolean 
   };
   mergeUsageCostRefreshRequest(state, request);
   usageCostRefreshes.set(scopeSignal, refreshes);
-  // Register the initial timer and every retry now, not after a timer fires.
   refreshes.set(queueKey, state);
   void trackAsyncWork(() => runQueuedUsageCostRefresh(state, refreshes, scopeSignal));
   return true;
@@ -711,7 +674,6 @@ function waitForUsageCostRefresh(
   state?: UsageCostRefreshState,
 ): Promise<void> {
   return new Promise((resolve) => {
-    // Zero must remain a real timer so cache reads return before refresh starts.
     const timer = Number.isFinite(delayMs) ? setTimeout(finish, delayMs) : undefined;
     timer?.unref?.();
     function finish() {
@@ -763,7 +725,6 @@ async function runQueuedUsageCostRefresh(
       let partialBatch = false;
       const sessionFiles: string[] = [];
       try {
-        // Publications queued before deletion leave discovery before acquiring storage.
         if (
           (await readAgentDeletionJournalStatusInWorker(
             state.agentId,
@@ -778,7 +739,6 @@ async function runQueuedUsageCostRefresh(
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
           if (fullRefreshRequested) {
-            // Keep dirty publications explicit: discovery may leave them beyond its batch.
             for (const file of state.pendingSessionFiles.keys()) {
               if (!state.dirtySessionFiles.has(file)) {
                 state.pendingSessionFiles.delete(file);
@@ -798,7 +758,6 @@ async function runQueuedUsageCostRefresh(
               }
             }
           }
-          // Caller selectors can differ from canonical keys; the worker matches repair facts.
           const rebuildRows = [...state.pendingRebuildRows.values()];
           if (fullRefreshRequested) {
             state.fullRefreshRequested = false;
@@ -812,6 +771,9 @@ async function runQueuedUsageCostRefresh(
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
+            onMissingTranscripts: () => {
+              state.fullRefreshRequested = true;
+            },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
                 state.pendingSessionFiles.set(sessionFile, null);
@@ -831,7 +793,6 @@ async function runQueuedUsageCostRefresh(
             if (fullRefreshRequested) {
               state.fullRefreshRequested = true;
             } else {
-              // Eligible retries reread latest data; newer publications cannot defer them again.
               for (const file of sessionFiles) {
                 state.pendingSessionFiles.delete(file);
               }
@@ -841,7 +802,6 @@ async function runQueuedUsageCostRefresh(
               ]);
             }
             retryAt = monotonicNow() + busyRetryDelayMs;
-            // Contention among many per-agent refreshes must degrade to polling, not a 20Hz spin.
             busyRetryDelayMs = Math.min(busyRetryDelayMs * 2, USAGE_COST_REFRESH_RETRY_MAX_MS);
             continue;
           }
@@ -855,7 +815,6 @@ async function runQueuedUsageCostRefresh(
             }
           }
           for (const file of sessionFiles) {
-            // A publication during the scan needs another pass before this read is exact.
             if (!state.pendingSessionFiles.has(file)) {
               state.dirtySessionFiles.delete(file);
               state.readingSessionFiles.get(file)?.resolve();
@@ -883,7 +842,6 @@ async function runQueuedUsageCostRefresh(
         if (memoryFailure) {
           const retryAfter = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
           const scopeKey = memoryFailureKey(state.databasePath, state);
-          // Discovery would select the same failing transcript again.
           state.fullRefreshRequested = false;
           if (!partialBatch) {
             usageCostMemoryFailures.set(scopeKey, retryAfter);
@@ -902,7 +860,6 @@ async function runQueuedUsageCostRefresh(
             state.pendingSessionFiles.delete(file);
             state.pendingRebuildRows.delete(file);
             state.dirtySessionFiles.delete(file);
-            // Readers recheck committed totals and can return an incomplete report.
             state.readingSessionFiles.get(file)?.resolve();
             state.readingSessionFiles.delete(file);
           }
@@ -912,8 +869,6 @@ async function runQueuedUsageCostRefresh(
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
           return;
         }
-        // A queued identity can disappear on reset or deletion. Rediscover once;
-        // persistent failures wait for the next publication instead of spinning.
         recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
         for (const file of state.readingSessionFiles.keys()) {
@@ -932,7 +887,6 @@ async function runQueuedUsageCostRefresh(
         new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
-    // Remove synchronously with completion; a late request must enqueue a new owner.
     refreshes.delete(state.queueKey);
     if (refreshes.size === 0) {
       usageCostRefreshes.delete(signal);

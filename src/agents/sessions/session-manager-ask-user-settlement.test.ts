@@ -93,7 +93,6 @@ for (const outcome of ["timeout", "answer"] as const) {
             content: [...call.content, { type: "text", text: "Rewritten assistant context" }],
           });
           assert(rewrittenId);
-          // Keep the admitted user and tool-call identity; only the assistant entry is rewritten.
           commit = rewrite
             .commit(new Map([[callId, rewrittenId]]))
             .catch((error: unknown) => error);

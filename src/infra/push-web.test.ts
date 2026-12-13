@@ -259,7 +259,6 @@ function startExpiredWebPushBroadcast(
     return broadcast;
   };
   return {
-    // Bind the gate to the test signal so a stall still reaches the async disposer.
     started: withinTest(
       awaitGateBeforeSettlement(
         started.promise,
@@ -269,7 +268,6 @@ function startExpiredWebPushBroadcast(
       signal,
     ),
     finish,
-    // Join the send before afterEach removes the real SQLite fixture, even when a case fails.
     async [Symbol.asyncDispose]() {
       await finish();
     },

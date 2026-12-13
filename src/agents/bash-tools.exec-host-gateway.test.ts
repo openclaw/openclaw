@@ -609,7 +609,6 @@ describe("processGatewayAllowlist", () => {
     await expectDenied();
     await expectDenied();
     expect(approvalRouteMock).not.toHaveBeenCalled();
-    // Human denial resolves the escalation and starts a new denial sequence.
     approvalDecisionMock.mockResolvedValueOnce("deny");
     const warnings: string[] = [];
     await run(warnings);

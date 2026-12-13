@@ -225,9 +225,12 @@ describe("runEmbeddedAgentEntry", () => {
     expect(
       readAgentRunTerminalMessageId(channel.result.result.meta.agentMeta?.terminalReceipt),
     ).toBe("selected-saved-row");
+    expect(channel.result.terminal.metadata).not.toHaveProperty("assistantTranscriptMessageId");
+    expect(readAgentRunTerminalMessageId(channel.result.terminal.metadata)).toBe(
+      "selected-saved-row",
+    );
     expect(channel.result.terminal.metadata).toMatchObject({
       assistantTranscriptIdempotencyKey: "selected-saved-reply",
-      assistantTranscriptMessageId: "selected-saved-row",
       terminalReceipt: { ...expectedReceipt, terminalDisposition: "visible" },
     });
     expect(channel.result.terminal.metadata.terminalReply).toEqual({

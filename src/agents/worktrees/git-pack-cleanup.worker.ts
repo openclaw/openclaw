@@ -3,8 +3,6 @@ import path from "node:path";
 import { tryAcquireWriteLease } from "@openclaw/fs-safe/file-lock";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 
-// Linux leases check open descriptors across UIDs, unlike an unprivileged fuser census.
-// Keep SIGIO and the leased descriptor in this disposable process, never the Gateway.
 process.on("SIGIO", () => {});
 // SAFETY: The maintenance owner sends this private packet after its live input guard.
 const { files, olderThan } = JSON.parse(fs.readFileSync(0, "utf8")) as {
@@ -29,8 +27,6 @@ for (const file of files) {
       continue;
     }
     const pid = /^\.tmp-(\d+)-pack-/.exec(path.basename(file))?.[1];
-    // A repacker can close a sidecar before publishing it; the file lease alone
-    // cannot protect that interval. Retain live/unknown PIDs regardless of cwd.
     if (pid && !isPidDefinitelyDead(Number(pid))) {
       retained++;
       continue;

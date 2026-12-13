@@ -58,7 +58,7 @@ vi.mock("./reply-agent-turn-preparation.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: Presentation tests use synthetic operations; real owner admission is
-// exercised by followup-runner.queue-custody.test.ts through the production runner.
+
 vi.mock("./reply-turn-admission-lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-turn-admission-lifecycle.js")>()),
   runWithReplyOperationLifecycleAdmission: async (
@@ -335,7 +335,6 @@ describe("createFollowupRunner", () => {
     try {
       const start = vi.fn(async () => {});
       const callbacks = createTypingCallbacks({ start, onStartError: () => {} });
-      // The source dispatch returned on enqueue and stopped the shared channel callbacks.
       callbacks.onIdle?.();
       state.execute.mockImplementationOnce(
         async ({ defaults }: { defaults: FollowupRunnerParams }) => {
@@ -711,7 +710,6 @@ describe("createFollowupRunner", () => {
       const refusal = new OperatorRefusalError("role-denies", {
         action: "run your queued request",
       });
-      // The send policy that counts is the current one, not the config captured at enqueue.
       Object.assign(turn.queued, {
         originatingChannel: "telegram",
         originatingTo: "telegram:1234",

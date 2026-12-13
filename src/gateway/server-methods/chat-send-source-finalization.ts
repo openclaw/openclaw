@@ -95,8 +95,6 @@ export function createChatSendLateReplyFinalizer(
       isBatchCurrent() && (runId !== session.clientRunId || sourceIsCurrent());
     const runFacts =
       completion.kind !== "progress" ? captureNotificationRunFacts(runtimeRunId) : undefined;
-    // Session-message delivery owns model text, so this final may carry no message; the
-    // run's own reply payloads still show that it answered.
     const replied = payloads.some((payload) => {
       const metadata = getReplyPayloadMetadata(payload);
       return (
@@ -106,7 +104,6 @@ export function createChatSendLateReplyFinalizer(
     const completionMessageId = readQueuedReplyCompletionIdentity(completion);
     const notificationRun = completeNotificationRunFacts(runFacts, replied, completionMessageId);
     const broadcastParams = {
-      // Recovery uses its new run's lifecycle owner, not the original source admission.
       terminalEntry: runId === session.clientRunId ? params.terminalEntry : undefined,
       context,
       runId,
@@ -133,7 +130,6 @@ export function createChatSendLateReplyFinalizer(
               publicationStarted = true;
               const text = typeof message?.text === "string" ? message.text : undefined;
               if (text) {
-                // Keep the existing final delivery checks, but never seed an answer buffer.
                 broadcastChatQueueNotice({ ...broadcastParams, text });
               }
               return false;
@@ -242,7 +238,6 @@ export function createChatSendLateReplyFinalizer(
           }
         : result;
     } catch (error) {
-      // Preparation failure can still complete the run. An uncertain broadcast cannot be replayed.
       if (terminal && !publicationStarted && isCurrent()) {
         context.chatRunState.flushPendingText(runId);
         broadcastChatTerminal({
@@ -291,7 +286,6 @@ async function finalizeChatSendAgentReplyPayloads(
     ) {
       return [input];
     }
-    // Session-message delivery owns model text. Late payloads may still carry media supplements.
     hasRuntimeOwnedReply = true;
     return replaceChatSendReplyPayload(
       input,
@@ -358,8 +352,6 @@ async function finalizeChatSendAgentReplyPayloads(
           for (const [replyIndex] of agentRunReplyPayloads.entries()) {
             const committedContent = committedSourceContent[replyIndex];
             if (committedContent) {
-              // The committed row already owns session.message/history delivery.
-              // Re-emitting its blocks as an unkeyed terminal creates a second occurrence.
               contentStates[replyIndex] = {
                 broadcastContent: [],
                 persistedContent: committedContent,
@@ -491,7 +483,6 @@ async function finalizeChatSendAgentReplyPayloads(
             usage: { input: 0, output: 0, totalTokens: 0 },
           }
         : undefined;
-    // Failed turns retain source media/transcript finalization; chat.error carries no message.
     if (!params.suppressFinal) {
       if (!authorizeDelivery("broadcast")) {
         return { kind: "dropped", reason: "no-visible-content" };
@@ -525,7 +516,6 @@ async function finalizeChatSendAgentReplyPayloads(
   }
 }
 
-/** Persist and broadcast agent-run source/status replies that bypass the normal model turn. */
 export async function finalizeChatSendSourceReplies(
   params: ChatSendReplyFinalizationParams & {
     deliveredReplies: readonly DeliveredChatSendReply[];

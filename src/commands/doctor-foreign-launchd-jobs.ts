@@ -22,7 +22,6 @@ import {
 const selectRemovableJobs = (jobs: readonly ForeignLaunchdJob[]) =>
   jobs.filter((job) => job.safeToRemove);
 
-/** Read-only: whether `noteMacForeignLaunchdJobs` would try to remove a stray job. */
 export async function checkMacForeignLaunchdJobRepairPending(
   options: DoctorOptions,
   env: NodeJS.ProcessEnv = process.env,
@@ -33,7 +32,6 @@ export async function checkMacForeignLaunchdJobRepairPending(
   return selectRemovableJobs(await findForeignLaunchdJobs(env)).length > 0 ? "work" : "none";
 }
 
-/** Reports foreign launchd jobs; only explicit Doctor repair may remove lifecycle jobs. */
 export async function noteMacForeignLaunchdJobs(
   options: DoctorOptions,
   runtime: RuntimeEnv,

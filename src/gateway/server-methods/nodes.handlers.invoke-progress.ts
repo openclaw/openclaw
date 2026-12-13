@@ -1,4 +1,3 @@
-// Gateway RPC handler for ordered node invocation progress.
 import {
   ErrorCodes,
   errorShape,
@@ -8,7 +7,6 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 const MAX_PROGRESS_CHUNK_BYTES = 16 * 1024;
 
-/** Accept one bounded stdout chunk for an active node invocation. */
 export const handleNodeInvokeProgress = defineValidatedGatewayHandler(
   "node.invoke.progress",
   validateNodeInvokeProgressParams,

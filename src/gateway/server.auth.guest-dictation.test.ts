@@ -155,7 +155,6 @@ test("guest dictation crosses the real WebSocket authorization boundary", async 
         return true;
       };
       mark("dictation");
-      // The first read waits for the catalog build instead of answering "warming".
       const catalog = await rpcReq(ws, "talk.catalog", { sessionKey: ownKey });
       configure = undefined;
       expect(catalog.ok).toBe(true);
@@ -230,8 +229,6 @@ test("guest dictation crosses the real WebSocket authorization boundary", async 
           transport: "gateway-relay",
           brain: "none",
         });
-      // Changing the canonical owner during provider discovery must prevent
-      // provider creation, not merely reject a later append request.
       const configuring = Promise.withResolvers<void>();
       const configured = Promise.withResolvers<boolean>();
       configure = () => {
@@ -248,7 +245,6 @@ test("guest dictation crosses the real WebSocket authorization boundary", async 
       configure = undefined;
       await replaceSession(guest.id);
 
-      // Session access does not grant access to another connection's relay.
       mark("foreign-connection");
       const foreign = await openWs(port, {
         origin,
@@ -297,8 +293,6 @@ test("guest dictation crosses the real WebSocket authorization boundary", async 
       };
       ws.on("message", collect);
       try {
-        // The RPC returns while connect is pending. Neither readiness nor a
-        // late transcript may escape after the session owner changes.
         const connecting = Promise.withResolvers<void>();
         const connected = Promise.withResolvers<void>();
         connect = () => {
@@ -356,7 +350,6 @@ test("guest dictation crosses the real WebSocket authorization boundary", async 
         delivered.length = 0;
         pendingTranscript.onTranscript!("reassigned session transcript");
         pendingTranscript.onPartial?.("reassigned session partial");
-        // This round trip is a delivery barrier, not a timer-based absence check.
         await rpcReq(ws, "talk.config", {});
         expect(delivered.join(" ")).not.toContain("reassigned session transcript");
         expect(delivered.join(" ")).not.toContain("reassigned session partial");

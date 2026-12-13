@@ -23,7 +23,6 @@ export type SqliteSchemaHeader = {
   agentSchemaMeta?: ExistingAgentSchemaMeta | null;
 };
 
-/** Read version and requested ownership facts from one fresh transaction, including WAL. */
 export function readSqliteSchemaHeader(
   database: DatabaseSync,
   agentSchemaVersionForOwnership?: number,
@@ -54,7 +53,6 @@ export function readSqliteSchemaHeader(
   );
 }
 
-/** Consume a private snapshot and retain both read and cleanup failures. */
 export function readSqliteSchemaHeaderFromSnapshot(
   prepared: PreparedSqliteReadOnlyLocation,
   signal?: AbortSignal,
@@ -74,7 +72,6 @@ export function readSqliteSchemaHeaderFromSnapshot(
           if (options.cleanupFailure !== "warn") {
             throw error;
           }
-          // Boolean failures are logged by the prepared owner, which retains retry custody.
           emitSnapshotCleanupFailure({
             cleanupRoot: prepared.cleanupRoot ?? path.dirname(prepared.location),
             operation: "rm",

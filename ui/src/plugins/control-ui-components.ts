@@ -222,11 +222,25 @@ export function createControlUiComponents(options: {
       () => import("../components/agent-select-registration.ts"),
       (next, current) => {
         const agents = current().agents.state.agentsList?.agents ?? [];
+        let agentsById: Map<string, (typeof agents)[number]> | undefined;
+        if (next.options.length > 1) {
+          agentsById = new Map();
+          for (const agent of agents) {
+            const id = agent.id;
+            if (!agentsById.has(id)) {
+              agentsById.set(id, agent);
+            }
+          }
+        }
         return {
-          "prop:options": next.options.map((option) => ({
-            ...option,
-            agent: agents.find((agent) => agent.id === option.agent?.id) ?? option.agent,
-          })),
+          "prop:options": next.options.map((option) => {
+            if (!option.agent) {
+              return { ...option, agent: undefined };
+            }
+            const id = option.agent.id;
+            const live = agentsById ? agentsById.get(id) : agents.find((agent) => agent.id === id);
+            return { ...option, agent: live ?? option.agent };
+          }),
           "prop:value": next.value,
           "prop:placeholder": next.placeholder ?? "",
           "prop:accessibleLabel": next.accessibleLabel,

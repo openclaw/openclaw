@@ -100,7 +100,6 @@ function expectElapsed(value: unknown) {
 }
 
 function createIntegrityChild(): ChildProcess {
-  // Native ChildProcess accessors require a spawned handle on some runtimes.
   return Object.assign(new EventEmitter(), {
     stderr: new PassThrough(),
     exitCode: null,
@@ -277,7 +276,6 @@ describe("SQLite integrity child", () => {
         fragmentCountOffset = (root - 1) * pageSize + 7;
       },
     );
-    // Misreport free-byte fragmentation without making the records themselves unreadable.
     const bytes = fs.readFileSync(source);
     bytes.writeUInt8(1, fragmentCountOffset);
     fs.writeFileSync(source, bytes);
@@ -369,7 +367,6 @@ describe("SQLite integrity child", () => {
       let childClosed: Promise<void> | undefined;
       let closeSignal: NodeJS.Signals | null | undefined;
       const controller = new AbortController();
-      // Keep native IPC, timeout, and close behavior while shortening only the test wait.
       vi.mocked(fork).mockImplementationOnce((modulePath, args, options) => {
         expect(options).toMatchObject({
           timeout: reuse ? undefined : 301_000,
@@ -403,7 +400,6 @@ describe("SQLite integrity child", () => {
       try {
         const run = () =>
           inspect(source, controller.signal).finally(() => {
-            // Ownership must end after close, not merely after requesting termination.
             expect(closeSignal).toBe("SIGKILL");
           });
         await expect(reuse ? inScope(run) : run()).rejects.toThrow(
@@ -462,7 +458,6 @@ describe("SQLite integrity child", () => {
         const launched = nativeFork(modulePath, args, options);
         child = launched;
         const emit = launched.emit.bind(launched);
-        // Delay real completion callbacks without inventing a live child's exit.
         vi.spyOn(launched, "emit").mockImplementation((event, ...eventArgs) => {
           const message = eventArgs[0];
           if (
