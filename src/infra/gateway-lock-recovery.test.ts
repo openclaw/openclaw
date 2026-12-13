@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -175,6 +176,53 @@ describe("explicit Gateway lock recovery", () => {
     },
   );
 
+  it.skipIf(process.getuid === undefined).each([
+    { layout: "system temporary directory", shared: false, regular: true },
+    { layout: "state tmp directory", shared: true, regular: true },
+    { layout: "system temporary directory as a non-regular path", shared: false, regular: false },
+    { layout: "world-writable temporary directory", shared: false, regular: true, unsafe: true },
+  ])("recovers the historical config lock in the $layout once", async (test) => {
+    const { env, paths, payload, lockPaths } = fixture();
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const tmpDir = test.shared
+      ? path.dirname(path.dirname(paths.configLockPath))
+      : path.join(env.OPENCLAW_STATE_DIR ?? "", "legacy-tmp");
+    vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
+    const uid = process.getuid?.();
+    const legacyPath = path.join(
+      tmpDir,
+      uid === undefined ? "openclaw" : `openclaw-${uid}`,
+      path.basename(paths.configLockPath),
+    );
+    expect(legacyPath === paths.configLockPath).toBe(test.shared);
+    if (test.regular) {
+      fs.mkdirSync(path.dirname(legacyPath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        legacyPath,
+        JSON.stringify({ ...payload, pid: 2_147_483_647, processNamespace: undefined }),
+        { mode: 0o600 },
+      );
+    } else {
+      fs.mkdirSync(legacyPath, { recursive: true });
+    }
+    if (test.unsafe) {
+      fs.chmodSync(tmpDir, 0o777);
+    }
+    const listed = test.regular && !test.unsafe ? 1 : 0;
+    const inspection = await inspectGatewayLockRecovery({ env });
+    const legacyHolders = inspection.holders.filter((holder) => holder.startsWith(legacyPath));
+    expect(legacyHolders).toHaveLength(listed);
+    expect(legacyHolders.join("\n")).not.toContain("Stop the holder");
+    expect((inspection.notes ?? []).filter((note) => note.includes(legacyPath))).toHaveLength(
+      1 - listed,
+    );
+    await expect(
+      recoverGatewayLock({ confirmation: inspection.confirmation }),
+    ).resolves.toMatchObject({ recovered: true, removed: 3 + (test.shared ? 0 : listed) });
+    expect(lockPaths.some((pathname) => fs.existsSync(pathname))).toBe(false);
+    expect(fs.existsSync(legacyPath)).toBe(listed === 0);
+  });
+
   it.each(["replacement", "heartbeat", "payload"])(
     "refuses an owner %s after inspection",
     async (change) => {
@@ -261,7 +309,18 @@ describe("explicit Gateway lock recovery", () => {
     .each(["matching", "different file", "missing incarnation"] as const)(
     "recovers only files from the verified foreign Gateway instance (%s)",
     async (kind) => {
-      const { payload, paths, lockPaths } = fixture();
+      const { env, payload, paths, lockPaths } = fixture();
+      const tmpDir = path.join(env.OPENCLAW_STATE_DIR ?? "", "legacy-tmp");
+      vi.spyOn(os, "tmpdir").mockReturnValue(tmpDir);
+      const legacyPath = path.join(
+        tmpDir,
+        `openclaw-${process.getuid?.()}`,
+        path.basename(paths.configLockPath),
+      );
+      fs.mkdirSync(path.dirname(legacyPath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(legacyPath, JSON.stringify({ ...payload, processNamespace: undefined }), {
+        mode: 0o600,
+      });
       const namespace = {
         ...payload.processNamespace,
         pidNsInode: "12345",
@@ -281,6 +340,8 @@ describe("explicit Gateway lock recovery", () => {
       if (kind === "different file") {
         fs.writeFileSync(paths.configLockPath, JSON.stringify(payload));
       }
+      const manual = await inspectGatewayLockRecovery();
+      expect(manual.holders.some((holder) => holder.startsWith(legacyPath))).toBe(true);
       const recovery = recoverGatewayLock({ terminatedNamespace: namespace });
       if (kind === "matching") {
         await expect(recovery).resolves.toEqual({ recovered: true, removed: 3 });
@@ -290,6 +351,7 @@ describe("explicit Gateway lock recovery", () => {
       expect(lockPaths.every((pathname) => fs.existsSync(pathname) === (kind !== "matching"))).toBe(
         true,
       );
+      expect(fs.existsSync(legacyPath)).toBe(true);
     },
   );
 

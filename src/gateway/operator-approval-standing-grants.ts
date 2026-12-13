@@ -1,12 +1,6 @@
 import { stableStringify } from "@openclaw/normalization-core";
 import { buildSystemRunApprovalEnvBinding } from "../infra/system-run-approval-binding.js";
 
-/**
- * Exact gateway-exec operation binding: trimmed command text, cwd, and the
- * env-override hash. Both mint (approval creation) and use (allowlist
- * evaluation) derive it from the same raw inputs, so matching is byte-exact —
- * the same semantics as systemRunBinding digest matching.
- */
 export function buildCronExecOperationBinding(params: {
   command: string;
   cwd: string | null | undefined;
@@ -20,7 +14,6 @@ export function buildCronExecOperationBinding(params: {
   });
 }
 
-/** Parses a stored operation binding back into its display facts. */
 export function parseCronExecOperationBinding(binding: string): {
   command: string;
   cwd: string | null;

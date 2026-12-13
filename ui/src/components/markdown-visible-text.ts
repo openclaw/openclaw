@@ -67,7 +67,12 @@ function collectVisibleText(
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
         const href = String(token.attrGet("data-session-href") ?? "");
-        if (key || href) {
+        if (
+          (key || href) &&
+          !String(token.attrGet("class") ?? "")
+            .split(/\s+/u)
+            .includes("markdown-session-link--stored")
+        ) {
           sessionLink = { key, href, start: parts.length, end: parts.length };
           sessionLinks.push(sessionLink);
         }

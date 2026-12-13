@@ -43,6 +43,23 @@ it.each(["Code Mode", "Tool Search", "QuickJS"])(
   },
 );
 
+it("normalizes the query once across static blocks and nested settings on a warm miss", () => {
+  const options = {
+    schema: section("mcp", { server: object({ endpoint: field("Café endpoint") }) }),
+    uiHints: {},
+  };
+  expectBlocks(search("CAFE\u0301", options), { hash: "#config-section-mcp" });
+
+  const query = "missing-café-endpoint";
+  const normalize = vi.spyOn(String.prototype, "normalize");
+  try {
+    expect(search(query, options)).toEqual([]);
+    expect(normalize.mock.contexts.filter((value) => String(value) === query)).toHaveLength(1);
+  } finally {
+    normalize.mockRestore();
+  }
+});
+
 it("does not advertise hidden Lobsterdex choices while retaining the rest of tab icon settings", () => {
   setCurrentThemeBranding(resolveThemeBranding({ lobsterdex: false }));
   expect(search("Lobsterdex")).toEqual([]);
@@ -179,6 +196,26 @@ it("hides the curated locale search leaf without mutating the source schema or s
     );
   }
   expect(JSON.stringify(schema)).toBe(original);
+});
+
+it("shows delegated targets in agent settings and leaves the requester allowlist opt-in to config", () => {
+  const subagents = object({
+    delegateToolsTo: { type: "array", items: field(), title: "Delegated tool targets" },
+    delegateToolsWithoutOwnAllowlist: {
+      type: "boolean",
+      title: "Delegate without local tool allowlist",
+    },
+  });
+  const schema = section("agents", {
+    entries: object({}, { additionalProperties: object({ subagents }) }),
+  });
+  const value = {
+    agents: { entries: { intake: { subagents: { delegateToolsWithoutOwnAllowlist: true } } } },
+  };
+  expect(search("delegated tool targets", { schema, value })).toContainEqual(
+    expect.objectContaining({ hash: "#config-section-agents" }),
+  );
+  expect(search("delegate without local tool allowlist", { schema, value })).toEqual([]);
 });
 
 it("refreshes prepared schema tiers while searching current draft keys and access", () => {

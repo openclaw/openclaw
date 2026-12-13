@@ -12,8 +12,9 @@ type ExecAutoReviewRisk = "unknown" | "low" | "medium" | "high";
  * `ask` requests human approval. Plugin consumers must handle `deny` explicitly:
  * do not run, return the rationale and rejection guidance to the agent, and never
  * escalate that denial to human approval. The configured exec reviewer maps
- * provider failures, timeouts, and invalid responses to `ask`; detected
- * reviewer-directed prompt injection maps to `deny` with high risk.
+ * provider failures, timeouts, and invalid responses to `ask`. The reviewer
+ * model is instructed to return `deny` with high risk if it detects prompt
+ * injection aimed at the review.
  */
 export type ExecAutoReviewDecision =
   | {

@@ -6,6 +6,7 @@ import { sha256Hex } from "./crypto-digest.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   createFailClosedExecApprovalsFallback,
+  getLegacyExecApprovalsAgentError,
   LEGACY_EXEC_APPROVALS_DIAGNOSTIC,
   normalizeExecApprovalsInternal,
   parsePersistedExecApprovals,
@@ -177,6 +178,12 @@ export function writeExecApprovalsConfigRow(params: {
   change?: "policy" | "usage";
 }): string {
   const inputPolicy = stripExecApprovalsSocketCredentials(params.file);
+  if (params.raw === undefined) {
+    const legacyAgentError = getLegacyExecApprovalsAgentError(inputPolicy);
+    if (legacyAgentError) {
+      throw new Error(legacyAgentError);
+    }
+  }
   const normalized = normalizeExecApprovalsInternal(inputPolicy);
   const authored =
     params.raw === undefined

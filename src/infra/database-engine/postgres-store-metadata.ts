@@ -36,7 +36,6 @@ export async function assertDatabasePortNamespaceOwner(client: Client, namespace
   }
 }
 
-/** Schema-only admission reads actual metadata without requiring a port descriptor for its version. */
 export async function readPostgresStoreMetadata(
   client: Client,
   anchor: { namespace: string; storeId: string },

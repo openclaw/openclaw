@@ -30,7 +30,6 @@ import {
 
 const active = new Map<string, Set<{ profileId: string; revoke: () => void }>>();
 
-/** A mixed-person steer revokes mutation authority without changing the session's committed pins. */
 export function invalidateSkillAuthoringForOtherRequester(
   sessionKey: string,
   profileId?: string,
@@ -80,7 +79,6 @@ export async function prepareGatewaySkillLibraryTurn(
   return prepareGatewaySkillAuthoring(request.owner, request.sessionKey, request.grant, prepared);
 }
 
-/** The turn's admitted grant mints the namespace; actions remain normal tool policy. */
 export async function prepareGatewaySkillAuthoring(
   options: SkillLibraryRequestOwner,
   sessionKey: string,
@@ -94,7 +92,7 @@ export async function prepareGatewaySkillAuthoring(
   const library = prepared?.presentation ?? (await resolveSkillLibraryPresentation(authority));
   prepared?.assertCurrent();
   authority.assertCurrent();
-  if (!library.profileId || library.defaultTarget === "unavailable") {
+  if (!library.profileId) {
     return undefined;
   }
   const profileId = library.profileId;
@@ -123,7 +121,7 @@ export async function prepareGatewaySkillAuthoring(
   const currentAuthority = { ...authority, assertCurrent, namespace: "personal" as const };
   return {
     target: "personal",
-    defaultTarget: library.defaultTarget,
+    defaultTarget: grant.owner ? "workspace" : "personal",
     multipleProfiles: library.multipleProfiles,
     bind(context) {
       if (bound) {
@@ -163,16 +161,6 @@ export async function prepareGatewaySkillAuthoring(
         }
         stop();
       });
-    },
-    assertWorkspaceCurrent() {
-      assertCurrent();
-      // Decided once at admission; a role change applies to the next turn.
-      if (!grant.owner) {
-        throw new SkillLibraryError(
-          "FORBIDDEN",
-          "Workspace authoring requires administrator authority.",
-        );
-      }
     },
     async invoke(input) {
       assertCurrent();

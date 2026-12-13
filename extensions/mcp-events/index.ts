@@ -3,7 +3,7 @@ import {
   type OpenClawPluginServiceContextV2,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveMcpEventsConfig } from "./src/config.js";
+import { resolveMcpEventSourceOptions, resolveMcpEventsConfig } from "./src/config.js";
 import { createCallbackHandler } from "./src/http.js";
 import { CALLBACK_PREFIX, MCP_EVENTS_PROFILE } from "./src/protocol.js";
 import { McpEventsService } from "./src/service.js";
@@ -141,6 +141,9 @@ export default definePluginEntry({
       id: "mcp-events",
       apiVersion: 2,
       reload: { configPrefixes: ["plugins.entries.mcp-events", "mcp"] },
+      validateCronEventOptions(options) {
+        resolveMcpEventSourceOptions(options);
+      },
       async start(context: OpenClawPluginServiceContextV2) {
         const config = resolveMcpEventsConfig(
           context.config.plugins?.entries?.["mcp-events"]?.config,

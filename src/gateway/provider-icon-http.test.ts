@@ -148,7 +148,6 @@ describe("provider artwork through authenticated Gateway HTTP", () => {
   });
 
   it("fetches public HTTPS artwork but blocks private targets before network I/O", async () => {
-    // Fixed network response only: real fetch guard, raster decoding, and HTTP response.
     const network = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(

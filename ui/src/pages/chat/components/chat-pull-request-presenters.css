@@ -636,24 +636,32 @@
   padding-top: 8px;
 }
 
-:is(.chat-pr-menu--drill, .chat-pr-mobile) .chat-ci__automation {
-  padding: 0;
-  border: 0;
-}
+.chat-pr-menu--drill,
+.chat-pr-mobile {
+  .chat-ci__jobs {
+    max-height: none;
+    overflow: visible;
+  }
 
-:is(.chat-pr-menu--drill, .chat-pr-mobile) .chat-ci__automation-option--menu {
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  gap: 10px;
-  min-height: 60px;
-  padding: 10px 8px;
-  border-radius: var(--menu-item-radius);
-  font: inherit;
-}
+  .chat-ci__automation {
+    padding: 0;
+    border: 0;
+  }
 
-:is(.chat-pr-menu--drill, .chat-pr-mobile) .chat-ci__automation-option--menu > svg {
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
+  .chat-ci__automation-option--menu {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    gap: 10px;
+    min-height: 60px;
+    padding: 10px 8px;
+    border-radius: var(--menu-item-radius);
+    font: inherit;
+  }
+
+  .chat-ci__automation-option--menu > svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted);
+  }
 }
 
 .chat-ci__automation-description {

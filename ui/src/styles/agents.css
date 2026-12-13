@@ -371,7 +371,10 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  justify-content: space-between;
+
+  > .agent-file-actions {
+    margin-inline-start: auto;
+  }
 }
 
 .agent-files-workspace,

@@ -2,6 +2,7 @@ import { defaultRangeExtractor, Virtualizer } from "@tanstack/virtual-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
+import { extractTranscriptRange } from "./chat-transcript-range.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,7 +24,45 @@ function mockAnimationFrames() {
   };
 }
 
-function createPendingWheelRange(viewport = 300) {
+type RangeVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
+
+function rangeVirtualizer(
+  estimate: number,
+  options: Pick<RangeVirtualizer["options"], "count"> & Partial<RangeVirtualizer["options"]>,
+) {
+  return new Virtualizer<HTMLDivElement, HTMLElement>({
+    getScrollElement: () => null,
+    estimateSize: () => estimate,
+    scrollToFn: () => {},
+    observeElementRect: () => () => {},
+    observeElementOffset: () => () => {},
+    ...options,
+  });
+}
+
+function initialRange(
+  virtualizer: RangeVirtualizer,
+  measured: () => boolean,
+  presented = () => true,
+) {
+  return new TranscriptInitialRange(
+    0,
+    () => virtualizer,
+    defaultRangeExtractor,
+    () => {},
+    () => 0,
+    presented,
+    () => virtualizer.options.estimateSize(0),
+    queueMicrotask,
+    () => false,
+    measured,
+  );
+}
+
+function createPendingWheelRange(
+  viewport = 300,
+  options: { focusedRow?: string; rowsMeasured?: boolean } = {},
+) {
   const invalidate = vi.fn();
   const rows = Array.from({ length: 200 }, (_, index) => ({
     kind: "item" as const,
@@ -32,28 +71,23 @@ function createPendingWheelRange(viewport = 300) {
     retainDom: true,
     prewarm: true,
   }));
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+  const virtualizer = rangeVirtualizer(120, {
     count: rows.length,
     initialRect: { width: 800, height: viewport },
     initialOffset: 6000,
     getItemKey: (index) => String(index),
-    getScrollElement: () => null,
-    estimateSize: () => 120,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
   });
   const range = new TranscriptInitialRange(
     0,
     () => virtualizer,
-    defaultRangeExtractor,
+    (window, indexes) => extractTranscriptRange(window, indexes, [options.focusedRow ?? null]),
     invalidate,
     () => 0,
     () => true,
     () => 120,
     queueMicrotask,
     () => false,
-    () => true,
+    () => options.rowsMeasured ?? true,
   );
   range.updateRows(rows);
   virtualizer.setOptions({
@@ -65,6 +99,23 @@ function createPendingWheelRange(viewport = 300) {
   onTestFinished(() => range.disconnect());
   return { range, virtualizer, invalidate, present: () => range.presentation(rows) };
 }
+
+it("admits the destination rows when a wheel jump leaves the focused row outside the viewport", () => {
+  const { range, virtualizer, present } = createPendingWheelRange(300, {
+    focusedRow: "50",
+    rowsMeasured: false,
+  });
+  const focused = document.createElement("div");
+  document.body.append(focused);
+  onTestFinished(() => focused.remove());
+  virtualizer.elementsCache.set("50", focused);
+  expect(present().activeRowKeys).toEqual(new Set(["50", "51", "52", "53"]));
+
+  virtualizer.scrollOffset = 2400;
+  range.recordReaderMovement(-3600);
+
+  expect(present().activeRowKeys).toEqual(new Set(["20", "21", "22", "23", "50"]));
+});
 
 it.each([
   { direction: 1, first: ["54", "55", "56"], accumulated: ["58", "59", "60"] },
@@ -169,27 +220,11 @@ it("renews a consumed wheel forecast without publishing an unchanged window", ()
 });
 
 it("keeps following rows during a viewport-sized jump past shorter-than-estimated rows", () => {
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+  const virtualizer = rangeVirtualizer(120, {
     count: 20,
     initialRect: { width: 800, height: 300 },
-    getScrollElement: () => null,
-    estimateSize: () => 120,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
   });
-  const range = new TranscriptInitialRange(
-    0,
-    () => virtualizer,
-    defaultRangeExtractor,
-    () => {},
-    () => 0,
-    () => true,
-    () => 120,
-    queueMicrotask,
-    () => false,
-    () => false,
-  );
+  const range = initialRange(virtualizer, () => false);
   onTestFinished(() => range.disconnect());
   range.recordReaderMovement(1000);
 
@@ -201,13 +236,8 @@ it("keeps following rows during a viewport-sized jump past shorter-than-estimate
 
 it("yields between destination-size corrections and waits for a stable end before scrolling", async () => {
   const animation = mockAnimationFrames();
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+  const virtualizer = rangeVirtualizer(100, {
     count: 1,
-    getScrollElement: () => null,
-    estimateSize: () => 100,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
   });
   const events: string[] = [];
   let remainingCorrections = 2;
@@ -263,33 +293,17 @@ it("yields between destination-size corrections and waits for a stable end befor
 
 it("retains the measured destination until the Latest journey settles", async () => {
   const animation = mockAnimationFrames();
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+  const virtualizer = rangeVirtualizer(100, {
     count: 20,
     initialOffset: 0,
     initialRect: { width: 800, height: 300 },
-    getScrollElement: () => null,
-    estimateSize: () => 100,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
   });
   const rows = Array.from({ length: 20 }, (_, index): TranscriptRow => ({
     kind: "content",
     key: `row-${index}`,
     content: null,
   }));
-  const range = new TranscriptInitialRange(
-    0,
-    () => virtualizer,
-    defaultRangeExtractor,
-    () => {},
-    () => 0,
-    () => true,
-    () => 100,
-    queueMicrotask,
-    () => false,
-    () => true,
-  );
+  const range = initialRange(virtualizer, () => true);
   onTestFinished(() => range.disconnect());
   range.updateRows(rows);
   range.presentation(rows);
@@ -320,29 +334,18 @@ it.each([false, true])(
       scrollHeight: { get: () => height },
     });
     element.scrollTop = 700;
-    const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    const virtualizer = rangeVirtualizer(50, {
       count: 20,
       initialRect: { width: 800, height: 300 },
       getScrollElement: () => element,
-      estimateSize: () => 50,
-      scrollToFn: () => {},
-      observeElementRect: () => () => {},
-      observeElementOffset: () => () => {},
     });
     virtualizer.scrollElement = element;
     let measured = false;
     let presented = true;
-    const range = new TranscriptInitialRange(
-      0,
-      () => virtualizer,
-      defaultRangeExtractor,
-      () => {},
-      () => 0,
-      () => presented,
-      () => 50,
-      queueMicrotask,
-      () => false,
+    const range = initialRange(
+      virtualizer,
       () => measured,
+      () => presented,
     );
     onTestFinished(() => range.disconnect());
     range.finishEndWhenSettled();
@@ -391,29 +394,13 @@ it.each([
       item: index,
       retainDom: true,
     }));
-    const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    const virtualizer = rangeVirtualizer(120, {
       count: rows.length,
       initialRect: { width: 800, height: 300 },
       initialOffset: 3600,
       getItemKey: (index) => String(index),
-      getScrollElement: () => null,
-      estimateSize: () => 120,
-      scrollToFn: () => {},
-      observeElementRect: () => () => {},
-      observeElementOffset: () => () => {},
     });
-    const range = new TranscriptInitialRange(
-      0,
-      () => virtualizer,
-      defaultRangeExtractor,
-      () => {},
-      () => 0,
-      () => true,
-      () => 120,
-      queueMicrotask,
-      () => false,
-      () => false,
-    );
+    const range = initialRange(virtualizer, () => false);
     onTestFinished(() => {
       range.disconnect();
       vi.restoreAllMocks();

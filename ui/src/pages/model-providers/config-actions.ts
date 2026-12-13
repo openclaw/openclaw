@@ -1,5 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelsProbeResult } from "../../api/types.ts";
+import type { ModelAuthStatusProvider, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
@@ -16,6 +16,7 @@ import {
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import type { ModelProvidersState } from "./page-state.ts";
+import { profileIdentity } from "./profiles-view.tsx";
 
 export function createModelProviderConfigActions(deps: {
   context: ApplicationContext;
@@ -182,6 +183,7 @@ export function createModelProviderConfigActions(deps: {
     const isCurrent = () =>
       gateway.isCurrent({ client, epoch: clientEpoch }) && getAgentEpoch() === capturedAgentEpoch;
     const isLatestProbe = clearProbe(provider);
+    let refreshedProvider: ModelAuthStatusProvider | undefined;
     const result = await mutations.run(
       "apiKey",
       () =>
@@ -194,6 +196,29 @@ export function createModelProviderConfigActions(deps: {
             checkSavedKey: async (receipt) => {
               if (!receipt.profileId) {
                 return null;
+              }
+              const profile = refreshedProvider?.profiles.find(
+                (p) => p.profileId === receipt.profileId,
+              );
+              if (
+                !activate &&
+                profile?.type === "api_key" &&
+                (profile.source === "saved" || profile.source === "inherited") &&
+                refreshedProvider?.profileOrder?.includes(receipt.profileId) === false &&
+                refreshedProvider.effectiveProfileOrder?.includes(receipt.profileId) === false
+              ) {
+                const name = profileIdentity(profile, refreshedProvider.profiles);
+                return {
+                  kind: "info",
+                  text: t("modelProviders.apiKey.outsideOrder", {
+                    name:
+                      name === profile.profileId ? t("modelProviders.profiles.kindApiKey") : name,
+                  }),
+                  help: {
+                    url: "https://docs.openclaw.ai/concepts/model-failover#rotation-order",
+                    label: t("modelProviders.apiKey.outsideOrderHelp"),
+                  },
+                };
               }
               setBusy(`check:${key}`, true);
               try {
@@ -218,6 +243,10 @@ export function createModelProviderConfigActions(deps: {
                 const warning = state.data.error;
                 state.data = previous;
                 return warning;
+              }
+              const status = state.data?.authStatus;
+              if (status && status !== previous?.authStatus) {
+                refreshedProvider = status.providers.find((entry) => entry.provider === configKey);
               }
               return state.data?.error ?? providerCatalogWarning(provider) ?? null;
             },

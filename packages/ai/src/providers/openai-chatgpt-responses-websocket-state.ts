@@ -56,7 +56,6 @@ export interface CachedWebSocketConnection {
 
 export interface OpenAICodexWebSocketRuntimeState {
   sessionCache: Map<string, CachedWebSocketConnection>;
-  // Auto fallback survives header changes; endpoint changes and cleanup allow a new probe.
   sseFallbacks: Map<string, string>;
 }
 

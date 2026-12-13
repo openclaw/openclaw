@@ -1,6 +1,10 @@
 // Owns process-local agent run context, ownership, and projection state.
 import { randomUUID } from "node:crypto";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import {
+  emitSessionLifecycleEvent,
+  type SessionLifecycleEvent,
+} from "../sessions/session-lifecycle-events.js";
 import { registerListener } from "../shared/listeners.js";
 import { recordAgentEventRouting } from "./agent-event-execution-context.js";
 import {
@@ -727,6 +731,7 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
   const state = getAgentRunRegistryState();
   const now = Date.now();
   let swept = 0;
+  const retired: SessionLifecycleEvent[] = [];
   for (const [runId, context] of state.contexts) {
     // Queue capacity waits are live ownership, but never protect a retired lifecycle.
     if (
@@ -751,11 +756,21 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
       state.sequenceResetHandler?.(runId);
       clearAgentRunUsage(runId, context.lifecycleGeneration);
       state.owners.delete(runId);
+      if (context.sessionKey && context.projectSessionLifecycle !== false) {
+        retired.push({
+          sessionKey: context.sessionKey,
+          agentId: context.agentId,
+          reason: "run-settled",
+        });
+      }
       swept += 1;
     }
   }
   if (swept > 0) {
     bumpAgentRunIndexVersion();
+    for (const event of retired) {
+      emitSessionLifecycleEvent(event);
+    }
   }
   return swept;
 }

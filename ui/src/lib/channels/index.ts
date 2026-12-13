@@ -364,7 +364,7 @@ export function createChannelCapability(gateway: {
         probe,
         timeoutMs: 8000,
       });
-      if (!isCurrent()) {
+      if (!isCurrent() || channelsInvalidated) {
         return;
       }
       state.channelsSnapshot = res;
@@ -384,7 +384,7 @@ export function createChannelCapability(gateway: {
         }
         state.channelsSnapshot = null;
         state.channelsError = message;
-      } else {
+      } else if (!channelsInvalidated) {
         state.channelsError = formatUiError(err);
       }
     } finally {
@@ -476,6 +476,10 @@ export function createChannelCapability(gateway: {
             event.returnValue = "";
           }
         });
+  function invalidateStatus() {
+    channelsInvalidated = true;
+    void refreshChannels();
+  }
   const stopEvents = gateway.subscribeEvents((event) => {
     if (
       event.event !== "config.changed" ||
@@ -485,8 +489,7 @@ export function createChannelCapability(gateway: {
     ) {
       return;
     }
-    channelsInvalidated = true;
-    void refreshChannels();
+    invalidateStatus();
   });
 
   return {
@@ -494,6 +497,7 @@ export function createChannelCapability(gateway: {
       return state;
     },
     refresh: refreshChannels,
+    invalidateStatus,
     /** Review reopens this channel on the page; a plain return shows the list instead. */
     requestConfigReview(channelId: string) {
       configReview = channelId;

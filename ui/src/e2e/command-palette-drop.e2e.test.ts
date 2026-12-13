@@ -208,7 +208,7 @@ suite.define(() => {
         await reads.evaluate((owner) => owner.settle());
         await reads.dispose();
         await page
-          .getByText("Could not attach file. Try again.", { exact: true })
+          .getByText("Couldn’t attach this file.", { exact: true })
           .waitFor({ state: "visible" });
         await expect.poll(() => start.isEnabled()).toBe(true);
         expect(await palette.locator(".chat-attachment-file__name").allTextContents()).toEqual([

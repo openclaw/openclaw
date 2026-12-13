@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
@@ -11,7 +11,10 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  createOpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { createWorkerPlacementMoveService } from "../worker-environments/placement-move-service.js";
@@ -40,6 +43,14 @@ const originalPluginRegistry = getActivePluginRegistry();
 const worktree = { id: "worktree-1", branch: "openclaw/cloud-test", repoRoot: "/repo" };
 const moveSource = { generation: 4, environmentId: "environment-previous", ownerEpoch: 1 };
 const projectProfiles = { "github.com/acme/app": "test" };
+
+beforeAll(async () => {
+  const state = await createOpenClawTestState({
+    layout: "state-only",
+    label: "sessions-dispatch",
+  });
+  return state.cleanup;
+});
 
 function useWorktreeSession(
   entry: Partial<NonNullable<Parameters<typeof targetWithEntry>[0]>> = {},
@@ -85,7 +96,6 @@ function capturePlacementChanges() {
   const changes = vi.fn();
   onTestFinished(
     sessionChanges.subscribe((change) => {
-      // Exclude qualified owner publications and fixture preparation writes.
       if ("sessionKey" in change && change.agentId === undefined) {
         changes(change);
       }
@@ -951,7 +961,6 @@ describe("required-sandbox placement", () => {
   beforeEach(() => {
     mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
   });
-  // "paired" is a configured profile on the paired-device provider.
   const getRuntimeConfig = () => ({
     cloudWorkers: {
       profiles: { paired: { provider: "device", settings: { device: "device-1" } } },

@@ -82,7 +82,6 @@ async function fixture(messageId = "attached", key?: string) {
   const sessionKey = key ?? `agent:${agentId}:${sessionId}`;
   const storePath = path.join(stateDir, "agents", agentId, "sessions", "sessions.json");
   const scope = { agentId, sessionId, sessionKey, storePath };
-  // This fixture owns the competing writer; background entry maintenance must not join it.
   expect(ensureSessionEntrySync(scope, { sessionId, updatedAt: Date.now() })).toBe(true);
   const { attachmentId, originalPath } = await createFixture(stateDir, {
     attachmentId: randomUUID(),
@@ -258,7 +257,6 @@ describe("managed attachment SQLite visibility", () => {
       await expectRetained(f);
       await expectRetained(orphan);
       expect(reads).toHaveBeenCalledTimes(1);
-      // The unavailable result belongs only to this pass; recovery must be retried.
       setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
       await cleanup({ sessionKey: f.scope.sessionKey });
       await expectRetained(f);
@@ -380,7 +378,6 @@ describe("managed attachment SQLite visibility", () => {
           type: "image",
           url: `/api/chat/media/outgoing/${encodeURIComponent(f.scope.sessionKey)}/${second.attachmentId}/full`,
         };
-        // A URL in another message must not keep the attachment's own record alive.
         const misplaced = [f.block, secondBlock].filter((_, index) => !(mask & (1 << index)));
         const events = [
           message("root", null, "root"),
@@ -395,7 +392,6 @@ describe("managed attachment SQLite visibility", () => {
           ),
           message(f.messageId, "unrelated-128", mask & 1 ? [f.block] : "no attachment"),
           message("message-b", f.messageId, mask & 2 ? [secondBlock] : "no attachment"),
-          // The final leaf leaves both attachment messages on a preserved branch.
           ...(source === "off-path" ? [message("active-tip", "root", "visible branch")] : []),
         ];
         await seed(f, events, source === "archive" ? "archive" : "sqlite");
@@ -464,7 +460,6 @@ describe("managed attachment SQLite visibility", () => {
   it("preserves archive duplicates and full-reader oversized recovery", async () => {
     const f = await fixture("   ");
     await seed(f, []);
-    // Parentless duplicate records remain in the archive's flat selected history.
     const { parentId: _parent, ...attached } = message(f.messageId, null, [f.block]);
     archive(f, [
       {
@@ -546,8 +541,6 @@ describe("managed attachment SQLite visibility", () => {
         seq: number;
         event_json: string;
       };
-      // Match runtime connection admission instead of failing immediately on an
-      // unrelated transient lock. The write still commits inside the read snapshot.
       const writer = openNodeSqliteDatabase(database.path, {
         timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
       });
@@ -575,8 +568,6 @@ describe("managed attachment SQLite visibility", () => {
         return parse(value, reviver);
       });
       try {
-        // Run the worker's reader kernel here so this deterministic competing writer
-        // fires inside its read snapshot; the other cases exercise actual dispatch.
         const reader = createReadonlySessionHistoryReader({
           database: { agentId: "main", path: database.path },
           transcript: { ...f.scope, sessionFile: f.scope.sessionKey },
@@ -706,7 +697,6 @@ describe("managed media worker custody", () => {
                 if (failure !== "lost native receipt") {
                   return admission;
                 }
-                // Keep native execution, but lose its retained facts as well as the ordinary reply.
                 return new Proxy(admission, {
                   get(target, key, receiver) {
                     return key === "committed" || key === "settlement"
@@ -756,7 +746,6 @@ describe("managed media worker custody", () => {
             (blocks) => ({ blocks }),
             (error: unknown) => ({ error }),
           );
-          // Read persisted state only after disabling transport fault injection.
           restoreReplies();
           admissionSpy?.mockRestore();
           const records = await entries();

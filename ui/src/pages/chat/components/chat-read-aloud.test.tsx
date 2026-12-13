@@ -80,6 +80,7 @@ function mount(options: Parameters<typeof MessageActions>[0]["options"] = {}) {
 }
 
 it("uses the failed speech provider in its pane and opens speech settings", async () => {
+  await import("./chat-read-aloud-status.tsx");
   const navigate = vi.fn();
   const openAiCatalog = { speech: { providers: [{ id: "openai", apiKeyRequired: true }] } };
   const betaCatalog = createDeferred<typeof openAiCatalog>();

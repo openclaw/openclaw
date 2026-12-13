@@ -6,7 +6,6 @@ const DEFAULT_ERROR_BODY_MAX_CHARS = 1_000;
 const DEFAULT_JSON_BODY_MAX_BYTES = 64 * 1024 * 1024;
 const TRUNCATED_SUFFIX = "... [truncated]";
 
-// Bounded response readers for provider/remote HTTP errors and JSON bodies.
 type ResponseTextSnippetOptions = {
   maxBytes?: number;
   maxChars?: number;
@@ -19,7 +18,6 @@ type ResponseJsonOptions = {
   signal?: AbortSignal;
 };
 
-/** Read a small collapsed text snippet from a response body. */
 export async function readMemoryHostResponseTextSnippet(
   res: Response,
   options: ResponseTextSnippetOptions = {},
@@ -46,7 +44,6 @@ export async function readMemoryHostResponseTextSnippet(
   return collapsed;
 }
 
-/** Read and parse JSON while enforcing a hard byte limit. */
 export async function readResponseJsonWithLimit(
   res: Response,
   options: ResponseJsonOptions,

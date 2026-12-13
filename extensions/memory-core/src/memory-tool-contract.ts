@@ -159,7 +159,7 @@ export function buildMemoryPromptSection({
   // Recall triggers and disclosure limits stay eager: Code Mode may defer tool descriptions.
   // Retrieval recipes live in those descriptions.
   const guidance = hasMemorySearch
-    ? "Answer needs prior work, decisions, dates, people, preferences, or todos absent from this turn? Run memory_search; skip when supplied context fully answers."
+    ? "Answer needs prior work, decisions, dates, people, preferences, or todos absent from this turn? Run memory_search; skip when supplied context or the task's files answer it."
     : "When an answer depends on prior work, decisions, dates, people, preferences, or todos not in this turn and points to a memory file, use memory_get. Skip it when supplied context fully answers.";
   return [
     "## Memory Recall",

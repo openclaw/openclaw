@@ -72,7 +72,6 @@ export function prepareRuntimePluginConfig(params: {
         ? context.activationSource.plugins.entries[policyId]?.config
         : undefined,
     });
-    // Snapshot before plugin code can mutate the settings passed through its API.
     preparedConfig.input = JSON.stringify(preparedConfig.validation);
   }
   return preparedConfig.validation;
@@ -99,7 +98,6 @@ export function recordPluginStartupDiagnostics(
   const elapsed = performance.now() - timing.beforeModuleLoad;
   const registerMs = beforeRegister === undefined ? undefined : performance.now() - beforeRegister;
   if (!failed && registerMs !== undefined && registerMs > 5_000) {
-    // Count registrations without invoking lazy factories, which may expose several or unnamed tools.
     const count = params.registryBuilder.registry.tools.filter(
       (tool) => tool.pluginId === record.id,
     ).length;
@@ -230,7 +228,6 @@ export function createPluginCandidatesFromManifestRegistry(
 
 export class PluginLoadFailureError extends Error {
   readonly registry: PluginRegistry;
-  /** Every failure is a plugin held back until Doctor runs its pending state migration. */
   readonly onlyPendingStateMigrations: boolean;
 
   constructor(registry: PluginRegistry, failedPlugins: readonly PluginRecord[]) {
@@ -249,7 +246,6 @@ export class PluginLoadFailureError extends Error {
   }
 }
 
-/** Builds the common manifest-backed record shape used by runtime and CLI loaders. */
 function createManifestPluginRecord(params: {
   candidate: PluginCandidate;
   manifestRecord: PluginManifestRecord;
@@ -289,7 +285,6 @@ function createManifestPluginRecord(params: {
   return record;
 }
 
-/** Prepares one candidate; import and registration policy stays with each loader. */
 export function preparePluginLoadRecord(params: {
   candidate: PluginCandidate;
   manifestRecord: PluginManifestRecord;
@@ -305,8 +300,6 @@ export function preparePluginLoadRecord(params: {
   const { candidate, manifestRecord, context, dreamingSidecar } = params;
   const pluginId = manifestRecord.id;
   const policyId = normalizePluginPolicyId(pluginId);
-  // Manifest filtering scopes diagnostics; this final guard also blocks imports
-  // and registration outside the requested snapshot.
   if (
     !matchesScopedPluginOrDreamingSidecar({
       onlyPluginIdSet: params.onlyPluginIdSet,
@@ -348,8 +341,6 @@ export function preparePluginLoadRecord(params: {
     params.registry.plugins.push(duplicate);
     return null;
   }
-  // Activation carries auto-enable provenance; enablement independently controls loading.
-  // An auto-enabled reason can activate a record without enabling its module load.
   const enableState = isDreamingSidecar
     ? { enabled: true }
     : resolveEffectiveEnableState({
@@ -372,7 +363,6 @@ export function preparePluginLoadRecord(params: {
   record.kind = manifestRecord.kind;
   record.configUiHints = manifestRecord.configUiHints;
   record.configJsonSchema = manifestRecord.configSchema;
-  // Manifest ownership survives rollback of executable registrations.
   record.commandAliases = manifestRecord.commandAliases;
   return { pluginId, isDreamingSidecar, activationState, enableState, entry, record };
 }
@@ -387,7 +377,6 @@ export function maybeThrowOnPluginLoadError(
   if (!throwOnLoadError) {
     return;
   }
-  // Startup diagnostics remain visible; only newly evaluated failures reject a replacement.
   const failedPlugins = registry.plugins.filter((entry) => {
     if (entry.status !== "error" || retained?.get(entry.id) === entry) {
       return false;
@@ -419,7 +408,6 @@ export function activatePluginRegistry(
   const previousHookRegistry = getGlobalPluginRegistry();
   let activationFailed = false;
   try {
-    // Registry activation is synchronous; recursive activation from callbacks is best effort.
     stageActivePluginRegistry(registry, cacheKey, runtimeSubagentMode, workspaceDir);
     const activationAuthority = capturePluginLifecycleAuthority(registry);
     initializeGlobalHookRunner(registry);

@@ -80,7 +80,6 @@ it.each(["schema lease", "offline maintenance"] as const)(
     const receipt = path.join(fixture.dir, "observed-owner");
     const preload = path.join(fixture.dir, "observe-owner.cjs");
     try {
-      // Release only after the native child reads the real record, without guessing its startup time.
       fs.writeFileSync(
         preload,
         [
@@ -117,7 +116,6 @@ it.each(["schema lease", "offline maintenance"] as const)(
           : expect(inspection).rejects.toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
       void asserted.catch(() => {});
       if (holder === "schema lease") {
-        // The inspection already owns the deadline for its cold child.
         await waitForFixtureFile(receipt, inspection);
         lease.release();
       }
@@ -206,8 +204,6 @@ it("admits every previously sealed same-version agent before transcript readers 
     const schemaVersion = old.prepare("PRAGMA schema_version").get()!.schema_version;
     old.close();
     retireSqliteDatabaseAdmissionForPath(agent.path);
-    // Previous-build completed facts describe the actual older catalog. Keep the
-    // current identity too: a matching hash alone must not bless missing columns.
     const facts = JSON.parse(String(seal.facts), (key, value) => {
       if (key === "tableSql" && value?.sealType === "map") {
         value.entries = value.entries.map(([name, sql]: [string, string]) => [
@@ -304,7 +300,6 @@ it("reads a replacement database's committed WAL after loading the old clean sea
   }
   expect(readSqliteDatabaseCleanClose(statePath)).toBe(true);
 
-  // Move complete SQLite families; the old seal intentionally stays at the live path.
   for (const file of resolveSqliteDatabaseFilePaths(statePath)) {
     if (fs.existsSync(file)) {
       fs.renameSync(file, `${archivedPath}${file.slice(statePath.length)}`);
@@ -345,7 +340,6 @@ it.each(["DELETE", "WAL", "closed WAL"])(
     const agentPath = path.join(stateDir, "agents/main/agent/openclaw-agent.sqlite");
     fixture.agent("main", agentPath);
     closeDatabases();
-    // These raw writers model unclean external mutation, outside the lease owner.
     revokeSqliteDatabaseAdmissionsForPath(agentPath);
     const { DatabaseSync } = requireNodeSqlite();
     const writer = mode === "closed WAL" ? undefined : new DatabaseSync(agentPath);
@@ -442,7 +436,6 @@ it("names the failing state database when startup admission hits a corrupted sto
   await expect(admission).rejects.toThrow(/not a database|disk image is malformed/iu);
 });
 
-// Deny only the real registry SELECT, after format/schema admission has succeeded.
 function denyRegistryRead(sqlite: ReturnType<typeof requireNodeSqlite>) {
   const { DatabaseSync, constants } = sqlite;
   // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the intercepted database receiver.

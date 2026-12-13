@@ -51,7 +51,6 @@ function takeLeaseExpiryObservation(identity: OpenClawStateLeaseIdentity): BigIn
 }
 
 function publishLeaseExpiryObservation(shared: BigInt64Array, expiresAt: bigint): void {
-  // Startup handoff joins every actor command before the independent worker takes over.
   if (Atomics.load(shared, leaseHeartbeatState.status) === leaseHeartbeatState.starting) {
     Atomics.store(shared, leaseHeartbeatState.expiresAt, expiresAt);
   }
@@ -102,11 +101,9 @@ function assertOpenClawStateLeaseWorkerOwned(
       ...(domainFacts === undefined ? {} : { domainFacts }),
     },
   });
-  // Host admission can wait; verify again before publishing the observed expiry.
   return readOwnedLeaseExpiry(database, identity);
 }
 
-/** The live owner grants this exact transaction; the receipt alone grants nothing. */
 export function assertOpenClawStateLeaseWorkerOwnedInTransaction(
   database: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -120,7 +117,6 @@ export function assertOpenClawStateLeaseWorkerOwnedInTransaction(
   return assertOpenClawStateLeaseWorkerOwned(database, identity, purpose, stage, domainFacts);
 }
 
-/** One grant covers the complete lease set held by this transaction. */
 export function assertOpenClawStateLeasesWorkerOwnedInTransaction(
   database: EngineConnection,
   identities: readonly OpenClawStateLeaseIdentity[],
@@ -150,7 +146,6 @@ export function acquireOpenClawStateLeaseInWorker(
 ) {
   const { identity, leaseMs, operationLabel, schemaPolicy } = input;
   const shared = input.observeExpiry ? takeLeaseExpiryObservation(identity) : undefined;
-  // Worker threads share the process lifetime; arbitrary subprocess work does not.
   const payloadJson = input.processBound
     ? JSON.stringify({
         owner: {
@@ -203,7 +198,6 @@ export function executeOpenClawStateLeaseCommand(
 ): number | void {
   if (command.type === "stateLease.verify") {
     const shared = takeLeaseExpiryObservation(command.input.identity);
-    // Each SELECT owns its snapshot; host scheduling must not pin the WAL or stale the reread.
     const expiresAt = assertOpenClawStateLeaseWorkerOwned(
       database.db,
       command.input.identity,

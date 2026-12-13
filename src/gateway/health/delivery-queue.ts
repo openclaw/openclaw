@@ -42,12 +42,9 @@ export function captureDeliveryQueueHealthContext(): DeliveryQueueHealthContext 
   }
 }
 
-/** Builds redacted inbound pressure and dead-letter health for gateway snapshots. */
 export async function buildDeliveryQueueHealthSummary(
   context: DeliveryQueueHealthContext = captureDeliveryQueueHealthContext(),
 ) {
-  // Queue health reads are diagnostic; a storage failure must not take the
-  // gateway health endpoint down with it.
   const stateContext = "stateContext" in context ? context.stateContext : undefined;
   const [failed, ingress] = await Promise.all([
     readQueueHealth(

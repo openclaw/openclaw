@@ -14,9 +14,6 @@ vi.mock("../config.js", async () => ({
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-transcript-byte-");
 
-// OCTET_LENGTH measures the database encoding, so a UTF-16 store would otherwise
-// reject an ASCII transcript near half the documented UTF-8 cap and undercount
-// CJK-heavy text. Admission must measure the UTF-8 byte budget across encodings.
 it.each([
   { encoding: "UTF-16le" as const, payload: "a".repeat(200), label: "ascii" },
   { encoding: "UTF-8" as const, payload: "日本語🦞".repeat(40), label: "cjk" },
@@ -62,7 +59,6 @@ it.each([
     };
     expectByteBoundary();
     if (encoding !== "UTF-8") {
-      // Exact UTF-8 metadata must not inherit the legacy identities' native-byte conversion.
       const { db } = openOpenClawAgentDatabase({ agentId: "main", path: storePath });
       db.prepare(
         "UPDATE transcript_events SET event_utf8_bytes = ? WHERE session_id = ? AND seq = 2",

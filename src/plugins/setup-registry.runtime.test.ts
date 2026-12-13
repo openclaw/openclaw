@@ -24,7 +24,6 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "./runti
 
 type Fixture = NonNullable<Parameters<typeof createPluginMetadataSnapshotFixture>[0]>;
 
-// Selection is real; these runtime lookups must never fall back to discovery.
 vi.mock("./plugin-registry-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-registry-snapshot.js")>()),
   loadPluginRegistrySnapshotWithMetadata: () => {

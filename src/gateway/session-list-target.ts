@@ -67,5 +67,4 @@ export type SessionListTargetLookup = (key: string) =>
     }
   | undefined;
 
-/** Cold rows prepare only the model facts needed by search. */
 export type SessionListModelFactsLookup = (key: string) => SessionRowSearchModelFacts;
