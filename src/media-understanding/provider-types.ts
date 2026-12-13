@@ -17,6 +17,8 @@ import type {
   AudioTranscriptionRequest,
   MediaUnderstandingProviderAuthResult,
   MediaUnderstandingProviderSyntheticAuthResult,
+  PdfAnalysisRequest,
+  PdfAnalysisResult,
   VideoDescriptionRequest,
 } from "./types.js";
 
@@ -100,5 +102,6 @@ export type MediaUnderstandingProvider = MediaUnderstandingProviderMetadata & {
   describeVideo?: (req: VideoDescriptionRequest) => Promise<VideoDescriptionResult>;
   describeImage?: (req: ImageDescriptionRequest) => Promise<ImageDescriptionResult>;
   describeImages?: (req: ImagesDescriptionRequest) => Promise<ImagesDescriptionResult>;
+  analyzePdf?: (req: PdfAnalysisRequest) => Promise<PdfAnalysisResult | undefined>;
   extractStructured?: (req: StructuredExtractionRequest) => Promise<StructuredExtractionResult>;
 };

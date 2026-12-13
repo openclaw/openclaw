@@ -950,3 +950,7 @@ request builder preserves the caller's qualified model, effort and tools and
 sets `store:false`; it does not authorize those inputs. Callers own terminal
 status, byte limits and billing. Inline offsets are opt-in and must have a
 qualified unit/mapping contract; ClawRouter does not enable them.
+
+## Optional native PDF analysis
+
+A media-understanding provider can implement `analyzePdf(request)` using the `PdfAnalysisRequest` and `PdfAnalysisResult` types from `openclaw/plugin-sdk/media-understanding`. The caller owns full-document consent, document access and page constraints; the provider owns supported API/endpoint and upload-size checks. Return `undefined` only when rejecting eligibility before upload, so the caller can keep extraction. After submission, failures must throw rather than silently select a second request. Keep request headers, cancellation and provider HTTP guards through `openclaw/plugin-sdk/provider-http`. This hook does not change native capability metadata or automatic provider ranking. Existing Anthropic and Google PDF dispatch is unchanged.
