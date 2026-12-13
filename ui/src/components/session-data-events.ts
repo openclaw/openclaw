@@ -13,17 +13,25 @@ import type {
 } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
-import type { SidebarContinuation } from "./app-sidebar-session-pagination.tsx";
 import type {
   SidebarSessionOwnerFilter,
   SidebarSessionStatusFilter,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
 
+export type SidebarContinuation = {
+  scope: SessionListOptions;
+  error: string | null;
+  readonly loading: boolean;
+  project(base: SessionListSnapshot["result"]): SessionListSnapshot["result"];
+  loadMore(): Promise<boolean | undefined>;
+  dispose(): void;
+};
+
 export const loadSidebarPagination = lazyModule(async () => {
-  const { loadMoreSidebarSessions, openSidebarContinuation, RosterLoadMore } =
-    await import("./app-sidebar-session-pagination.tsx");
-  return { loadMoreSidebarSessions, openSidebarContinuation, RosterLoadMore };
+  const { loadMoreSidebarSessions, openSidebarContinuation } =
+    await import("./app-sidebar-session-paging.ts");
+  return { loadMoreSidebarSessions, openSidebarContinuation };
 });
 
 // Chat panes announce catalog adoptions so rows bind immediately.

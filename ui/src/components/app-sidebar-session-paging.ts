@@ -1,0 +1,237 @@
+import { sleepWithAbort } from "@openclaw/retry";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
+import { appendSessionResults } from "../lib/sessions/reconcile.ts";
+import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
+import { prepareSessionRefreshOptions } from "../lib/sessions/session-list-query.ts";
+import { MAX_SESSION_LINEAGE_DEPTH } from "./app-sidebar-child-session-data.ts";
+import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
+import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
+import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
+import type { SidebarContinuation } from "./session-data-events.ts";
+import type { SessionDataOwner } from "./session-data.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+
+export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
+  if (host.sessionData.sessionsLoading) {
+    return;
+  }
+  const sessions = host.sessionData.context.sessions;
+  const scope = sessions.captureConnectionScope();
+  if (!scope) {
+    return;
+  }
+  const query = () => JSON.stringify(host.sessionData.sessionListQuery(host.expandedAgentId()));
+  const initialQuery = query();
+  const mode = host.sidebarAgentsMode;
+  const grouping = host.effectiveSessionsGrouping();
+  const readRows = () => host.selectedAgentSessionRows(host.getSessionNavigationState());
+  const initialRows = readRows();
+  const previousKeys = new Set(initialRows.map((row) => row.key));
+  const previousGroups = new Map(
+    host.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
+  );
+  // Server pages include workers and scheduled/system sessions hidden by the projection.
+  for (;;) {
+    const more = await host.sessionData.loadMoreSidebarSessions();
+    if (
+      more === undefined ||
+      host.sessionData.context.sessions !== sessions ||
+      host.sidebarAgentsMode !== mode ||
+      host.effectiveSessionsGrouping() !== grouping ||
+      !sessions.isConnectionScopeCurrent(scope) ||
+      query() !== initialQuery
+    ) {
+      return;
+    }
+    if (!more || readRows().some((row) => !previousKeys.has(row.key))) {
+      break;
+    }
+  }
+  for (const group of host.zonedVisibleSections(readRows()).sections) {
+    const previousGroup = previousGroups.get(group.id);
+    if (
+      group.visibleRowCount > 0 &&
+      group.visibleRowCount < group.totalRowCount &&
+      group.totalRowCount > (previousGroup?.totalRowCount ?? 0) &&
+      (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
+    ) {
+      host.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    }
+  }
+}
+
+export function openSidebarContinuation(owner: SessionDataOwner, restore = false) {
+  const { sessions, gateway } = owner.context;
+  const query = owner.sessionListQuery(owner.expandedAgentId());
+  const scope = {
+    ...prepareSessionRefreshOptions(query, gateway.snapshot),
+    excludeSubagentKeys: true,
+  };
+  let snapshot = sessions.listSnapshot(scope);
+  if (restore && snapshot.readSucceeded === undefined) {
+    return undefined;
+  }
+  const projection = new SidebarProjectionMemo<SessionsListResult | null>();
+  let rows: SessionsListResult | null = null;
+  type WorkerLookup = {
+    controller: AbortController;
+    current(): boolean;
+    row?: GatewaySessionRow | null;
+  };
+  const workers = new Map<string, WorkerLookup>();
+  const mainKeys = new Set<string>();
+  const entry: SidebarContinuation = {
+    scope,
+    error: snapshot.error,
+    get loading() {
+      return snapshot.loading;
+    },
+    project(base) {
+      const page = snapshot.pagination ?? snapshot.result;
+      return projection.read(
+        () => [base, rows, page],
+        () =>
+          base && page
+            ? {
+                ...appendSessionResults(base, { ...base, sessions: rows?.sessions ?? [] }),
+                hasMore: page.hasMore,
+                nextOffset: page.nextOffset,
+              }
+            : base,
+      );
+    },
+    async loadMore() {
+      const connection = sessions.captureConnectionScope();
+      if (!connection) {
+        return undefined;
+      }
+      await sessions.refreshList({ ...scope, append: true });
+      if (
+        owner.sidebarContinuation !== entry ||
+        !sessions.isConnectionScopeCurrent(connection) ||
+        snapshot.readSucceeded === false ||
+        snapshot.error
+      ) {
+        return undefined;
+      }
+      return (snapshot.pagination ?? snapshot.result)?.hasMore === true;
+    },
+    dispose() {
+      for (const lookup of workers.values()) {
+        lookup.controller.abort();
+      }
+      workers.clear();
+      observation?.dispose();
+    },
+  };
+  const resolve = async (key: string) => {
+    const connection = sessions.captureConnectionScope();
+    if (!connection) {
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && sessions.isConnectionScopeCurrent(connection);
+    const lookup: WorkerLookup = { controller, current };
+    workers.set(key, lookup);
+    for (let attempt = 0; current(); attempt++) {
+      let worker;
+      try {
+        worker = (await sessions.describe({ key }, { client: connection.client })).session;
+      } catch (error) {
+        if (isRetryableGatewayReadError(error, "sessions.describe")) {
+          await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal).catch(
+            () => undefined,
+          );
+          continue;
+        }
+      }
+      if (current()) {
+        lookup.row = worker?.key === key && !worker.archived ? worker : null;
+        rows = project();
+        owner.publishContinuation();
+      }
+      return;
+    }
+  };
+  function project() {
+    const result = snapshot.result;
+    const base = sessions.listSnapshot(query).result;
+    const needed = new Set<string>();
+    const visible = result?.sessions.filter((row) => {
+      let key = resolveSidebarSessionParentKey(row, mainKeys);
+      for (
+        let depth = 0;
+        key && isSubagentSessionKey(key) && depth < MAX_SESSION_LINEAGE_DEPTH;
+        depth++
+      ) {
+        const known =
+          base?.sessions.find((candidate) => candidate.key === key) ??
+          result.sessions.find((candidate) => candidate.key === key);
+        if (known) {
+          key = resolveSidebarSessionParentKey(known, mainKeys);
+          continue;
+        }
+        needed.add(key);
+        const lookup = workers.get(key);
+        if (!lookup?.current()) {
+          lookup?.controller.abort();
+          void resolve(key);
+          return false;
+        }
+        if (lookup.row === undefined) {
+          return false;
+        }
+        key = resolveSidebarSessionParentKey(lookup.row ?? undefined, mainKeys);
+      }
+      return true;
+    });
+    for (const [key, lookup] of workers) {
+      if (!needed.has(key)) {
+        lookup.controller.abort();
+        workers.delete(key);
+      } else if (lookup.row) {
+        visible?.push(lookup.row);
+      }
+    }
+    if (!result || !visible || !needed.size) {
+      return result;
+    }
+    return { ...result, sessions: visible };
+  }
+
+  owner.sidebarContinuation = entry;
+  let observation: ReturnType<typeof sessions.observeList> | undefined;
+  observation = sessions.observeList(scope, (next) => {
+    if (owner.sidebarContinuation !== entry) {
+      return;
+    }
+    const previous = snapshot;
+    snapshot = next;
+    entry.error = next.error;
+    if (next.result !== previous.result || (!rows && next.result)) {
+      if (
+        next.pagination?.prefixSampledAt !== undefined &&
+        next.pagination !== previous.pagination
+      ) {
+        for (const [key, lookup] of workers) {
+          if (lookup.row !== undefined) {
+            workers.delete(key);
+          }
+        }
+      }
+      rows = project();
+    }
+    owner.publishContinuation();
+  });
+  if (owner.sidebarContinuation !== entry) {
+    observation.dispose();
+    return undefined;
+  }
+  if (restore) {
+    void sessions.refreshList({ ...scope, force: true });
+  }
+  return entry;
+}

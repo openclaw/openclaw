@@ -32,7 +32,6 @@ import {
   SessionCatalogLiveState,
   sessionCatalogListClient,
 } from "./app-sidebar-session-catalog-live.ts";
-import type { SidebarContinuation } from "./app-sidebar-session-pagination.tsx";
 import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
 import { createPanelRefreshStatus, type PanelRefreshStatus } from "./panel-refresh-status-state.ts";
 import {
@@ -53,6 +52,7 @@ import {
   updateSessionCatalogData,
 } from "./session-data-catalog.ts";
 import {
+  type SidebarContinuation,
   hasSidebarListFilter,
   loadSidebarPagination,
   publishScopedSessionError,

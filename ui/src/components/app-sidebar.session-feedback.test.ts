@@ -790,7 +790,7 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
-  it.each([false, true])(
+  it.each([false, true, "append"] as const)(
     "nests an older conversation through a worker omitted from the sidebar page (retry=%s)",
     async (retry) => {
       const parent = "agent:main:project";
@@ -816,14 +816,27 @@ describe("sidebar session feedback", () => {
       );
       const { sidebar, first, button, list } = await mountPagedSidebar(parent, client);
       list.mockResolvedValue({
-        ...sessionsResult([...first.sessions, { key: child, kind: "direct", spawnedBy: worker }]),
-        hasMore: false,
-        nextOffset: null,
+        ...sessionsResult([
+          ...first.sessions,
+          { key: child, kind: "direct", spawnedBy: worker },
+          { key: "agent:main:older", kind: "direct" },
+        ]),
+        hasMore: retry === "append",
+        nextOffset: retry === "append" ? 3 : null,
       });
       vi.useFakeTimers();
       button.click();
       if (retry) {
-        await vi.advanceTimersByTimeAsync(6_999);
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (retry === "append") {
+          list.mockResolvedValue({
+            ...sessionsResult([{ key: "agent:main:later", kind: "direct" }]),
+            hasMore: false,
+            nextOffset: null,
+          });
+          await sidebar.sessionData.loadMoreSidebarSessions();
+        }
+        await vi.advanceTimersByTimeAsync(5_999);
         expect(describeWorker).toHaveBeenCalledOnce();
         expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
         expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
@@ -835,7 +848,7 @@ describe("sidebar session feedback", () => {
         ).toContain(child),
       );
       expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
-      expect(list).toHaveBeenCalledOnce();
+      expect(list).toHaveBeenCalledTimes(retry === "append" ? 2 : 1);
     },
   );
 });
