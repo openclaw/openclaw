@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
@@ -721,24 +722,28 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
         }
       },
       async dispose() {
-        const pendingRetirements = [...(scopeRetiring.get(cache) ?? [])];
+        const pendingRetirements = Promise.allSettled(scopeRetiring.get(cache) ?? []);
+        const results: PromiseSettledResult<void>[] = [];
         const ownedStates = [...held];
         held.clear();
         admissions.delete(cache);
         admissionScopes.delete(cache);
         for (const owned of ownedStates) {
           owned.invalidatedScopes.delete(held);
-          await Promise.all(owned.pending);
-          await Promise.all(owned.retiring);
+          results.push(...(await Promise.allSettled(owned.pending)));
+          results.push(...(await Promise.allSettled(owned.retiring)));
           owned.borrowers.delete(held);
-          if (owned.borrowers.size > 0) {
-            void retireInvalidatedScopesIfIdle(owned);
-            continue;
+          const retirement =
+            owned.borrowers.size > 0
+              ? retireInvalidatedScopesIfIdle(owned)
+              : disposeAdmissionState(owned);
+          if (retirement) {
+            results.push(...(await Promise.allSettled([retirement])));
           }
-          await disposeAdmissionState(owned);
         }
-        await Promise.all(pendingRetirements);
+        results.push(...(await pendingRetirements));
         scopeRetiring.delete(cache);
+        throwIfSettledRejected(results, "Plugin native admissions failed to retire");
       },
     };
   }

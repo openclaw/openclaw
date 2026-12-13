@@ -11,6 +11,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import {
+  createPluginCache,
   invalidatePluginCacheMetadata,
   retirePluginCache,
   withPluginCache,
@@ -893,4 +894,24 @@ it("retires invalidated admission views once their live consumers and borrowers 
     expect(sharedView.roots.size).toBe(0);
     expect(sharedView.pins.size).toBe(0);
   });
+});
+
+it("releases a borrowed view even when an earlier inspection fails to retire", async () => {
+  const retiring = createPluginCache();
+  await using inventory = createPluginCache();
+  const first = withArtifactPreservingStateReads(() => nativeAdmissionStateFor(retiring));
+  const failure = new Error("inspection disposal failed");
+  first.inspectionNativeEsm = {
+    workspaces: new Set(),
+    sources: new Map(),
+    dispose: () => Promise.reject(failure),
+  };
+  inheritPluginNativeAdmissions(inventory, retiring);
+  const shared = nativeAdmissionStateFor(inventory);
+
+  await expect(retirePluginCache(retiring)).rejects.toBe(failure);
+  expect(shared.borrowers.size).toBe(1);
+  invalidatePluginCacheMetadata(inventory);
+  await settlePluginNativeAdmissions(inventory);
+  expect(shared.borrowers.size).toBe(0);
 });
