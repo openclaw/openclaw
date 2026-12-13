@@ -497,9 +497,9 @@ describe("secrets apply", () => {
     const restored = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
     expect(restored.valid).toBe(true);
     expect(restored.config.models?.providers?.openai?.apiKey).toEqual(ref);
-    await expect(resolveSecretRefValue(ref, { config: restored.config, env: fixture.env })).resolves.toBe(
-      fixture.env.OPENAI_API_KEY,
-    );
+    await expect(
+      resolveSecretRefValue(ref, { config: restored.config, env: fixture.env }),
+    ).resolves.toBe(fixture.env.OPENAI_API_KEY);
   });
 
   it("cleans retired memory and TTS keys without migrating unrelated settings", async () => {

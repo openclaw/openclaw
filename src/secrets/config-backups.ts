@@ -344,38 +344,45 @@ function scrubSecretsConfigBackupSource(
         selectedRoots.add(segments[0]);
       }
     }
-    for (const key of selectedRoots) {
-      resolveConfigIncludesForTopLevelKey(config, params.source.path, key, {
-        readFile: (file) => fs.readFileSync(file, "utf8"),
-        readFileWithGuards: readConfigIncludeFileWithGuards,
-        parseJson: parseJsonWithJson5Fallback,
-        onIncludeResolved: (ownership) => {
-          const paths = ownership.targetPaths ?? (ownership.targetPath ? [ownership.targetPath] : []);
-          if (
-            !params.sources.some(
-              (source) =>
-                source !== params.source &&
-                isDeepStrictEqual(source.prefix, ownership.path) &&
-                paths.some(
-                  (file) =>
-                    source.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file)),
-                ),
-            )
-          ) {
-            return;
-          }
-          const prefix = JSON.stringify(ownership.path);
-          for (const [key, ref] of params.backupRefs) {
+    for (const topLevelKey of selectedRoots) {
+      resolveConfigIncludesForTopLevelKey(
+        config,
+        params.source.path,
+        topLevelKey,
+        {
+          readFile: (file) => fs.readFileSync(file, "utf8"),
+          readFileWithGuards: readConfigIncludeFileWithGuards,
+          parseJson: parseJsonWithJson5Fallback,
+          onIncludeResolved: (ownership) => {
+            const paths =
+              ownership.targetPaths ?? (ownership.targetPath ? [ownership.targetPath] : []);
             if (
-              ownership.path.length === 0 ||
-              key === prefix ||
-              key.startsWith(`${prefix.slice(0, -1)},`)
+              !params.sources.some(
+                (source) =>
+                  source !== params.source &&
+                  isDeepStrictEqual(source.prefix, ownership.path) &&
+                  paths.some(
+                    (file) =>
+                      source.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file)),
+                  ),
+              )
             ) {
-              preserveProvider(ref);
+              return;
             }
-          }
+            const prefix = JSON.stringify(ownership.path);
+            for (const [key, ref] of params.backupRefs) {
+              if (
+                ownership.path.length === 0 ||
+                key === prefix ||
+                key.startsWith(`${prefix.slice(0, -1)},`)
+              ) {
+                preserveProvider(ref);
+              }
+            }
+          },
         },
-      }, { allowedRoots: resolveIncludeRoots(params.env) });
+        { allowedRoots: resolveIncludeRoots(params.env) },
+      );
     }
   }
   if (!changed) {
