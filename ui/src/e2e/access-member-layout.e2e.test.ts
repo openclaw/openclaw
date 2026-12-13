@@ -298,9 +298,36 @@ suite.define(() => {
           .fill("review@example.test");
         await page.locator(".ocid-access__role-picker button").click();
         await page.getByRole("option", { name: "Viewer", exact: false }).click();
-        await page
-          .getByRole("button", { name: "Create invite link", exact: true })
-          .click({ trial: true });
+        const priorInvites = await gateway.deferNext("openclawId.authority");
+        await page.getByRole("button", { name: "Create invite link", exact: true }).click();
+        await gateway.waitForRequest("openclawId.authority", { after: priorInvites });
+        await gateway.rejectDeferred("openclawId.authority", {
+          code: "INVALID_REQUEST",
+          message: "Invitation publication is pending",
+          details: { code: "invite_publication_pending" },
+        });
+        const operationError = invite.getByRole("alert");
+        await operationError.waitFor();
+        await operationError.getByText("Technical details", { exact: true }).click();
+        for (const width of [390, 1400]) {
+          await page.setViewportSize({ width, height: 844 });
+          const spacing = await operationError.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return {
+              minimum: Number.parseFloat(style.getPropertyValue("--space-3")),
+              padding: [
+                style.paddingTop,
+                style.paddingRight,
+                style.paddingBottom,
+                style.paddingLeft,
+              ].map(Number.parseFloat),
+            };
+          });
+          expect(spacing.minimum).toBeGreaterThan(0);
+          expect(spacing.padding.every((padding) => padding >= spacing.minimum)).toBe(true);
+          await expectContained(surface);
+        }
+        await page.setViewportSize({ width: 390, height: 480 });
         await page.getByText("Request details", { exact: true }).click();
         await expectContained(surface);
         const nodeInviteLabel = "W".repeat(128);
@@ -338,7 +365,11 @@ suite.define(() => {
           .poll(() => surface.getByRole("button", { name: "Remove", exact: true }).count())
           .toBe(0);
         await expectContained(surface);
-        expect(await gateway.getRequests("openclawId.authority")).toEqual([]);
+        expect(await gateway.getRequests("openclawId.authority")).toEqual([
+          expect.objectContaining({
+            params: expect.objectContaining({ action: "register_invite" }),
+          }),
+        ]);
       },
     );
   });

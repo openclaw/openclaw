@@ -244,7 +244,6 @@ export function acknowledgedInviteIssuer(): GatewayOpenClawIdConfig {
   return { enabled: true, issuerUrl };
 }
 
-
 export function serviceFor(
   authority: LinkedClaw["authority"],
   config: GatewayOpenClawIdConfig = { enabled: true },

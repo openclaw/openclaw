@@ -268,7 +268,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
           Gateway are in Settings → Devices.
         </p>
       </header>
-      <OperationError error={latest(readError)} page />
+      <OperationError error={latest(readError)} />
       <Show when={latest(state)}>
         {(current) => (
           <Show

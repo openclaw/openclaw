@@ -643,7 +643,6 @@
 }
 
 .ocid-access__error {
-  color: var(--danger);
   overflow-wrap: anywhere;
 }
 
