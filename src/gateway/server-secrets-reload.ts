@@ -1,4 +1,3 @@
-// Owns serialized secrets snapshot replacement and dependent runtime lifecycle recovery.
 import {
   getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
@@ -59,7 +58,6 @@ export type GatewaySecretsReloaderParams = {
   logChannels: { info: (message: string) => void };
 };
 
-/** Keeps snapshot CAS, generation ownership, and exact account recovery in one transaction. */
 export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParams) {
   const manager = params.channelManager;
   const capturePublication = (
@@ -74,8 +72,6 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
       getActiveSecretsRuntimeSnapshotRevisionState() === publishedSnapshotRevision &&
       getRuntimeConfigSnapshot() === runtimeConfig &&
       params.sharedGatewaySessionGenerationState.owns(generationOwnership);
-    // This publisher retires captured model config synchronously at the secrets commit edge.
-    // Observe rejection immediately: activation may throw before the normal tail can await it.
     const modelPublication = refreshModelRuntimeAfterHotReload({
       config: runtimeConfig,
       agentIds: undefined,
@@ -145,7 +141,6 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
             throw new Error("Secrets runtime snapshot is not active.");
           }
           const previousRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-          // Credential refresh must not promote catalog defaults into authored transport policy.
           const previousRuntimeSourceConfig = getRuntimeConfigSourceSnapshot() ?? undefined;
           const previousOwnership = params.sharedGatewaySessionGenerationState.capture();
           const previousGeneration = previousOwnership.generation;
@@ -163,8 +158,6 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
           const nextGeneration = params.resolveSharedGatewaySessionGenerationForConfig(
             prepared.config,
           );
-          // File diagnostics have channel-owned lifetimes; capture each CAS attempt
-          // immediately before publication so a superseded attempt cannot reuse owners.
           const credentialOwners = listActiveCredentialDegradedOwners();
           const claimGeneration = () => {
             const generationOwnership = params.sharedGatewaySessionGenerationState.claim(
@@ -291,7 +284,6 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
             params.logChannels.info(
               `${inspectOnly ? "reinspecting" : "restarting"} ${label} after secrets reload`,
             );
-            // A rejecting hook may have already changed its exact account lifetime.
             const touched = { target, restarted: false };
             touchedTargets.push(touched);
             try {
@@ -364,8 +356,6 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
                       },
                     });
                   }
-                  // Restoration can preserve newer credential state; rebuild from what actually won,
-                  // not the predecessor snapshot. A newer config publication still fences this tail.
                   restoration = capturePublication(
                     params.sharedGatewaySessionGenerationState.capture(),
                   );
@@ -378,7 +368,6 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
             params.logChannels.info("failed to restore model runtime after secrets reload");
           }
         }
-        // Generation fences snapshot rollback, never exact-account liveness recovery.
         for (const { target, restarted } of touchedTargets) {
           const { channel, accountId, inspectOnly } = target;
           const label = accountId ? `${channel} account ${accountId}` : `${channel} channel`;
