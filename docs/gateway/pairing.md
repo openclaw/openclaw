@@ -107,8 +107,9 @@ Personal enrollment is not capability consent:
   approve or reject its pending device or capability requests, rename it,
   remove its node role, or remove the device. `/pair` commands from an
   admitted run follow the same rule. Rotating or revoking its node token
-  requires `operator.admin`. Shared nodes keep the usual `operator.pairing`
-  reach. Administrators manage every device.
+  requires `operator.admin`, and its other tokens require `operator.admin` or
+  being the owner. Shared nodes keep the usual `operator.pairing` reach.
+  Administrators manage every device.
 - Personal node chat and voice requests require an explicit session and the same
   device's active signed-in operator connection. They use that account's normal
   session access. Subscriptions are delivered through the operator connection,
@@ -136,8 +137,11 @@ Older Gateways and direct state writers do not enforce or preserve personal-node
 ownership. Remove personal node roles before any older Gateway or direct writer
 operates on this state, whether through a planned downgrade or a rollback. An
 [automatic update rollback](/install/updating/rollback-and-recovery#protected-release-rollback)
-can start the previous release without an operator step. Existing shared-node
-pairings are unchanged by this feature.
+can start the previous release without an operator step. This matters for a
+personal device enrolled while the first release with this feature is in its
+update trial, when that update then fails and the release does not keep a
+rollback image of the state database. Existing shared-node pairings are
+unchanged by this feature.
 </Warning>
 
 An older Gateway that rotates or reissues a personal device's node token drops

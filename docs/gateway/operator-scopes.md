@@ -1271,9 +1271,9 @@ approved or mutated:
   approval scopes from the pending node's declared command list.
 - Another person's [personal device](/gateway/pairing#personal-devices-on-a-shared-gateway)
   is outside a non-admin caller's pairing reach: it is hidden from
-  `device.pair.list` and `node.pair.list`, and approving, rejecting, renaming
-  or removing it is refused. `/pair` commands from an admitted run follow the
-  same rule.
+  `device.pair.list` and `node.pair.list`, and approving, rejecting, renaming,
+  removing it or rotating or revoking its tokens is refused. `/pair` commands
+  from an admitted run follow the same rule.
 - `chat.send` is a write-scoped method, but the `/config set` and
   `/config unset` chat commands require `operator.admin` on top of that,
   regardless of the caller's chat-send scope.
