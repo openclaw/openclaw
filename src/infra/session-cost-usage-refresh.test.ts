@@ -510,7 +510,10 @@ test("lets a report waiting on refresh bypass the fleet permit queue", async ({
 
 test.for(["timeout", "cancel", "overlap"] as const)(
   "returns publication to fleet admission when a report leaves (%s)",
-  async (phase, { signal, usage: { agentId, storePath, newScope, refresh, request, event, read } }) => {
+  async (
+    phase,
+    { signal, usage: { agentId, storePath, newScope, refresh, request, event, read } },
+  ) => {
     const root = path.resolve(storePath, "../../..");
     const sessions = Array.from({ length: 51 }, (_, i) => ({
       sessionFile: path.join(storePath, `batch-${i}.jsonl`),
@@ -536,7 +539,10 @@ test.for(["timeout", "cancel", "overlap"] as const)(
       if (batches.length === 1) {
         await first.promise;
       }
-      const result = await actual.refreshCostUsageCacheForAgent(params);
+      // Commit the scheduler's first 50 files together, independent of the worker's wall-clock yield.
+      const result = await actual.refreshCostUsageCacheForAgent(
+        batches.length === 1 ? { ...params, maxFiles: undefined } : params,
+      );
       if (batches.length === 1) {
         firstPublished.resolve();
       }
