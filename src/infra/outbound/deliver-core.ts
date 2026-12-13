@@ -728,6 +728,8 @@ export async function deliverOutboundPayloadsCore(
             ) {
               if (permanent && accepted === attempted) {
                 caption = "rejected";
+              } else if (content === "") {
+                caption = "missing";
               }
               acceptedByReceipt = true;
               ({ media: mediaResults, captionPlacement } = groupedMediaResults({

@@ -193,6 +193,7 @@ describe("prepared reply routing", () => {
     "text-progress",
     "fallback",
     "permanent-group",
+    "deferred-caption",
     "opaque-group",
     "unknown-scope",
     "refused-album",
@@ -204,19 +205,22 @@ describe("prepared reply routing", () => {
     "album-caption",
     "partial-caption",
     "mixed-group",
+    "interleaved-caption",
     "no-id-other",
     "no-id-matching",
   ] as const)("retains physical evidence after %s", async (mode) => {
     const files = ["https://example.invalid/one.png", "https://example.invalid/two.png"];
     const permanent =
       mode === "permanent-group" ||
+      mode === "deferred-caption" ||
       mode === "opaque-group" ||
       mode === "unknown-scope" ||
       mode === "refused-album" ||
       mode === "refused-caption";
     const album = mode === "album-caption";
+    const mixed = mode === "mixed-group" || mode === "interleaved-caption";
     const noId = mode === "no-id-other" || mode === "no-id-matching";
-    if (permanent || mode === "accepted-caption" || mode === "mixed-group") {
+    if (permanent || mode === "accepted-caption" || mixed) {
       files.push("https://example.invalid/three.png");
     }
     const caption = album ? "x".repeat(1200) : "Results";
@@ -233,15 +237,14 @@ describe("prepared reply routing", () => {
       >[0]["onDeliveryResult"],
     ) => {
       const second = { ...accepted, messageId: "second" };
-      const results =
-        mode === "mixed-group"
-          ? [
-              { ...accepted, roomId: destination.to },
-              { ...second, roomId: "!other:example.invalid" },
-            ]
-          : album
-            ? [accepted, second]
-            : [accepted];
+      const results = mixed
+        ? [
+            { ...accepted, roomId: destination.to },
+            { ...second, roomId: "!other:example.invalid" },
+          ]
+        : album
+          ? [accepted, second]
+          : [accepted];
       for (const result of results) {
         await onDeliveryResult?.(result);
       }
@@ -261,11 +264,25 @@ describe("prepared reply routing", () => {
         receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
         receipt.platformMessageIds.push("caption");
       }
+      if (mode === "interleaved-caption") {
+        receipt.parts[1]!.index = 2;
+        receipt.parts.splice(1, 0, {
+          kind: "text",
+          platformMessageId: "caption",
+          index: 1,
+          raw: { messageId: "caption", roomId: destination.to },
+        });
+        receipt.platformMessageIds.splice(1, 0, "caption");
+      }
       throw createChannelPartialDeliveryError(refused(), {
         messageIds: receipt.platformMessageIds,
         visibleReplySent: true,
         content:
-          mode === "split-caption" || album ? "" : mode === "partial-caption" ? "Res" : caption,
+          mode === "split-caption" || mode === "deferred-caption" || album
+            ? ""
+            : mode === "partial-caption"
+              ? "Res"
+              : caption,
         mediaProgress:
           mode === "unknown-scope" || mode === "gallery"
             ? undefined
@@ -274,9 +291,7 @@ describe("prepared reply routing", () => {
                 attempted:
                   mode === "refused-caption" || mode === "partial-caption"
                     ? 1
-                    : mode === "refused-album" ||
-                        mode === "accepted-caption" ||
-                        mode === "mixed-group"
+                    : mode === "refused-album" || mode === "accepted-caption" || mixed
                       ? 3
                       : 2,
               },
@@ -309,7 +324,7 @@ describe("prepared reply routing", () => {
       },
       sendPayload:
         mode === "group" ||
-        mode === "mixed-group" ||
+        mixed ||
         mode === "partial-caption" ||
         mode === "gallery" ||
         mode === "accepted-caption" ||
@@ -391,6 +406,7 @@ describe("prepared reply routing", () => {
       }
       const expected = {
         "mixed-group": [room, undefined, undefined],
+        "interleaved-caption": [room, undefined, undefined],
         "split-caption": [room],
         "album-caption": [room, room],
         "receipt-other-room": [undefined, undefined],
@@ -399,6 +415,7 @@ describe("prepared reply routing", () => {
         fallback: [],
         reorder: [undefined, room],
         "permanent-group": [room, "rejected", undefined],
+        "deferred-caption": [room, "rejected", undefined],
         "refused-album": [room, "rejected", "rejected"],
         "refused-caption": [room, undefined, undefined],
         group: [room, undefined],
@@ -408,6 +425,7 @@ describe("prepared reply routing", () => {
           mode === "refused-caption"
             ? "rejected"
             : mode === "split-caption" ||
+                mode === "deferred-caption" ||
                 mode === "receipt-other-room" ||
                 mode === "single-other-room" ||
                 album

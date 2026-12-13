@@ -62,7 +62,7 @@ export function groupedMediaResults(params: {
   const identified = files.length === accepted && ids.size === accepted && !placement.invalid;
   const media = Array.from({ length: accepted }, (_, index): MediaSendResult => {
     const part = files[index];
-    if (!identified || !part || part.index !== index) {
+    if (!identified || !part || receipt.parts[part.index] !== part) {
       return "rejected";
     }
     const local = observe([part]);
