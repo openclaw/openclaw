@@ -4,6 +4,9 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import { isToolHistoryBlockType } from "../chat-display-projection.canvas.js";
+import { isAssistantInternalReasoningContentType } from "../chat-display-projection.helpers.js";
+import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { attachManagedOutgoingMediaToMessage } from "../managed-image-attachments.js";
 import type {
   AssistantDisplayContentBlock,
@@ -26,7 +29,11 @@ export async function rewriteAssistantTranscriptMessageById(params: {
   scope: ResolvedAssistantTranscriptScope;
   assertCurrent: () => void;
   abortSignal?: AbortSignal;
-}): Promise<{ generation: string; messageId: string } | null> {
+}): Promise<{
+  generation: string;
+  messageId: string;
+  displayContent: AssistantDisplayContentBlock[];
+} | null> {
   await waitForSessionTranscriptProjection(params.scope, params.abortSignal);
   params.assertCurrent();
   const anchor = await readActiveTranscriptEntryAnchorAsync({
@@ -37,6 +44,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
   if (!anchor) {
     return null;
   }
+  let rewrittenMessage: Record<string, unknown> | undefined;
   const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
     anchor,
     (value) => {
@@ -44,7 +52,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
       if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== params.runId) {
         return undefined;
       }
-      return buildAssistantDisplayRewrite({
+      rewrittenMessage = buildAssistantDisplayRewrite({
         message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
@@ -52,6 +60,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
       });
+      return rewrittenMessage;
     },
     {
       active: "sequence",
@@ -60,14 +69,32 @@ export async function rewriteAssistantTranscriptMessageById(params: {
       assertNativeCurrent: params.assertCurrent,
     },
   );
-  return rewritten ? { generation: rewritten.generation, messageId: params.messageId } : null;
+  return rewritten && rewrittenMessage
+    ? {
+        generation: rewritten.generation,
+        messageId: params.messageId,
+        displayContent: readVisibleDisplayContent(rewrittenMessage),
+      }
+    : null;
+}
+
+function readVisibleDisplayContent(message: Record<string, unknown>) {
+  const content = projectChatDisplayMessage(message, {
+    resolveCronJobName: () => undefined,
+  })?.content;
+  return (Array.isArray(content) ? content : []).filter(
+    (block): block is AssistantDisplayContentBlock =>
+      transcriptEventRecord(block) !== undefined &&
+      !isAssistantInternalReasoningContentType(block.type) &&
+      !isToolHistoryBlockType(block.type),
+  );
 }
 
 export async function settleCommittedAssistantMedia(
   params: Parameters<typeof rewriteAssistantTranscriptMessageById>[0] & {
     attachBlocks?: AssistantDisplayContentBlock[];
   },
-): Promise<{ generation: string; messageId: string } | null> {
+) {
   const { attachBlocks, ...rewrite } = params;
   const rewritten = await rewriteAssistantTranscriptMessageById(rewrite);
   if (!rewritten) {
@@ -96,4 +123,4 @@ export type BoundCommittedMediaSettlement = (
     | "abortSignal"
     | "attachBlocks"
   >,
-) => Promise<{ messageId: string } | null>;
+) => Promise<{ messageId: string; displayContent: AssistantDisplayContentBlock[] } | null>;

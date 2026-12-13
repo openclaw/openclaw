@@ -465,6 +465,7 @@ async function finalizeChatSendAgentReplyPayloads(
           messageId,
           content: state.persistedContent,
           mediaBySource: state.mediaBySource,
+          responseUsageLine: getReplyPayloadMetadata(payload)?.responseUsageLine,
           mediaUrls: [
             ...(payload.mediaUrls ?? []),
             ...(payload.mediaUrl && !payload.mediaUrls?.includes(payload.mediaUrl)
@@ -482,6 +483,7 @@ async function finalizeChatSendAgentReplyPayloads(
           return null;
         });
         if (settled) {
+          state.broadcastContent = settled.displayContent;
           state.backedManagedOutgoingContent = true;
         } else {
           context.logGateway.warn(
