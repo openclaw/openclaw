@@ -1009,16 +1009,17 @@ it("keeps the latest import result through later questions until another import 
   expect(calls.some(([, params]) => params?.cursor === "older")).toBe(false);
 });
 
-it("keeps the Memory result when an untagged question quotes a failure", async () => {
+it("keeps an untagged Memory result when a question quotes a failure", async () => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const question = userText("Show an example of a failure.");
   const { ui, render } = fixture({
     sessions: { [label]: session },
     history: {
       memory: [
         userText("Import from Memory"),
         statusLine("done", "One file read."),
-        userText("Show an example of a failure."),
+        question,
         statusLine("failed", "Example only."),
       ],
     },
@@ -1027,6 +1028,8 @@ it("keeps the Memory result when an untagged question quotes a failure", async (
   const detail = await render();
   expect(detail.querySelector(".scribe-status")?.textContent).toBe("Done");
   expect(detail.textContent).not.toContain("Example only.");
+  Object.assign(question, { idempotencyKey: "question" });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
 it("counts the Memory failure whose prompt is on the previous page", async () => {
@@ -1132,9 +1135,14 @@ it("keeps Memory available after stopping a queued retry of a failed import", as
   expect(await status()).toBe("Available");
   Object.assign(session, { status: "failed" });
   expect(await status()).toBe("Available");
+  ui.s.scribe = "";
+  const details = buttonNamed(await render(), "Details");
+  expect(details).toBeDefined();
+  details.click();
+  expect((await render()).textContent).toContain("Store was not writable.");
   report.timestamp = 3000;
   expect(await status()).toBe("Failing");
-  expect(calls.filter(([method]) => method === "chat.history")).toHaveLength(4);
+  expect(calls.filter(([method]) => method === "chat.history")).toHaveLength(6);
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {

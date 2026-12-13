@@ -398,7 +398,10 @@ function availableRow(
     detectionMeta(snapshot, detection, agentName),
   );
   const actions = el("span", undefined, "scribe-actions");
-  if (snapshot.status === "done") {
+  if (
+    snapshot.status === "done" ||
+    (scribe.id === "memory" && snapshot.result && !snapshot.session?.archived)
+  ) {
     actions.append(
       button(
         t("knowledge.scribes.details"),

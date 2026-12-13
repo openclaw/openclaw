@@ -372,18 +372,15 @@ async function memoryReport(
       : message.idempotencyKey;
     return typeof id === "string" ? id.startsWith(key) : undefined;
   };
-  const untagged =
-    !history.olderCursor && messages.every((message) => isImport(message) === undefined);
-  const first = untagged ? messages.find(isUser) : undefined;
+  const first = history.olderCursor ? undefined : messages.find(isUser);
   const retry =
-    untagged && !session.activeRunIds?.length && session.lastRunId?.startsWith(key)
+    !session.activeRunIds?.length && session.lastRunId?.startsWith(key)
       ? messages[lastSent(messages)]
       : undefined;
-  const isPrompt = (sent: unknown) =>
-    untagged ? sent === first || sent === retry : isImport(sent);
+  const isPrompt = (sent: unknown) => isImport(sent) ?? (sent === first || sent === retry);
   const answer = parseScribeResult(
     messages,
-    (sent, reply) => isImport(reply) ?? (sent === undefined || Boolean(isPrompt(sent))),
+    (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent)),
   );
   const { index, result } = answer;
   if (!result) {
