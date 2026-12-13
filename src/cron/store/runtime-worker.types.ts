@@ -157,7 +157,6 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
   onceIntervalChangeId?: string;
-  onceTaskReplaced?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;

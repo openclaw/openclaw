@@ -657,16 +657,19 @@ describe("cron trigger evaluation", () => {
   });
 
   it.each([
-    { profile: "owner", schedule: editedCron },
-    { profile: "other", schedule: editedCron },
-    { profile: "other", schedule: undefined },
-  ])("saves across clients as $profile ($schedule)", async ({ profile, schedule }) => {
+    { profile: "owner", schedule: editedCron, browser: false },
+    { profile: "owner", schedule: editedCron, browser: true },
+    { profile: "other", schedule: editedCron, browser: false },
+    { profile: "other", schedule: undefined, browser: false },
+  ])("saves across clients %j", async ({ profile, schedule, browser }) => {
     const operatorSource = {
       version: 1,
       kind: "gateway",
       agentId: "main",
       sourceRunId: "create",
-      snapshot: operatorRecoverySnapshotFixture("owner", "cli"),
+      snapshot: operatorRecoverySnapshotFixture("owner", "first", {
+        sourceIngress: browser ? "control-ui" : "internal",
+      }),
     } as const;
     const pending = await pendingWatcher({ schedule: originalCron }, { operatorSource });
     const { h, jobId } = pending;
@@ -766,25 +769,50 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  it("respects the provider reset after a delivery-only edit during a once run", async () => {
+  it.each(["delivery", "provider", "early provider"])("checks reset on %s edit", async (edit) => {
     const reset = Date.now() + 3_600_000;
+    let nextCheck: number | undefined;
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {
-        await h.cron.update(job.id, { delivery: { to: "new-room" } });
+        const saved = await h.cron.update(
+          job.id,
+          edit === "delivery"
+            ? { delivery: { to: "new-room" } }
+            : { payload: { kind: "agentTurn", model: "second/test" } },
+        );
+        nextCheck = saved.state.nextRunAtMs;
         return { status: "error", error: "429 rate limited", rateLimitResetAt: reset };
       },
     });
     const job = await h.cron.add(
       watcher({
         trigger: { script: "fire", once: true },
+        payload: { kind: "agentTurn", model: "first/test", message: "check" },
         delivery: { mode: "announce", channel: "matrix", to: "old-room" },
       }),
     );
-    await runWhenDue(h.cron, job.id);
+    if (edit === "early provider") {
+      await h.cron.run(job.id, "if-enabled");
+    } else {
+      await runWhenDue(h.cron, job.id);
+    }
     const saved = h.cron.getJob(job.id)!;
-    expect(saved.delivery?.to).toBe("new-room");
-    expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
+    expect(saved).toMatchObject({ enabled: true, state: { lastRunStatus: "error" } });
+    if (edit === "delivery") {
+      expect(saved.delivery?.to).toBe("new-room");
+      expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
+    } else {
+      expect(saved.payload).toMatchObject({ model: "second/test" });
+      expect(nextCheck).toBeLessThan(reset);
+      if (edit === "early provider") {
+        expect(nextCheck).toBeGreaterThan(Date.now());
+        expect(saved.state.nextRunAtMs).toBe(nextCheck);
+      } else {
+        expect(nextCheck).toBe(Date.now());
+        expect(saved.state.nextRunAtMs).toBe(Date.now() + 30_000);
+      }
+    }
   });
 
   it.each([false, true])("retries failed required delivery (once=%s)", async (once) => {

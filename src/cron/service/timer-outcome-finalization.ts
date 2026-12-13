@@ -87,7 +87,6 @@ export async function finalizeCompletedCronRunOutcomes(
             }) => ({
               ...completed,
               onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
-              onceTaskReplaced: activeJobMarker?.onceReplacement === "task",
               executionPending: executionSettlement !== undefined,
               errorReason: resolveCronRunErrorReason(
                 cronRunResultEvent(completed.job, completed).error,

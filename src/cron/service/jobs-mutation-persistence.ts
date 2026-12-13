@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  noteActiveCronJobDeliveryMutation,
   noteActiveCronJobMessageSourceAuthorityMutation,
   noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
-  noteActiveCronJobWatcherReplacement,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
@@ -150,12 +150,11 @@ export async function persistUpdatedJob(params: {
           ? newSource !== undefined &&
             isDeepStrictEqual(oldSource, { ...newSource, sourceRunId: oldSource.sourceRunId })
           : !newSource || cadenceEdit;
-        const sameOperatorAcrossClients =
+        const sameDirectOperator =
           oldSource &&
           newSource &&
           isDirectGatewaySource(oldSource) &&
           isDirectGatewaySource(newSource) &&
-          oldSource.snapshot.sourceIngress !== newSource.snapshot.sourceIngress &&
           oldSource.snapshot.profileId === newSource.snapshot.profileId &&
           oldSource.agentId === newSource.agentId;
         const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
@@ -163,20 +162,20 @@ export async function persistUpdatedJob(params: {
           runningOnce &&
           !ownerChanged &&
           (!scheduleChanged || cadenceEdit) &&
-          (sameSource || sameOperatorAcrossClients) &&
+          (sameSource || sameDirectOperator) &&
           resolveCronJobRunRevision({
             ...committedJob,
             name: previousJob.name,
             delivery: previousJob.delivery,
             schedule: previous,
           }) === resolveCronJobRunRevision(previousJob);
-        if (scheduleChanged || ownerChanged) {
+        if (scheduleChanged || !sameTask) {
           noteActiveCronJobScheduleMutation(
             nextJob.id,
             sameTask && !deliveryChanged ? committedJob.state.runningScheduleChangeId : undefined,
           );
-        } else if (!sameTask || deliveryChanged) {
-          noteActiveCronJobWatcherReplacement(nextJob.id, sameTask ? "delivery" : "task");
+        } else if (deliveryChanged) {
+          noteActiveCronJobDeliveryMutation(nextJob.id);
         }
       }
       try {
