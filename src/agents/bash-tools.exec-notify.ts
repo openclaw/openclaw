@@ -286,6 +286,22 @@ export async function maybeNotifyOnExit(
   }
 }
 
+// Reserve the last display character for an ellipsis; never split a code point or a quote escape.
+function displayLaunchingRun(runId: string | undefined): string {
+  if (!runId) {
+    return "";
+  }
+  let label = "";
+  for (const char of runId) {
+    const quoted = JSON.stringify(char).slice(1, -1);
+    if (label.length + quoted.length > 255) {
+      return `, run "${label}…"`;
+    }
+    label += quoted;
+  }
+  return `, run "${label}"`;
+}
+
 /** Claims the exit once and renders its wake text, or undefined when the exit starts no turn. */
 function prepareExecExitWake(
   session: ProcessSession,
@@ -321,7 +337,7 @@ function prepareExecExitWake(
   }
   const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
-  })`;
+  }${displayLaunchingRun(session.startedByRunId)})`;
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (output && session.totalOutputChars > tail.length) {
     const preview = `${header}, last ${tail.length} of ${session.totalOutputChars} output chars`;
