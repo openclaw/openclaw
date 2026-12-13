@@ -2151,6 +2151,8 @@ describe("uninstallLegacySystemdUnits", () => {
     "foreign-executable",
     "foreign-owner",
     "unknown-start",
+    "unrecorded-launch",
+    "reloaded-launch",
     "title-separate-state",
   ])("uses the running process identity when the manager environment changed: %s", async (kind) => {
     const env = { HOME: tempDirs.make("openclaw-live-profile-") };
@@ -2195,7 +2197,7 @@ describe("uninstallLegacySystemdUnits", () => {
     const originalStat = fs.stat.bind(fs);
     vi.spyOn(fs, "stat").mockImplementation(async (pathname, options) => {
       if (pathLikeToString(pathname) === "/proc/321") {
-        const stat = await originalStat(env.HOME, options);
+        const stat = await originalStat(env.HOME);
         stat.uid = kind === "foreign-owner" ? 999_999 : (process.getuid?.() ?? 0);
         return stat;
       }
@@ -2225,16 +2227,34 @@ describe("uninstallLegacySystemdUnits", () => {
     execFileMock.mockImplementation(async (_command, args) => {
       stopped ||= args.includes("stop");
       return nativeExit(
-        args.includes("GetUnit")
+        args.includes("ExecStart")
           ? JSON.stringify({
-              type: "o",
-              data: ["/org/freedesktop/systemd1/unit/legacy_2eservice"],
+              type: "a(sasbttttuii)",
+              data: [
+                [
+                  process.execPath,
+                  kind === "reloaded-launch" ? [process.execPath, "/foreign.js"] : programArguments,
+                  false,
+                  1,
+                  1,
+                  0,
+                  0,
+                  kind === "unrecorded-launch" ? 0 : 321,
+                  0,
+                  0,
+                ],
+              ],
             })
-          : args.includes("GetUnitProcesses")
-            ? JSON.stringify({ type: "a(sus)", data: [[]] })
-            : args.includes("--property=LoadState,ActiveState,MainPID,Job")
-              ? `LoadState=loaded\nActiveState=${stopped ? "inactive" : "active"}\nMainPID=${stopped ? "0" : "321"}\nJob=\n`
-              : "",
+          : args.includes("GetUnit")
+            ? JSON.stringify({
+                type: "o",
+                data: ["/org/freedesktop/systemd1/unit/legacy_2eservice"],
+              })
+            : args.includes("GetUnitProcesses")
+              ? JSON.stringify({ type: "a(sus)", data: [[]] })
+              : args.includes("--property=LoadState,ActiveState,MainPID,Job")
+                ? `LoadState=loaded\nActiveState=${stopped ? "inactive" : "active"}\nMainPID=${stopped ? "0" : "321"}\nJob=\n`
+                : "",
       );
     });
 

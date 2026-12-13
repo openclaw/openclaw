@@ -335,6 +335,42 @@ async function assertLegacySystemdProcessOwnership(
     programArguments.length === 1 &&
     /^(?:openclaw|clawdbot)(?:-gateway)?$/.test(programArguments[0]!)
   ) {
+    const unavailable = () => legacySystemdOwnershipError(unitName);
+    const { query, binding, destination, close } = await createSystemdCommandQuery(
+      env,
+      unitName,
+      { timeoutMs: 5000 },
+      unavailable,
+    );
+    try {
+      const loaded = await query(systemdUnitCallArgs(destination, unitName, "GetUnit"), ["o"]);
+      const objectPath = readSystemdUnitObjectPath(loaded?.[0], unavailable);
+      const [executions] =
+        (await query(
+          [
+            "get-property",
+            destination,
+            objectPath,
+            "org.freedesktop.systemd1.Service",
+            "ExecStart",
+          ],
+          ["a(sasbttttuii)"],
+        )) ?? [];
+      const execution = Array.isArray(executions) && executions.length === 1 ? executions[0] : null;
+      await binding?.verify();
+      if (
+        !Array.isArray(execution) ||
+        execution.length !== 10 ||
+        execution[7] !== pid ||
+        !isStringArray(execution[1]) ||
+        JSON.stringify([execution[0], ...execution[1].slice(1)]) !==
+          JSON.stringify(command.programArguments)
+      ) {
+        throw unavailable();
+      }
+    } finally {
+      await close();
+    }
     const executable = command.programArguments[0] ?? "";
     const startedAt = readGatewayLockProcessStartTime(pid, "linux", 5000);
     const processStat = await fs.stat(`/proc/${pid}`).catch(() => null);
