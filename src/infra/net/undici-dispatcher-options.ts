@@ -76,7 +76,7 @@ export function buildProxyConnectOptions(
   };
 }
 
-function createUndiciClient(
+export function createUndiciClient(
   origin: string | URL,
   options: import("undici").Client.Options,
 ): import("undici").Dispatcher {

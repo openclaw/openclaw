@@ -1,5 +1,4 @@
 import {
-  fetchConfiguredLocalOriginWithSsrFGuard,
   fetchWithSsrFGuard,
   type GuardedFetchOptions,
   type GuardedFetchResult,
@@ -15,15 +14,6 @@ export function fetchWithProviderHttpGuard(
   return fetchWithSsrFGuard({
     ...options,
     outboundHttpFamily: options.outboundHttpFamily ?? "provider",
-    dispatcherPool: getProviderTransportDispatcherPool(),
-  });
-}
-
-export function fetchWithConfiguredLocalProviderHttpGuard(
-  options: Omit<Parameters<typeof fetchConfiguredLocalOriginWithSsrFGuard>[0], "dispatcherPool">,
-): Promise<GuardedFetchResult> {
-  return fetchConfiguredLocalOriginWithSsrFGuard({
-    ...options,
     dispatcherPool: getProviderTransportDispatcherPool(),
   });
 }

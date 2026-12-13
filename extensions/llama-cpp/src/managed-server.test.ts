@@ -168,8 +168,14 @@ function expectContents(contents: string, fragments: string[]) {
   }
 }
 
-async function serveInspection(routes: Record<string, unknown>, onConnection: () => void) {
+async function serveInspection(routes: Record<string, unknown>) {
+  const usedSockets = new WeakSet<http.IncomingMessage["socket"]>();
   const server = http.createServer((req, res) => {
+    if (usedSockets.has(req.socket)) {
+      res.writeHead(503).end();
+      return;
+    }
+    usedSockets.add(req.socket);
     const endpoint = Object.keys(routes).find((route) =>
       route.endsWith("?") ? req.url?.startsWith(route) : req.url === route,
     );
@@ -181,7 +187,6 @@ async function serveInspection(routes: Record<string, unknown>, onConnection: ()
     );
     res.end(Buffer.isBuffer(body) || typeof body === "string" ? body : JSON.stringify(body ?? {}));
   });
-  server.on("connection", onConnection);
   servers.push(server);
   const port = await listen(server);
   return (loadError?: string) =>
@@ -579,10 +584,7 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     },
     "/metrics?": "llamacpp:prompt_tokens_total 1\n",
   };
-  let connections = 0;
-  const inspect = await serveInspection(routes, () => {
-    connections++;
-  });
+  const inspect = await serveInspection(routes);
   await expect(inspect()).resolves.toEqual({
     engine: "llama.cpp",
     state: "ready",
@@ -592,10 +594,6 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     capabilities: { vision: false, draft: false },
     endpoints: { health: "ready", models: "ready", props: "ready", metrics: "ready" },
   });
-  await inspect();
-  const warmConnections = connections;
-  await inspect();
-  expect(connections).toBe(warmConnections);
   routes["/metrics?"] = undefined;
   await expect(inspect()).resolves.toMatchObject({
     state: "ready",
