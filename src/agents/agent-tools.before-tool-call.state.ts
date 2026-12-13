@@ -1,9 +1,14 @@
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { pruneMapToMaxSize, touchBoundedSet } from "../infra/map-size.js";
 
 const adjustedParamsByToolCallId = new Map<string, unknown>();
 export const preExecutionBlockedToolCallIds = new Set<string>();
 export const structuredReplaySafeToolCallIds = new Set<string>();
 const trackedToolCallIds = new Map<string, boolean>();
+// A dispatcher (dispatch_action/tool_call) that failed because its catalog id named no tool.
+// This is a positive "catalog miss" signal: the target never resolved, so nothing ran. It is
+// distinct from a dispatch whose target resolved and then threw — both surface the same empty
+// tool result, so the observer cannot tell them apart from the result alone.
+const unresolvedDispatchTargetToolCallIds = new Set<string>();
 
 export function buildAdjustedParamsKey(params: { runId?: string; toolCallId: string }): string {
   if (params.runId && params.runId.trim()) {
@@ -82,9 +87,31 @@ export function consumeStructuredReplaySafeToolCall(toolCallId: string, runId?: 
   return structuredReplaySafeToolCallIds.delete(buildAdjustedParamsKey({ runId, toolCallId }));
 }
 
+/** Records that a dispatcher call's catalog id named no tool, so its target never ran. */
+export function recordUnresolvedDispatchTarget(toolCallId: string, runId?: string): void {
+  touchBoundedSet(
+    unresolvedDispatchTargetToolCallIds,
+    buildAdjustedParamsKey({ runId, toolCallId }),
+    1024,
+  );
+}
+
+/** Consumes the catalog-miss signal for one dispatcher call (one-shot, like the other maps). */
+export function consumeUnresolvedDispatchTarget(toolCallId: string, runId?: string): boolean {
+  const key = buildAdjustedParamsKey({ runId, toolCallId });
+  if (unresolvedDispatchTargetToolCallIds.delete(key)) {
+    return true;
+  }
+  // The dispatcher and the terminal observer can disagree on whether the run id scopes the
+  // key (the tool context may omit it). Fall back to the bare toolCallId so the signal still
+  // reaches the observer instead of leaking.
+  return unresolvedDispatchTargetToolCallIds.delete(buildAdjustedParamsKey({ toolCallId }));
+}
+
 export function resetAdjustedParamsByToolCallIdForTests(): void {
   adjustedParamsByToolCallId.clear();
   preExecutionBlockedToolCallIds.clear();
   trackedToolCallIds.clear();
   structuredReplaySafeToolCallIds.clear();
+  unresolvedDispatchTargetToolCallIds.clear();
 }

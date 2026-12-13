@@ -1,3 +1,4 @@
+import { UnknownToolIdError } from "./tool-input-error.js";
 import { visibleCatalogEntries } from "./tool-search-catalog.js";
 import type { CatalogVisibilityOptions } from "./tool-search-protocol.js";
 import { formatUnknownToolIdError, type ToolLookupErrorOptions } from "./tool-search-recovery.js";
@@ -23,7 +24,9 @@ export function findToolSearchCatalogEntry(
   }
   const namedEntry = namedEntries[0];
   if (!namedEntry) {
-    throw new ToolInputError(
+    // UnknownToolIdError is the positive "catalog miss" signal: the id named no tool, so
+    // nothing ran. Callers use it to tell this apart from a resolved target that threw.
+    throw new UnknownToolIdError(
       formatUnknownToolIdError(
         needle,
         entries,

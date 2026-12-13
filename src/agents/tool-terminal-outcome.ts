@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { buildPluginToolMetadataKey } from "../plugins/tool-metadata.js";
 import {
   consumeTrackedToolExecutionStarted,
+  consumeUnresolvedDispatchTarget,
   peekAdjustedParamsForToolCall,
   peekPreExecutionBlockedToolCall,
 } from "./agent-tools.before-tool-call.state.js";
@@ -47,10 +48,17 @@ export function createToolTerminalObserver(
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   let failedDispatchTarget: string | undefined;
+  // True only when the failed dispatch's catalog id named no tool (positive miss signal from
+  // the dispatcher). A resolved target that threw during execution leaves this false, so its
+  // failure stays pending after an unrelated successful call — matching pre-fix behavior.
+  let failedDispatchUnresolved = false;
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
 
   return (observation) => {
     const effectReceipt = readToolEffectReceipt(observation.result);
+    const dispatchTargetUnresolved = observation.toolCallId
+      ? consumeUnresolvedDispatchTarget(observation.toolCallId, runId)
+      : false;
     const trackedExecutionStarted = observation.toolCallId
       ? consumeTrackedToolExecutionStarted(observation.toolCallId, runId)
       : undefined;
@@ -148,6 +156,7 @@ export function createToolTerminalObserver(
       } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+        failedDispatchUnresolved = isDispatch && dispatchTargetUnresolved;
       }
     } else if (
       !preservesFailure &&
@@ -155,11 +164,12 @@ export function createToolTerminalObserver(
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
-          ? // A dispatch that never resolved a catalog target ran nothing and has no target
-            // a retry could reuse, so any later successful executed call recovers it (like an
-            // unknown top-level tool). A dispatch that did resolve a target recovers only when
-            // that same target runs again.
-            failedDispatchTarget === undefined
+          ? // A dispatch whose catalog id named no tool ran nothing and has no target a retry
+            // could reuse, so any later successful executed call recovers it (like an unknown
+            // top-level tool). This is the positive miss signal, not absent target metadata: a
+            // dispatch that resolved a target but threw also lacks target metadata, yet it must
+            // stay pending. A resolved target recovers only when that same target runs again.
+            failedDispatchUnresolved
             ? executionStarted
             : isDispatch && dispatchedToolId === failedDispatchTarget
           : lastToolError.executionStarted &&

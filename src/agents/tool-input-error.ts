@@ -19,6 +19,19 @@ export class ToolAuthorizationError extends ToolInputError {
   }
 }
 
+/**
+ * A dispatcher (dispatch_action/tool_call) whose catalog id named no tool. The target never
+ * resolved, so nothing ran. Distinct from a resolved target that threw during execution:
+ * both produce an empty tool result, so the terminal observer needs this positive signal to
+ * recover only the true miss and keep a real target failure pending.
+ */
+export class UnknownToolIdError extends ToolInputError {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnknownToolIdError";
+  }
+}
+
 export function isTrustedToolInputError(error: unknown): boolean {
   return typeof error === "object" && error !== null && trustedToolInputErrors.has(error);
 }

@@ -392,6 +392,71 @@ describe("tool terminal outcome observer", () => {
     },
   );
 
+  it("keeps a resolved dispatch target's failure pending after an unrelated direct tool", async () => {
+    // The catalog resolves `sessions_spawn` and it runs, but throws. That is a real target
+    // failure, not a catalog miss: even though the dispatch result carries no target id (so
+    // `failedDispatchTarget` stays undefined), a later unrelated `exec` must NOT clear it.
+    const catalogRef = createToolSearchCatalogRef();
+    const target = {
+      name: "sessions_spawn",
+      label: "sessions_spawn",
+      description: "Runs sessions_spawn.",
+      parameters: Type.Object({ task: Type.Optional(Type.String()) }),
+      execute: async (): Promise<never> => {
+        throw new Error("target ran and failed");
+      },
+    };
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+    const dispatch = createToolSearchTools({ catalogRef }).find(
+      (tool) => tool.name === "dispatch_action",
+    );
+    const exec = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "51" }],
+      details: {},
+    }));
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "dispatch-resolved-throw",
+    });
+    const turns = [
+      [makeToolCall("call-dispatch-throw", "dispatch_action", { id: "sessions_spawn", args: {} })],
+      [makeToolCall("call-exec", "exec", { command: "cat state.json" })],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: [
+          ...(dispatch ? [dispatch] : []),
+          {
+            name: "exec",
+            label: "exec",
+            description: "Runs a command.",
+            parameters: Type.Object({ command: Type.String() }),
+            execute: exec,
+          },
+        ],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Run the scheduled scan.");
+      await subscription.waitForPendingEvents();
+      expect(exec).toHaveBeenCalledTimes(1);
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Sub-agent failed"]);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
+  });
+
   it.each([
     { name: "recovers", recovered: true },
     { name: "never recovers", recovered: false },
