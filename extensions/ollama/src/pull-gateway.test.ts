@@ -4,12 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  OLLAMA_PULL_CANCEL_METHOD,
-  OLLAMA_PULL_PROGRESS_EVENT,
-  OLLAMA_PULL_START_METHOD,
-  registerOllamaPullGatewayMethods,
-} from "./pull-gateway.js";
+import { registerOllamaPullGatewayMethods } from "./pull-gateway.js";
 
 type Handler = Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1];
 type HandlerOptions = Parameters<Handler>[0];
@@ -92,7 +87,7 @@ describe("ollama.pull.start", () => {
     });
     const { call, broadcastToConnIds } = setup(providerConfig("llmman", `${root}/v1`));
 
-    const { result } = call(OLLAMA_PULL_START_METHOD, {
+    const { result } = call("ollama.pull.start", {
       pullId: "pull-1",
       provider: "llmman",
       model: "hf.co/org/model",
@@ -113,15 +108,19 @@ describe("ollama.pull.start", () => {
       [...connIds],
     ]);
     expect(events).toEqual([
-      [OLLAMA_PULL_PROGRESS_EVENT, { pullId: "pull-1", status: "pulling manifest" }, ["conn-1"]],
+      ["plugin.ollama.pull.progress", { pullId: "pull-1", status: "pulling manifest" }, ["conn-1"]],
       [
-        OLLAMA_PULL_PROGRESS_EVENT,
+        "plugin.ollama.pull.progress",
         { pullId: "pull-1", status: "pulling aaaa", total: 100, completed: 40 },
         ["conn-1"],
       ],
-      [OLLAMA_PULL_PROGRESS_EVENT, { pullId: "pull-1", notice: "checked signature" }, ["conn-1"]],
       [
-        OLLAMA_PULL_PROGRESS_EVENT,
+        "plugin.ollama.pull.progress",
+        { pullId: "pull-1", notice: "checked signature" },
+        ["conn-1"],
+      ],
+      [
+        "plugin.ollama.pull.progress",
         { pullId: "pull-1", status: "pulling aaaa", total: 100, completed: 100 },
         ["conn-1"],
       ],
@@ -134,7 +133,7 @@ describe("ollama.pull.start", () => {
     });
     const { call } = setup(providerConfig("ollama", root));
 
-    const { result } = call(OLLAMA_PULL_START_METHOD, {
+    const { result } = call("ollama.pull.start", {
       pullId: "pull-2",
       provider: "ollama",
       model: "gemma4:e4b",
@@ -158,7 +157,7 @@ describe("ollama.pull.start", () => {
     );
     const { call } = setup(providerConfig("llmman", root));
 
-    const { result } = call(OLLAMA_PULL_START_METHOD, {
+    const { result } = call("ollama.pull.start", {
       pullId: "pull-3",
       provider: "llmman",
       model: "qwen3.8",
@@ -188,19 +187,19 @@ describe("ollama.pull.start", () => {
         started.resolve();
       });
       const { call } = setup(providerConfig(provider, root));
-      const { result } = call(OLLAMA_PULL_START_METHOD, { pullId: "pull-4", provider, model });
+      const { result } = call("ollama.pull.start", { pullId: "pull-4", provider, model });
       await started.promise;
 
       await expect(
-        call(OLLAMA_PULL_CANCEL_METHOD, { pullId: "pull-4" }, { connId: "other" }).result,
+        call("ollama.pull.cancel", { pullId: "pull-4" }, { connId: "other" }).result,
       ).resolves.toEqual({ cancelled: false });
-      await expect(call(OLLAMA_PULL_CANCEL_METHOD, { pullId: "pull-4" }).result).resolves.toEqual({
+      await expect(call("ollama.pull.cancel", { pullId: "pull-4" }).result).resolves.toEqual({
         cancelled: true,
       });
 
       await expect(result).resolves.toEqual({ outcome, provider, model });
       await closed.promise;
-      await expect(call(OLLAMA_PULL_CANCEL_METHOD, { pullId: "pull-4" }).result).resolves.toEqual({
+      await expect(call("ollama.pull.cancel", { pullId: "pull-4" }).result).resolves.toEqual({
         cancelled: false,
       });
     },
@@ -219,7 +218,7 @@ describe("ollama.pull.start", () => {
       const { call } = setup(providerConfig(provider, root));
       const abort = new AbortController();
       const { result } = call(
-        OLLAMA_PULL_START_METHOD,
+        "ollama.pull.start",
         { pullId: "pull-5", provider, model },
         { signal: abort.signal },
       );
@@ -240,7 +239,7 @@ describe("ollama.pull.start", () => {
   ])("rejects %s before contacting any server", async (_name, params) => {
     const { call } = setup({} as OpenClawConfig);
 
-    const { respond, result } = call(OLLAMA_PULL_START_METHOD, params);
+    const { respond, result } = call("ollama.pull.start", params);
     await result;
 
     expect(respond).toHaveBeenCalledWith(
@@ -256,8 +255,8 @@ describe("ollama.pull.start", () => {
     expect(
       registerGatewayMethod.mock.calls.map(([name, , options]) => [name, options?.scope]),
     ).toEqual([
-      [OLLAMA_PULL_START_METHOD, "operator.admin"],
-      [OLLAMA_PULL_CANCEL_METHOD, "operator.admin"],
+      ["ollama.pull.start", "operator.admin"],
+      ["ollama.pull.cancel", "operator.admin"],
     ]);
   });
 });
