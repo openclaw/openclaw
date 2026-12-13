@@ -613,6 +613,58 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
+    func testRetiredHealthCheckCannotRefreshChatRoutingForANewActivation() async throws {
+        let app = NodeAppModel()
+        let fixture = ChatSendHydrationGateway()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            try await fixture.receive(socket: socket, message: message)
+        })
+        let url = try XCTUnwrap(URL(string: "ws://resume-chat.invalid"))
+        let stableID = "overview-\(UUID().uuidString)"
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = stableID
+        app.activeGatewayConnectConfig = GatewayConnectConfig(
+            url: url,
+            stableID: stableID,
+            tls: nil,
+            token: nil,
+            bootstrapToken: nil,
+            password: nil,
+            nodeOptions: options)
+        defer {
+            app.suspendGatewayForTargetReview()
+            app.voiceWake.stop()
+        }
+        await app.prepareClientDatabases()
+        try await app.operatorSession.connect(
+            url: url,
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        app.setScenePhase(.background)
+        try await Task.sleep(for: .milliseconds(3100))
+        await fixture.armHealth()
+        app.setScenePhase(.active)
+        await fixture.waitForHeldHealth()
+        let retire = Task {
+            app.setScenePhase(.inactive)
+            try await fixture.releaseHealth()
+        }
+        await app.refreshGatewayOverviewIfConnected()
+        try await retire.value
+        XCTAssertNil(app.chatSessionRoutingContract)
+        XCTAssertTrue(app.isOperatorGatewayConnected)
+
+        app.setScenePhase(.active)
+        await app.refreshGatewayOverviewIfConnected()
+        XCTAssertEqual(app.chatSessionRoutingContract, "per-sender|main|main")
+    }
+
     func testDefaultAgentHydrationPreservesAcceptedSend() async throws {
         for transition in [Transition.unchanged, .beforeTask, .pendingHealth] {
             try await self.checkSend(transition)
