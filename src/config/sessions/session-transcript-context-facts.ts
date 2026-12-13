@@ -7,8 +7,6 @@ import type { SessionTranscriptContextVersion } from "./session-accessor.sqlite-
 
 type TranscriptDatabase = { db: EngineConnection };
 
-// Only the current transaction's last transcript is retained. Native writes and
-// rollback retire its revision; committed facts never become a turn-long cache.
 const contextFacts = new WeakMap<
   EngineConnection,
   {

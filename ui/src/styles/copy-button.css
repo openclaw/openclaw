@@ -1,5 +1,3 @@
-/* Shared clipboard controls own their icon and async-result states so the same
- * component works on chat and non-chat routes without entering startup CSS. */
 .chat-copy-btn {
   color: var(--muted);
 }
@@ -20,7 +18,6 @@
   transition: opacity 150ms ease;
 }
 
-/* The glyph fills its box, so a button's own svg size can't push it off-centre. */
 .chat-copy-btn .chat-copy-btn__icon svg {
   width: 100%;
   height: 100%;
@@ -56,8 +53,6 @@
   color: var(--ok);
 }
 
-/* The icon is the visible outcome. Keep the live status for assistive technology
- * while leaving copy failures without a failure icon readable beside the button. */
 .chat-copy-btn[data-copy-state="copied"] + [data-copy-feedback],
 .chat-copy-btn[data-copy-state="error"]:has(.chat-copy-btn__icon-failed) + [data-copy-feedback] {
   position: absolute;

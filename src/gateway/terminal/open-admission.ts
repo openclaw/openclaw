@@ -13,6 +13,7 @@ export async function withAgentTerminalOpenAdmission(
   let admission: Awaited<ReturnType<typeof beginSessionEffect>>;
   try {
     admission = await beginSessionEffect({
+      producer: "terminal-open",
       agentId: request.agentId,
       scope: `agent:${request.agentId}`,
       identities:

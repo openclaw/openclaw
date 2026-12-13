@@ -49,7 +49,6 @@ function notificationParams(deps: Parameters<typeof dispatchCronDelivery>[0]["de
     payload: { kind: "agentTurn", message: "Report progress", includeReasoning: true },
     delivery: { mode: "announce", channel: "matrix", to: "!room:example" },
   };
-  // This synthetic transport has no conversation route; notification custody is still real.
   params.resolvedDelivery = { ok: true, mode: "explicit", channel: "matrix", to: "!room:example" };
   params.synthesizedText = undefined;
   params.summary = params.outputText = "Prepared final";

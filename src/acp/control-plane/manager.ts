@@ -31,7 +31,7 @@ export function getAcpSessionManager(): AcpSessionManager {
  * restart builds a fresh manager instead of inheriting a stopped one.
  */
 export async function disposeAcpSessionManager(reason: string): Promise<void> {
-  await forgetAcpTurnApprovalGrants();
+  forgetAcpTurnApprovalGrants();
   const manager = ACP_SESSION_MANAGER_SINGLETON;
   if (!manager) {
     return;

@@ -32,7 +32,16 @@ export type Entry<Row> = {
     subscribers: Set<Subscriber>;
   };
 };
+export type CardJob = Pick<
+  CronJob,
+  "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
+> & {
+  schedule?: CronJob["schedule"];
+  payloadSource?: Pick<NonNullable<CronJob["payloadSource"]>, "kind">;
+};
+
 export type Inventory = {
+  cardJobs?: { version: number; jobs: Map<string, CardJob> };
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;

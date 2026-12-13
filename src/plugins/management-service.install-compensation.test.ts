@@ -2,18 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  installPackageDir,
-  requestDeferredPackageDirInstall,
-  resolvePackageDirInstallTransaction,
-} from "../infra/install-package-dir.js";
 import type { PluginCapabilityConsentHandler } from "./capability-consent.js";
+import { installPluginFromPath } from "./install-package.js";
 import {
   attachPluginInstallTransaction,
   takePluginInstallTransaction,
-  resolvePluginInstallTransactionRequest,
 } from "./install-transaction.js";
-import type { PluginInstallArtifactConsentHandler } from "./install-types.js";
 import {
   PluginInstallPersistedError,
   PluginRuntimeApplicationError,
@@ -189,7 +183,6 @@ describe("managed plugin install transactions", () => {
   it.each(settlements)(
     "settles $request.source payloads after $failure",
     async ({ request, failure }) => {
-      mocks.commit.mockReset();
       const home = await fs.realpath(tempDirs.make("openclaw-managed-upgrade-"));
       const sourceDir = path.join(home, "incoming");
       const targetDir = path.join(home, "extensions", "demo");
@@ -219,69 +212,26 @@ describe("managed plugin install transactions", () => {
             )
           : new Error(failure);
       let active = true;
-      mocks.commit.mockImplementation(async ({ nextConfig }) => {
-        if (failure === "before-commit") {
-          throw conflict;
-        }
-        return {
-          configWrite: {
-            path: path.join(home, "openclaw.json"),
-            nextConfig,
-            persistedHash: "committed",
-            persistedSourceConfig: nextConfig,
-          },
-        };
-      });
+      if (failure === "before-commit") {
+        mocks.commit.mockRejectedValueOnce(conflict);
+      }
       mocks.install.mockImplementation(
-        async (params: {
-          onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
-          beforePersistentApply?: () => void;
-        }) => {
-          const copy = {
-            sourceDir,
-            targetDir,
-            mode: "update" as const,
-            timeoutMs: 1000,
-            copyErrorPrefix: "copy failed",
-            hasDeps: false,
-            depsLogMessage: "",
-            beforePersistentApply: params.beforePersistentApply,
-            afterInstall: async (stagedArtifactDir: string) => {
-              await params.onBeforePluginArtifactCommit?.({
-                pluginId: "demo",
-                stagedArtifactDir,
-                currentArtifactDir: targetDir,
-                mode: "update",
-              });
-              return { ok: true as const };
-            },
-          };
-          const transactionRequest = resolvePluginInstallTransactionRequest(params);
-          const copied = await installPackageDir(
-            transactionRequest
-              ? requestDeferredPackageDirInstall(
-                  copy,
-                  transactionRequest.assertOwned,
-                  transactionRequest.prepareSettlement,
-                )
-              : copy,
-          );
-          if (!copied.ok) {
-            throw new Error(copied.error);
+        async (params: Omit<Parameters<typeof installPluginFromPath>[0], "path">) => {
+          const result = await installPluginFromPath({
+            ...params,
+            path: sourceDir,
+            extensionsDir: path.dirname(targetDir),
+          });
+          if (!result.ok) {
+            throw new Error(result.error);
           }
-          const result = {
-            ok: true,
-            pluginId: "demo",
-            targetDir,
-            version: "2.0.0",
-            extensions: [],
+          return {
+            ...result,
             marketplaceName: "Local",
             marketplaceSource: "local/repo",
             marketplacePlugin: "demo",
             git: { url: "https://example.test/demo.git" },
           };
-          const transaction = resolvePackageDirInstallTransaction(copied);
-          return transaction ? attachPluginInstallTransaction(result, transaction) : result;
         },
       );
       const onCapabilityConsent = vi.fn<PluginCapabilityConsentHandler>(async (review) => {
