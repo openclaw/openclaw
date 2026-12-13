@@ -33,7 +33,9 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
   invite_publication_pending:
-    "The invitation was saved, but sign-in is not ready yet. Try creating another link in a moment.",
+    "The invitation was saved, but sign-in is not ready yet. Retry to make the same link ready.",
+  invite_registration_unconfirmed:
+    "Could not confirm whether the invitation was saved. Retry to recover the same link.",
   invite_used:
     "This invitation is already in use or has been used. Refresh this page to see its status.",
   target_mismatch:
@@ -69,7 +71,7 @@ function stringField(value: unknown, key: string): string | undefined {
   return undefined;
 }
 
-function errorCode(error: unknown): string | undefined {
+export function peopleErrorCode(error: unknown): string | undefined {
   const details = isRecord(error) ? error.details : undefined;
   return (
     stringField(details, "code") ?? stringField(error, "code") ?? stringField(error, "gatewayCode")
@@ -99,7 +101,7 @@ export function peopleError(
   action: PeopleErrorAction,
   redact: (text: string) => string,
 ): PeopleError {
-  const code = errorCode(error);
+  const code = peopleErrorCode(error);
   const fallback =
     action === "load"
       ? "Could not load people. Refresh this page to try again."

@@ -151,6 +151,123 @@ describe("Gateway invites (spec section 6.3)", () => {
     }
   });
 
+  it("retries publication of the same saved invitation without registering it again", async () => {
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "bob@example.com" });
+    let available = false;
+    const send = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(null, { status: available ? 204 : 503 }));
+    const { service } = serviceFor(claw.authority, {
+      enabled: true,
+      issuerUrl: "https://issuer.example.test/api/auth",
+    });
+    const registration = { cap: invite.cap, proofKey: invite.proofKey };
+    const target = {
+      clawId: claw.clawId,
+      inviteId: invite.inviteId,
+      secretHash: invite.cap.body.secret_hash,
+    };
+    try {
+      expect(await service.retryInvitePublication(target, () => true)).toEqual({
+        ok: true,
+        status: "missing",
+      });
+      expect(await service.registerInvite("local_operator", registration)).toMatchObject({
+        ok: false,
+        code: "invite_publication_pending",
+      });
+      expect(await service.retryInvitePublication(target, () => true)).toEqual({
+        ok: true,
+        status: "pending",
+      });
+      available = true;
+      expect(await service.retryInvitePublication(target, () => false)).toMatchObject({
+        ok: false,
+        code: "not_owner",
+      });
+      expect(
+        await service.retryInvitePublication({ ...target, clawId: "another-claw" }, () => true),
+      ).toMatchObject({ ok: false, code: "wrong_claw" });
+      expect(
+        await service.retryInvitePublication({ ...target, secretHash: "0".repeat(64) }, () => true),
+      ).toMatchObject({ ok: false, code: "invite_unknown" });
+      expect(await service.retryInvitePublication(target, () => true)).toEqual({
+        ok: true,
+        status: "ready",
+      });
+      expect(Object.keys(claw.authority.current()?.authority?.invites ?? {})).toEqual([
+        invite.inviteId,
+      ]);
+      expect(await service.registerInvite("local_operator", registration)).toMatchObject({
+        ok: false,
+        code: "invite_used",
+      });
+      expect((await redeem(claw, invite)).result).toMatchObject({ ok: true });
+      expect(
+        await service.submitStatement(
+          "tunnel",
+          await claw.sign({ op: "deny_invite", invite_id: invite.inviteId }),
+        ),
+      ).toMatchObject({ ok: true });
+      expect(await service.retryInvitePublication(target, () => true)).toMatchObject({
+        ok: false,
+        code: "invite_used",
+      });
+    } finally {
+      await service.stop();
+      send.mockRestore();
+    }
+  });
+
+  it("does not report a saved link ready after its claw is unlinked during publication", async () => {
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "bob@example.com" });
+    const started = createDeferredCore();
+    const release = createDeferredCore();
+    let hold = false;
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (!hold) {
+        return new Response(null, { status: 503 });
+      }
+      started.resolve();
+      await release.promise;
+      return new Response(null, { status: 204 });
+    });
+    const { service } = serviceFor(claw.authority, {
+      enabled: true,
+      issuerUrl: "https://issuer.example.test/api/auth",
+    });
+    try {
+      await service.registerInvite("local_operator", {
+        cap: invite.cap,
+        proofKey: invite.proofKey,
+      });
+      hold = true;
+      const pending = service.retryInvitePublication(
+        { clawId: claw.clawId, inviteId: invite.inviteId, secretHash: invite.cap.body.secret_hash },
+        () => true,
+      );
+      await started.promise;
+      const gateway = await loadGatewaySigner(claw.stateDir, claw.prep.k_gw);
+      expect(
+        await claw.authority.commitUnlink(
+          "local_operator",
+          claw.clawId,
+          gateway.signer,
+          gateway.pub,
+          undefined,
+        ),
+      ).toMatchObject({ ok: true });
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, code: "wrong_claw" });
+    } finally {
+      release.resolve();
+      await service.stop();
+      send.mockRestore();
+    }
+  });
+
   it("automatically republishes a withdrawal after an unacknowledged issuer write", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const claw = await linkedClaw();

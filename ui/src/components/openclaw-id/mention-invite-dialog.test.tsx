@@ -47,6 +47,7 @@ it("creates an administrator invite after confirmation and resolves the invitee"
     email: "dana@example.test",
     url: "https://claw.example.test/join#secret",
     expiresAt: 1,
+    publication: "ready",
     profileId: "placeholder-dana",
   });
   const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
@@ -69,6 +70,7 @@ it("creates an administrator invite after confirmation and resolves the invitee"
     "admin",
     true,
     { placeholder: true },
+    client.gatewayUrl,
   );
   expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
   button("Mention them")!.click();
@@ -162,4 +164,87 @@ it("offers only roles that can reach the mentioned session", async () => {
   await vi.waitFor(() =>
     expect(renderedPickers.at(-1)?.options.map((option) => option.value)).toEqual(["guest"]),
   );
+});
+
+it("recovers the same saved mention invitation and its placeholder after repeated pending", async () => {
+  const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
+  const link = {
+    linked: true,
+    clawId: "claw-1",
+    hostname: "studio.example.test",
+    rootPub: own,
+    ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], cert: {} }],
+    roles: [
+      { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
+    ],
+  };
+  const authority: Record<string, unknown>[] = [];
+  let retries = 0;
+  const client = {
+    gatewayUrl: "wss://gateway.example.test",
+    request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === "openclawId.people") {
+        return { link };
+      }
+      authority.push(params);
+      if (params.action === "register_invite") {
+        throw Object.assign(new Error("Publication pending"), {
+          details: { code: "invite_publication_pending" },
+        });
+      }
+      return ++retries === 1
+        ? { status: "pending" }
+        : { status: "ready", profileId: "placeholder-dana" };
+    }),
+  } as unknown as GatewayBrowserClient;
+  const real = await vi.importActual<typeof import("../../pages/access/invites.ts")>(
+    "../../pages/access/invites.ts",
+  );
+  let savedUrl = "";
+  createInvite.mockReset();
+  createInvite.mockImplementation(async (...args: Parameters<typeof real.createInvite>) => {
+    const invite = await real.createInvite(...args);
+    savedUrl = invite.url;
+    return invite;
+  });
+  const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
+  const resolvePerson = vi.fn(async () => dana);
+  const done = showMentionInviteDialog({ client, email: "dana@example.test", resolvePerson });
+  const button = (label: string) =>
+    [...document.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
+  expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
+  expect(button("Copy link")).toBeUndefined();
+  expect(button("Mention them")).toBeUndefined();
+  expect(resolvePerson).not.toHaveBeenCalled();
+  expect(document.querySelector(".chat-mention-invite .ocid-access__error")?.textContent).toContain(
+    "same link",
+  );
+  button("Retry")!.click();
+  await vi.waitFor(() => expect(authority).toHaveLength(2));
+  await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
+  expect(resolvePerson).not.toHaveBeenCalled();
+  expect(document.querySelector(".chat-mention-invite .ocid-access__url")).toBeNull();
+  button("Retry")!.click();
+  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(document.querySelector(".chat-mention-invite .ocid-access__url")?.textContent).toBe(
+    savedUrl,
+  );
+  expect(createInvite).toHaveBeenCalledOnce();
+  expect(authority).toHaveLength(3);
+  expect(authority[0]).toMatchObject({ action: "register_invite", placeholder: true });
+  expect(authority[1]).toEqual(authority[2]);
+  expect(Object.keys(authority[1]!).toSorted()).toEqual([
+    "action",
+    "clawId",
+    "inviteId",
+    "secretHash",
+  ]);
+  expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
+  button("Mention them")!.click();
+  await expect(done).resolves.toEqual(dana);
 });

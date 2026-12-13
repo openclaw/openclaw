@@ -17,6 +17,16 @@ export type InviteRegistrationResult =
   | (AuthorityAccepted & { profileId?: string })
   | AuthorityRefusal;
 
+export type InvitePublicationTarget = {
+  clawId: string;
+  inviteId: string;
+  secretHash: string;
+};
+
+export type InvitePublicationResult =
+  | { ok: true; status: "ready" | "pending" | "missing"; profileId?: string }
+  | AuthorityRefusal;
+
 export async function selectInviteProfile(
   input: InviteRegistration,
   current: StoredClaw & { authority: NonNullable<StoredClaw["authority"]> },

@@ -17,7 +17,12 @@ import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
 import type { TunnelApiHandler } from "./ingress-listener.js";
-import type { InviteRegistration, InviteRegistrationResult } from "./invite-profile.js";
+import type {
+  InvitePublicationResult,
+  InvitePublicationTarget,
+  InviteRegistration,
+  InviteRegistrationResult,
+} from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
@@ -568,8 +573,58 @@ export function createOpenClawIdService(params: {
       ? result
       : refusal(
           "invite_publication_pending",
-          "The invitation was saved, but sign-in is not ready yet. Try creating another link in a moment.",
+          "The invitation was saved, but sign-in is not ready yet. Choose Retry to prepare this same link.",
         );
+  };
+
+  const retryInvitePublication = async (
+    target: InvitePublicationTarget,
+    isOwner: () => boolean,
+  ): Promise<InvitePublicationResult> => {
+    const owner = await getAuthority();
+    if (!isOwner()) {
+      return refusal("not_owner", "only an owner device can retry an invitation");
+    }
+    const record = owner.current();
+    const checkTarget = ():
+      | AuthorityRefusal
+      | { ok: true; status?: "missing"; profileId?: string } => {
+      const current = owner.current();
+      if (
+        !record?.binding ||
+        current?.claw_id !== target.clawId ||
+        current.binding !== record.binding ||
+        current.authority?.anchor.root_pub !== record.authority?.anchor.root_pub
+      ) {
+        return refusal("wrong_claw", "the claw changed; reopen Remote access to continue");
+      }
+      const invite = current.authority?.invites[target.inviteId];
+      if (!invite) {
+        return current.authority?.node_invites[target.inviteId]
+          ? refusal("invite_used", "the invitation ID is already in use")
+          : { ok: true, status: "missing" };
+      }
+      if (invite.cap.secret_hash !== target.secretHash) {
+        return refusal("invite_unknown", "the saved invitation is no longer available");
+      }
+      if (invite.status === "consumed") {
+        return refusal("invite_used", "the saved invitation has already been used");
+      }
+      if (invite.cap.expires_at <= Date.now() / 1000) {
+        return refusal("expired", "the saved invitation has expired");
+      }
+      const profile = current.invite_reports?.[target.inviteId]?.existingProfile;
+      return { ok: true, ...(profile?.placeholder ? { profileId: profile.id } : {}) };
+    };
+    const selected = checkTarget();
+    if (!selected.ok || selected.status === "missing") {
+      return selected.ok ? { ok: true, status: "missing" } : selected;
+    }
+    const ready = await inviteRecipients.sync();
+    const current = checkTarget();
+    return current.ok
+      ? { ...current, status: current.status ?? (ready ? "ready" : "pending") }
+      : current;
   };
 
   const handleTunnelApi: TunnelApiHandler = async (req, res, peerKey) => {
@@ -581,6 +636,7 @@ export function createOpenClawIdService(params: {
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
       registerInvite: (input) => registerMemberInvite("tunnel", input),
+      retryInvitePublication,
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);
@@ -741,6 +797,8 @@ export function createOpenClawIdService(params: {
       }
       return await applyResult(await (await getAuthority()).submit(input, channel));
     },
+
+    retryInvitePublication,
 
     async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
       if (!channel) {

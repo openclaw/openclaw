@@ -73,7 +73,7 @@ describe("People error copy", () => {
 
   it("explains a committed invitation whose sign-in publication is pending", () => {
     expect(peopleError(refusal("invite_publication_pending"), "update", unchanged).message).toBe(
-      "The invitation was saved, but sign-in is not ready yet. Try creating another link in a moment.",
+      "The invitation was saved, but sign-in is not ready yet. Retry to make the same link ready.",
     );
   });
 

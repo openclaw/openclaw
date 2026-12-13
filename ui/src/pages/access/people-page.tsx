@@ -12,8 +12,11 @@ import { InviteForm } from "./invite-form.tsx";
 import {
   createInvite,
   decideInvite,
+  matchesInviteTarget,
   removeMember,
+  retryInvitePublication,
   RoleClassificationChangedError,
+  type CreatedInvite,
 } from "./invites.ts";
 import { NodeSection } from "./node-section.tsx";
 import { createNodeInvite, decideNodeInvite, removeNode } from "./nodes.ts";
@@ -63,6 +66,7 @@ function memberRole(status: StatusResult): string {
 
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const host = props.host;
+  const [connection, setConnection] = createSignal({ ...host.connection });
   const motion = createPeopleMotion();
   const [state, setState] = createSignal<StatusResult | null>(null);
   const [ownDevicePub, setOwnDevicePub] = createSignal<string | null>(null);
@@ -129,15 +133,17 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
 
   onSettled(() => {
     observer = observePeople(host, read);
+    const stopConnection = host.subscribe(() => setConnection({ ...host.connection }));
     return () => {
       disposed = true;
+      stopConnection();
       observer?.dispose();
     };
   });
 
   const run = async <T,>(
     target: PeopleOperationError["target"],
-    action: (link: Link, gateway: AccessRequest) => Promise<T>,
+    action: (link: Link, gateway: AccessRequest, gatewayUrl: string) => Promise<T>,
     kind: PeopleErrorAction = "update",
   ): Promise<T | undefined> => {
     const operation = target === "invite" ? "invite" : "update";
@@ -157,12 +163,13 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       setNotice(null);
     });
     try {
+      const gatewayUrl = host.connection.gatewayUrl;
       const gateway = host.bindRequest();
       const { link } = await gateway<{ link: Link }>("openclawId.people", {});
       if (disposed || !host.connection.connected || !host.connection.canAdmin) {
         return undefined;
       }
-      return await action(link, gateway);
+      return await action(link, gateway, gatewayUrl);
     } catch (failure) {
       if (!disposed) {
         motion.update(() => setError({ target, ...peopleError(failure, kind, host.redact) }));
@@ -244,7 +251,31 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   const canManage = () =>
-    Boolean(latest(ownDevicePub)) && host.connection.canAdmin && !latest(busy);
+    Boolean(latest(ownDevicePub)) &&
+    latest(connection).connected &&
+    latest(connection).canAdmin &&
+    !latest(busy);
+
+  const retainInvite = (invite: CreatedInvite) => {
+    if (invite.publication !== "ready") {
+      motion.update(() =>
+        setError({
+          target: "invite",
+          ...peopleError(
+            {
+              code:
+                invite.publication === "pending"
+                  ? "invite_publication_pending"
+                  : "invite_registration_unconfirmed",
+            },
+            "update",
+            host.redact,
+          ),
+        }),
+      );
+    }
+    return invite;
+  };
 
   const request = () => (props.params?.member ? undefined : props.params?.request);
   const pendingMembers = () =>
@@ -330,15 +361,32 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                       busy={latest(creatingInvite)}
                       error={latest(error)?.target === "invite" ? latest(error) : null}
                       existingProfiles={current().link.existingProfiles ?? []}
+                      onReset={() =>
+                        setError((failure) => (failure?.target === "invite" ? null : failure))
+                      }
+                      isCurrent={(invite) =>
+                        latest(connection).connected &&
+                        matchesInviteTarget(invite, current().link, latest(connection).gatewayUrl)
+                      }
                       onCreate={(email, role: MemberRole, confirmedAdmin, existingProfileId) =>
-                        run("invite", (link, gateway) =>
-                          createInvite(
-                            gateway,
-                            link,
-                            email,
-                            role,
-                            confirmedAdmin,
-                            existingProfileId ? { existingProfileId } : undefined,
+                        run("invite", async (link, gateway, gatewayUrl) =>
+                          retainInvite(
+                            await createInvite(
+                              gateway,
+                              link,
+                              email,
+                              role,
+                              confirmedAdmin,
+                              existingProfileId ? { existingProfileId } : undefined,
+                              gatewayUrl,
+                            ),
+                          ),
+                        )
+                      }
+                      onRetry={(invite) =>
+                        run("invite", async (link, gateway, gatewayUrl) =>
+                          retainInvite(
+                            await retryInvitePublication(gateway, link, gatewayUrl, invite),
                           ),
                         )
                       }

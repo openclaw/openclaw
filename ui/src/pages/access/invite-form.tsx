@@ -22,6 +22,9 @@ export function InviteForm(props: {
   roles: Role[];
   error?: PeopleError | null;
   existingProfiles?: ExistingProfile[];
+  isCurrent: (invite: CreatedInvite) => boolean;
+  onRetry: (invite: CreatedInvite) => Promise<CreatedInvite | undefined>;
+  onReset?: () => void;
   onCreate: (
     email: string,
     role: MemberRole,
@@ -77,6 +80,21 @@ export function InviteForm(props: {
       setCopied(true);
     } catch {
       setCopied(false);
+    }
+  };
+  const retry = async (invite: CreatedInvite & { role: MemberRole }) => {
+    if (props.disabled) {
+      return;
+    }
+    try {
+      const recovered = await props.onRetry(invite);
+      if (recovered) {
+        props.motion.update(() => setCreated({ ...recovered, role: invite.role }));
+      }
+    } catch (error) {
+      if (!(error instanceof RoleClassificationChangedError)) {
+        throw error;
+      }
     }
   };
   return (
@@ -213,7 +231,9 @@ export function InviteForm(props: {
                 ref={(element) => (inviteAgain = element)}
                 type="button"
                 class="ocid-access__invite-again"
+                disabled={props.disabled}
                 onClick={() => {
+                  props.onReset?.();
                   props.motion.update(() => {
                     setCreated(null);
                     setRole(undefined);
@@ -224,25 +244,41 @@ export function InviteForm(props: {
               >
                 Invite someone
               </button>
-              <div class="ocid-access__link">
-                <div class="ocid-access__link-copy">
-                  <code class="ocid-access__url" title={made.url}>
-                    {made.url}
-                  </code>
+              <Show
+                when={made.publication === "ready" && props.isCurrent(made)}
+                fallback={
                   <button
                     type="button"
                     class="btn primary btn--sm"
-                    aria-label={latest(copied) ? "Copied" : "Copy link"}
-                    onClick={() => void copy(made.url)}
+                    aria-label={`Retry invitation for ${made.email}`}
+                    disabled={props.disabled}
+                    aria-busy={props.busy ? "true" : undefined}
+                    onClick={() => void retry(made)}
                   >
-                    <span role="status">{latest(copied) ? "Copied" : "Copy link"}</span>
+                    Retry
                   </button>
+                }
+              >
+                <div class="ocid-access__link">
+                  <div class="ocid-access__link-copy">
+                    <code class="ocid-access__url" title={made.url}>
+                      {made.url}
+                    </code>
+                    <button
+                      type="button"
+                      class="btn primary btn--sm"
+                      aria-label={latest(copied) ? "Copied" : "Copy link"}
+                      onClick={() => void copy(made.url)}
+                    >
+                      <span role="status">{latest(copied) ? "Copied" : "Copy link"}</span>
+                    </button>
+                  </div>
+                  <p class="ocid-access__hint">
+                    Send this link privately. Anyone with it can request access, but only you can
+                    approve them.
+                  </p>
                 </div>
-                <p class="ocid-access__hint">
-                  Send this link privately. Anyone with it can request access, but only you can
-                  approve them.
-                </p>
-              </div>
+              </Show>
             </div>
           )}
         </Show>

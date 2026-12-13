@@ -1,0 +1,271 @@
+/* @vitest-environment jsdom */
+
+import { flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  deriveInviteProofKey,
+  inviteSecretHash,
+  parseInviteFragment,
+} from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { createInvite, retryInvitePublication } from "./invites.ts";
+import { button, disposers, linked, mountPage } from "./people-page.test-support.tsx";
+
+// mock-isolation: the picker uses the same selection contract without its popup host.
+vi.mock("../../components/solid/select-picker.tsx", async () => ({
+  Picker: (await import("./role-picker.test-support.tsx")).TestPicker,
+}));
+// mock-isolation: page tests replace the IndexedDB owner key with a fixed signing identity.
+vi.mock("./owner-signing.ts", () => ({
+  thisOwnerDevice: vi.fn(async (link: { ownerDevices?: Array<{ devicePub: string }> }) =>
+    link.ownerDevices?.find((device) => device.devicePub === "ed25519:mine"),
+  ),
+  signMembershipChange: vi.fn(async (_link: unknown, target: unknown) => ({ signed: target })),
+  signAsOwner: vi.fn(async (_link: unknown, _type: unknown, body: unknown) => ({ body })),
+}));
+
+const gatewayUrl = "wss://gateway.example.test";
+const pending = () =>
+  Object.assign(new Error("Publication pending"), {
+    details: { code: "invite_publication_pending" },
+  });
+
+afterEach(() => {
+  disposers
+    .splice(0)
+    .toReversed()
+    .forEach((dispose) => dispose());
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+it("retains the original URL and immutable registration identity, and only retries publication", async () => {
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(pending())
+    .mockResolvedValueOnce({
+      status: "pending",
+    })
+    .mockResolvedValueOnce({ status: "ready", profileId: "saved-profile" });
+  const link = linked().link;
+  const saved = await createInvite(
+    request,
+    link,
+    "friend@example.test",
+    "viewer",
+    false,
+    { existingProfileId: "existing-person" },
+    gatewayUrl,
+  );
+  const fragment = parseInviteFragment(new URL(saved.url).hash)!;
+  expect(saved.publication).toBe("pending");
+  expect(Object.isFrozen(saved.registration)).toBe(true);
+  expect(saved.registration.inviteId).toBe(fragment.invite_id);
+  expect(saved.registration.secretHash).toBe(
+    await inviteSecretHash(await deriveInviteProofKey(fragment.secret)),
+  );
+  expect(request.mock.calls[0]).toEqual([
+    "openclawId.authority",
+    expect.objectContaining({
+      action: "register_invite",
+      existingProfileId: "existing-person",
+      cap: {
+        body: expect.objectContaining({
+          invite_id: fragment.invite_id,
+          single_use: true,
+          secret_hash: saved.registration.secretHash,
+        }),
+      },
+    }),
+  ]);
+  const waiting = await retryInvitePublication(request, link, gatewayUrl, saved);
+  const ready = await retryInvitePublication(request, link, gatewayUrl, waiting);
+  expect(waiting.publication).toBe("pending");
+  expect(ready).toMatchObject({ publication: "ready", url: saved.url, profileId: "saved-profile" });
+  expect(waiting.registration).toBe(saved.registration);
+  expect(ready.registration).toBe(saved.registration);
+  expect(request.mock.calls.slice(1)).toEqual(
+    [1, 2].map(() => [
+      "openclawId.authority",
+      {
+        action: "retry_invite_publication",
+        clawId: "claw-1",
+        inviteId: saved.registration.inviteId,
+        secretHash: saved.registration.secretHash,
+      },
+    ]),
+  );
+  for (const [target, url] of [
+    [{ ...link, clawId: "other-claw" }, gatewayUrl],
+    [{ ...link, rootPub: "other-root" }, gatewayUrl],
+    [{ ...link, hostname: "other.example.test" }, gatewayUrl],
+    [link, "wss://other-gateway.example.test"],
+  ] as const) {
+    await expect(retryInvitePublication(request, target, url, saved)).rejects.toMatchObject({
+      code: "target_mismatch",
+    });
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  const refused = Object.assign(new Error("Owner required"), { details: { code: "not_owner" } });
+  request.mockRejectedValueOnce(refused);
+  await expect(
+    createInvite(request, link, "friend@example.test", "viewer", false, undefined, gatewayUrl),
+  ).rejects.toBe(refused);
+});
+
+it.each([true, false])(
+  "reconciles a lost registration response without a new invite (saved=%s)",
+  async (saved) => {
+    const request = vi.fn().mockRejectedValueOnce(new Error("gateway closed before its response"));
+    const link = linked().link;
+    const prepared = await createInvite(
+      request,
+      link,
+      "friend@example.test",
+      "viewer",
+      false,
+      { placeholder: true },
+      gatewayUrl,
+    );
+    expect(prepared.publication).toBe("unconfirmed");
+    const original = request.mock.calls[0];
+    request.mockResolvedValueOnce({
+      status: saved ? "ready" : "missing",
+      ...(saved ? { profileId: "placeholder-one" } : {}),
+    });
+    if (!saved) {
+      request.mockResolvedValueOnce({ profileId: "placeholder-one" });
+    }
+    const recovered = await retryInvitePublication(request, link, gatewayUrl, prepared);
+    expect(recovered).toMatchObject({
+      publication: "ready",
+      url: prepared.url,
+      profileId: "placeholder-one",
+    });
+    expect(request.mock.calls[1]).toEqual([
+      "openclawId.authority",
+      {
+        action: "retry_invite_publication",
+        clawId: prepared.registration.clawId,
+        inviteId: prepared.registration.inviteId,
+        secretHash: prepared.registration.secretHash,
+      },
+    ]);
+    expect(request).toHaveBeenCalledTimes(saved ? 2 : 3);
+    if (!saved) {
+      expect(request.mock.calls[2]).toEqual(original);
+    }
+  },
+);
+
+it("does not resend a missing invitation after its role gains administrator access", async () => {
+  const request = vi.fn().mockRejectedValueOnce(new Error("gateway closed"));
+  const link = linked().link;
+  const prepared = await createInvite(
+    request,
+    link,
+    "friend@example.test",
+    "viewer",
+    false,
+    undefined,
+    gatewayUrl,
+  );
+  request.mockResolvedValueOnce({ status: "missing" });
+  const changed = linked({
+    roles: [
+      { name: "viewer", defined: true, sessions: "view", requiresSandbox: false, admin: true },
+    ],
+  }).link;
+  await expect(
+    retryInvitePublication(request, changed, gatewayUrl, prepared),
+  ).rejects.toMatchObject({ code: "role_changed" });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1]?.[1]).toMatchObject({ action: "retry_invite_publication" });
+});
+
+it("keeps the saved Access invitation across pending and reconnect without exposing its link", async () => {
+  const { container, request, connect, host } = await mountPage([linked()]);
+  const original = request.getMockImplementation()!;
+  const authority: Record<string, unknown>[] = [];
+  let retries = 0;
+  request.mockImplementation(async (method, params) => {
+    if (method !== "openclawId.authority") {
+      return original(method, params);
+    }
+    authority.push(params!);
+    if (params?.action === "register_invite") {
+      throw pending();
+    }
+    return { status: ++retries === 1 ? "pending" : "ready" };
+  });
+  await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
+  const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  input.value = "friend@example.test";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  button(container, "Create invite link")!.click();
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  expect(container.querySelector(".ocid-access__url")).toBeNull();
+  expect(button(container, "Copy link")).toBeUndefined();
+  expect(container.querySelector(".ocid-access__invite-card [role=alert]")?.textContent).toContain(
+    "same link",
+  );
+  connect(false);
+  flush();
+  expect(button(container, "Retry")?.disabled).toBe(true);
+  connect(true);
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  button(container, "Retry")!.click();
+  await vi.waitFor(() => expect(authority).toHaveLength(2));
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  expect(container.querySelector(".ocid-access__url")).toBeNull();
+  button(container, "Retry")!.click();
+  await vi.waitFor(() => expect(button(container, "Copy link")).toBeDefined());
+  expect(authority).toHaveLength(3);
+  expect(authority[1]).toEqual(authority[2]);
+  const url = container.querySelector(".ocid-access__url")!.textContent!;
+  expect(parseInviteFragment(new URL(url).hash)?.invite_id).toBe(authority[1]!.inviteId);
+  expect(authority.filter((call) => call.action === "register_invite")).toHaveLength(1);
+  Object.assign(host.connection, { gatewayUrl: "wss://other.example.test" });
+  connect(false);
+  connect(true);
+  flush();
+  expect(container.querySelector(".ocid-access__url")).toBeNull();
+  button(container, "Retry")!.click();
+  await vi.waitFor(() =>
+    expect(container.textContent).toContain("does not match the current access"),
+  );
+  expect(authority).toHaveLength(3);
+});
+
+it("keeps a terminal saved-invitation refusal visible without creating or revealing another link", async () => {
+  const { container, request } = await mountPage([linked()]);
+  const original = request.getMockImplementation()!;
+  const actions: unknown[] = [];
+  request.mockImplementation(async (method, params) => {
+    if (method !== "openclawId.authority") {
+      return original(method, params);
+    }
+    actions.push(params?.action);
+    if (params?.action === "register_invite") {
+      throw pending();
+    }
+    throw Object.assign(new Error("Expired"), { details: { code: "expired" } });
+  });
+  await vi.waitFor(() => expect(button(container, "Create invite link")).toBeDefined());
+  const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  input.value = "friend@example.test";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  button(container, "Create invite link")!.click();
+  await vi.waitFor(() => expect(button(container, "Retry")?.disabled).toBe(false));
+  button(container, "Retry")!.click();
+  await vi.waitFor(() => expect(container.textContent).toContain("This access approval expired"));
+  expect(container.querySelector(".ocid-access__url")).toBeNull();
+  expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
+  await vi.waitFor(() => expect(button(container, "Invite someone")?.disabled).toBe(false));
+  button(container, "Invite someone")!.click();
+  flush();
+  expect(button(container, "Create invite link")).toBeDefined();
+  expect(container.querySelector(".ocid-access__invite-card [role=alert]")).toBeNull();
+  expect(actions).toEqual(["register_invite", "retry_invite_publication"]);
+});

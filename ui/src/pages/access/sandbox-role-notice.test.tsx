@@ -52,6 +52,8 @@ it("blocks inviting to a role whose sandbox cannot start and offers to ask OpenC
         roles={[operator, guest(readiness())]}
         disabled={false}
         onCreate={onCreate}
+        isCurrent={() => true}
+        onRetry={vi.fn()}
         sandboxSetup={setup}
       />
     );
@@ -134,6 +136,8 @@ it("disables invite creation when every member role is waiting on its sandbox", 
       ]}
       disabled={false}
       onCreate={vi.fn()}
+      isCurrent={() => true}
+      onRetry={vi.fn()}
     />
   ));
   flush();

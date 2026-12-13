@@ -20,7 +20,11 @@ export type AccessHost = {
   readonly signal: AbortSignal;
   redact: (text: string) => string;
   pageHref: (params?: AccessParams) => string;
-  readonly connection: { readonly connected: boolean; readonly canAdmin: boolean };
+  readonly connection: {
+    readonly connected: boolean;
+    readonly canAdmin: boolean;
+    readonly gatewayUrl: string;
+  };
   request: AccessRequest;
   bindRequest: () => AccessRequest;
   subscribe: (listener: () => void) => () => void;
@@ -58,6 +62,7 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
       return {
         connected: snapshot.phase === "connected",
         canAdmin: readGatewayOperatorAccess(snapshot).canAdmin,
+        gatewayUrl: gateway.connection.gatewayUrl,
       };
     },
     request: async (method, params = {}) => {

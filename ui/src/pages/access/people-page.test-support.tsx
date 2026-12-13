@@ -46,7 +46,7 @@ export function linked(overrides: Partial<StatusResult["link"]> = {}): StatusRes
       linked: true,
       clawId: "claw-1",
       hostname: "studio-e61zr.crabd.xyz",
-      rootPub: "ed25519:root",
+      rootPub: formatEd25519PublicKey(new Uint8Array(32).fill(9)),
       seq: 4,
       ownerDevices: [
         { devicePub: "ed25519:mine", label: "This browser", peerKeys: ["iroh:a"], cert: {} },
@@ -74,7 +74,7 @@ export const button = (container: HTMLElement, label: string) =>
 
 export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
   let last: StatusResult | undefined;
-  const request = vi.fn(async (method: string) => {
+  const request = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
     if (method === "openclawId.status") {
       last = statuses.length > 1 ? statuses.shift() : statuses[0];
       return { ...last, link: { linked: last!.link.linked, hostname: last!.link.hostname } };
@@ -87,7 +87,7 @@ export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
   const subscribers = new Set<() => void>();
   const events = new Map<string, Set<(payload: unknown) => void>>();
   const controller = new AbortController();
-  const connection = { connected: true, canAdmin: true };
+  const connection = { connected: true, canAdmin: true, gatewayUrl: "wss://gateway.example.test" };
   const host = {
     redact: (text: string) => text.replace(/Bearer \S+/g, "Bearer [redacted]"),
     signal: controller.signal,

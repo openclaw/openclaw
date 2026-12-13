@@ -56,6 +56,15 @@ describe("Access page", () => {
       email: "friend@example.test",
       url: "https://example.test/#synthetic-invite",
       expiresAt: 1_800_600_000,
+      publication: "ready" as const,
+      registration: {
+        gatewayUrl: "wss://gateway.example.test",
+        clawId: "claw-1",
+        rootPub: linked().link.rootPub!,
+        hostname: linked().link.hostname!,
+        inviteId: "saved-id",
+        secretHash: "saved-hash",
+      },
     }));
     disposers.push(
       render(
@@ -64,6 +73,8 @@ describe("Access page", () => {
             motion={createPeopleMotion()}
             roles={linked().link.roles!}
             disabled={false}
+            isCurrent={() => true}
+            onRetry={vi.fn()}
             onCreate={onCreate}
           />
         ),

@@ -1,5 +1,6 @@
 import {
   base64urlToBytes,
+  isClawId,
   PENDING_REDEMPTION_TTL_SECONDS,
   type InviteAudience,
   type InviteRecord,
@@ -8,6 +9,21 @@ import {
 import type { AuthorityRefusal } from "./authority-result.js";
 import type { InviteReport, StoredClaw } from "./claw-store.js";
 import { isPendingExpired } from "./invite-expiry.js";
+import type { InvitePublicationTarget } from "./invite-profile.js";
+
+export function decodeInvitePublicationTarget(
+  clawId: unknown,
+  inviteId: unknown,
+  secretHash: unknown,
+): InvitePublicationTarget | AuthorityRefusal {
+  return isClawId(clawId) &&
+    typeof inviteId === "string" &&
+    /^[0-9a-f]{32}$/.test(inviteId) &&
+    typeof secretHash === "string" &&
+    /^[0-9a-f]{64}$/.test(secretHash)
+    ? { clawId, inviteId, secretHash }
+    : { ok: false, code: "malformed", detail: "clawId, inviteId and secretHash are required" };
+}
 
 export function decodeInviteProfile(
   value: unknown,

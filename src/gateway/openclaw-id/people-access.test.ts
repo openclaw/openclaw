@@ -14,7 +14,14 @@ import {
 } from "../server-methods.authorization.test-support.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
-import { linkedClaw, nowSeconds, serviceFor, type LinkedClaw } from "./openclaw-id.test-support.js";
+import {
+  acknowledgedInviteIssuer,
+  linkedClaw,
+  nowSeconds,
+  ownerInvite,
+  serviceFor,
+  type LinkedClaw,
+} from "./openclaw-id.test-support.js";
 import type { OpenClawIdService } from "./service.js";
 
 type Response = {
@@ -282,6 +289,44 @@ describe("OpenClaw ID people access", () => {
       error: { details: { code: "not_owner" } },
     });
     expect((await call(service, "openclawId.people", tunnel(claw.w1))).ok).toBe(true);
+  });
+
+  it("retries a saved invitation only for an owner device", async () => {
+    const claw = await linkedClaw();
+    const member = await addMember(claw, "member", "operator");
+    const invite = await ownerInvite(claw, { email: "bob@example.test" });
+    expect(
+      await claw.authority.registerInvite(
+        { cap: invite.cap, proofKey: invite.proofKey },
+        "local_operator",
+      ),
+    ).toMatchObject({ ok: true });
+    const { service } = serviceFor(claw.authority, acknowledgedInviteIssuer());
+    const invoke = async (client: unknown) => {
+      const respond = vi.fn();
+      await openclawIdHandlers["openclawId.authority"]!({
+        params: {
+          action: "retry_invite_publication",
+          clawId: claw.clawId,
+          inviteId: invite.inviteId,
+          secretHash: invite.cap.body.secret_hash,
+        },
+        client,
+        respond,
+        context: {
+          openclawIdService: service,
+          getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+        },
+      } as unknown as GatewayRequestHandlerOptions);
+      return respond.mock.calls[0];
+    };
+    for (const client of [lan, tunnel(member)]) {
+      expect((await invoke(client))?.[2]).toMatchObject({ details: { code: "not_owner" } });
+    }
+    expect(await invoke(tunnel(claw.w1))).toMatchObject([true, { status: "ready" }]);
+    expect(Object.keys(claw.authority.current()?.authority?.invites ?? {})).toEqual([
+      invite.inviteId,
+    ]);
   });
 
   it("refuses publication to a non-owner, which would disclose the owner account", async () => {
