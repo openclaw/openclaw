@@ -242,24 +242,26 @@ export function renderChannelPairingDetail(channelId: string, props: ChannelsPro
       (account) => account.channel === channelId,
     ),
   );
-  const requests = createMemo(() => props.channels.pairingSnapshot?.requests ?? []);
-  const waiting = createMemo(
-    () => requests().filter((request) => request.channel === channelId).length,
-  );
+  const pendingByAccount = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const request of props.channels.pairingSnapshot?.requests ?? []) {
+      if (request.channel === channelId) {
+        counts.set(request.accountId, (counts.get(request.accountId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  });
   return (
     <Show when={props.canManagePairing && accounts().length > 0}>
-      <SettingsDisclosure info title={t("channels.pairing.detailTitle")} open={waiting() > 0}>
+      <SettingsDisclosure
+        info
+        title={t("channels.pairing.detailTitle")}
+        open={pendingByAccount().size > 0}
+      >
         <p class="channels-pairing-help">{t("channels.pairing.detailSubtitle")}</p>
         <For each={accounts()} keyed={(account) => account.accountId}>
           {(account) => {
-            const pending = createMemo(
-              () =>
-                requests().filter(
-                  (request) =>
-                    request.channel === account().channel &&
-                    request.accountId === account().accountId,
-                ).length,
-            );
+            const pending = createMemo(() => pendingByAccount().get(account().accountId) ?? 0);
             return (
               <SettingsRow
                 info
