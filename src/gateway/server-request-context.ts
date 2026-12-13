@@ -5,6 +5,8 @@ import {
   type GatewayClientId,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { isInsideGatewayShutdownCleanupChain } from "../process/gateway-work-admission.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
@@ -283,7 +285,8 @@ export function createGatewayRequestContext(
     }
   }
   const context: GatewayRequestContext = {
-    trackExecution: (run) => connectionWork.track(run),
+    trackExecution: (run) =>
+      isInsideGatewayShutdownCleanupChain() ? trackAsyncWork(run) : connectionWork.track(run),
     deps: runtime.deps,
     configRevisionProjector: params.configRevisionProjector,
     get cron() {

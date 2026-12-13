@@ -113,12 +113,13 @@ suite.define(() => {
             const { pane, composer, send, stop } = chatControls(page);
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
+            const replies = pane
+              .locator(".chat-group.assistant .chat-bubble")
+              .getByText("Done.", { exact: true });
             for (const [index, turn] of ["one", "two", "three"].entries()) {
               await composer.fill(`Seed ${turn} ${"x".repeat(2_000)}`);
               await send.click();
-              await expect
-                .poll(() => pane.getByText("Done.", { exact: true }).count())
-                .toBe(index + 1);
+              await expect.poll(() => replies.count()).toBe(index + 1);
             }
 
             await composer.fill("/compact");
