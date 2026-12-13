@@ -459,19 +459,33 @@ openclaw-pending-session-create {
 /* General pane notices share the header plane, so their appearance never
    steals height from the transcript. Keep this lane deliberately compact: it
    may coexist with header controls on narrow panes. */
+.chat-gutter-stack,
 .chat-topbar-notices {
   position: absolute;
   z-index: 24;
   top: calc(var(--chat-mobile-pane-header-height, 0px) + 8px);
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   width: max-content;
   max-width: min(34rem, calc(100% - 104px));
-  transform: translateX(-50%);
   pointer-events: none;
+}
+
+.chat-gutter-stack {
+  top: calc(var(--chat-mobile-pane-header-height, 0px) + 10px);
+  max-width: min(34rem, calc(100% - 28px));
+  max-height: calc(100cqh - var(--chat-mobile-pane-header-height, 0px) - 20px);
+}
+
+.chat-topbar-notices:has(> .callout--action) {
+  position: static;
+  flex: none;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
 }
 
 /* Only header mutations can change the indicator clearance. Keeping :has() here
@@ -484,7 +498,7 @@ openclaw-pending-session-create {
   padding-top: 38px;
 }
 
-.chat-topbar-notices:empty {
+.chat-topbar-notices:empty:not(.chat-gutter-stack) {
   display: none;
 }
 
@@ -1647,36 +1661,6 @@ openclaw-chat-video-player {
   white-space: nowrap;
 }
 
-/* The full-width notice lane passes pointer input through to the transcript. */
-.chat-gutter-stack {
-  position: absolute;
-  z-index: 24;
-  top: calc(var(--chat-mobile-pane-header-height, 0px) + 10px);
-  right: 14px;
-  display: grid;
-  width: calc(100% - 28px);
-  min-height: 0;
-  max-height: calc(100cqh - var(--chat-mobile-pane-header-height, 0px) - 20px);
-  grid-template-columns: minmax(0, 1fr);
-  place-items: start center;
-  pointer-events: none;
-}
-
-.chat-gutter-header .chat-topbar-notices {
-  position: static;
-  max-width: min(34rem, 100%);
-  transform: none;
-}
-
-:not(.chat-gutter-header) > .chat-topbar-notices:has(.callout--action),
-.chat-gutter-stack:has(.callout--action) {
-  position: static;
-  transform: none;
-  flex: none;
-  margin: 8px auto;
-  overflow-wrap: anywhere;
-}
-
 /* The tray is a .chat-queue; rows lead with the author's avatar, not a queue glyph. */
 .session-suggestions {
   font-size: 13px;
@@ -2513,7 +2497,7 @@ openclaw-chat-ci-details {
 }
 
 @media (max-width: 640px) {
-  .chat-topbar-notices {
+  .chat-topbar-notices:not(.chat-gutter-stack) {
     max-width: calc(100% - 84px);
   }
 }

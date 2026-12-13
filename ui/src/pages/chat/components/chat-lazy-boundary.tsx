@@ -30,18 +30,19 @@ export function ChatLazyBoundary(props: {
           active = false;
           stopAuthRestored();
         });
+        if (props.renderError) {
+          return props.renderError(error, stale, retry);
+        }
         return (
           <>
             {props.errorContent}
-            {props.renderError?.(error, stale, retry) ?? (
-              <LazyViewError
-                error={error()}
-                stale={stale()}
-                onRetry={retry}
-                onClose={props.onClose}
-                inline
-              />
-            )}
+            <LazyViewError
+              error={error()}
+              stale={stale()}
+              onRetry={retry}
+              onClose={props.onClose}
+              inline
+            />
           </>
         );
       }}

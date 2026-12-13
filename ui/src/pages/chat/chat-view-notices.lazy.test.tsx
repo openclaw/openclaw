@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createMemo, createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { notifyBrowserAuthRestored } from "../../app/browser-http.ts";
 import {
   dispatchPreloadError,
@@ -27,10 +27,8 @@ vi.mock("./chat-view-notices-content.tsx", () => ({
   },
 }));
 
-beforeEach(() => {
-  content.read.mockReset();
-});
 afterEach(() => {
+  content.read.mockReset();
   cleanupSolid();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -38,13 +36,8 @@ afterEach(() => {
 });
 
 function mountNotices(initial: ChatViewNoticesProps) {
-  let publish!: (props: ChatViewNoticesProps) => void;
-  const view = mountSolid(() => {
-    const [props, setProps] = createSignal(initial);
-    publish = setProps;
-    return <ChatTopbarNotices {...props()} />;
-  });
-  return { ...view, publish };
+  const [props, publish] = createSignal(initial);
+  return { ...mountSolid(() => <ChatTopbarNotices {...props()} />), publish };
 }
 
 it("keeps request guidance visible and loading diagnostics separate during recovery", async () => {
@@ -142,9 +135,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   expect(view.getByRole("button", { name: "Retry loading notice" })).toBe(action);
   expect(document.activeElement).toBe(action);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  const details = view.container.querySelector<HTMLDetailsElement>(
-    "details.lazy-view-error__details",
-  )!;
+  const details = view.container.querySelector("details")!;
   details.querySelector("summary")!.click();
   expect(details.open).toBe(true);
 
@@ -152,7 +143,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   view.publish({ ...next, onDismissError: successor });
   flush();
   expect(view.getByRole("alert")).toBe(card);
-  expect(view.container.querySelector("details.lazy-view-error__details")).toBe(details);
+  expect(view.container.querySelector("details")).toBe(details);
   expect(details.open).toBe(true);
   view.getByRole("button", { name: "Dismiss error" }).click();
   flush();

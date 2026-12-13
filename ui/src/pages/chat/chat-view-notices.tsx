@@ -69,7 +69,9 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
   workspaceConflict?: WorkspaceResultConflict | null;
 };
 
-export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
+export function renderChatTopbarNotices(
+  props: ChatViewNoticesProps & { onGutterWheel?: (event: WheelEvent) => void },
+) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
     onSettled(() => () => {
       if (stale()) {
@@ -102,9 +104,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
           </button>
         }
       >
-        <Show when={!stale() && summary()}>
-          <span>{t("chat.recovery.noticeLoadFailed")}</span>
-        </Show>
+        {!stale() && summary() && t("chat.recovery.noticeLoadFailed")}
         <ErrorDetails
           error={error()}
           label={t("chat.errorDetails")}
@@ -122,7 +122,10 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   }
 
   return (
-    <div class="chat-topbar-notices">
+    <div
+      class={props.onGutterWheel ? "chat-topbar-notices chat-gutter-stack" : "chat-topbar-notices"}
+      onWheel={props.onGutterWheel}
+    >
       <Show
         when={
           (props.diskSpace && props.diskSpace.status !== "ok") ||

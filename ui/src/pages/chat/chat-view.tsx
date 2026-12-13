@@ -662,9 +662,7 @@ function ChatContent(input: {
                       {historyFailure(true)}
                     </Show>
                     <Show when={input.props.detailsEnabled}>
-                      <div class="chat-gutter-stack chat-gutter-header" onWheel={forwardWheel}>
-                        <ChatTopbarNotices {...input.props} />
-                      </div>
+                      <ChatTopbarNotices {...input.props} onGutterWheel={forwardWheel} />
                     </Show>
                     <Show
                       when={!(frame().historyFailed && frame().transcriptEmpty)}
