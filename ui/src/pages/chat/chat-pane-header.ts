@@ -4,6 +4,7 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import type { UiSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
 import { COMMAND_PALETTE_OPEN_EVENT } from "../../components/command-palette-contract.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
@@ -31,8 +32,8 @@ import { ChatPaneHeaderMemo } from "./chat-pane-header-memo.ts";
 import { ChatPaneHeaderPeople } from "./chat-pane-header-people.ts";
 import { resolveChatPanePlacement } from "./chat-pane-placement.ts";
 import type { createChatPaneRails } from "./chat-pane-rails.ts";
-import { isChatRunWorking } from "./chat-run-working.ts";
 import "./components/chat-header-session-menu.ts";
+import { isChatRunWorking } from "./chat-run-working.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { countRunningSubagents } from "./chat-subagent-wait.ts";
 import type { ChatDetails, ChatDetailsViewProps } from "./components/chat-details.tsx";
@@ -443,7 +444,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
                 return undefined;
               }
               try {
-                const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
+                const { requestPlaceCatalog } = await retryControlUiImport(
+                  () => import("../new-session/cloud-target.ts"),
+                );
                 const placeCatalog = await requestPlaceCatalog(scope.client, row?.agentRuntime?.id);
                 if (!this.ownsHeaderOutcomeScope(scope)) {
                   return undefined;

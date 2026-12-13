@@ -27,7 +27,6 @@ export async function listSessionBranchesForGateway(
     respond(false, undefined, requestedAgent.error);
     return;
   }
-  // Branches depend on transcript/lifecycle state, not a label or activity update during I/O.
   const read = await retainSessionScopedRead(options, sessionKey, requestedAgent.agentId, {
     allowMetadataChanges: true,
   });
@@ -52,8 +51,6 @@ export async function listSessionBranchesForGateway(
         assertCurrent();
         read?.assertCurrent();
         if (!current.entry?.sessionId || upstreamLink) {
-          // Fresh and upstream-owned sessions have no local branches. Only the
-          // mutating siblings treat those states as errors.
           respond(true, { branches: [] }, undefined);
           return;
         }

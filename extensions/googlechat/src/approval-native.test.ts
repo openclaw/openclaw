@@ -1,5 +1,11 @@
+import path from "node:path";
 import type { GoogleChatConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { describe, expect, it } from "vitest";
+import {
+  normalizeSessionDeliveryState,
+  upsertSessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   googleChatApprovalCapability,
   shouldHandleGoogleChatNativeApprovalRequest,
@@ -34,6 +40,8 @@ const approvalRequest = {
     turnSourceTo: "spaces/AAA",
   },
 };
+
+const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-googlechat-approval-native-");
 
 describe("googleChatApprovalCapability", () => {
   it("directs exec approval recovery to the Web UI and account setup", () => {
@@ -83,6 +91,68 @@ describe("googleChatApprovalCapability", () => {
     expect(
       await shouldHandleGoogleChatNativeApprovalRequest({ ...params, accountId: "beta" }),
     ).toBe(false);
+  });
+
+  it("posts the card in the originating space when the stored session route matches", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const sessionKey = "agent:main:googlechat:channel:spaces/AAA";
+    // The monitor records the space route with its account and no thread.
+    await upsertSessionEntry({
+      storePath,
+      sessionKey,
+      entry: {
+        sessionId: "sess",
+        updatedAt: Date.now(),
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "googlechat", to: "googlechat:spaces/AAA", accountId: "alpha" },
+        }),
+      },
+    });
+    const cfg = {
+      ...approvalConfig({
+        accounts: {
+          alpha: GOOGLE_CHAT_APPROVAL_ACCOUNT,
+          beta: { ...GOOGLE_CHAT_APPROVAL_ACCOUNT, allowFrom: ["users/456"] },
+        },
+      }),
+      session: { store: storePath },
+    };
+    const resolveOrigin = (
+      turnSourceTo: string,
+      turnSourceThreadId?: string,
+      accountId = "alpha",
+    ) =>
+      googleChatApprovalCapability.nativeAsync?.resolveOriginTarget?.({
+        cfg,
+        accountId,
+        approvalKind: "exec",
+        request: {
+          id: "approval-1",
+          createdAtMs: 0,
+          expiresAtMs: 1000,
+          request: {
+            command: "echo hi",
+            sessionKey,
+            turnSourceChannel: "googlechat",
+            turnSourceTo,
+            turnSourceAccountId: "alpha",
+            turnSourceThreadId,
+          },
+        },
+      });
+
+    expect(await resolveOrigin("googlechat:spaces/AAA")).toEqual({
+      to: "spaces/AAA",
+      accountId: "alpha",
+      threadId: null,
+    });
+    expect(await resolveOrigin("googlechat:spaces/AAA", "spaces/AAA/threads/T1")).toEqual({
+      to: "spaces/AAA",
+      accountId: "alpha",
+      threadId: "spaces/AAA/threads/T1",
+    });
+    expect(await resolveOrigin("googlechat:spaces/BBB")).toBeNull();
+    expect(await resolveOrigin("googlechat:spaces/AAA", undefined, "beta")).toBeNull();
   });
 
   it("does not handle exec approvals when only plugin approval forwarding is enabled", async () => {

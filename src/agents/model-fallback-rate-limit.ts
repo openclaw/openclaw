@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { isFailoverError } from "./failover-error.js";
@@ -38,13 +39,10 @@ type RateLimitContext = {
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
 };
 
-/** Orders already admitted candidates from a shared health snapshot without changing policy. */
 function orderFallbackCandidatesByRateLimit(
   candidates: ModelFallbackCandidate[],
   snapshot: RateLimitSnapshot,
 ): { candidates: ModelFallbackCandidate[]; attempts: FallbackAttempt[] } {
-  // Preserve configured order among healthy candidates, then wait at the
-  // earliest saturated gate only after the available candidates are exhausted.
   const ordered = candidates.toSorted((left, right) => {
     const leftState = snapshot.get(left);
     const rightState = snapshot.get(right);
@@ -75,7 +73,6 @@ function orderFallbackCandidatesByRateLimit(
   };
 }
 
-/** Keeps routing and retry eligibility on one read of the canonical account/model owners. */
 export function prepareModelFallbackRateLimit(
   candidates: ModelFallbackCandidate[],
   context: RateLimitContext,
@@ -96,7 +93,6 @@ export function prepareModelFallbackRateLimit(
     ...orderFallbackCandidatesByRateLimit(candidates, snapshot),
     cooldownReset: (candidate: ModelFallbackCandidate, authStore: AuthProfileStore) => {
       try {
-        // A planned direct or usable attempt is not an account-wide cooldown refusal.
         prepareFallbackCandidateAuth({ ...context, candidate, authStore, preparedModels }, false);
       } catch (error) {
         if (
@@ -151,8 +147,22 @@ function prepareFallbackCandidateAuth(
       agentId: params.agentId,
       sessionKey: params.sessionKey,
     }).runtime;
-  // Native harnesses select their own transport/account after admission.
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
+    return undefined;
+  }
+  const userProfileId = params.userLockedAuthProfileId;
+  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  const authProfileId =
+    userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+      ? userProfileId
+      : candidate.configuredFallbackProfileId;
+  if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }
   const prepared = prepareAgentRuntimeAuth({
@@ -164,8 +174,8 @@ function prepareFallbackCandidateAuth(
     agentId: params.agentId,
     agentDir: params.agentDir,
     authProfileStore: authStore ?? { version: 1, profiles: {} },
-    sessionAuthProfileId: params.userLockedAuthProfileId,
-    sessionAuthProfileSource: params.userLockedAuthProfileId ? "user" : undefined,
+    sessionAuthProfileId: authProfileId,
+    sessionAuthProfileSource: authProfileId ? "user" : undefined,
     allowTransientCooldownProbe,
     harnessId: allowTransientCooldownProbe ? "openclaw" : runtime,
   });
@@ -173,7 +183,6 @@ function prepareFallbackCandidateAuth(
   return { prepared, model };
 }
 
-/** Reads shared health only from routes and accounts the auth owner can already identify. */
 function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateRateLimit {
   const { candidate, cfg, authStore } = params;
   try {
@@ -182,7 +191,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       return { eligible: true };
     }
     const { model, prepared } = auth;
-    const authScope = params.userLockedAuthProfileId ?? prepared.plan.forwardedAuthProfileId;
+    const authScope = prepared.plan.forwardedAuthProfileId;
     if (
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&
@@ -191,8 +200,6 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       return { eligible: false };
     }
     const attempt = prepared.attempts[0];
-    // Recovery accounts do not choose the starting account. If cooldown admission
-    // can change that choice, leave it with the auth owner rather than guessing.
     if (
       !attempt ||
       (attempt.kind === "profile" &&
@@ -226,8 +233,6 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
           ].filter((key): key is string => Boolean(key))
         : [];
     const route = attempt.plan.modelRoute;
-    // Read every possible direct material rather than guessing credential
-    // precedence. Unknown material remains with normal request admission.
     for (const apiKey of apiKeys.length ? apiKeys : [undefined]) {
       const state = getProviderRateLimitState(
         route ? { ...model, baseUrl: route.baseUrl } : model,
@@ -240,8 +245,6 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
   } catch (error) {
-    // The existing cooldown/auth owner can establish unavailability. Deferred
-    // metadata and native credentials still enter normal candidate admission.
     return { eligible: !isFailoverError(error) };
   }
 }

@@ -12,8 +12,14 @@ import { GatewayPageBinding, type GatewayPageChange } from "../../lib/gateway-pa
 import { isComposingKeyboardEvent } from "../../lib/ime.ts";
 import type { PluginListResult, PluginMutationResult } from "../../lib/plugins/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createCredentialPresentation } from "./credential-presentation.ts";
 import { installedPluginDetailTabFromHash } from "./detail-tabs.ts";
+import {
+  pluginDiscoverySearch,
+  pluginDiscoverySelectionFromSearch,
+  type PluginDiscoverySelection,
+} from "./discovery-selection.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
 import { createPluginHelp } from "./plugin-help.ts";
 import { createPluginMcpLogin } from "./plugin-mcp-login.ts";
@@ -141,6 +147,11 @@ export function createPluginsPage(options: {
   const skillPreview = createPluginPreview(gateway);
   const mcpLogin = createPluginMcpLogin(gateway, {
     getDetail: () => state.detail,
+    list: {
+      accounts: (pluginId) =>
+        state.result?.plugins.find((plugin) => plugin.id === pluginId)?.mcpAuth,
+      refresh: () => refreshCatalog(),
+    },
     getName: (pluginId) => state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name,
     refresh: showDetails,
     setMessage,
@@ -154,6 +165,7 @@ export function createPluginsPage(options: {
     publish,
   );
   let write: Promise<boolean> | undefined;
+  let credentialFeedback: Parameters<typeof runtime.flushFormChanges>[0];
   const patch = (path: Array<string | number>, value: unknown): boolean => {
     if (!canEditConfig()) {
       return false;
@@ -165,7 +177,7 @@ export function createPluginsPage(options: {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      write = runtime.flushFormChanges();
+      write = runtime.flushFormChanges(credentialFeedback);
     }
     return true;
   };
@@ -190,14 +202,16 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        // Awaited writes and discards can settle before the presentation catches up.
-        get saveError() {
-          return runtime.state.lastError;
-        },
-        onDiscard: () => runtime.discardFormValue(field.path),
-        onCommit: async (path, value) => {
+        onDiscard: (reportFailure) => runtime.discardFormValue(field.path, reportFailure),
+        onCommit: async (path, value, reportFailure) => {
           const previous = write;
-          const accepted = field.onPatch(path, value);
+          credentialFeedback = reportFailure;
+          let accepted: ReturnType<typeof field.onPatch>;
+          try {
+            accepted = field.onPatch(path, value);
+          } finally {
+            credentialFeedback = undefined;
+          }
           // Nested drafts may accept an edit without publishing a complete value.
           // Only the flush captured by this edit can acknowledge its persistence.
           return accepted !== false && write && write !== previous ? write : false;
@@ -269,10 +283,21 @@ export function createPluginsPage(options: {
     });
   });
 
+  const routedDiscoverySelection = projectOwner(
+    context.router,
+    (router) => {
+      const location = router.getState().location;
+      return location.pathname === pathForRoute("plugins", context.basePath)
+        ? pluginDiscoverySearch("", pluginDiscoverySelectionFromSearch(location.search))
+        : null;
+    },
+    Object.is,
+  ).read;
+
   // Route changes synchronize the Gateway binding and retire page requests.
   createEffect(
-    () => [options.routeData(), options.surface()] as const,
-    ([nextRouteData, nextSurface]) => {
+    () => [options.routeData(), options.surface(), routedDiscoverySelection()] as const,
+    ([nextRouteData, nextSurface, discoverySearch]) => {
       const previous = routeData;
       // A pending loader has no newly admitted location; keep the accepted page.
       routeData = nextRouteData ?? routeData;
@@ -287,6 +312,8 @@ export function createPluginsPage(options: {
           mcpLogin.reset();
         }
         applyRouteData(routeData, previous?.location.pathname !== routeData.location.pathname);
+      } else if (discoverySearch !== null && surface === "discovery" && routeDataConsumed) {
+        void discovery.select(pluginDiscoverySelectionFromSearch(discoverySearch));
       }
       publish();
     },
@@ -440,6 +467,14 @@ export function createPluginsPage(options: {
     routeDataConsumed = true;
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
+    if (surface === "discovery" && !catalogId) {
+      const current = context.router.getState().location;
+      discovery.setSelection(
+        pluginDiscoverySelectionFromSearch(
+          current.pathname === data.location.pathname ? current.search : data.location.search,
+        ),
+      );
+    }
     // Navigation stays usable before Gateway reads settle, including deep links.
     if (surface === "settings" && !detailPluginId) {
       setSettingsTab(
@@ -668,9 +703,30 @@ export function createPluginsPage(options: {
     }
   }
 
+  function discoveryListLocation(selection: PluginDiscoverySelection = discovery.read()) {
+    const current = context.router.getState().location;
+    const pathname = pathForRoute("plugins", context.basePath);
+    return {
+      pathname,
+      search: pluginDiscoverySearch(current.pathname === pathname ? current.search : "", selection),
+    };
+  }
+
+  function selectDiscovery(selection: PluginDiscoverySelection) {
+    context.navigate("plugins", discoveryListLocation(selection));
+  }
+
+  function updateDiscoveryQuery(query: string) {
+    discovery.updateQuery(query);
+    const location = discoveryListLocation();
+    if (location.search !== context.router.getState().location.search) {
+      context.replace("plugins", location);
+    }
+  }
+
   function closeCatalogDetail() {
     setState({ catalogDetail: null, detail: null });
-    context.navigate("plugins", { pathname: pathForRoute("plugins", context.basePath) });
+    context.navigate("plugins", discoveryListLocation());
   }
 
   const uninstall = createPluginRemoval({
@@ -730,6 +786,9 @@ export function createPluginsPage(options: {
     installCatalogEntry: consent.installCatalogEntry,
     recommendedPrompts: promptLaunch,
     closeCatalogDetail,
+    discoveryListLocation,
+    selectDiscovery,
+    updateDiscoveryQuery,
     uninstall,
     reloadConfig(this: void) {
       pluginConfigEditPending = false;

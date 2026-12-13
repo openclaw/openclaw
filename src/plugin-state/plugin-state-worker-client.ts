@@ -143,7 +143,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     // SAFETY: Key and input are correlated by every caller; this forms the dispatch union.
     const typedCommand = command as PluginStateCommand;
     const writeScope = publicationScope(typedCommand);
-    const effect = publicationEffect(typedCommand, writeScope);
+    const effect = publicationEffect(typedCommand);
     order = prepareCommandOrder(context.admission.coordinationKey, typedCommand);
     if (
       order?.finish ||

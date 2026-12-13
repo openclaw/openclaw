@@ -151,6 +151,9 @@ export function captureCliRunToolAuthority(
         const authority = createAgentQuestionAnswerAuthority({
           sessionKey: questionSessionKey,
           requesterProfileId: source?.profileId,
+          questionAnswerPrincipalKey: boundOperation
+            ? boundOperation.questionAnswerPrincipalKey
+            : snapshot?.questionAnswerPrincipalKey,
           fingerprint,
           prepareCaller: async (caller) =>
             prepareReplyToolAuthorityCallerRead(

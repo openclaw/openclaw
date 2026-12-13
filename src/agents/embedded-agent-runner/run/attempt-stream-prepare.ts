@@ -356,8 +356,10 @@ function prepareStream(
     onToolStreamBoundary: attempt.onToolStreamBoundary,
     enforceFinalTag: attempt.enforceFinalTag,
     silentExpected: attempt.silentExpected,
-    suppressLiveStreamOutput: attempt.suppressLiveStreamOutput,
+    suppressLiveStreamOutput:
+      attempt.suppressLiveStreamOutput || Boolean(attempt.completionCheck?.memoryScribe),
     config: attempt.config,
+    clientCaps: attempt.clientCaps,
     sessionPersistence: attempt.sessionPersistence,
     currentChannelId: attempt.currentChannelId,
     currentMessagingTarget: attempt.currentMessagingTarget,
@@ -377,6 +379,7 @@ function prepareStream(
     toolUsageIdsByName: agentSession.toolUsageIdsByName,
     trustedLocalMediaToolNames: agentSession.trustedLocalMediaToolNames,
     session: activeSession,
+    toolSearchCatalogRef: input.toolSearchCatalogRef,
     getUserTranscriptContexts: input.getUserTranscriptContexts,
     onModelUsage: input.onModelUsage,
     messageChannel: input.runtimeChannel,
@@ -537,7 +540,7 @@ function prepareStream(
         questionAuthority(assertCurrent, authorityKind, toolAuthorityPreparation),
         prepareCurrent,
         supportsUserReplyPromotion ? () => recordUserReply(options) : undefined,
-        admission.closedSignal,
+        admission,
       );
     } finally {
       activeQueueAdmissions--;
@@ -718,5 +721,6 @@ function prepareStream(
         ? finalPresentationCandidate.presentation
         : undefined,
     stopAcceptingSteerMessages: admission.stop,
+    withdrawnYieldMail: admission.withdrawnYieldMail,
   };
 }

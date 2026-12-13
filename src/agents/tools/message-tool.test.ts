@@ -153,17 +153,6 @@ function lastSecretCall(): SecretCall {
   return call[0] as SecretCall;
 }
 
-const openClawToolsFactoryMocks = vi.hoisted(() => {
-  const tool = (name: string) => ({
-    name,
-    displaySummary: `${name} test stub`,
-    description: `${name} test stub`,
-    parameters: { type: "object", properties: {} },
-    execute: vi.fn(async () => ({ type: "json", data: { ok: true } })),
-  });
-  return { tool };
-});
-
 vi.mock("../../infra/outbound/message-action-runner.js", async () => {
   const actual = await vi.importActual<
     typeof import("../../infra/outbound/message-action-runner.js")
@@ -193,15 +182,6 @@ vi.mock("../../channels/plugins/message-tool-api.js", () => ({
   }),
 }));
 
-vi.mock("./agents-list-tool.js", () => ({
-  createAgentsListTool: () => openClawToolsFactoryMocks.tool("agents"),
-}));
-vi.mock("./cron-tool.js", () => ({
-  createCronTool: () => openClawToolsFactoryMocks.tool("cron"),
-}));
-vi.mock("./gateway-tool.js", () => ({
-  createGatewayTool: () => openClawToolsFactoryMocks.tool("gateway"),
-}));
 // mock-isolation: message discovery does not load image generation providers.
 vi.mock("./image-generate-tool.js", () => ({ createImageGenerateTool: () => null }));
 // mock-isolation: message discovery does not load image inspection providers.
@@ -213,39 +193,16 @@ vi.mock("./manifest-capability-availability.js", () => ({
 }));
 // mock-isolation: message discovery does not load music generation providers.
 vi.mock("./music-generate-tool.js", () => ({ createMusicGenerateTool: () => null }));
-vi.mock("./nodes-tool.js", () => ({
-  createNodesTool: () => openClawToolsFactoryMocks.tool("nodes"),
-}));
 // mock-isolation: message discovery does not load PDF inspection providers.
 vi.mock("./pdf-tool.js", () => ({ createPdfTool: () => null }));
-vi.mock("./session-status-tool.js", () => ({
-  createSessionStatusTool: () => openClawToolsFactoryMocks.tool("session_status"),
-}));
-vi.mock("./sessions-history-tool.js", () => ({
-  createSessionsHistoryTool: () => openClawToolsFactoryMocks.tool("sessions_history"),
-}));
-vi.mock("./sessions-list-tool.js", () => ({
-  createSessionsListTool: () => openClawToolsFactoryMocks.tool("sessions_list"),
-}));
-vi.mock("./sessions-send-tool.js", () => ({
-  createSessionsSendTool: () => openClawToolsFactoryMocks.tool("sessions_send"),
-}));
-vi.mock("./sessions-spawn-tool.js", () => ({
-  createSessionsSpawnTool: () => openClawToolsFactoryMocks.tool("sessions_spawn"),
-}));
-vi.mock("./sessions-yield-tool.js", () => ({
-  createSessionsYieldTool: () => openClawToolsFactoryMocks.tool("sessions_yield"),
-}));
-vi.mock("./subagents-tool.js", () => ({
-  createSubagentsTool: () => openClawToolsFactoryMocks.tool("subagents"),
-}));
-// mock-isolation: provide only the TTS tool identity without loading speech providers.
-vi.mock("./tts-tool.js", () => ({ createTtsTool: () => openClawToolsFactoryMocks.tool("tts") }));
+// mock-isolation: message discovery does not load speech providers.
+vi.mock("./tts-tool.js", () => ({ createTtsTool: () => null }));
 // mock-isolation: message discovery does not load video generation providers.
 vi.mock("./video-generate-tool.js", () => ({ createVideoGenerateTool: () => null }));
+// mock-isolation: message discovery does not load web providers.
 vi.mock("./web-tools.js", () => ({
-  createWebFetchTool: () => openClawToolsFactoryMocks.tool("web_fetch"),
-  createWebSearchTool: () => openClawToolsFactoryMocks.tool("web_search"),
+  createWebFetchTool: () => null,
+  createWebSearchTool: () => null,
 }));
 
 function makeSendResult(
@@ -309,11 +266,8 @@ beforeEach(() => {
   resetDiagnosticSessionStateForTest();
   mocks.dispatch.mockReset();
   bootMocks.agentCommandFromSystem.mockReset();
-  mocks.getConfig.mockReset().mockReturnValue({});
-  mocks.resolveSecrets.mockReset().mockImplementation(async ({ config }) => ({
-    resolvedConfig: config,
-    diagnostics: [],
-  }));
+  mocks.getConfig.mockReset();
+  mocks.resolveSecrets.mockReset();
   mocks.secretTargets.mockClear();
   registerPlugins();
 });
@@ -1219,6 +1173,114 @@ describe("message tool secret scoping", () => {
       }
     },
   );
+
+  it.each([
+    {
+      name: "foreign targets on read",
+      action: "read",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "foreign target on send",
+      action: "send",
+      accountId: "alternate",
+      route: { target: "slack:1" },
+    },
+    {
+      name: "foreign targets on react",
+      action: "react",
+      accountId: "alternate",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching routed account",
+      action: "send",
+      accountId: "current",
+      route: { targets: ["slack:1"] },
+    },
+    {
+      name: "matching implicit account",
+      action: "send",
+      accountId: "current",
+      route: { target: undefined },
+    },
+    {
+      name: "explicit other provider",
+      action: "send",
+      accountId: "alternate",
+      route: { channel: "slack" },
+    },
+  ])("authorizes the executing provider for $name", async ({ action, accountId, route }) => {
+    const accounts = {
+      listAccountIds: () => ["current", "alternate"],
+      resolveAccount: () => ({ enabled: true }),
+    };
+    registerPlugins(
+      ...["googlechat", "slack"].map((id) =>
+        createChannelPlugin({
+          id,
+          actions: ["send", "read", "react"],
+          config: accounts,
+          outbound: { deliveryMode: "direct", sendText: vi.fn() as never },
+        }),
+      ),
+    );
+    const turn = {
+      agentId: "main",
+      runId: "run-1",
+      sessionKey: "agent:main:googlechat:current:space:current",
+      sessionId: "session-1",
+    };
+    const context = { currentChannelProvider: "googlechat", currentChannelId: "spaces/current" };
+    const token = mintMessageActionTurnCapability({
+      ...turn,
+      requesterAccountId: "current",
+      toolContext: context,
+    });
+    mintedTurnCapabilities.push(token);
+    mockSendResult({ channel: "googlechat", to: "spaces/other" });
+    const tool = createMessageTool({
+      agentId: turn.agentId,
+      runId: turn.runId,
+      agentSessionKey: turn.sessionKey,
+      sessionId: turn.sessionId,
+      messageActionTurnCapability: token,
+      config: {
+        channels: {
+          googlechat: {
+            accounts: accountSecrets("serviceAccount", { current: "one", alternate: "two" }),
+          },
+          slack: { accounts: accountSecrets("botToken", { current: "one", alternate: "two" }) },
+        },
+      } as never,
+      ...context,
+      agentAccountId: "current",
+    });
+    const invocation = tool.execute("1", {
+      action,
+      target: "spaces/other",
+      accountId,
+      message: "hi",
+      ...route,
+    });
+
+    if (accountId !== "current" && route.channel !== "slack") {
+      await expect(invocation).rejects.toThrow("does not match the trusted current account");
+      expect(mocks.resolveSecrets).not.toHaveBeenCalled();
+      expect(mocks.dispatch).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(invocation).resolves.toBeDefined();
+    const expectedChannel = route.channel === "slack" ? "slack" : "googlechat";
+    expect(mocks.secretTargets).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: expectedChannel, accountId }),
+    );
+    // An implicit source reply must keep its private-sink routing eligibility.
+    expect(firstAction()?.params?.channel).toBe(
+      route.target === undefined && "target" in route ? undefined : expectedChannel,
+    );
+  });
 
   it("does not resolve secrets for broadcast channels that reject the explicit account", async () => {
     const slackPlugin = createChannelPlugin({

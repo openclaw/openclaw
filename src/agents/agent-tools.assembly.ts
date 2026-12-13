@@ -64,6 +64,12 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
+import {
+  bindMemoryImportWorkspace,
+  isWorkspaceReadTool,
+  wrapReadSourceCapture,
+} from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -76,6 +82,7 @@ import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
 import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-paths.js";
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import {
@@ -169,7 +176,7 @@ export function* assembleOpenClawCodingTools(
     ...(runtimeToolAllowlistIncludesMessage ? ["message"] : []),
     ...toolSearchControlAllowlist,
   ];
-  const sandboxWorkspaceMediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
+  const mediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
   // Borrowed tool restrictions do not transfer ownership of the policy session's processes.
   const scopeKey = resolveProcessToolScopeKey({
     scopeKey: options?.exec?.scopeKey,
@@ -246,6 +253,8 @@ export function* assembleOpenClawCodingTools(
   if (browserLoopback) {
     yield { prepareBrowserLoopback: browserLoopback };
   }
+  const observe = options?.toolBindings?.knowledge_memory_import_progress;
+  const scribe = options?.toolBindings?.knowledge_scribe;
   const coreTools =
     preparedTools === undefined && !skipOrdinaryToolConstruction
       ? yield {
@@ -386,6 +395,7 @@ export function* assembleOpenClawCodingTools(
   let messageToolAvailable = true;
   const pluginToolOptions = {
     ...options,
+    toolBindings: bindMemoryImportWorkspace(options?.toolBindings, sandbox),
     listingClientCaps,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available: boolean) => {
@@ -398,6 +408,7 @@ export function* assembleOpenClawCodingTools(
     agentThreadId: options?.messageThreadId,
     workspaceDir: workspaceRoot,
     fsPolicy,
+    mediaHostReadAllowed: mediaReadAllowed,
     requesterSenderId: options?.senderId,
     memoryFlush,
     sandboxBrowserBridgeUrl: sandbox?.browser?.bridgeUrl,
@@ -416,18 +427,6 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  const pluginToolsOnly = gateToolsByClientCaps(
-    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
-      ? []
-      : yield {
-          pluginTools: {
-            options: pluginToolOptions,
-            resolvedConfig: options?.config,
-          },
-        },
-    options?.clientCaps,
-    fixedListing ? undefined : (listingClientCaps ?? []),
-  );
   // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
@@ -442,13 +441,53 @@ export function* assembleOpenClawCodingTools(
           executeTool: options?.toolSearchCatalogExecutor,
         })
       : [];
-  const scheduledCoreTools = scheduledExecTarget
-    ? coreTools.map((tool) =>
-        tool.name === "exec"
-          ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
-          : tool,
-      )
-    : coreTools;
+  const scheduledCoreTools =
+    scheduledExecTarget || typeof observe === "function"
+      ? coreTools.map((tool) => {
+          if (typeof observe === "function" && isWorkspaceReadTool(tool)) {
+            return copyAgentToolMetadata(
+              tool,
+              wrapReadSourceCapture(
+                tool,
+                codingRoot,
+                (readPage) => observe({ completed: [], readPage }),
+                {
+                  bridge: sandboxFsBridge,
+                  workspaceDir: sandbox
+                    ? (sandbox.workspaceCwd ?? ".")
+                    : (fsPolicy.root ?? workspaceRoot),
+                  sources: isMemoryScribeSelection(scribe) ? scribe.sources : undefined,
+                },
+              ),
+            );
+          }
+          return scheduledExecTarget && tool.name === "exec"
+            ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
+            : tool;
+        })
+      : coreTools;
+  const channelTools =
+    !skipOrdinaryToolConstruction && includeChannelTools
+      ? yield { channelTools: { cfg: options?.config } }
+      : [];
+  const existingToolNames = new Set(
+    [...scheduledCoreTools, ...channelTools, ...ringZeroTools, ...toolSearchTools].map(
+      (tool) => tool.name,
+    ),
+  );
+  const pluginToolsOnly = gateToolsByClientCaps(
+    skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
+      ? []
+      : yield {
+          pluginTools: {
+            options: pluginToolOptions,
+            resolvedConfig: options?.config,
+            existingToolNames,
+          },
+        },
+    options?.clientCaps,
+    fixedListing ? undefined : (listingClientCaps ?? []),
+  );
   const messageInvocationPolicy = createEmbeddedMessageInvocationPolicy({
     config: options?.config,
     capabilityProfile,
@@ -465,14 +504,13 @@ export function* assembleOpenClawCodingTools(
   });
   const assembledTools: AnyAgentTool[] = [
     ...scheduledCoreTools,
-    ...(!skipOrdinaryToolConstruction && includeChannelTools
-      ? yield { channelTools: { cfg: options?.config } }
-      : []),
+    ...channelTools,
     ...(!skipOrdinaryToolConstruction && includeOpenClawTools
       ? mergeAgentRingZeroTools(
           ringZeroTools,
           yield {
             ...pluginToolOptions,
+            existingToolNames,
             // The planning receipt belongs to a user conversation, not to scheduler or SDK calls.
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
@@ -512,7 +550,7 @@ export function* assembleOpenClawCodingTools(
             sandboxContainerWorkdir: sandbox?.containerWorkdir,
             sandboxFsBridge,
             sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
-            sandboxWorkspaceMediaReadAllowed,
+            sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
             spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
             // Sandboxes execute against copied roots, but accepted suggestions create host
             // worktrees. Unsandboxed task-repo sessions must stay on their runtime cwd.
@@ -619,20 +657,27 @@ export function* assembleOpenClawCodingTools(
   const turnTools = completeTurnTools(
     messageInvocationPolicy.filter(capabilityProfile, onPolicyFilter),
   );
-  const participatingTools = new Set(
-    filterParticipationTools(turnTools, participationCeiling, getPluginToolMeta),
+  const participatingTools = filterParticipationTools(
+    turnTools,
+    participationCeiling,
+    getPluginToolMeta,
   );
+  if (
+    options?.swarmCollector &&
+    swarmStructuredOutputTool &&
+    turnTools.includes(swarmStructuredOutputTool) &&
+    !participatingTools.includes(swarmStructuredOutputTool)
+  ) {
+    participatingTools.push(swarmStructuredOutputTool);
+  }
   const {
     tools: authorizedTools,
     turnAuthorized,
     callableTools,
     exportedTools,
   } = resolveTurnToolSurface({
-    turnTools: turnTools.filter(
-      (tool) =>
-        (tool.name !== "message" || options?.disableMessageTool !== true) &&
-        (participatingTools.has(tool) ||
-          (options?.swarmCollector && tool === swarmStructuredOutputTool)),
+    turnTools: participatingTools.filter(
+      (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
     // Participation narrows the provider schema as well as executable authority.
     sessionTools:
@@ -660,14 +705,19 @@ export function* assembleOpenClawCodingTools(
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);
 
   // Any turn can create children, including a turn that is itself a child.
-  captureChildToolAllowlist({
+  const refreshChildTools = captureChildToolAllowlist({
     options,
     capabilityProfile,
     tools: exportedTools,
     inheritedToolAllowlist,
+    delegatedToolDenyFloor,
+    inheritedToolDenylist,
     includeOpenClawTools,
     isMemoryFlushRun,
   });
+  if (options?.childToolPolicyCapture) {
+    options.childToolPolicyCapture.refresh = refreshChildTools;
+  }
 
   // Scheduled runs separately retain the creator's callable tools and plugin metadata.
   replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, callableTools, (tool) =>
@@ -736,7 +786,7 @@ export function* assembleOpenClawCodingTools(
       tools: finalizedTools,
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
         toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).map((tool) => tool.name),
+          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
           // Provider-hosted search has no function tool; keep this turn's decision for it.
           ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
           isConversationToolAllowed(capabilityProfile, "web_search")

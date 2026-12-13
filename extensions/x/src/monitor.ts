@@ -263,6 +263,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
           initialAuthorization.tier === "guest"
             ? initialSettings.threadContextMaxPosts
             : (resolveXAccount(cfg, account.accountId).config.threadContext?.maxPosts ?? 50),
+        publicOnly: initialAuthorization.tier === "guest",
         signal: lifecycle.abortSignal,
       });
       cfg = readConfig();

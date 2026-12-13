@@ -70,6 +70,10 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 `length` is the wrapped `text` length. `rawLength` is the extracted content length
 before external-content wrapping.
 
+The model reads the same result without the bookkeeping fields `extractor`,
+`length`, `rawLength`, `fetchedAt`, and `tookMs`; tool details, hooks, and Code
+Mode values keep the complete result.
+
 `text`, `title`, and `warning` share `maxChars`, including their content wrappers.
 Titles and warnings retain at most 256 characters each, with a combined wrapped
 allowance of at most 512 characters and half of `maxChars`. Warnings take priority
@@ -96,7 +100,9 @@ truncated. The caller's requested URL is preserved.
   </Step>
   <Step title="Fallback (optional)">
     If Readability fails and a fetch provider is available, retries through
-    that provider (for example Firecrawl's bot-circumvention mode).
+    that provider (for example Firecrawl's bot-circumvention mode). The same
+    retry runs when Readability returns only a sliver of a page that needs
+    JavaScript; see [JavaScript-rendered pages](#javascript-rendered-pages).
   </Step>
   <Step title="Cache">
     Results are cached for 15 minutes (configurable) to reduce repeated
@@ -174,9 +180,39 @@ existing HTML limits; its late result is discarded.
 }
 ```
 
+## JavaScript-rendered pages
+
+Some pages respond with 200 but only show their content after JavaScript runs.
+`web_fetch` does not execute JavaScript, so Readability sees a placeholder such
+as "Loading…" or "You need to enable JavaScript". `web_fetch` treats a result
+as incomplete when the extracted text is under 2,000 characters and one of
+these is true:
+
+- the page has an empty app mount point (`<div id="root">`, `#__next`, or `#app`)
+- the text is a JavaScript or loading placeholder
+- the text only comes from a `<noscript>` block
+- the text is under 500 characters and the page loads scripts
+
+When a fetch provider is available, `web_fetch` then retries through it and
+uses the provider result only if it has more text and is not itself a
+placeholder. Otherwise the direct result is returned. For the first three
+cases it carries a `warning` that the page appears to need JavaScript, which is
+a cue to use the [browser tool](/tools/browser) instead.
+
+This retry does not run for pages with real content, or for short pages that
+load no scripts and show no empty mount point or placeholder. It also does not
+run for requests that carry [custom request headers](#custom-request-headers):
+a provider cannot send them, so its copy of the page may not be the one you
+asked for. A genuinely short page that loads scripts costs one provider request
+per cache window.
+
+These limits apply only to this retry. When Readability extracts no text at
+all, the existing fallback below still calls the provider, including for
+requests with custom headers.
+
 ## Firecrawl fallback
 
-For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. If a redirect removes the filename, the original link still identifies the document when the response and final URL do not. If no provider is available, it reports that it cannot read the document instead of returning the file as text. CSV downloads served with the legacy Excel content type (`application/vnd.ms-excel`) can still be read directly, without a provider.
+For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. Legacy Office downloads identified as `application/x-cfb` use the same document extraction. If a redirect removes the filename, the original link still identifies the document when the response and final URL do not. When the response type and selected filename do not identify a known format, `web_fetch` checks a bounded prefix of the downloaded bytes, so script URLs can still return readable documents. Specific content types and recognized filenames, including text filenames, retain precedence. If no provider is available, it reports that it cannot read the document instead of returning the file as text. CSV downloads served with the legacy Excel content type (`application/vnd.ms-excel`) can still be read directly, without a provider.
 
 If Readability extraction fails, `web_fetch` can fall back to
 [Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:

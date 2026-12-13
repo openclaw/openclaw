@@ -52,6 +52,7 @@ type ProcessTelegramMessageOptions = Pick<
   | "replyChain"
   | "promptContext"
   | "resolveSenderMedia"
+  | "resolveBufferedReplyMedia"
 > & {
   ctx: TelegramContext;
   turnContext: TelegramMessageProcessorTurnContext;
@@ -87,7 +88,6 @@ export type RegisterTelegramHandlerParams = {
   accountId: string;
   ownerAgentId: string;
   bot: Bot;
-  mediaMaxBytes: number;
   opts: TelegramBotOptions;
   telegramTransport?: TelegramTransport;
   runtime: RuntimeEnv;

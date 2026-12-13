@@ -11,6 +11,7 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { subscribeDocumentVisibility } from "../../lib/reactive/platform.ts";
 import { observeWindowMessage } from "../../lib/reactive/window-message.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { WidgetRenderTimeoutError } from "../../lib/widget-sandbox-host.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
@@ -57,7 +58,7 @@ export function createBoardWidgetFrame(host: {
   let initialTheme = document.documentElement.dataset.themeMode === "light" ? "light" : "dark";
   let sandboxRequestUrl = "";
   let frameError = "";
-  let linkFailed = false;
+  let linkFailureToast: AbortController | undefined;
   let frameElement: HTMLIFrameElement | undefined;
   let releaseTheme: (() => void) | undefined;
   let waiting = false;
@@ -192,6 +193,7 @@ export function createBoardWidgetFrame(host: {
 
   function stopWork(): void {
     confirmation.cancel();
+    clearLinkFailureToast();
     stopVisibility?.();
     stopVisibility = undefined;
     ticketRefresh.reset();
@@ -207,9 +209,14 @@ export function createBoardWidgetFrame(host: {
     }
   }
 
+  function clearLinkFailureToast(): void {
+    linkFailureToast?.abort();
+    linkFailureToast = undefined;
+  }
+
   function resetFailures(notify = true): void {
     confirmation.cancel();
-    linkFailed = false;
+    clearLinkFailureToast();
     waiting = false;
     sandboxUnreachable = false;
     renderStalled = false;
@@ -307,10 +314,18 @@ export function createBoardWidgetFrame(host: {
           },
         }),
       onLinkResult: (ok) => {
-        if (linkFailed !== !ok) {
-          linkFailed = !ok;
-          changes.emit();
+        if (ok) {
+          clearLinkFailureToast();
+          return;
         }
+        const previous = linkFailureToast;
+        linkFailureToast = new AbortController();
+        showToast({
+          severity: "error",
+          message: t("board.widget.linkFailed"),
+          signal: linkFailureToast.signal,
+        });
+        previous?.abort();
       },
       onFrameUrl: (url) => {
         lastFrameUrl = url;
@@ -602,7 +617,6 @@ export function createBoardWidgetFrame(host: {
         sandboxUnreachable: sandboxUnreachable && derivedRemoteSandboxOrigin(value, sandboxOrigin),
         stalled: renderStalled,
         covered: host.loadingCovered?.(),
-        linkFailed,
       };
     },
     restoreFocus(event: Event) {
@@ -668,11 +682,6 @@ export function BoardWidgetFrame(props: {
     >
       <div class="board-widget__frame-pane">
         <McpAppConfirmation confirmation={props.state().confirmation} />
-        <Show when={view().linkFailed}>
-          <div class="board-widget__notice" role="status">
-            {t("board.widget.linkFailed")}
-          </div>
-        </Show>
         <Show when={!view().visible && !view().covered}>
           <Switch
             fallback={

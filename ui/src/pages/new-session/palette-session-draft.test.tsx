@@ -17,6 +17,7 @@ import { NewSessionDraftPersistence } from "./draft-persistence.ts";
 import {
   backgroundCreateOptions,
   createDraftFixture,
+  resetSubmissionMocks,
 } from "./draft-submission-flow.test-support.ts";
 import { PALETTE_PREFERENCE_KEY, PREFS_MIGRATION_KEY } from "./preferences.ts";
 
@@ -59,10 +60,7 @@ async function preservePrompt(host: PaletteDraftHost) {
 
 afterEach(() => {
   cleanupSolid();
-  document.body.replaceChildren();
-  localStorage.clear();
-  sessionStorage.clear();
-  vi.restoreAllMocks();
+  resetSubmissionMocks();
 });
 
 describe("PaletteSessionDraft", () => {
@@ -410,7 +408,7 @@ describe("PaletteSessionDraft", () => {
       expect(host.draft.message).toBe("");
       const notice = showToast.mock.calls.at(-1)?.[0];
       expect(notice).toMatchObject({
-        message: "Session created, but couldn't start: Initial turn rejected",
+        message: "OpenClaw created the session but couldn’t finish starting it.",
         dedupeKey: "session-create:main:agent:main:dashboard:rejected",
         severity: "error",
       });

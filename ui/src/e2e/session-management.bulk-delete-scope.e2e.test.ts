@@ -194,7 +194,7 @@ suite.define(() => {
         await gateway.resolveDeferred("sessions.list");
         await expect.poll(() => loadMore.isDisabled()).toBe(false);
         await ui.expectAttribute(loadMore, "aria-busy", "false");
-        await ui.expectAttribute(loadMore, "aria-label", "Show more");
+        await ui.expectAttribute(loadMore, "aria-label", "Load more sessions");
         await loadMore.click();
         await expect
           .poll(() =>

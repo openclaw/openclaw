@@ -1,6 +1,4 @@
 import { performance } from "node:perf_hooks";
-// Cron validation tests cover channel target validation against plugin
-// prefixes/aliases and runtime config for cron delivery destinations.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -1593,7 +1591,7 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
+    { params: { agentId: "worker" }, messageIncludes: "This chat can only create automations" },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
       messageIncludes: "invalid cron.add params: session target outside caller scope",
@@ -1608,6 +1606,31 @@ describe("cron method validation", () => {
     });
     expect(context.cron.add).not.toHaveBeenCalled();
     expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes });
+  });
+
+  it("directs an administrator’s cross-agent creation to the Automations page without saving", async () => {
+    const client = callerClient("ops");
+    const identity = client.internal!.agentRuntimeIdentity!;
+    const scope = createCronCreatorAuthorityRunScope(
+      identity.operationalRunInstance.runId,
+      { kind: "local" },
+      { source: "operator" },
+    );
+    identity.cronToolsAllowCapture = "final-executable-surface";
+    identity.cronCreatorAuthorityGrant = mintCronCreatorAuthorityGrant(scope);
+    try {
+      const { context, respond } = await invokeCronAdd(agentTurnCronParams({ agentId: "worker" }), {
+        client,
+      });
+      expect(context.cron.add).not.toHaveBeenCalled();
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes:
+          "This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent.",
+      });
+    } finally {
+      revokeCronCreatorAuthorityRunScope(scope);
+    }
   });
 
   it.each([{ agentId: "ops", sessionKey: "agent:ops:discord:group:ops" }])(
@@ -2000,8 +2023,6 @@ describe("cron method validation", () => {
     createCronJob({ failureAlert: legacyWebhook }),
   );
 
-  // An explicit job channel selects announce routing ahead of the global
-  // webhook destination, so the canonical resolver must validate it.
   failureAlertUpdateRejected(
     "validates an explicit failureAlert channel ahead of a global webhook on cron.update",
     { failureAlert: { channel: "C0EXAMPLE01", to: "https://example.invalid/hook" } },
@@ -2018,8 +2039,6 @@ describe("cron method validation", () => {
     globalFailureAlertConfig(slackConfig(), { enabled: true, mode: "webhook" }),
   );
 
-  // Route-backed alerts are already active by default, so a threshold-only edit
-  // must not revalidate a legacy channel that the patch does not change.
   failureAlertUpdateAccepted(
     "does not revalidate a route-backed legacy channel for a threshold-only edit",
     { failureAlert: { after: 3 } },
@@ -2062,8 +2081,6 @@ describe("cron method validation", () => {
     }),
   );
 
-  // Creation records no host inference account for a CLI-backed model, so an
-  // edit must accept the same model ref instead of demanding a stored account.
   const cliBackedModelRef = "anthropic/claude-sonnet-4-6";
   const embeddedModelRef = "anthropic/claude-opus-4-6";
   function cliBackedModelConfig(runtime = "claude-cli"): OpenClawConfig {
@@ -2101,6 +2118,32 @@ describe("cron method validation", () => {
     payload: { kind: "agentTurn", message: "updated", model },
   });
 
+  it("requires the account owner to write a personal fallback, but not to inherit it", async () => {
+    const pin = `openai/test@personal:${crypto.randomUUID()}:${crypto.randomUUID()}`;
+    const payload = {
+      kind: "agentTurn" as const,
+      message: "hello",
+      fallbacks: ["openai/shared", pin],
+    };
+    const added = await invokeCronAdd(agentTurnCronParams({ payload }));
+    const updated = await invokeCronUpdate({ id: "cron-1", patch: { payload } }, createCronJob());
+    for (const { respond } of [added, updated]) {
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes: "authorized connection",
+      });
+    }
+    expect(added.context.cron.add).not.toHaveBeenCalled();
+    expect(updated.context.cron.update).not.toHaveBeenCalled();
+
+    const inherited = await invokeCronUpdate(
+      { id: "cron-1", patch: { description: "New description" } },
+      createCronJob({ payload }),
+    );
+    expectCronSuccess(inherited.respond);
+    expect(inherited.context.committedUpdates[0]?.patch).not.toHaveProperty("payload");
+  });
+
   it("accepts a CLI-backed model with a selected profile on cron.update", async () => {
     setRuntimeConfig(cliBackedModelConfig());
 
@@ -2131,7 +2174,6 @@ describe("cron method validation", () => {
         });
       } else {
         expectCronSuccess(respond);
-        // The reminder keeps its definition; only an older recorded account is removed.
         expect(context.cron.updateWithPrecondition).toHaveBeenCalledWith(
           "cron-1",
           {},
@@ -2532,8 +2574,6 @@ describe("cron method validation", () => {
     });
 
     it("rejects a contradictory explicit agentId + agent-prefixed sessionKey pair", async () => {
-      // The cron target resolver treats agentId as authoritative; a
-      // contradictory pair would silently wake a lane the caller never named.
       const { context, respond } = await invokeWake({
         mode: "now",
         text: "ping",

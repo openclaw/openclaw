@@ -90,7 +90,6 @@ it.each(["public-fields", "callback", "compound", "SDK upsert", "native replace"
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const f = archivedFixture();
       const options = { skipMaintenance: true, preserveActivity: true };
-      // Publish a full resident postimage before an equal fixed operation can take the host shortcut.
       await applySessionEntryOperation(
         f.scope,
         { kind: "fields", patch: { label: "resident" } },

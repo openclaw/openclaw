@@ -142,7 +142,9 @@ it
               return;
             }
             if (text.includes("CUSTODY_ROOT_TASK")) {
-              rootReceivedRecovery ||= text.includes("Child runs do not resume independently.");
+              rootReceivedRecovery ||= text.includes(
+                "A running child resumes on its own only after a graceful restart.",
+              );
               rootReceivedChildError ||= text.includes("Gateway stopped");
               const latestUserInput = input.findLast(
                 (item) =>
@@ -312,6 +314,10 @@ it
             }
             assert(text.includes("CUSTODY_LEAF_TASK"), "Unexpected synthetic request");
             leafStarted = true;
+            if (restarted) {
+              // A leaf running at graceful shutdown resumes on its own after the restart.
+              reply("LEAF_RECONCILED");
+            }
           },
           { ignoreAborted: true },
         ),
@@ -378,6 +384,26 @@ it
         const row = db
           .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
           .get(runId);
+        assert(typeof row?.payload_json === "string");
+        const stored: unknown = JSON.parse(row.payload_json);
+        assert(isRecord(stored));
+        return isRecord(stored.parentCompletion) ? stored.parentCompletion : stored;
+      } finally {
+        db.close();
+      }
+    };
+    // A resumed child's run takes over its record under the resumed run's id.
+    const readChildRun = () => {
+      assert(childKey);
+      const db = openNodeSqliteDatabase(path.join(instance.stateDir, "state", "openclaw.sqlite"), {
+        readOnly: true,
+      });
+      try {
+        const row = db
+          .prepare(
+            "SELECT payload_json FROM subagent_runs WHERE child_session_key = ? ORDER BY created_at DESC LIMIT 1",
+          )
+          .get(childKey);
         assert(typeof row?.payload_json === "string");
         const stored: unknown = JSON.parse(row.payload_json);
         assert(isRecord(stored));
@@ -539,7 +565,13 @@ it
           expect(
             await client.request("agent.wait", { runId: childRunId, timeoutMs: 15_000 }),
           ).toMatchObject({ status: "ok", yielded: true });
-          await vi.waitFor(() => expect(leafStarted).toBe(true), { timeout: 15_000 });
+          await vi.waitFor(
+            () => {
+              expect(leafStarted).toBe(true);
+              expect(readRun(childRunId!)).toMatchObject({ pauseReason: "sessions_yield" });
+            },
+            { timeout: 15_000 },
+          );
         }
         if (!busyRequester) {
           expect(
@@ -652,9 +684,6 @@ it
           expect(current?.mainRestartRecovery).toBeUndefined();
           expect(current?.lifecycleRunId).toBeUndefined();
         }
-        if (kind === "nested") {
-          expect(readRun(childRunId)).toMatchObject({ pauseReason: "sessions_yield" });
-        }
         if (refusesInterruptedAnnounce) {
           const requesterRunId = readRestartSession(
             instance.state.agentDir("main"),
@@ -692,7 +721,11 @@ it
           if (stoppedSource?.kind === "unavailable") {
             // The child owns its completion, not the yielded root's generic restart.
             // A completion that has not acquired the root lifecycle cannot donate its source.
-            expect(stoppedRequester?.lifecycleRunId).toBe(root.runId);
+            if (kind === "nested" && stoppedRequester?.lifecycleRunId === undefined) {
+              expect(stoppedRequester).toMatchObject({ lastRunId: root.runId, status: "done" });
+            } else {
+              expect(stoppedRequester?.lifecycleRunId).toBe(root.runId);
+            }
             expect(stoppedSource).toEqual({
               kind: "unavailable",
               reason: "no-source",
@@ -732,9 +765,8 @@ it
           ).toBeUndefined();
         }
         if (kind === "captured") {
-          expect(readRun(childRunId)).toMatchObject({
-            execution: { outcome: { status: "error", error: "Gateway stopped" } },
-          });
+          // Graceful shutdown keeps the running child's record open for its resumed run.
+          expect(readRun(childRunId)).toMatchObject({ execution: { status: "running" } });
         }
         if (rewriteRequesterMarkers) {
           // Recreate the persisted incident state: a settled, unmarked requester still owes
@@ -833,25 +865,11 @@ it
               expect(readRun(childRunId!)).toMatchObject({ delivery: { status: "delivered" } });
             }
             if (kind === "captured" || kind === "stale-settle-requester") {
-              expect(readRun(childRunId!)).toMatchObject({ delivery: { status: "delivered" } });
-              // A stopped-child outcome may be a notice instead of another model request.
-              // Batch metadata names one member; match this child's rendered status.
-              expect(
-                rootReceivedChildError ||
-                  readRequesterEvents()?.some(
-                    (event) =>
-                      isRecord(event) &&
-                      event.type === "custom_message" &&
-                      event.display === true &&
-                      typeof event.content === "string" &&
-                      (event.content.includes(
-                        `(run ${childRunId})\nInterrupted by Gateway restart; not resumed.`,
-                      ) ||
-                        event.content.includes(
-                          `(run ${childRunId})\n\nInterrupted by Gateway restart; not resumed.`,
-                        )),
-                  ),
-              ).toBe(true);
+              // The running child resumed instead of stopping; its parent gets its result once.
+              expect(readChildRun()).toMatchObject({ delivery: { status: "delivered" } });
+              expect(readChildRun().runId).not.toBe(childRunId);
+              expect(rootReceivedChildError).toBe(false);
+              expect(JSON.stringify(readRequesterEvents())).toContain("NESTED_CHILD_RECONCILED");
             }
             if (interruptAnnounce && !unconsumedAnnounce) {
               expect(rootReceivedRecovery).toBe(!spawnedRequester && !refusesInterruptedAnnounce);
@@ -914,8 +932,8 @@ it
           expect(rootReceivedRecovery).toBe(false);
         }
         expect(readCapturedInputs()).toHaveLength(1);
-        if (kind === "captured") {
-          expect(resumedChildRequests).toBe(0);
+        if (kind === "captured" || kind === "stale-settle-requester") {
+          expect(resumedChildRequests).toBe(1);
         }
       },
       async () => {

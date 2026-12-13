@@ -1,9 +1,15 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "./runtime/index.js";
+import { sanitizeOpenAICompletionsToolSignature } from "./transcript-sanitize.js";
 
 type ThoughtSignatureSanitizeOptions = {
   allowBase64Only?: boolean;
   includeCamelCase?: boolean;
+  /**
+   * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
+   * `reasoning_details` rather than as a Gemini thought signature.
+   */
+  keepEncryptedReasoningDetails?: boolean;
 };
 
 function isBase64Signature(value: string): boolean {
@@ -44,12 +50,19 @@ export function stripThoughtSignatures<T>(
   }
   const allowBase64Only = options?.allowBase64Only ?? false;
   const includeCamelCase = options?.includeCamelCase ?? false;
+  const keepEncryptedReasoningDetails = options?.keepEncryptedReasoningDetails ?? false;
   const signatureKeys = ["thought_signature", ...(includeCamelCase ? ["thoughtSignature"] : [])];
   const shouldStripSignature = (value: unknown): boolean => {
     if (!allowBase64Only) {
       return typeof value === "string" && value.startsWith("msg_");
     }
-    return typeof value !== "string" || !isBase64Signature(value);
+    if (typeof value !== "string") {
+      return true;
+    }
+    if (keepEncryptedReasoningDetails && sanitizeOpenAICompletionsToolSignature(value)) {
+      return false;
+    }
+    return !isBase64Signature(value);
   };
   const sanitized = content.map((block) => {
     if (!block || typeof block !== "object") {

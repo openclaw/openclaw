@@ -48,8 +48,6 @@ export const startupMetadataReadOperations = {
     command: StartupMetadataRead,
     context: SqliteReadOnlyOperationExecutionContext,
   ) => {
-    // Update policy stays out of ordinary config/plugin reads. Load it before
-    // native admission so no SQLite handle or snapshot is held across the await.
     const readMetadata = isUpdateRunAdmissionReadCommand(command)
       ? await import("../infra/update-run-admission.read.js").then(
           ({ prepareUpdateRunAdmissionRead }) => prepareUpdateRunAdmissionRead(command),
@@ -75,7 +73,6 @@ export const startupMetadataReadOperations = {
           return { ok: true as const, result: readMetadata(db) };
         });
       } catch (error) {
-        // Keep domain refusals typed; native rollback/close failures still retire the child.
         const failure = encodeOpenClawStateWorkerError(error, { includeOrdinary: true });
         if (!failure) {
           throw error;
@@ -84,15 +81,12 @@ export const startupMetadataReadOperations = {
       }
     };
     if (hasVerifiedLiveSqliteOwner(context.path)) {
-      // Only a verified live owner permits SQLite to touch the source WAL index.
       return tryInspectSqliteReadOnlyInProcess(context.path, inspect);
     }
     try {
       return withStateDatabaseSchemaMaintenance(
         { databasePath: context.path, busyTimeoutMs: 0 },
         () => {
-          // The parent seal is only a hint. Custody keeps this checkpoint immutable
-          // through native close, including while another Gateway starts.
           if (!readSqliteDatabaseCleanClose(context.path)) {
             return undefined;
           }

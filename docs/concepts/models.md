@@ -124,8 +124,10 @@ Utility tasks request thinking off so their bounded output budgets go to the
 title, observer digest, or summary rather than hidden reasoning. This also
 overrides configured native Ollama `think`/`thinking` and OpenAI-compatible
 `enable_thinking` switches for these requests, without changing ordinary chat
-reasoning, other model parameters, or task timeouts. Providers that require
-reasoning still apply their supported minimum; see
+reasoning, other model parameters, or task timeouts. Reasoning models still get
+a minimal 1,024-token allowance on top of the task budget, within the model's
+output limit, because many local servers ignore the off request or cannot receive
+it. Providers that require reasoning still apply their supported minimum; see
 [Ollama thinking control](/providers/ollama/advanced).
 
 For the typed decision model class, available models, rubrics, and plugin API,
@@ -156,7 +158,8 @@ Other selection rules:
 - When a wildcard model policy excludes the configured default and the agent has no fallbacks (none configured, `fallbacks: []`, or a per-agent primary given as a plain string), the run fails before any provider call and names the model and the `modelPolicy.allow` setting to fix. With configured fallbacks, automatic selection uses the first permitted catalog model and logs a warning naming the requested and selected models. Explicit overrides still fail when the policy disallows them.
 - Changing the global or per-agent primary does not rewrite existing session pins, including automatic creation pins. Select the effective agent default with `/model`, the model picker, `session_status(model=...)`, or `sessions.patch`, or reset with `/model default` or `sessions.patch {model: null}`, to follow subsequent default changes. If status reports `This session is pinned to X; config primary Y will apply to new/unpinned sessions.`, run `/model default` to clear the pin.
 - CLI default-model and allowlist pickers respect `models.mode: "replace"` by listing only `models.providers.*.models` instead of the full built-in catalog.
-- The Control UI starts from the Gateway's prepared configured model view, so opening chat does not start provider discovery. Opening the chat model picker reads published provider rows, including rows matched by a trailing `provider/*` policy entry, and discovers native harness models for that agent on first use. Use its explicit Refresh action to request immediate provider discovery. Default and configured picker views hide catalog rows marked `deprecated` or `disabled`. There is one exception: a row stays visible when that exact model is configured as a primary, fallback, utility or tool model, or exact policy entry. An alias or settings entry under `agents.defaults.models` does not keep it visible. Hidden rows remain selectable by exact `provider/model` ref. The full built-in catalog, including hidden rows, is reserved for explicit browse views (`models.list` with `view: "all"`, or `openclaw models list --all`).
+- The Control UI starts from the Gateway's prepared configured model view, so opening chat does not start provider discovery. Opening the chat model picker reads published provider rows, including rows matched by a trailing `provider/*` policy entry, and discovers native harness models for that agent on first use. Reopening the picker reuses a valid cached catalog. To request immediate provider discovery, open **Settings → Models** and select **Refresh** in the **Providers** section.
+- Default and configured picker views hide `deprecated`, `disabled`, and unlikely-chat (`inference.chatEvidence: "unlikely"`) rows. Without capability metadata, non-text ID families such as `embed`, `rerank`, `whisper`, `tts`, `speech`, `guard`, `audio`, `image`, or `video` can trigger the unlikely-chat classification. The current model stays visible, as does an exact model configured as a primary, fallback, utility or tool model, or exact policy entry. An alias or settings entry under `agents.defaults.models` does not keep it visible. Hidden rows remain selectable by exact `provider/model` ref. The full built-in catalog, including hidden rows, is reserved for explicit browse views (`models.list` with `view: "all"`, or `openclaw models list --all`).
 - The Control UI chat model picker and selected-model button omit redundant family aliases, such as `opus` for `Opus 5.5`. Aliases remain searchable and selectable, and distinctive custom aliases stay in the label.
 - When a chat already has messages, the Control UI asks before switching models. Local models skip the confirmation. Choose **Don’t ask again** to skip future confirmations for this Gateway in this browser. A change appears in the chat history with the next message you send. Changing the selection alone does not add a notice.
 - Configured models stay in the picker when their sign-in, key, or CLI login is missing: they show as unavailable instead of disappearing. This covers the primary, fallbacks, utility and tool models, and exact `modelPolicy.allow` refs. Entries under `agents.defaults.models` or per-agent `models` only hold aliases and per-model settings; they do not add a model to the picker.
@@ -210,7 +213,7 @@ Refreshing a selected account also keeps its last completed catalog available to
 other readers until discovery succeeds. Failed refreshes retain that catalog;
 replacing the account credentials invalidates it immediately. Ordinary reads use
 the published inventory even for a newly selected personal account. Use **Refresh**
-to acquire that account's provider-specific catalog details.
+in **Settings → Models → Providers** to acquire that account's provider-specific catalog details.
 
 If preparing a large fleet takes longer than the two-minute startup budget, the
 Gateway starts with the agent model runtimes that have finished preparing. A
@@ -530,7 +533,7 @@ openclaw models image-fallbacks list|add|remove|clear
 openclaw models auth list|add|login|paste-api-key|paste-token|setup-token|order
 ```
 
-`openclaw models` with no subcommand is a shortcut for `models status`, which also surfaces OAuth expiry for auth-store profiles (warns within 24h by default). Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
+`openclaw models` with no subcommand is a shortcut for `models status`. Automatically renewable OAuth accounts stay healthy despite access-token expiry. A finite refresh grant warns within 24 hours of its end and requires you to sign in again by the displayed date. OAuth accounts without automatic refresh and static tokens still use their access-token expiry. Permanent refresh failures report `refresh_failed` and require you to sign in again. Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
 
 <AccordionGroup>
   <Accordion title="Scanning (OpenRouter free models)">

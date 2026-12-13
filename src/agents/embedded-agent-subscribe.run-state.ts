@@ -65,6 +65,14 @@ export type StreamingReplyResolver = (params: {
   audioDirectiveCount: number;
 };
 
+export type CommentaryAppend = { index: number; delta: string };
+export type CommentaryStream = (
+  parts: readonly { text: string }[],
+  index: number,
+  append?: CommentaryAppend,
+  breaks?: readonly number[],
+) => { visible: string; text: string | undefined };
+
 /** Incremental tag and Markdown parsing state, owned by one stream lane. */
 export type StreamBlockState = {
   reasoningDepth: number;
@@ -151,6 +159,12 @@ export class EmbeddedAgentSubscribeState {
    */
   deltaBufferIsCommentary = false;
   declare nextCommentaryAt?: number;
+  declare commentaryStreams?: {
+    groups: Map<string | undefined, CommentaryStream>;
+    raw?: CommentaryStream;
+  };
+  declare commentaryAppend?: CommentaryAppend | null;
+  declare commentaryDelta?: string;
   declare commentaryTextProjection?: ReturnType<typeof createAssistantVisibleStreamText>;
   /** Whether timeout settlement committed visible text for this message. */
   hasFlushedPartialText = false;

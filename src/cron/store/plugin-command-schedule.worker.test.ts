@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { CRON_QUEUED_JOB_RESCHEDULED } from "../execution-error-constants.js";
 import {
   currentPluginCommandHostProcessId,
   MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT,
@@ -125,7 +126,6 @@ async function withStateDatabase<T>(
     return read(openOpenClawStateDatabase().db);
   } finally {
     await closeOpenClawStateDatabaseAsync();
-    // Reopening replaces the database admission that the captured worker context names.
     context = captureOpenClawStateWorkerContext();
   }
 }
@@ -160,7 +160,6 @@ it("charges only an activated launch, retires on the final charge, and never ref
   });
   const launched = await queue.drain();
   expect(launched.launches).toHaveLength(1);
-  // The last allowed attempt still launches, but the same transaction disarms the schedule.
   expect(launched.launches[0]?.job).toMatchObject({
     enabled: false,
     state: { pluginCommandRuns: 1, runningAtMs: now + 1 },
@@ -180,7 +179,6 @@ it("charges only an activated launch, retires on the final charge, and never ref
     state: { pluginCommandRuns: 1 },
   });
   expect(recovered.state.runningAtMs).toBeUndefined();
-  // A retired command schedule cannot be force-run back into another attempt.
   const retry = requestFor(recovered, { receiptId: "cron:request:after-crash", mode: "force" });
   expect(await queue.request([retry])).toMatchObject({
     accepted: [],
@@ -254,19 +252,15 @@ it("re-arms a restartable schedule onto the matching loaded plugin inside its cl
     pluginIncarnation: host.pluginIncarnation,
     sourceDigest: "digest-a",
   };
-  // The re-arm, the budget check and the monotonic charge commit in one claim.
   expect(drained.launches[0]?.job).toMatchObject({
     enabled: true,
     state: { pluginCommandRuns: 2, pluginCommandBinding: binding },
-    // The envelope keeps the released shape and its original facts.
     pluginCommand: restartable("rearm").pluginCommand,
   });
   expect((await queue.read()).jobs[0]?.state).toMatchObject({
     pluginCommandRuns: 2,
     pluginCommandBinding: binding,
   });
-  // A second claim while the occurrence runs, as a racing recovery or force request would, cannot
-  // launch it again or move the binding.
   const racing = requestFor((await queue.read()).jobs[0]!, {
     receiptId: "cron:request:race",
     mode: "force",
@@ -275,19 +269,16 @@ it("re-arms a restartable schedule onto the matching loaded plugin inside its cl
   expect(
     (await queue.drain([], 1, false, [{ ...host, pluginIncarnation: "other" }])).launches,
   ).toEqual([]);
-  // Recovery after a crash never refunds the attempt and keeps the restart binding.
   await queue.recover();
   expect((await queue.read()).jobs[0]?.state).toMatchObject({
     pluginCommandRuns: 2,
     pluginCommandBinding: binding,
   });
 
-  // Without the same plugin build and command loaded, the claim retires it before any attempt.
   for (const [label, hosts] of [
     ["no-plugin", []],
     ["other-version", [{ ...host, pluginVersion: "2.0.0" }]],
     ["other-source", [{ ...host, pluginSource: "/plugins/other/index.js" }]],
-    // The same location and metadata, but different loaded code.
     ["other-code", [{ ...host, sourceDigest: "digest-b" }]],
     ["command-gone", [{ ...host, commands: ["other-command"] }]],
   ] satisfies Array<[string, (typeof host)[]]>) {
@@ -319,13 +310,11 @@ it.each([
   const first = await queue.drain([], 1, false, [host]);
   expect(first.launches).toHaveLength(1);
   if (started) {
-    // The occurrence passed its delivery fence, so its command may have run.
     await executeOpenClawStateWorker(context, {
       type: "cron.markDeliveryStarted",
       input: { storeKey: queue.storeKey, handle: first.launches[0]!.runReceipt, snapshot: {} },
     });
   }
-  // The Gateway dies mid-occurrence; the next process recovers the abandoned receipt.
   await queue.recover();
   const recovered = (await queue.read()).jobs[0]!;
   expect(recovered.state).toMatchObject({ pluginCommandRuns: 1 });
@@ -333,11 +322,9 @@ it.each([
   const retryAtMs = recovered.state.startupCatchupAtMs;
   if (started) {
     expect(retryAtMs).toBeUndefined();
-    // It waits for the next regular slot instead.
     expect(recovered.state.nextRunAtMs).toBeGreaterThanOrEqual(now + 60_000);
     return;
   }
-  // Only an occurrence that never reached its command is retried, once, as a charged attempt.
   expect(retryAtMs).toBeGreaterThan(now);
   expect(recovered.state.nextRunAtMs).toBe(retryAtMs);
   const retry = scheduled(queue.storeKey, recovered, retryAtMs!);
@@ -360,7 +347,6 @@ it("bounds active command schedules per plugin and parent; retired schedules do 
     await add(index);
   }
   await expect(add(100)).rejects.toThrow(/limited to 8 active jobs per plugin and parent/);
-  // Another parent has its own budget.
   await mutate(key, {
     kind: "add",
     input: commandCreate("other-parent", "plugin:watcher:other-parent"),
@@ -439,7 +425,6 @@ it("counts schedules a restart can re-arm; schedules that can never run do not h
   const enabled = stored.jobs.filter((job) => job.enabled).map((job) => job.id);
   expect(enabled).toHaveLength(6 * MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT);
   expect(enabled).not.toContain("current-overflow");
-  // Every schedule this host accepts records restart continuity, privately in job state.
   expect(stored.jobs.find((job) => job.id === "current-0")?.state.pluginCommandBinding).toEqual({
     hostProcessId: currentPluginCommandHostProcessId(),
     pluginIncarnation: "synthetic-plugin-incarnation",
@@ -453,7 +438,6 @@ it("keeps a schedule accepted without captured plugin source bound to its Gatewa
     captured: false,
     pluginCommand: pluginCommandSchedule(now, { hostProcessId: previous }),
   });
-  // No code identity, so no restart continuity: it ends with the process that accepted it.
   expect(job!.state.pluginCommandBinding).toBeUndefined();
   const queue = await store("no-source-digest", [
     { ...job!, state: { ...job!.state, nextRunAtMs: now } },
@@ -512,7 +496,6 @@ it("keeps an identical declaration and consumed counter unchanged; refuses rewri
   expect(disabled.enabled).toBe(false);
   expect(disabled.state.pluginCommandRuns).toBe(1);
   expect(disabled.pluginCommand).toEqual(before.jobs[0]?.pluginCommand);
-  // Disable withdraws unattended authority: a manual force run cannot spend the last attempt.
   const forced = requestFor(disabled, { receiptId: "cron:request:disabled", mode: "force" });
   expect((await queue.request([forced])).rejected).toMatchObject([{ reason: "job-ineligible" }]);
   expect((await queue.read()).jobs[0]?.state.pluginCommandRuns).toBe(1);
@@ -533,8 +516,6 @@ it("rejects caller-authored run accounting on ordinary add and update paths", as
   expect((await queue.read()).jobs[0]?.state).not.toHaveProperty("pluginCommandRuns");
 });
 
-// Frozen copy of the envelope contract released with command schedules (#180282). It is strict:
-// any envelope change would make that reader quarantine the row instead of ignoring continuity.
 const nonEmpty = z.string().min(1).max(4096);
 const releasedEnvelope = z.strictObject({
   version: z.literal(1),
@@ -562,11 +543,6 @@ const releasedEnvelope = z.strictObject({
 
 type Row = { enabled: number; payload_kind: string; job_json: string; state_json: string };
 
-/**
- * The released reader's occurrence claim for a command schedule, applied to the stored row: it
- * selects `pluginCommand` rows, decodes the strict envelope, keeps job state as an opaque record,
- * and retires a schedule whose envelope names another Gateway process, writing that state back.
- */
 async function claimWithReleasedReader(storeKey: string, jobId: string, occurrence: boolean) {
   const hostProcessId = "2:released-boot";
   return await withStateDatabase((db) => {
@@ -625,16 +601,13 @@ async function claimAfterRestart(
 
 it("an older reader ignores restart continuity and ends the schedule; upgrading never revives it", async () => {
   const queue = await acceptedBeforeRestart("rolled-back");
-  // Rollback: the released Gateway starts as another process and reaches the occurrence.
   const released = await claimWithReleasedReader(queue.storeKey, "rolled-back", true);
   expect(released.retired).toBe(true);
-  // It decoded the unchanged envelope and carried continuity along as opaque job state.
   expect(released.envelope).toMatchObject({ hostProcessId: previous, maxRuns: 3 });
   expect(released.state).toMatchObject({
     pluginCommandRuns: 0,
     pluginCommandBinding: { hostProcessId: previous },
   });
-  // Upgrading again: the retired schedule is terminal even with its plugin loaded.
   const { requested, drained, job } = await claimAfterRestart(queue);
   expect(job.enabled).toBe(false);
   expect(requested.accepted).toEqual([]);
@@ -647,7 +620,6 @@ it("an older reader ignores restart continuity and ends the schedule; upgrading 
 
 it("a schedule an older reader never reached is re-armed after upgrading again", async () => {
   const queue = await acceptedBeforeRestart("untouched");
-  // The released Gateway loads the row without error but stops before its next occurrence.
   const released = await claimWithReleasedReader(queue.storeKey, "untouched", false);
   expect(released.retired).toBe(false);
   const { drained } = await claimAfterRestart(queue);
@@ -663,18 +635,14 @@ it("a schedule an older reader never reached is re-armed after upgrading again",
 });
 
 it("a reader without bundled build identities ends a core-bundled schedule; the same build never revives it", async () => {
-  // A core-bundled plugin's code identity is its exact loaded build, in the released binding field.
   const bundled = { ...host, sourceDigest: "bundled-build:" + "b".repeat(64) };
   const queue = await acceptedBeforeRestart("bundled-rolled-back", bundled.sourceDigest);
-  // Rollback: a Gateway with restart continuity but no bundled identities lists no loaded host for
-  // core-bundled plugins, so its claim finds no matching code and retires the schedule.
   const rolledBack = await claimAfterRestart(queue, [], "cron:request:rolled-back");
   expect(rolledBack.drained.launches).toEqual([]);
   expect((await queue.read()).jobs[0]).toMatchObject({
     enabled: false,
     state: { pluginCommandRuns: 0, pluginCommandBinding: { hostProcessId: previous } },
   });
-  // Upgrading again onto the accepting build: the retired schedule stays ended.
   const { requested, drained, job } = await claimAfterRestart(
     queue,
     [bundled],
@@ -767,6 +735,22 @@ it("returns durable receipt handles across queued edits and records disabled req
       error: "cron: queued job schedule changed or was disabled",
     },
   ]);
+});
+
+it("keeps the replacement schedule while retiring its queued occurrence", async () => {
+  const { current, queue, request } = await scheduledQueue("rescheduled");
+  await queue.request([request]);
+  const schedule = { kind: "at" as const, at: new Date(now + 60_000).toISOString() };
+  await queue.update(current.id, { schedule });
+  expect((await queue.read()).jobs[0]).toMatchObject({
+    enabled: true,
+    schedule,
+    state: { nextRunAtMs: now + 60_000 },
+  });
+  expect((await queue.history()).entries).toMatchObject([
+    { status: "skipped", error: CRON_QUEUED_JOB_RESCHEDULED, nextRunAtMs: now + 60_000 },
+  ]);
+  expect((await queue.drain()).launches).toEqual([]);
 });
 
 it("holds scheduled requests while paused and activates an explicit request behind them", async () => {

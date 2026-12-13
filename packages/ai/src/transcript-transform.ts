@@ -1,6 +1,14 @@
-import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
+import {
+  DEFAULT_MISSING_TOOL_RESULT_TEXT,
+  hasLegacyRuntimeContextEnvelope,
+  isRuntimeContextMessage,
+  labelRuntimeContextContent,
+  setRuntimeContextDataRanges,
+} from "@openclaw/llm-core/types";
+import type { AiTransportHost } from "./host.js";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
+import { withoutAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
@@ -15,10 +23,41 @@ import type {
   Model,
   TextContent,
   ToolCall,
+  UserMessage,
 } from "./types.js";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+const legacyRuntimeContextProjections = new WeakMap<UserMessage, UserMessage>();
+
+export function projectLegacyRuntimeContextMessage(
+  message: UserMessage,
+  immutable?: AiTransportHost["immutableData"],
+): UserMessage {
+  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+    return message;
+  }
+  const cached = immutable && legacyRuntimeContextProjections.get(message);
+  if (cached) {
+    return cached;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => block.text).join("");
+  const projected = {
+    ...message,
+    content: hasLegacyRuntimeContextEnvelope(text)
+      ? message.content
+      : labelRuntimeContextContent(message.content),
+  };
+  delete projected.operatorMessage;
+  setRuntimeContextDataRanges(projected, []);
+  if (immutable?.isDeeplyFrozenPlainData(message)) {
+    legacyRuntimeContextProjections.set(message, immutable.freezeJsonSnapshot(projected));
+  }
+  return projected;
+}
 
 function replaceImagesWithPlaceholder(
   content: (TextContent | ImageContent)[],
@@ -89,9 +128,12 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      return sameModel ? block : { type: "text" as const, text: block.text };
+      return !sameModel
+        ? { type: "text" as const, text: block.text }
+        : replayMode === "drop"
+          ? withoutAnthropicProgressUpdateSignature(block)
+          : block;
     }
-    // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();
     if (sameModel) {
       return trimmedId === block.id ? block : Object.assign({}, block, { id: trimmedId });
@@ -103,6 +145,19 @@ function transformAssistant<TApi extends Api>(
     }
     return id === block.id ? unsigned : Object.assign({}, unsigned, { id });
   });
+  let hasFollowingText = false;
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i];
+    if (block?.type !== "text") {
+      hasFollowingText = false;
+    } else if (!hasFollowingText) {
+      const text = block.text.trimEnd();
+      hasFollowingText = text.length > 0;
+      if (hasFollowingText && !block.textSignature && text !== block.text) {
+        content[i] = Object.assign({}, block, { text });
+      }
+    }
+  }
   return Array.isArray(message.content) &&
     Object.isFrozen(message) &&
     Object.isFrozen(message.content) &&
@@ -118,11 +173,10 @@ export function transformMessages<TApi extends Api>(
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
   toolArgumentReplay: "normalized" | "raw" = "normalized",
+  immutable?: AiTransportHost["immutableData"],
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
-  // Other model contracts require ordinary adjacent call/results. Preserve real
-  // delayed outcomes before stripping the source model's async capability.
   const asyncOwners = new Map<string, AssistantHistoryMessage>();
   const relocated = new Map<AssistantHistoryMessage, Message[]>();
   const movedResults = new Set<Message>();
@@ -193,6 +247,9 @@ export function transformMessages<TApi extends Api>(
     if (message.content == null) {
       message = { ...message, content: [] };
     }
+    if (message.role === "user") {
+      message = projectLegacyRuntimeContextMessage(message, immutable);
+    }
     if (message.role === "assistant") {
       const failedReplay = resolveFailedAssistantReplay(message, { pairingAware: false });
       message = transformAssistant(
@@ -218,7 +275,6 @@ export function transformMessages<TApi extends Api>(
         if (block.type !== "toolCall") {
           return [];
         }
-        // Rebuilt replay results retain their owner's time, including delayed async calls.
         const pending = { call: block, timestamp: message.timestamp ?? 0 };
         if (block.async || toolResultOrder === "recorded") {
           pendingAsyncCalls.set(block.id, pending);
@@ -252,8 +308,6 @@ export function transformMessages<TApi extends Api>(
     }
     result.push(message);
   }
-  // Async calls may own results after later assistant fragments. Only a closed
-  // history without their result needs the ordinary missing-result repair.
   pendingToolCalls.push(...pendingAsyncCalls.values());
   flushToolCalls();
   return result;

@@ -350,6 +350,17 @@ describe("PostgreSQL conformance selection", () => {
     [["extensions/team-reports/src/store-read-budget.test.ts"], false],
     [["src/agents/harness/context-engine-turn-outbox.test.ts"], false],
     [["src/state/openclaw-agent-db-disposal.test.ts"], false],
+    [
+      ["src/gateway/server-model-catalog.ts", "src/gateway/server-methods/models-list-result.ts"],
+      false,
+    ],
+    [
+      ["src/gateway/server-model-catalog.ts"],
+      true,
+      { eventName: "workflow_dispatch", releaseGate: true },
+    ],
+    [["src/gateway/server-startup-bootstrap.ts"], true],
+    [["src/gateway/server-database-engine-cron.test-support.ts"], true],
     [["src/gateway/server-test-support.ts"], true],
     [["src/gateway/server.hooks.test.ts", "src/gateway/server.ts"], true],
     [
@@ -1160,6 +1171,7 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
           EXPECT_RELEASE_TOOLING_ENTRY: options.releaseToolingEntry ? "true" : "false",
           FROZEN_TARGET: options.frozenTarget ? "true" : "false",
           FORMAT_CHECK: "false",
+          GITHUB_EVENT_NAME: context.eventName,
           HISTORICAL_TARGET: options.frozenTarget ? "true" : "false",
           HOSTED_RUNNER_STRIPES: "true",
           CHECKOUT_BASE_SHA: options.checkoutBase ?? "",
@@ -3286,26 +3298,34 @@ describe("ci workflow guards", () => {
         preflightOutputs: outputs,
       };
       const sandbox = {};
-      const evaluate = (value: unknown, matrix: Record<string, unknown> = {}) =>
+      const evaluate = (
+        value: unknown,
+        matrix: Record<string, unknown> = {},
+        inputs = context.inputs,
+      ) =>
         typeof value === "string" && value.startsWith("${{")
-          ? evaluateWorkflowExpression(value, Object.assign(context, { matrix }), sandbox)
+          ? evaluateWorkflowExpression(value, { ...context, matrix, inputs }, sandbox)
           : value;
+      const isSelected = (
+        condition?: string,
+        matrix?: Record<string, unknown>,
+        inputs?: Record<string, unknown>,
+      ) =>
+        !condition ||
+        evaluate(condition.startsWith("${{") ? condition : `\${{ ${condition} }}`, matrix, inputs);
       const rows: string[] = [];
       const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "xcode-27", "xcode-27-xlarge"]);
       for (const [name, job] of Object.entries(readCiWorkflow().jobs)) {
         const definition = job as {
           if?: string;
           uses?: string;
+          with?: Record<string, unknown>;
           "runs-on": string;
           strategy?: {
             matrix: string | { include?: Record<string, unknown>[]; [key: string]: unknown };
           };
         };
-        const condition = definition.if;
-        if (
-          condition &&
-          !evaluate(condition.startsWith("${{") ? condition : `\${{ ${condition} }}`)
-        ) {
+        if (!isSelected(definition.if)) {
           continue;
         }
         const matrix = evaluate(definition.strategy?.matrix) as
@@ -3335,14 +3355,26 @@ describe("ci workflow guards", () => {
               Object.entries(entry).every(([key, value]) => row[key] === value),
             ),
         );
-        const runners = definition.uses?.startsWith("./.github/workflows/")
-          ? Object.values(readWorkflow(definition.uses.slice(2)).jobs).map(
-              (child) => (child as { "runs-on": string })["runs-on"],
-            )
-          : [definition["runs-on"]];
+        const reusable = definition.uses?.startsWith("./.github/workflows/")
+          ? readWorkflow(definition.uses.slice(2))
+          : undefined;
+        const jobs = reusable
+          ? (Object.values(reusable.jobs) as Pick<typeof definition, "if" | "runs-on">[])
+          : [definition];
         for (const row of selectedRows) {
-          for (const runner of runners) {
-            const physicalRunner = evaluate(runner, row);
+          const inputs = reusable
+            ? Object.fromEntries(
+                Object.entries(definition.with ?? {}).map(([inputName, value]) => [
+                  inputName,
+                  evaluate(value, row),
+                ]),
+              )
+            : context.inputs;
+          for (const childJob of jobs) {
+            if (reusable && !isSelected(childJob.if, row, inputs)) {
+              continue;
+            }
+            const physicalRunner = evaluate(childJob["runs-on"], row, inputs);
             if (rejectBlacksmith) {
               expect(JSON.stringify(physicalRunner), name).not.toContain("blacksmith");
             }
@@ -7680,6 +7712,7 @@ describe("ci workflow guards", () => {
       "dup:check",
       "check:coercion-helpers",
       "deps:patches:check",
+      "check:database-first-legacy-stores --base ",
       "lint:webhook:no-low-level-body-read",
       "lint:auth:no-pairing-store-group",
       "lint:auth:pairing-account-scope",
@@ -10865,6 +10898,23 @@ describe("ci workflow guards", () => {
 
   it.each([
     {
+      label: "unshared UI unit leaf",
+      selector: "true",
+      full: false,
+      eventName: "pull_request",
+      rows: 1,
+      unit: true,
+      selectedUnit: true,
+    },
+    {
+      label: "shared UI unit entry",
+      selector: "false",
+      full: false,
+      eventName: "pull_request",
+      rows: 3,
+      unit: true,
+    },
+    {
       label: "unshared E2E leaf",
       selector: "true",
       full: false,
@@ -10908,8 +10958,8 @@ describe("ci workflow guards", () => {
       rows: 3,
     },
   ] as const)("retains E2E coverage while selecting UI unit owners: $label", (scenario) => {
-    const target = "ui/src/e2e/fixture-1.e2e.test.ts";
     const selectedUnit = expectDefined(CI_MANIFEST_FIXTURE_TARGETS.ui[0], "UI fixture");
+    const target = "unit" in scenario ? selectedUnit : "ui/src/e2e/fixture-1.e2e.test.ts";
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
       historicalCompatibility: false,
@@ -10917,7 +10967,7 @@ describe("ci workflow guards", () => {
       changedPaths: [target],
       selectedTestTargets: [target, ...("selectedUnit" in scenario ? [selectedUnit] : [])],
       changedPlannerSource: `export const createChangedNodeTestShards = () => [];
-        ${scenario.selector === undefined ? "" : `export const hasOnlyUnsharedUiE2eTestChanges = () => ${scenario.selector};`}`,
+        ${scenario.selector === undefined ? "" : `export const hasOnlyUnsharedUi${"unit" in scenario ? "Unit" : "E2e"}TestChanges = () => ${scenario.selector};`}`,
       scopeEnv: {
         OPENCLAW_CI_RUN_UI_TESTS: "true",
         OPENCLAW_CI_FULL: String(scenario.full),
@@ -10934,11 +10984,13 @@ describe("ci workflow guards", () => {
         ).flat(),
       ).toEqual([selectedUnit]);
     }
-    expect(
-      resolveSelectedUiIncludes(
-        expectDefined(manifest.outputs.ui_e2e_test_groups_gzip_base64, "E2E selection"),
-      ).flat(),
-    ).toContain(target);
+    if (!("unit" in scenario)) {
+      expect(
+        resolveSelectedUiIncludes(
+          expectDefined(manifest.outputs.ui_e2e_test_groups_gzip_base64, "E2E selection"),
+        ).flat(),
+      ).toContain(target);
+    }
   });
 
   it.each([

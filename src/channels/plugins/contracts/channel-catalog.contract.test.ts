@@ -117,7 +117,6 @@ it.each([
         includePluginTools: false,
       },
     });
-    // ask_user stays listed for the session; the inbound channel decides whether it can ask.
     const askUser = tools.find((tool) => tool.name === "ask_user");
     expect(askUser !== undefined).toBe(!deny);
     expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
@@ -147,8 +146,8 @@ it.each([{ capabilities: undefined }, { capabilities: ["inlineButtons"] }])(
       },
       messageToolHints: context.messageToolHints,
     });
+    expect(prompt).toContain("`ask_user`");
     expect(prompt).not.toContain("feishu.capabilities.inlineButtons");
     expect(prompt).not.toContain('"action":{"type":"callback"');
-    expect(prompt).toContain("ask questions in plain text");
   },
 );

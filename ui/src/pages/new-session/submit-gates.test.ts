@@ -6,7 +6,7 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
 // Keep the intentional silent gates in sync with submit-gates.ts.
@@ -89,12 +89,7 @@ function unavailableModel(reason: "missing-auth" | "auth-failed" | "cooldown") {
   return { id: "gpt-5.6-luna", provider: "openai", available: false, unavailableReason: reason };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("DraftSubmissionFlow submit gates", () => {
   it.each(["registered", "cloned"] as const)(
@@ -566,7 +561,7 @@ describe("DraftSubmissionFlow submit gates", () => {
         "worktree-unavailable",
         result === "forbidden"
           ? "You need admin access to check Git for this folder. Ask an admin for access."
-          : "This folder cannot provide a Git checkout. Select New workspace to start empty, or choose a repository.",
+          : "OpenClaw can’t use this folder to start the session on a device. Choose New workspace to start without existing files, or pick a repository.",
       );
       await fixture.flow.submit();
       expect(fixture.context.sessions.createResult).not.toHaveBeenCalled();
@@ -595,7 +590,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
     fixture.place.selectDevice("build-mac");
 
-    expectGate(fixture.flow, "device-runtime", "This runtime doesn’t support paired devices");
+    expectGate(fixture.flow, "device-runtime", "This harness doesn’t support paired devices.");
     expect(fixture.request).not.toHaveBeenCalledWith("node.list", expect.anything());
   });
 

@@ -47,20 +47,30 @@ it("keeps inbound text out of verbose diagnostics while preserving the agent con
 });
 
 it.each([
-  { sourceMessageIds: ["1001"], expectedAnchor: undefined },
-  { sourceMessageIds: ["1000", "1001"], expectedAnchor: "1001" },
+  { sourceMessageIds: ["1001"], autoThread: false, expectedAnchor: undefined },
+  { sourceMessageIds: ["1000", "1001"], autoThread: false, expectedAnchor: "1001" },
+  { sourceMessageIds: ["1000", "1001"], autoThread: true, expectedAnchor: undefined },
 ])(
-  "uses a native thread reply only for a burst: $sourceMessageIds",
-  async ({ sourceMessageIds, expectedAnchor }) => {
+  "keeps live and queued native references valid: $sourceMessageIds, autoThread=$autoThread",
+  async ({ sourceMessageIds, autoThread, expectedAnchor }) => {
     const ctx = await createBaseDiscordMessageContext({
       replyToMode: "batched",
       sourceMessageIds,
-      threadChannel: { id: "c1" },
-      channelConfig: { includeThreadStarter: false },
+      threadChannel: autoThread ? null : { id: "c1" },
+      channelConfig: { autoThread, includeThreadStarter: false },
+      client: {
+        rest: {
+          get: vi.fn().mockResolvedValue({}),
+          post: vi.fn().mockResolvedValue({ id: "1001" }),
+        },
+      },
     });
     const result = await buildProcessContext({ ctx, text: "hi", mediaList: [] });
-    expect(result?.replyPlan.deliverTarget).toBe("channel:c1");
+    expect(result?.replyPlan.deliverTarget).toBe(autoThread ? "channel:1001" : "channel:c1");
     expect(result?.replyPlan.replyReference.use()).toBe(expectedAnchor);
+    expect(result?.ctxPayload.ReplyThreading).toEqual({
+      implicitCurrentMessage: expectedAnchor ? "allow" : "deny",
+    });
   },
 );
 

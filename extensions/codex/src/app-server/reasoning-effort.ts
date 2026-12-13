@@ -2,7 +2,11 @@ import { selectSupportedReasoningEffort } from "openclaw/plugin-sdk/agent-harnes
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 
 const CODEX_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
-type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORTS)[number] | "none" | "ultra";
+type CodexReasoningEffort =
+  | (typeof CODEX_REASONING_EFFORTS)[number]
+  | "none"
+  | "ultra"
+  | "persistent";
 
 const LEGACY_PRO_REASONING_EFFORTS = ["medium", "high", "xhigh"] as const;
 const LEGACY_PRO_MODEL_ID_RE = /^gpt-5\.[45]-pro$/u;
@@ -17,15 +21,37 @@ export function readCodexSupportedReasoningEfforts(
     : undefined;
 }
 
-export function resolveCodexAppServerReasoningEffort(params: {
+type CodexReasoningEffortParams = {
   thinkLevel: CodexRunAttemptParams["thinkLevel"];
   modelId: string;
   supportedReasoningEfforts?: readonly string[];
-}): CodexReasoningEffort | null {
-  // Ultra is a runtime mode, not an API effort tier. Codex owns its inference
-  // budget and proactive delegation; route metadata must not erase the runtime mode.
-  if (params.thinkLevel === "ultra") {
-    return "ultra";
+};
+
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams & {
+    thinkLevel: NonNullable<CodexRunAttemptParams["thinkLevel"]>;
+  },
+): CodexReasoningEffort | null;
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams,
+): CodexReasoningEffort | null | undefined;
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams,
+): CodexReasoningEffort | null | undefined {
+  // Omission belongs to the native session; do not select a catalog fallback.
+  if (params.thinkLevel === undefined) {
+    return undefined;
+  }
+  if (
+    params.thinkLevel === "persistent" &&
+    !params.supportedReasoningEfforts?.includes("persistent")
+  ) {
+    throw new Error(
+      "Codex does not list Persistent for this model. Choose another thinking level.",
+    );
+  }
+  if (params.thinkLevel === "ultra" || params.thinkLevel === "persistent") {
+    return params.thinkLevel;
   }
   if (params.thinkLevel === "off") {
     return params.supportedReasoningEfforts?.includes("none") ? "none" : null;

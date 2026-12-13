@@ -1,12 +1,15 @@
+import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SkillResourceDelivery } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
+import { prepareSkillBundle } from "../library/bundle.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
@@ -63,6 +66,42 @@ const invalidBundle = (message: string | RegExp) => ({
   code: "INVALID_BUNDLE",
   message:
     typeof message === "string" ? expect.stringContaining(message) : expect.stringMatching(message),
+});
+
+it("delivers compact Unicode resources through nested launch JSON without changing artifacts", async () => {
+  const directory = await writeSkill("unicode", `${markdown}\nRead → verify — preserve bytes.\n`);
+  const inputs = new Map([
+    ["SKILL.md", await fs.readFile(path.join(directory, "SKILL.md"))],
+    ["guide.txt", Buffer.from("Read the reference → run the check.\n".repeat(200))],
+    ["escaped.txt", Buffer.from('"\\\t\n\r'.repeat(200))],
+    ["binary.dat", Buffer.from([0xff, 0xc0, 0x80])],
+    ["sparse-nul.dat", Buffer.from(`${"a".repeat(100)}\0`)],
+    ["check.sh", Buffer.from("#!/bin/sh\necho verified\n")],
+  ]);
+  for (const [name, bytes] of inputs) {
+    await fs.writeFile(path.join(directory, name), bytes);
+  }
+  await fs.chmod(path.join(directory, "check.sh"), 0o700);
+  const delivery = (await prepare(await loadSnapshot()))!;
+  const wire = JSON.stringify({ paramsJSON: JSON.stringify(delivery) });
+  const request: { paramsJSON: string } = JSON.parse(wire);
+  const received: SkillResourceDelivery = JSON.parse(request.paramsJSON);
+  const skill = received.skills[0];
+  assert(skill);
+  const bundle = prepareSkillBundle(skill.files);
+  expect(bundle.revision).toBe(skill.revision);
+  for (const [name, bytes] of inputs) {
+    expect(bundle.files.find((entry) => entry.path === name)?.bytes).toEqual(bytes);
+  }
+  expect(skill.files.find((entry) => entry.path === "guide.txt")).toMatchObject({
+    content: inputs.get("guide.txt")!.toString("utf8"),
+  });
+  for (const name of ["binary.dat", "sparse-nul.dat", "escaped.txt"]) {
+    expect(skill.files.find((entry) => entry.path === name)?.encoding).toBe("base64");
+  }
+  expect(bundle.files.find((entry) => entry.path === "check.sh")?.executable).toBe(
+    process.platform !== "win32",
+  );
 });
 async function expectFile(base: string, name: string, content: string, mode?: number) {
   const file = path.join(base, name);

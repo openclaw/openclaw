@@ -12,7 +12,7 @@ export async function createCodeModeToolApiFile(
   entry: Pick<ToolSearchCatalogEntry, "source" | "parameters" | "outputSchema">,
 ): Promise<CodeModeApiVirtualFile> {
   const trusted = entry.source === "openclaw";
-  const input = trusted ? toolSchemaDeclaration(entry.parameters) : "unknown";
+  const input = trusted ? toolSchemaDeclaration(entry.parameters, "input") : "unknown";
   const variants = trusted ? readToolOutputSchemaVariants(entry.outputSchema) : undefined;
   let optional = false;
   if (trusted) {

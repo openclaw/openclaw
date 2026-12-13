@@ -50,7 +50,6 @@ export type {
   RegisteredMemorySearchManager,
 } from "./registry-contribution-types.js";
 
-/** The flush plan resolver a registration supplies, bound to the plugin that supplied it. */
 type MemoryFlushPlanSource = {
   resolve: MemoryProviderFlushPlanResolver;
   pluginId: string;
@@ -60,8 +59,6 @@ type ResolvedMemoryCapabilityRegistration = MemoryPluginCapabilityRegistration &
   flushPlanSource?: MemoryFlushPlanSource;
 };
 
-// A registration's own flush resolver: the provider resolver when declared, else the released one.
-// A complete released plan is a valid file draft, so both resolve through one signature.
 function ownFlushPlanSource(
   registration: MemoryPluginCapabilityRegistration,
 ): MemoryFlushPlanSource | undefined {
@@ -70,7 +67,6 @@ function ownFlushPlanSource(
   return resolve ? { resolve, pluginId: registration.pluginId } : undefined;
 }
 
-// Merged capabilities retain the resolver's original supplier across later sidecars.
 function flushPlanSourceOf(
   registration: MemoryPluginCapabilityRegistration | ResolvedMemoryCapabilityRegistration,
 ): MemoryFlushPlanSource | undefined {
@@ -93,11 +89,8 @@ export function resolveMemoryCapabilityRegistration(
     const existingOwnsSlot = existing.memorySlotSelected === true;
     const registrationOwnsSlot = registration.memorySlotSelected === true;
     if (existingOwnsSlot !== registrationOwnsSlot) {
-      // A dreaming sidecar contributes consolidation fields, but the selected
-      // plugin keeps every field it declares regardless of registration order.
       const owner = existingOwnsSlot ? existing : registration;
       const contributor = existingOwnsSlot ? registration : existing;
-      // The owner's flush resolver, when it has one, wins as a unit over the contributor's.
       const flushPlanSource = flushPlanSourceOf(owner) ?? flushPlanSourceOf(contributor);
       effective = {
         pluginId: owner.pluginId,
@@ -132,7 +125,6 @@ export function resolveMemoryCapabilityRegistration(
   return effective;
 }
 
-// Cleanup reads must not recreate the process registry after its owner has cleared it.
 const getMemoryCapability = () =>
   resolveMemoryCapabilityRegistration(getPluginRegistryForContext()?.memoryCapabilities ?? []);
 
@@ -195,10 +187,6 @@ function adoptEligibleRuntimeMemoryRegistrations<T extends { pluginId: string }>
   return adopted ?? target;
 }
 
-/**
- * Discovery scopes cannot safely rerun full memory plugin setup.
- * Reuse exact root sidecars only while activation and source ownership still match.
- */
 export function adoptRuntimeMemoryRegistrations(
   targetRegistry: PluginRegistry,
   runtimeRegistry: PluginRegistry,
@@ -280,7 +268,6 @@ function buildSynchronousMemoryPromptSection(params: MemoryPromptSectionParams):
     ) ?? [],
   );
   const supplements = registry.memoryPromptSupplements
-    // Keep supplement order stable even if plugin registration order changes.
     .toSorted((left, right) => left.pluginId.localeCompare(right.pluginId))
     .map((registration) => ({
       pluginId: registration.pluginId,
@@ -320,7 +307,6 @@ function preparedMemoryPromptContextMatches(
   prepared: PreparedMemoryPromptSection,
   params: MemoryPromptSectionParams,
 ): boolean {
-  // The snapshot comes from a Set, so equal size and membership ignore insertion order.
   return (
     prepared.context.citationsMode === params.citationsMode &&
     prepared.context.agentId === params.agentId &&
@@ -332,7 +318,6 @@ function preparedMemoryPromptContextMatches(
   );
 }
 
-/** Prepare one immutable memory prompt snapshot for a run. */
 export async function prepareMemoryPromptSection(
   params: MemoryPromptSectionParams,
 ): Promise<PreparedMemoryPromptSection> {
@@ -364,12 +349,19 @@ export async function prepareMemoryPromptSection(
   return prepared;
 }
 
-/** Keep async preparation run-scoped while a context engine assembles synchronously. */
 export async function runWithPreparedMemoryPromptSection<T>(
   params: MemoryPromptSectionParams,
   run: () => Promise<T>,
+  cache?: { section?: PreparedMemoryPromptSection },
 ): Promise<T> {
-  const prepared = await prepareMemoryPromptSection(params);
+  const previous = cache?.section;
+  const prepared =
+    previous && preparedMemoryPromptContextMatches(previous, params)
+      ? previous
+      : await prepareMemoryPromptSection(params);
+  if (cache) {
+    cache.section = prepared;
+  }
   return activePreparedMemoryPromptSection.run(prepared, run);
 }
 
@@ -382,7 +374,6 @@ export function buildMemoryPromptSection(
   prepared?: PreparedMemoryPromptSection,
 ): string[] {
   if (prepared) {
-    // Run-scoped prompt state must never cross agent/session/tool boundaries.
     if (
       !preparedMemoryPromptSections.has(prepared) ||
       !preparedMemoryPromptContextMatches(prepared, params)
@@ -420,11 +411,6 @@ export function resolveMemoryFlushPlan(params: {
   };
 }
 
-/**
- * Whether the flush plan resolver belongs to a selected slot owner that registers the
- * provider-neutral runtime. Such a provider may persist through its own tools, so its
- * flush does not depend on a writable workspace; it is answered without calling the resolver.
- */
 export function isMemoryFlushPlanNativeProviderOwned(): boolean {
   const registration = getMemoryCapability();
   return Boolean(
@@ -448,29 +434,19 @@ export function getMemoryProviderRuntime() {
   return getMemoryCapability()?.capability.providerRuntime;
 }
 
-/** Passive backends published beside the slot owner in the same registry. */
 export function listMemoryBackendRegistrations(): readonly MemoryBackendRegistration[] {
   return getPluginRegistryForContext()?.memoryBackends ?? [];
 }
 
 let standaloneMemoryManagerActive = false;
-// Identity of the slot owner a standalone lookup loaded outside any registry.
 let standaloneMemoryOwner: { pluginId: string; native: boolean } | undefined;
 
-/** Records, or clears, the slot owner a standalone memory lookup loaded. */
 export function setStandaloneMemoryOwner(
   owner: { pluginId: string; native: boolean } | undefined,
 ): void {
   standaloneMemoryOwner = owner;
 }
 
-/**
- * Classifies the configured memory slot owner from owners this process already
- * loaded, never loading one: the current registry, then the process registry for
- * the configured slot, then a standalone owner an earlier memory lookup loaded.
- * Undefined means no loaded owner answers; callers then keep their legacy path
- * and its own loading behavior.
- */
 export function resolveLoadedMemoryProviderKind(
   cfg: OpenClawConfig,
 ): "native" | "legacy" | undefined {
@@ -498,7 +474,6 @@ export function resolveLoadedMemoryProviderKind(
   return undefined;
 }
 
-// Standalone managers are intentionally absent from the active plugin registry.
 export function setStandaloneMemoryManagerActive(active: boolean): void {
   standaloneMemoryManagerActive = active;
 }
@@ -521,8 +496,6 @@ function cloneMemoryPublicArtifact(
   };
 }
 
-// The sort below dereferences these fields, so a plugin-supplied artifact
-// missing any of them would crash every status/bridge consumer.
 function isValidMemoryPublicArtifact(
   artifact: MemoryPluginPublicArtifact | null | undefined,
 ): artifact is MemoryPluginPublicArtifact {

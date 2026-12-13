@@ -16,6 +16,7 @@ import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import { captureRuntimeConfigWithSource } from "../config/runtime-config-capture-state.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -57,7 +58,10 @@ export type DefaultInferenceRouteProjection = {
   route: DistributiveOmit<SystemAgentConfiguredRoute, "runConfig" | "sourceConfig"> | null;
   defaultSelection: { explicitIds: string[] };
   auth: unknown;
-  models: unknown;
+  models: {
+    mode: NonNullable<OpenClawConfig["models"]>["mode"];
+    providers: Record<string, ModelProviderConfig>;
+  };
   defaults: unknown;
   agent?: unknown;
   executionAgent?: unknown;
@@ -287,7 +291,7 @@ export async function projectInferenceRoute(
       // Provider model arrays are replaced as a unit by config patches. Keep
       // the whole active provider so concurrent catalog additions cannot be
       // silently erased, including hierarchical model ids.
-      .map(([provider, providerConfig]) => [provider, structuredClone(providerConfig)]),
+      .map(([provider, providerConfig]) => [provider, structuredClone(providerConfig)] as const),
   );
   const rawModel =
     route?.modelTarget === "utility"

@@ -1,5 +1,3 @@
-// Mock-free store/config/workspace helpers and provider-failure fixtures for the embedded-runner
-// model-fallback e2e suite.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -39,7 +37,6 @@ function embeddedParams(
   };
 }
 
-/** Bind the real entry/admission owners after the suite installs its transport mocks. */
 export function createEmbeddedFallbackEntryRunner({
   runEmbeddedAgent,
   runEmbeddedAgentEntry,
@@ -89,11 +86,6 @@ export function createEmbeddedFallbackEntryRunner({
           sessionKey,
           preparation: { kind: "direct" },
           resolveRuntimeOverride: () => undefined,
-          resolveContextEngineHost: (provider, model) => ({
-            id: `embedded-e2e:${provider}/${model}`,
-            label: "embedded runner e2e",
-            capabilities: [],
-          }),
         },
         behavior: options.behavior ?? { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },
@@ -150,8 +142,6 @@ export function makeModelFallbackConfig(primaryProvider = "openai"): OpenClawCon
 export async function withModelFallbackWorkspace<T>(
   fn: (ctx: { agentDir: string; workspaceDir: string }) => Promise<T>,
 ): Promise<T> {
-  // Each e2e case gets isolated agent/workspace dirs because usage stats and
-  // transcripts are part of the fallback behavior under test.
   const root = await fs.realpath(
     // openclaw-temp-dir: allow callback-owned roots must match canonical agent database paths
     await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-model-fallback-")),

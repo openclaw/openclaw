@@ -26,6 +26,7 @@ import {
   assertAuthProfileMigrationStateAtDatabasePath,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
+import { selectNewerMainOAuthCredential } from "./oauth-shared.js";
 import { withAuthProfileCleanup } from "./operation-cleanup.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "./ownership.js";
 import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
@@ -218,6 +219,23 @@ export async function withAuthProfileUsage<T>(
           scopedSharedStore,
           expectedCredential: selected.profiles[profileId],
         };
+        if (reduction.kind === "failure" && reduction.rejectedOAuthAccessHash) {
+          const requested = (
+            !main && local && shared ? mergeAuthProfileStores(shared, local) : observed
+          ).profiles[profileId];
+          if (!requested) {
+            return createAuthProfileUsageReceipt(observed);
+          }
+          input.reduction = {
+            ...reduction,
+            expectedProfile:
+              requested.type === "oauth" &&
+              sharedProfile?.type === "oauth" &&
+              requested !== sharedProfile
+                ? (selectNewerMainOAuthCredential(requested, sharedProfile) ?? requested)
+                : requested,
+          };
+        }
         let receipt: AuthProfileUsageReceipt | undefined;
         const publish = async (
           result: AuthProfileUsageResult,

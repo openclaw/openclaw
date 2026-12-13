@@ -4,9 +4,22 @@ import { typeCheckSources } from "../../test/helpers/typescript.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { defineToolOutputSchema } from "./schema/tool-output-schema.js";
 
+it("shows input constraints without erasing formatted output fields", async () => {
+  const file = await createCodeModeToolApiFile("findRecord", {
+    source: "openclaw",
+    parameters: Type.Object({ query: Type.String({ minLength: 1 }) }),
+    outputSchema: Type.Object(
+      { id: Type.String({ format: "uuid" }) },
+      { additionalProperties: false },
+    ),
+  });
+  expect(file.content).toContain("query: string /* minLength 1 */");
+  expect(file.content).toContain("Promise<{ id: string }>");
+});
+
 it("preserves extended action results within the shared declaration allowance", async () => {
   const fields = {
-    id: Type.String(),
+    id: Type.String({ format: "uuid" }),
     ...Object.fromEntries(
       Array.from({ length: 120 }, (_, index) => [
         `field_${index}_${"x".repeat(85)}`,

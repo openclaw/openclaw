@@ -88,7 +88,6 @@ export async function runEmbeddedAttemptExecutionPhase(
       }
     },
     diagnosticOwner,
-    isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
   });
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");
@@ -162,6 +161,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
+    toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,

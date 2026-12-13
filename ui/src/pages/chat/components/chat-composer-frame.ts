@@ -86,6 +86,7 @@ export function createChatComposerContext(
   const isBusy = props.sending || streaming;
   const canAbort = Boolean(props.canAbort);
   const showAbortableUi = canAbort && !hasTerminalRunStatus(props.runStatus);
+  const onStop = props.onCancelScheduledRetry ?? (showAbortableUi ? props.onAbort : undefined);
   const { submittedProgress, sendingForCurrentSession, runWorking } = progress;
   const composerRunStatus = isSessionRunVisuallyActive(
     sendingForCurrentSession || runWorking,
@@ -267,6 +268,8 @@ export function createChatComposerContext(
     const clearedSubmittedDraft =
       hostDraft === "" && submittedDraft !== "" && target?.value === submittedDraft;
     if (clearedSubmittedDraft) {
+      // A no-op edit can fire beforeinput without input. Its intent ends with this draft.
+      consumeComposerInputIntent(state, draftKey);
       state.pendingClearedSubmittedDraft = {
         key: draftKey,
         value: submittedDraft,
@@ -346,6 +349,7 @@ export function createChatComposerContext(
     submitDraft,
     queueSubmit: queuedSubmit.queueSubmit,
     showAbortableUi,
+    onStop,
     alternateFollowUpMode,
     goalComposer,
   });
@@ -554,6 +558,7 @@ export function createChatComposerContext(
   const runControlsProps = {
     mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
+    canStop: showAbortableUi || Boolean(onStop),
     canSend: canSubmitDraft(visibleDraft),
     submitDisabledReason: props.submitDisabledReason,
     submitPending: props.submitPending,
@@ -579,7 +584,7 @@ export function createChatComposerContext(
     voiceVideoCapable: props.realtimeTalkVideoCapable,
     voiceVideoEnabled: Boolean(props.realtimeTalkVideoStream),
     voiceVideoPending: props.realtimeTalkVideoPending,
-    onAbort: props.onAbort,
+    onAbort: onStop,
     onSend: (event?: Event) => submitDraft(state.composerTextarea?.value ?? props.draft, event),
     onToggleVoice: props.onToggleRealtimeTalk ? toggleRealtimeTalk : undefined,
     onToggleCamera: props.onToggleRealtimeCamera,
@@ -631,7 +636,7 @@ export function createChatComposerContext(
     questionPanelProps,
     showComposerProgress,
     handleKeyDown,
-    stopRunFromEscape: () => stopRunFromEscape({ state, props, showAbortableUi }),
+    stopRunFromEscape: () => stopRunFromEscape({ state, props, onStop }),
     handleBeforeInput,
     handleInput,
     handleSelect,

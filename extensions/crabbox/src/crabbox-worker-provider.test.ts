@@ -155,11 +155,6 @@ function providerWithRunner(
       if (argv[1] === "config" && argv[2] === "show") {
         return commandResult({ stdout: JSON.stringify({ aws: { instanceProfile: "" } }) });
       }
-      if (argv[1] === "egress" && argv.includes("--help")) {
-        return commandResult({
-          stdout: "  --allow-public-destinations\n  --upstream-proxy-env string",
-        });
-      }
       return runCommand(argv, options);
     },
     warn,
@@ -369,17 +364,6 @@ it("stops the owned lease without launching setup when its protected secret is u
     message: expect.stringContaining("protected shared-store entry"),
   });
   expectActions(calls, "warmup inspect stop");
-});
-
-it("rejects a CLI without native public setup egress before allocation", async () => {
-  const runCommand = vi.fn<CrabboxCommandRunner>(async () =>
-    commandResult({ stdout: "--upstream-proxy-env" }),
-  );
-  await expect(
-    providerWithRawRunner(runCommand).provision(SETUP_PROFILE, OPERATION_ID),
-  ).rejects.toThrow("update Crabbox to 0.79.2 or newer");
-  expect(runCommand).toHaveBeenCalledOnce();
-  expect(secretEgressRuntime.withSetupSecretEgress).not.toHaveBeenCalled();
 });
 
 it("rejects setup secrets on non-Linux targets before invoking Crabbox", async () => {

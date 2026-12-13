@@ -529,7 +529,7 @@ export async function deliverAgentCommandResult(
     if (workspaceDir) {
       const normalizeMediaPaths = createReplyMediaPathNormalizer({
         cfg,
-        sessionKey: effectiveSessionKey,
+        sessionKey: opts.runtimePolicySessionKey ?? effectiveSessionKey,
         agentId,
         workspaceDir,
         messageProvider: deliveryChannel,

@@ -50,10 +50,6 @@ export const cfg = { agents: { entries: { main: {} } } };
 export let stateDir: string;
 export let cron: CronService;
 
-/**
- * Seeds the requester session's creator. Pass an email when the test runs scheduled occurrences:
- * those check that the creator's recorded human owner exists as a real profile.
- */
 export function installRequesterCronAuthorityTestHooks(
   createdActor: SessionCreatedActor | (() => SessionCreatedActor) | string = CREATOR,
 ) {
@@ -68,7 +64,7 @@ export function installRequesterCronAuthorityTestHooks(
       { sessionKey: SESSION },
       {
         sessionId: SESSION_ID,
-        updatedAt: 1,
+        updatedAt: Date.now(),
         lifecycleRevision: "original",
         createdActor:
           typeof createdActor === "string"
@@ -98,7 +94,6 @@ export function admission(runId: string, client: GatewayClient, childSessionKey?
     resolvedSessionKey: SESSION,
     sessionId: SESSION_ID,
     client,
-    // The grant admission gives this client's connect scopes.
     grant: decideTurnGrant(client.connect.scopes ?? []),
     request: { message: "Update the maintenance automation", idempotencyKey: runId },
     inputProvenance: childSessionKey
@@ -226,6 +221,7 @@ export async function createCreatorTransportTools(params: {
   trigger?: string;
   inputProvenance?: InputProvenance;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
+  signal?: AbortSignal;
 }): Promise<CreatorTransportTools> {
   const { transport, config, admitted, creator, senderIsOwner } = params;
   const workspaceDir = params.workspaceDir ?? stateDir;
@@ -279,7 +275,7 @@ export async function createCreatorTransportTools(params: {
         {
           token: grant.token,
           captureKey: mcpCapture.captureKey,
-          signal: AbortSignal.timeout(15_000),
+          signal: params.signal ?? AbortSignal.timeout(15_000),
         },
       );
       const message = (await json(response)) as {

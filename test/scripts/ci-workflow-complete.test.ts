@@ -266,6 +266,7 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
         ...process.env,
         FROZEN_TARGET: "false",
         HISTORICAL_TARGET: "false",
+        GITHUB_EVENT_NAME: "",
         NARROW_CHECK_PATHS_JSON: "",
         CHECKOUT_BASE_SHA: "",
         CI_CORE_TYPE_GRAPHS_JSON: "",
@@ -280,6 +281,25 @@ function runChecks(job: string, name: string, env: Record<string, string> = {}) 
 }
 
 describe("CI check failure collection", () => {
+  it.each([
+    ["check-shard", "Run check shard"],
+    ["check-additional-shard", "Run independent checks"],
+  ])("blocks PR legacy-store writes through the %s guards row", (job, step) => {
+    const env = {
+      TASK: "guards",
+      CHECKOUT_BASE_SHA: "base",
+      FAIL_COMMAND: "check:database-first-legacy-stores",
+    };
+    const pr = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "pull_request" });
+    expect(pr.stdout).toContain("CHECK check:database-first-legacy-stores --base base");
+    expect(pr.stdout).toContain("CHECK lint:auth:pairing-account-scope");
+    expect(pr.status, pr.stderr).toBe(1);
+
+    const schedule = runChecks(job, step, { ...env, GITHUB_EVENT_NAME: "schedule" });
+    expect(schedule.status, schedule.stderr).toBe(0);
+    expect(schedule.stdout).not.toContain("CHECK check:database-first-legacy-stores");
+  });
+
   it.each([
     ["native-i18n", "Check native app generated locale parity", "node_setup"],
     ["control-ui-i18n", "Check Control UI locale parity", "node_setup"],

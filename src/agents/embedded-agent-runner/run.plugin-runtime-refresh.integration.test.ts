@@ -160,6 +160,78 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  "owner-refusal",
+  "configured-base-superseded",
+  "configured-pin",
+  "unbound-pin",
+  "refresh-continuation",
+] as const)("keeps inherited generation admission refusals terminal (%s)", async (shape) => {
+  const { PreparedModelRuntimePublicationSupersededError: SupersededError } =
+    await import("../prepared-model-runtime.errors.js");
+  const {
+    bindPreparedPluginGenerationConfiguredBase,
+    createPreparedPluginGeneration,
+    markPreparedPluginGenerationConfigured,
+  } = await import("../prepared-model-runtime.plugin-generation.js");
+  const { withPreparedModelRuntimePluginGenerationScope } =
+    await import("../prepared-model-runtime-generation-scope.js");
+  const base = await acquireRuntime();
+  const configured = base.pluginGeneration;
+  markPreparedPluginGenerationConfigured(configured);
+  const derived = createPreparedPluginGeneration({
+    catalogMode: "static",
+    configuredCatalogEntries: configured.configuredCatalogEntries,
+    inboundPluginRegistry: configured.inboundPluginRegistry,
+    inlineProviderModels: configured.inlineProviderModels,
+    mediaCapabilityProviders: configured.mediaCapabilityProviders,
+    messageToolCatalog: configured.messageToolCatalog,
+    pluginMetadataSnapshot: configured.pluginMetadataSnapshot,
+    preparedStaticProviderCatalog: configured.preparedStaticProviderCatalog,
+    providerStaticModels: configured.providerStaticModels,
+    reusablePluginGeneration: configured,
+    runtimePluginRegistry: { ...configured.pluginRegistry!, tools: [] },
+  });
+  bindPreparedPluginGenerationConfiguredBase(derived, configured);
+  const inherited = {
+    "owner-refusal": derived,
+    "configured-base-superseded": derived,
+    "configured-pin": configured,
+    "unbound-pin": { ...derived },
+    "refresh-continuation": derived,
+  }[shape];
+  const refusal =
+    shape === "owner-refusal"
+      ? new OwnerNotPublishedError("Model runtime replacement is in progress", {
+          admissionBlocked: true,
+        })
+      : new SupersededError("prepared model runtime plugin generation was superseded");
+  acquire.mockClear();
+  if (shape === "refresh-continuation") {
+    acquire.mockResolvedValueOnce(base);
+    queueRefresh({ toolMetas: succeeded("write", "plugins") });
+  } else if (shape === "configured-base-superseded") {
+    acquire.mockRejectedValueOnce(
+      new SupersededError("prepared model runtime plugin generation was superseded"),
+    );
+  }
+  acquire.mockRejectedValueOnce(refusal);
+  const onAttemptStart = vi.fn();
+  await expect(
+    withPreparedModelRuntimePluginGenerationScope(inherited, () => run({ onAttemptStart })),
+  ).rejects.toBe(refusal);
+  expect(acquire.mock.calls.map(([, options]) => options?.pluginGeneration)).toEqual(
+    {
+      "owner-refusal": [derived],
+      "configured-base-superseded": [derived, configured],
+      "configured-pin": [configured],
+      "unbound-pin": [inherited],
+      "refresh-continuation": [derived, undefined],
+    }[shape],
+  );
+  expectCalls(shape === "refresh-continuation" ? 1 : 0, onAttemptStart, attempt);
+});
+
 it("publishes the persisted writer before initial model admission can fail", async () => {
   const { loadSessionEntry, replaceSessionEntry } =
     await import("../../config/sessions/session-accessor.js");
@@ -754,4 +826,87 @@ it.each([
   });
   expect(result.meta.error).toBeUndefined();
   expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes the prepared model runtime generation and continues a settled mid-turn failure", async () => {
+  const firstLease = await acquireRuntime();
+  const secondLease = await acquireRuntime();
+  const disposeFirst = vi.spyOn(firstLease, Symbol.asyncDispose);
+  acquire.mockClear();
+  acquire.mockResolvedValueOnce(firstLease).mockResolvedValueOnce(secondLease);
+
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  const firstMessages = [
+    userMessage("finish the migration"),
+    ...settledWrite(),
+    supersededAssistant,
+  ];
+  attempt.mockImplementationOnce(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: firstMessages,
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  attempt.mockImplementationOnce(async (params) => {
+    expect(disposeFirst).toHaveBeenCalledTimes(1);
+    expect(params.suppressNextUserMessagePersistence).toBe(true);
+    expect(params.prompt).toContain("Continue the current task from the transcript");
+    return makeAttemptResult({
+      assistantTexts: ["Migration finished after runtime reload."],
+      lastAssistant: assistant("Migration finished after runtime reload."),
+    });
+  });
+  buildPayloads.mockImplementation(textPayloads);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(result.meta.error).toBeUndefined();
+  expect(result.payloads).toEqual([{ text: "Migration finished after runtime reload." }]);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(2);
+  expect(acquire.mock.calls[1]?.[1]).toMatchObject({ waitForReplacementPublication: true });
+});
+
+it("bounds prepared model runtime supersession refreshes", async () => {
+  const leases = [await acquireRuntime(), await acquireRuntime(), await acquireRuntime()];
+  acquire.mockClear();
+  for (const lease of leases) {
+    acquire.mockResolvedValueOnce(lease);
+  }
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  attempt.mockImplementation(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: [
+        userMessage("finish the migration"),
+        ...settledWrite(),
+        supersededAssistant,
+      ],
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  buildPayloads.mockReturnValue([{ text: "OpenClaw couldn't finish this reply.", isError: true }]);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(attempt).toHaveBeenCalledTimes(3);
+  expect(acquire).toHaveBeenCalledTimes(3);
+  expect(result.meta.stopReason).toBe("error");
 });

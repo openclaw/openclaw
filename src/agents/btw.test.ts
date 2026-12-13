@@ -1382,6 +1382,8 @@ describe("runBtwSideQuestion", () => {
     expect(btw.listSessionEntriesCoreMock).toHaveBeenCalledWith({
       agentId: "main",
       storePath: markerStorePath,
+      sessionId: "session-1",
+      fields: [],
     });
     expect(btw.loadSessionEntryMock).toHaveBeenCalledWith({
       agentId: "main",

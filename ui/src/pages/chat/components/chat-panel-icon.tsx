@@ -21,7 +21,7 @@ export function HostedPanelIcon(props: {
   onSettled(() => () => favicons.dispose());
   const favicon = () => {
     props.hostedRevision();
-    if (props.tab.favicon) {
+    if (props.tab.favicon !== undefined) {
       return props.tab.favicon;
     }
     const hostname = props.tab.url ? URL.parse(props.tab.url)?.hostname : "";

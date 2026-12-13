@@ -1,14 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  Errored,
-  Loading,
-  Show,
-  createMemo,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { Errored, Loading, Show, createMemo, createSignal, latest, onSettled } from "solid-js";
 import type { ChatInputRegion } from "../../../app/chat-input-owner.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -94,7 +85,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         !data().nativeSnapshot &&
         !data().nativeError &&
         !data().stopError &&
-        isPending(readiness.read),
+        data().loading,
     );
     const createMobileStop = (key: () => string) =>
       readiness.createStop(() => data().rows.find((row) => row.session.key === key()));
@@ -158,7 +149,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
     const Empty = () => (
       <Show when={!data().nativeSnapshot && !data().nativeError}>
         <Show
-          when={!data().hasResult && isPending(readiness.read)}
+          when={!data().hasResult && data().loading}
           fallback={
             canShowEmpty() && (
               <PanelEmptyState
@@ -324,18 +315,57 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           ? "chat.subagentsPanel.showMoreWorking"
           : "chat.subagentsPanel.showMoreFinished",
       );
-    const PageNotice = () => (
-      <Show when={data().pageError}>
-        {(error) => (
-          <div class="chat-subagents__error" role="alert">
-            <span>{error()}</span>
-            <button class="btn btn--sm" type="button" onClick={() => void data().retryPage()}>
-              {t("common.retry")}
-            </button>
-          </div>
-        )}
-      </Show>
-    );
+    const PageNotice = (notice: { scrollPort?: () => HTMLElement | undefined }) => {
+      let retryFocus: HTMLButtonElement | undefined;
+      return (
+        <Show when={data().pageError}>
+          {(error) => (
+            <div class="chat-subagents__error" role="alert">
+              <span>{error()}</span>
+              <button
+                class="btn btn--sm"
+                type="button"
+                onBlur={({ currentTarget }) => {
+                  queueMicrotask(() => {
+                    if (currentTarget.isConnected && retryFocus === currentTarget) {
+                      retryFocus = undefined;
+                    }
+                  });
+                }}
+                onClick={({ currentTarget }) => {
+                  const owner = data();
+                  const retired = owner.retired;
+                  const scrollPort = notice.scrollPort?.();
+                  const doc = currentTarget.ownerDocument;
+                  retryFocus = doc.activeElement === currentTarget ? currentTarget : undefined;
+                  void owner.retryPage().then(() => {
+                    if (scrollPort) {
+                      onSettled(() => {
+                        if (
+                          retryFocus === currentTarget &&
+                          data() === owner &&
+                          owner.retired === retired &&
+                          props.presented &&
+                          !selected() &&
+                          !currentTarget.isConnected &&
+                          doc.activeElement === doc.body &&
+                          scrollPort.isConnected
+                        ) {
+                          retryFocus = undefined;
+                          scrollPort.focus({ preventScroll: true });
+                        }
+                      });
+                    }
+                  });
+                }}
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          )}
+        </Show>
+      );
+    };
     const MoreRows = (paging: { view: ChildView }) => (
       <Show when={data().nextPageViews.includes(paging.view)}>
         <button
@@ -374,7 +404,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 finishedId={finishedId}
                 finishedOpen={finishedOpen()}
                 onToggleFinished={() => setFinishedOpen((value) => !value)}
-                loading={isPending(readiness.read)}
+                loading={data().loading}
                 emptyLoading={emptyLoading()}
                 onScrollPortRef={props.onScrollPortRef}
                 listRef={(element, firstButton) => {
@@ -406,7 +436,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                         </button>
                       </div>
                     )}
-                    <PageNotice />
+                    <PageNotice scrollPort={() => mobileList} />
                     <ChatSubagentsNative
                       snapshot={data().nativeSnapshot}
                       error={data().nativeError}
@@ -428,14 +458,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               sessionKey={props.sessionKey}
               agentId={props.agentId}
               rows={data().rows}
-              loading={isPending(readiness.read)}
+              loading={data().loading}
               emptyLoading={emptyLoading()}
               error={data().stopError}
               hasResult={data().hasResult}
               nextPageViews={data().nextPageViews}
               canShowEmpty={canShowEmpty()}
               formatCount={formatCount}
-              pageNotice={<PageNotice />}
+              pageNotice={(scrollPort) => <PageNotice scrollPort={scrollPort} />}
               moreLabel={moreLabel}
               loadingMore={data().loadingMore}
               onLoadMore={(view) => data().loadMore(view)}
@@ -459,10 +489,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           fallback={
             <Show when={props.mobile === undefined}>
               <ReadBoundary>
-                <div
-                  class="chat-subagents__list"
-                  aria-busy={isPending(readiness.read) ? "true" : "false"}
-                >
+                <div class="chat-subagents__list" aria-busy={data().loading ? "true" : "false"}>
                   {data().stopError && (
                     <div class="chat-subagents__error" role="alert">
                       <span>{data().stopError}</span>

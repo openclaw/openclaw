@@ -36,7 +36,11 @@ export function isMcpHttpSessionExpired(
     session.transport instanceof OpenClawStreamableHTTPClientTransport &&
     session.transport.sessionId !== undefined &&
     error instanceof SdkHttpError &&
-    error.status === 404
+    (error.status === 404 ||
+      (error.status === 400 &&
+        /\b(?:invalid session|no valid session id provided|server not initialized)\b/i.test(
+          String(error.data.text),
+        )))
   );
 }
 

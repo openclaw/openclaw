@@ -16,22 +16,21 @@ export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
   toolsAllow?: string[],
   options?: { toolMeta?: (tool: T) => { pluginId: string } | undefined },
 ): T[] {
-  if (!toolsAllow) {
-    return tools;
-  }
-  const allowed = new Set(applyEmbeddedAttemptToolsAllow(tools, toolsAllow, options));
-  return tools.map((tool) => {
-    // An unavailable tool can still run part of its work (a scoped read split); only an
-    // inert refusal keeps its own message.
-    if (allowed.has(tool) || readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-      return tool;
-    }
-    const gated = gateAgentToolExecution(
-      tool,
-      `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
-    );
-    // Plugin and MCP ownership keep the catalog id; copying it also copies availability, so
-    // re-mark as a run-policy refusal: an allowlist that names nothing callable stays an error.
-    return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, gated), true);
+  return applyEmbeddedAttemptToolsAllow(tools, toolsAllow, {
+    ...options,
+    onDenied(tool) {
+      // An unavailable tool can still run part of its work (a scoped read split); only an
+      // inert refusal keeps its own message.
+      if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+        return tool;
+      }
+      const gated = gateAgentToolExecution(
+        tool,
+        `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+      );
+      // Plugin and MCP ownership keep the catalog id; copying it also copies availability, so
+      // re-mark as a run-policy refusal: an allowlist that names nothing callable stays an error.
+      return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, gated), true);
+    },
   });
 }

@@ -446,7 +446,9 @@ inter-session user turns that only have provenance metadata.
 **OpenRouter Gemini**
 
 - Thought signature cleanup: strip non-base64 `thought_signature` values
-  (keep base64).
+  (keep base64), except serialized `reasoning.encrypted` details on tool calls,
+  which replay as `reasoning_details` so stored history matches the request
+  that first sent them.
 
 **OpenRouter Anthropic**
 

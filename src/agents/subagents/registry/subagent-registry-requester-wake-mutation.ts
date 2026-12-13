@@ -2,6 +2,7 @@ import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-li
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
+import { getFollowupForCohort } from "../completion/session-followup-completion.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import type {
   RequesterWakeCommittedWrite,
@@ -138,6 +139,32 @@ export function hasPendingRequesterSettlement(
   );
 }
 
+export async function settleLastRequesterWake(
+  batch: readonly SubagentRunRecord[],
+  wake: RequesterSettleWakeState | undefined,
+  error: string,
+): Promise<string | undefined> {
+  const requester = batch[0];
+  const runId = wake?.requesterRunId;
+  if (
+    !requester ||
+    !wake?.requesterYieldBatch ||
+    !runId ||
+    listSubagentRunsForRequester(requester.requesterSessionKey, {
+      requesterAgentId: requester.requesterAgentId,
+      requesterStorePath: requester.requesterStorePath ?? null,
+    }).some((child) => hasRequesterWakeForRun(child, runId))
+  ) {
+    return undefined;
+  }
+  const completion = getFollowupForCohort(batch);
+  if (completion?.ownsExecution(runId)) {
+    await completion.settle(runId, { status: "error", error });
+    completion.finishExecution(runId);
+  }
+  return runId;
+}
+
 /** Retain the observed outcome until its commit and requester lifecycle effect settle. */
 export function createRequesterWakeSettlement(params: {
   context: SubagentLifecycleWakeContext;
@@ -203,19 +230,14 @@ export function createRequesterWakeSettlement(params: {
       }
       if (settlesMembers) {
         const requester = batch[0];
-        // A missed wake ends the yielded request only after its last child partition settles.
-        const runId = admittedWake?.requesterRunId;
-        if (
-          !admittedWake?.pauseNotice &&
-          admittedWake?.requesterYieldBatch &&
-          requester?.completionRequesterSessionId &&
-          runId &&
-          outcome?.delivered !== true &&
-          !listSubagentRunsForRequester(requester.requesterSessionKey, {
-            requesterAgentId: requester.requesterAgentId,
-            requesterStorePath: requester.requesterStorePath ?? null,
-          }).some((child) => hasRequesterWakeForRun(child, runId))
-        ) {
+        const runId = admittedWake?.pauseNotice
+          ? undefined
+          : await settleLastRequesterWake(
+              batch,
+              admittedWake,
+              outcome?.error ?? "Requester continuation failed before execution.",
+            );
+        if (runId && requester?.completionRequesterSessionId && outcome?.delivered !== true) {
           // A newer turn, reset, or Stop cannot inherit this batch's terminal.
           await persistGatewaySessionLifecycleEvent({
             sessionKey: requester.requesterSessionKey,

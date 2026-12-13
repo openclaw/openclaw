@@ -37,7 +37,6 @@ const carriers = resolveGlobalSingleton(
   () => new Map<string, Carrier>(),
 );
 
-/** Independent leases share native scheduling, never their ownership or expiry. */
 export function acquireLeaseHeartbeatCarrier(params: {
   key: string;
   data: LeaseHeartbeatWorkerData;
@@ -66,7 +65,6 @@ export function acquireLeaseHeartbeatCarrier(params: {
     worker.once("online", onOnline);
     worker.once("error", onError);
     worker.once("exit", (code) => {
-      // Retained Worker objects must not keep completed lease caller contexts.
       worker.off("online", onOnline);
       worker.off("error", onError);
       owned.exitCode = code;
@@ -105,8 +103,6 @@ export function acquireLeaseHeartbeatCarrier(params: {
         carriers.delete(params.key);
       }
       owned.stopping = (async () => {
-        // Closed members admit no new SQLite work. Join the in-flight operation:
-        // terminating inside a native write can strand its connection's write lock.
         const progress = new BigInt64Array(owned.renewalProgress);
         let observed = Atomics.load(progress, 0);
         while (observed % 2n === 1n && owned.exitCode === undefined) {
@@ -145,7 +141,6 @@ export function acquireLeaseHeartbeatCarrier(params: {
     if (reply && "closed" in reply) {
       closed();
     } else if (reply && "startupError" in reply && member.stopping) {
-      // A failed native close cannot strand this lease or leave shared custody uncertain.
       void stopCarrier().catch(member.closed.reject);
     } else {
       member.message?.(reply);

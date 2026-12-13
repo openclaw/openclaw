@@ -1,12 +1,13 @@
 // Control UI tests cover the Updates history, run breakdown and debug report through a mocked Gateway.
 import path from "node:path";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { createUpdateRunRecordFixture } from "../../../src/infra/update-run-record.test-support.ts";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import { UpdateRunRecordSchema } from "../../../src/infra/update-run-schema.ts";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -201,15 +202,21 @@ const DEBUG_REPORT = [
   "- Trigger: campaign",
 ].join("\n");
 
+type UpdatesScenario = Pick<
+  Parameters<typeof installMockGateway>[1] & object,
+  "serverVersion" | "updateAvailable" | "updateSchedule"
+>;
+
 async function openUpdates(
   page: Page,
   runs: UpdateRunRecord[],
-  latest: UpdateRunRecord,
-  serverVersion?: string,
+  latest: UpdateRunRecord | null,
+  scenario: UpdatesScenario = {},
+  route = "settings/updates",
 ) {
-  const running = latest.status === "running";
+  const running = latest?.status === "running";
   const gateway = await installMockGateway(page, {
-    serverVersion,
+    ...scenario,
     featureMethods: [
       "config.get",
       "update.status",
@@ -219,7 +226,11 @@ async function openUpdates(
     ],
     operatorScopes: ["operator.read", "operator.admin"],
     methodResponses: {
-      "update.status": running ? { activeRun: latest } : { lastRun: latest },
+      "update.status": {
+        ...(running ? { activeRun: latest } : { lastRun: latest }),
+        ...(scenario.updateAvailable ? { updateAvailable: scenario.updateAvailable } : {}),
+        ...(scenario.updateSchedule ? { schedule: scenario.updateSchedule } : {}),
+      },
       "update.runs.list": { runs },
       "update.runs.get": { run: runs[1], debugReport: DEBUG_REPORT },
     },
@@ -238,352 +249,457 @@ async function openUpdates(
       respond({ runs: ledger.slice(0, limit) });
     });
   }, runs);
-  expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
+  expect((await page.goto(`${suite.server.baseUrl}${route}`))?.status()).toBe(200);
   await gateway.waitForRequest("update.runs.list");
   return gateway;
 }
 
+const pageOptions = (width: number, colorScheme: "dark" | "light" = "dark") => ({
+  colorScheme,
+  ...createControlUiE2eContextOptions(),
+  viewport: { width, height: 1400 },
+});
+const available = { channel: "stable", currentVersion: "2026.12.2", latestVersion: "2026.12.3" };
+const shot = (page: Page, name: string) =>
+  page.locator("main").screenshot({ path: path.join(suite.artifactDir, `${name}.png`) });
+const steps = (root: Locator) =>
+  root
+    .locator(".updates-steps [data-step]")
+    .evaluateAll((items) =>
+      items.map(
+        (item) =>
+          `${item.getAttribute("data-step")}:${item.getAttribute("data-status")}:${item.querySelector(".updates-steps__detail")?.textContent}`,
+      ),
+    );
+
 suite.define(() => {
-  it.each([1280, 420])(
-    "shows update history, breakdown and debug report at %i px",
+  it.each([1280, 820, 400])(
+    "shows the timeline, past update details and the debug report at %i px",
     async (width) => {
-      await suite.withPage(
-        {
-          colorScheme: "dark",
-          ...createControlUiE2eContextOptions(),
-          viewport: { width, height: 1000 },
-        },
-        async ({ page }) => {
-          const runs = seededRuns(Date.now());
-          const gateway = await openUpdates(page, runs, runs[0]!);
-          const history = page.locator(".updates-history");
-          await expect
-            .poll(() => history.getByTestId("updates-history-summary").textContent())
-            .toBe("Updated to 2026.12.2 in 2m 10s · Gateway was down 26s.");
-          // The launcher's ready check, which ends the restart, is the release update's verification.
-          const attempt = page.locator("openclaw-update-run-view").first();
-          const checklist = attempt.locator(".update-run-view__phases");
-          await expect
-            .poll(() => checklist.locator('[data-step="restarting"]').getAttribute("data-status"))
-            .toBe("completed");
-          await attempt.screenshot({
-            path: path.join(suite.artifactDir, `updates-latest-attempt-${width}.png`),
-          });
-          expect(await checklist.locator('[data-step="verifying"]').count()).toBe(0);
-          expect(await history.locator(".updates-history__row").count()).toBe(4);
-          // Dividers separate side-by-side updates from the older in-place one.
-          expect(await history.locator(".updates-history__divider").allTextContents()).toEqual([
-            "Side-by-side updates",
-            "In-place updates",
-          ]);
-          const breakdown = history.locator(".updates-history__breakdown");
-          expect(
-            await breakdown
-              .locator('[data-step="prepare:pack"] .updates-history__duration')
-              .textContent(),
-          ).toBe("48s");
-          expect(
-            await breakdown.locator('[data-step="other"] .updates-history__duration').textContent(),
-          ).toBe("1s");
-          expect(await breakdown.locator('[data-segment="restarting"]').count()).toBe(1);
-          await history.screenshot({
-            path: path.join(suite.artifactDir, `updates-history-success-${width}.png`),
-          });
+      await suite.withPage(pageOptions(width), async ({ page }) => {
+        const runs = seededRuns(Date.now());
+        const gateway = await openUpdates(page, runs, runs[0]!, {
+          serverVersion: "2026.12.2",
+          updateAvailable: available,
+        });
+        // From the first paint: the ledger and the status read settle without moving content.
+        await page.locator(".updates-facts").waitFor();
+        const shifts = await observeLayoutShifts(page);
+        const timeline = page.locator(".updates-timeline");
+        const current = timeline.locator("> .updates-event").first();
+        await expect
+          .poll(() => current.locator(".updates-event__title").textContent())
+          .toBe("2026.12.3 is available");
+        expect(
+          await current
+            .getByRole("button", { name: "Update and restart", exact: true })
+            .getAttribute("class"),
+        ).toContain("primary");
+        // The three newest updates; the older in-place one waits behind Show all.
+        await expect.poll(() => timeline.locator("[data-run-id]").count()).toBe(3);
+        expect(
+          await timeline.locator("[data-run-id] .updates-event__title").allTextContents(),
+        ).toEqual([
+          "Updated to 2026.12.2",
+          "Update to 2026.12.1 didn’t finish",
+          "Update to 2026.11.4-beta.2 rolled back",
+        ]);
+        const success = timeline.locator(`[data-run-id="${runs[0]!.runId}"]`);
+        expect(await success.locator(".updates-event__meta span").allTextContents()).toEqual([
+          "from 2026.12.1",
+          "2m 10s",
+          "Gateway offline 26s",
+          "Control UI",
+        ]);
+        // The estimate is shown once, in the facts, in whole minutes.
+        expect(await page.locator(".updates-facts").textContent()).toContain(
+          "Typical updateAbout 3m",
+        );
+        await success.getByText("Show details", { exact: true }).click();
+        // A release update's launcher ready check ends the restart, so Verify reads Done.
+        expect(await steps(success)).toEqual([
+          "prepare:done:1m 32s",
+          "check:done:8s",
+          "restart:done:Offline 26s",
+          "verify:done:Done",
+        ]);
+        await shot(page, `updates-available-${width}`);
 
-          await history.locator('[data-run-id="6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e04"]').click();
-          await expect.poll(() => breakdown.textContent()).toContain("Downtime not recorded");
+        const failed = timeline.locator(`[data-run-id="${runs[1]!.runId}"]`);
+        expect(await failed.locator(".updates-event__body").textContent()).toBe(
+          "The update stopped before it finished. Nothing changed, and your chats kept running.",
+        );
+        await failed.getByText("Show details", { exact: true }).click();
+        expect((await steps(failed))[0]).toBe("prepare:failed:Failed after 1m 9s");
+        // An older failure is history: it offers no retry.
+        expect(
+          await failed.getByRole("button", { name: "Retry update", exact: true }).count(),
+        ).toBe(0);
+        await failed.getByText("Error output", { exact: true }).click();
+        expect(await failed.locator(".updates-output pre").textContent()).toContain(
+          "npm error network aborted",
+        );
+        // A failed read (for example during a restart) leaves a working retry.
+        const match = { debugReport: true };
+        const after = await gateway.deferNext("update.runs.get", match);
+        await failed.getByRole("button", { name: "Copy debug report", exact: true }).click();
+        await gateway.waitForRequest("update.runs.get", { after, match });
+        await gateway.rejectDeferred(
+          "update.runs.get",
+          { code: "UNAVAILABLE", message: "update.runs.get unavailable during gateway restart" },
+          { match },
+        );
+        const reportAlert = failed.locator(".updates-report [role=alert]");
+        await expect.poll(() => reportAlert.textContent()).toContain("gateway restart");
+        await reportAlert.getByRole("button", { name: "Retry", exact: true }).click();
+        const preview = failed.getByLabel("Debug report", { exact: true });
+        await expect.poll(() => preview.inputValue()).toBe(DEBUG_REPORT);
+        expect((await gateway.getRequests("update.runs.get")).at(-1)?.params).toEqual({
+          runId: runs[1]!.runId,
+          debugReport: true,
+        });
+        await shot(page, `updates-past-failure-${width}`);
 
-          await history.locator('[data-run-id="6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e03"]').click();
-          const failure = history.locator(".updates-history__failure");
-          await expect
-            .poll(() => failure.textContent())
-            .toContain("This update rolled back to 2026.11.3.");
+        const result = await shifts.evaluate((probe) => probe.read());
+        await import("node:fs/promises").then((fs) =>
+          fs.writeFile(
+            path.join(suite.artifactDir, `shifts-${width}.json`),
+            JSON.stringify(result, null, 1),
+          ),
+        );
+        // Below 900 px the facts sit under the timeline and stay usable while past updates load,
+        // so they move down once when the history arrives; beside the timeline nothing moves.
+        if (width > 900) {
+          expect(result.value, `layout shift at ${width}px`).toBeLessThan(0.01);
+        }
 
-          await history.locator('[data-run-id="6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e02"]').click();
-          await expect.poll(() => failure.textContent()).toContain("Failed at prepare:install.");
-          expect(await failure.textContent()).toContain("ECONNRESET");
-          // An older failure is history: it offers no retry or retry advice.
-          expect(
-            await failure.getByRole("button", { name: "Retry update", exact: true }).count(),
-          ).toBe(0);
-          expect(await failure.textContent()).not.toContain("Retry the update.");
-          await failure.getByText("Error output", { exact: true }).click();
-          expect(await failure.locator(".updates-history__stderr pre").textContent()).toContain(
-            "npm error network aborted",
-          );
-          // A failed read (for example during a restart) leaves a working retry.
-          const match = { debugReport: true };
-          const after = await gateway.deferNext("update.runs.get", match);
-          await history.getByRole("button", { name: "Copy debug report", exact: true }).click();
-          await gateway.waitForRequest("update.runs.get", { after, match });
-          await gateway.rejectDeferred(
-            "update.runs.get",
-            { code: "UNAVAILABLE", message: "update.runs.get unavailable during gateway restart" },
-            { match },
-          );
-          const reportAlert = history.locator(".updates-history__report [role=alert]");
-          await expect.poll(() => reportAlert.textContent()).toContain("gateway restart");
-          await reportAlert.getByRole("button", { name: "Retry", exact: true }).click();
-          const preview = history.getByLabel("Debug report", { exact: true });
-          await expect.poll(() => preview.inputValue()).toBe(DEBUG_REPORT);
-          const requests = await gateway.getRequests("update.runs.get");
-          expect(requests.at(-1)?.params).toEqual({
-            runId: "6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e02",
-            debugReport: true,
-          });
-          await history.screenshot({
-            path: path.join(suite.artifactDir, `updates-history-failure-${width}.png`),
-          });
-        },
-      );
+        // Show all: every update grouped by month, including the older in-place one.
+        await timeline.getByRole("link", { name: "Show all updates" }).click();
+        await page.waitForURL("**/settings/updates?tab=history");
+        await expect.poll(() => timeline.locator("[data-run-id]").count()).toBe(4);
+        expect(await timeline.locator(".updates-month").count()).toBeGreaterThan(0);
+        expect((await gateway.getRequests("update.runs.list")).at(-1)?.params).toEqual({
+          limit: 100,
+        });
+        await shot(page, `updates-history-${width}`);
+      });
     },
   );
 
-  it("offers plugin advice for a plugin failure and names the live version after a rollback", async () => {
-    const options = {
-      colorScheme: "dark" as const,
-      ...createControlUiE2eContextOptions(),
-      viewport: { width: 1280, height: 1000 },
-    };
+  it("leads a current failure with its recovery and stays responsive", async () => {
     const now = Date.now();
+    const runs = seededRuns(now);
+    await suite.withPage(pageOptions(1280), async ({ page }) => {
+      await openUpdates(page, [runs[1]!, runs[0]!], runs[1]!);
+      const current = page.locator(".updates-timeline > .updates-event").first();
+      await expect
+        .poll(() => current.locator(".updates-event__title").textContent())
+        .toBe("Couldn’t update to 2026.12.1");
+      // A network failure leads with Retry.
+      const retry = current.getByRole("button", { name: "Retry update", exact: true });
+      expect(await retry.getAttribute("class")).toContain("primary");
+      expect(await retry.isEnabled()).toBe(true);
+      await current.getByText("Show details", { exact: true }).click();
+      expect((await steps(current))[0]).toBe("prepare:failed:Failed after 1m 9s");
+      // Internal step names and codes stay in the debug report.
+      expect(await current.textContent()).not.toMatch(/prepare:install|install-failed/u);
+      await shot(page, "updates-failed-1280");
+    });
+    // A plugin failure leads with Ask OpenClaw: a retry runs into the same plugin.
     const pluginRun = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e06", {
       trigger: "control-ui",
-      status: "succeeded",
+      status: "failed",
+      reason: "plugin-failed",
+      origin: { cause: "plugin-failed" },
       createdAtMs: now - 200 * S,
       updatedAtMs: now - 60 * S,
-      finishedAtMs: now - 70 * S,
-      target: { channel: "stable", kind: "package", version: "2026.12.2" },
-      before: { version: "2026.12.1" },
-      after: { version: "2026.12.2" },
+      finishedAtMs: now - 60 * S,
+      target: { channel: "stable", kind: "package", version: "2026.12.3" },
+      before: { version: "2026.12.2" },
       steps: [
         ...phases(now - 200 * S, [
           ["requested", S],
           ["staging", 90 * S],
-          ["activating", S],
-          ["restarting", 30 * S],
+          ["validating", 9 * S],
         ]),
         {
           step: "plugins",
           status: "failed",
-          startedAtMs: now - 70 * S,
+          startedAtMs: now - 100 * S,
           endedAtMs: now - 60 * S,
           failureFacts: [
             {
               check: "plugins",
-              code: "plugin-maintenance-retry",
-              message: "Run `openclaw plugins update acme-widgets` to retry.",
+              code: "plugin-load-failed",
+              pluginId: "acme-widgets",
+              message: "acme-widgets didn’t load.",
             },
           ],
         },
       ],
     });
-    // An interrupted preview settles as skipped, but it is a failed update, not a quiet check.
-    const interruptedPreview = createUpdateRunRecordFixture(
-      "6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e07",
-      {
-        trigger: "control-ui",
-        status: "skipped",
-        reason: "interrupted",
-        createdAtMs: now - 3600 * S,
-        updatedAtMs: now - 3590 * S,
-        finishedAtMs: now - 3590 * S,
-        target: { channel: "stable", kind: "package", version: "2026.12.2" },
-        before: { version: "2026.12.1" },
-        steps: phases(now - 3600 * S, [["requested", 10 * S]], "skipped"),
-      },
-    );
-    await suite.withPage(options, async ({ page }) => {
-      // The newest in-place run's plugin failure stays selected over an older staged release.
-      await openUpdates(page, [pluginRun, interruptedPreview, seededRuns(now)[0]!], pluginRun);
-      const failure = page.locator(".updates-history .updates-history__failure");
-      await expect
-        .poll(() => failure.textContent())
-        .toContain("Next: Run `openclaw plugins update acme-widgets` to retry.");
-      expect(await page.locator(".updates-history__row").count()).toBe(3);
-      expect(await page.locator(".updates-history__quiet").count()).toBe(0);
-      expect(await failure.textContent()).toContain("Failed at plugins.");
-      expect(await failure.textContent()).not.toContain("Retry the update.");
-      // The core update finished; a core retry would not repair the plugin.
-      expect(await failure.getByRole("button", { name: "Retry update", exact: true }).count()).toBe(
-        0,
-      );
-      await page.locator(".updates-history").screenshot({
-        path: path.join(suite.artifactDir, "updates-history-plugin-failure-1280.png"),
+    await suite.withPage(pageOptions(1280, "light"), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: [
+          "config.get",
+          "update.status",
+          "update.run",
+          "update.runs.list",
+          "update.runs.get",
+          "openclaw.chat",
+        ],
+        operatorScopes: ["operator.read", "operator.write", "operator.admin"],
+        methodResponses: {
+          "update.status": { lastRun: pluginRun },
+          "update.runs.list": { runs: [pluginRun] },
+          "update.runs.get": { run: pluginRun },
+        },
       });
-    });
-
-    const rollbackRun = seededRuns(now)[2]!;
-    await suite.withPage(options, async ({ page }) => {
-      // The latest run rolled back to 2026.11.3, but the live Gateway now runs another version.
-      await openUpdates(page, [rollbackRun], rollbackRun, "2026.11.5");
-      const failure = page.locator(".updates-history .updates-history__failure");
+      expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
+      await gateway.waitForRequest("update.runs.list");
+      const current = page.locator(".updates-timeline > .updates-event").first();
       await expect
-        .poll(() => failure.textContent())
-        .toContain("This update rolled back to 2026.11.3. Gateway is now running 2026.11.5.");
-      expect(await failure.textContent()).not.toContain("Gateway is running 2026.11.3 again.");
-      await page.locator(".updates-history").screenshot({
-        path: path.join(suite.artifactDir, "updates-history-rollback-serving-1280.png"),
-      });
-    });
-    await suite.withPage(options, async ({ page }) => {
-      await openUpdates(page, [rollbackRun], rollbackRun, "2026.11.3");
-      await expect
-        .poll(() => page.locator(".updates-history .updates-history__failure").textContent())
-        .toContain("Gateway is running 2026.11.3 again.");
+        .poll(() => current.locator(".updates-event__body").first().textContent())
+        .toContain("The acme-widgets plugin didn’t load in the new version.");
+      const ask = current.getByRole("button", { name: "Ask OpenClaw", exact: true });
+      await expect.poll(() => ask.getAttribute("class")).toContain("primary");
+      expect(
+        await current
+          .getByRole("button", { name: "Retry update", exact: true })
+          .getAttribute("class"),
+      ).not.toContain("primary");
+      expect(await gateway.getRequests("update.run")).toHaveLength(0);
+      await shot(page, "updates-plugin-failure-light-1280");
     });
   });
 
-  it("shows live elapsed time for the running update and hides the strip with one run", async () => {
-    await suite.withPage(
-      {
-        colorScheme: "dark",
-        ...createControlUiE2eContextOptions(),
-        viewport: { width: 1280, height: 1000 },
-      },
-      async ({ page }) => {
-        const now = Date.now();
-        const running = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e05", {
-          trigger: "control-ui",
-          phase: "staging",
-          status: "running",
-          createdAtMs: now - 75 * S,
-          updatedAtMs: now,
-          finishedAtMs: null,
-          target: { channel: "stable", kind: "package", version: "2026.12.2" },
-          before: { version: "2026.12.1" },
-          steps: [
-            ...phases(now - 75 * S, [["requested", S]]),
-            { step: "staging", status: "in_progress", startedAtMs: now - 74 * S },
-            { step: "prepare:pack", status: "in_progress", startedAtMs: now - 60 * S },
-          ],
-        });
-        await openUpdates(page, [running], running);
-        const history = page.locator(".updates-history");
+  it("shows a running update, then the restart", async () => {
+    const now = Date.now();
+    const running = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e05", {
+      trigger: "control-ui",
+      phase: "staging",
+      status: "running",
+      createdAtMs: now - 75 * S,
+      updatedAtMs: now,
+      finishedAtMs: null,
+      target: { channel: "stable", kind: "package", version: "2026.12.3" },
+      before: { version: "2026.12.2" },
+      steps: [
+        ...phases(now - 75 * S, [["requested", S]]),
+        { step: "staging", status: "in_progress", startedAtMs: now - 74 * S },
+      ],
+    });
+    const restarting = createUpdateRunRecordFixture(running.runId, {
+      ...running,
+      phase: "restarting",
+      steps: [
+        ...phases(now - 75 * S, [
+          ["requested", S],
+          ["staging", 60 * S],
+          ["validating", 5 * S],
+          ["activating", S],
+        ]),
+        { step: "restarting", status: "in_progress", startedAtMs: now - 8 * S },
+      ],
+    });
+    for (const [run, title, current, note] of [
+      [running, "Updating to 2026.12.3", "prepare:current", "You can leave this page."],
+      [restarting, "Gateway is restarting", "restart:current", "reconnects on its own"],
+    ] as const) {
+      await suite.withPage(pageOptions(1280), async ({ page }) => {
+        await openUpdates(page, [run, ...seededRuns(now)], run);
+        const event = page.locator(".updates-timeline > .updates-event").first();
+        await expect.poll(() => event.locator(".updates-event__title").textContent()).toBe(title);
         await expect
-          .poll(() =>
-            history.locator('[data-step="prepare:pack"] .updates-history__duration').textContent(),
-          )
-          .toMatch(/^1m( \d+s)?$/u);
-        expect(await history.locator(".updates-history__rows").count()).toBe(0);
-        await expect
-          .poll(() =>
-            page
-              .locator(
-                '.update-run-view__phases [data-step="staging"] .update-run-view__step-status',
-              )
-              .textContent(),
-          )
-          .toMatch(/^In progress · 1m 1\ds$/u);
-        await page.locator("main").screenshot({
-          path: path.join(suite.artifactDir, "updates-history-running-1280.png"),
-        });
-      },
-    );
+          .poll(async () => (await steps(event)).find((step) => step.includes(":current")))
+          .toMatch(new RegExp(`^${current}:`, "u"));
+        expect(await event.textContent()).toContain(note);
+        expect(await event.getByRole("button").count()).toBe(0);
+        await shot(page, `updates-${run.phase}-1280`);
+      });
+    }
   });
 
-  it.each([1280, 420])("shows real-shaped update histories at %i px", async (width) => {
-    const options = {
-      colorScheme: "dark" as const,
-      ...createControlUiE2eContextOptions(),
-      // Tall enough that each history screenshot fits without scrolling the app's main pane.
-      viewport: { width, height: 3200 },
+  it("names the install and channel for Git, immutable and extended-stable installs", async () => {
+    const runs = seededRuns(Date.now());
+    const git = {
+      channel: "dev",
+      currentVersion: "2026.12.2",
+      latestVersion: "2026.12.2",
+      currentSha: "a".repeat(40),
+      repositoryUrl: "https://github.com/example/openclaw",
     };
-    const shot = (page: Page, name: string) =>
-      page.locator(".updates-history").screenshot({
-        path: path.join(suite.artifactDir, `updates-real-${name}-${width}.png`),
+    await suite.withPage(pageOptions(1280, "light"), async ({ page }) => {
+      await openUpdates(page, runs, runs[0]!, {
+        serverVersion: "2026.12.2",
+        updateAvailable: git,
+        updateSchedule: {
+          channel: "dev",
+          autoEnabled: false,
+          install: {
+            kind: "git",
+            git: { status: "behind", ...git, upstreamSha: "c".repeat(40), commitsBehind: 5 },
+          },
+        },
       });
-    // In-place CLI updates with Doctor warnings among skipped dry runs and Control UI checks.
-    await suite.withPage(options, async ({ page }) => {
-      await openUpdates(page, inPlaceRuns, inPlaceRuns[0]!);
-      const history = page.locator(".updates-history");
+      const current = page.locator(".updates-timeline > .updates-event").first();
       await expect
-        .poll(() => history.getByTestId("updates-history-summary").textContent())
-        .toBe("Updated to 2026.11.10 in 52m 6s.");
-      expect(await history.locator(".updates-history__row").count()).toBe(3);
-      const quiet = history.locator(".updates-history__quiet");
-      expect(await quiet.textContent()).toMatch(
-        /^\+ Checks and rebuilds with no version change \(6\) · Sep \d+ – Sep \d+$/u,
-      );
-      const breakdown = history.locator(".updates-history__breakdown");
-      expect(await breakdown.getAttribute("data-run-id")).toBe(inPlaceRuns[0]!.runId);
-      // Only a total was recorded: no stage bar, step list, admission chips or "Other".
-      expect(await breakdown.locator(".updates-history__unstaged").textContent()).toBe(
-        "Total 52m 6s. Stage timings weren't recorded for this update.",
-      );
+        .poll(() => current.locator(".updates-event__title").textContent())
+        .toBe("5 new commits on main");
       expect(
-        await breakdown
-          .locator(".updates-history__stack, .updates-history__step, .updates-history__chip")
-          .count(),
-      ).toBe(0);
-      const warningCount = inPlaceRuns[0]!.steps.filter((step) =>
-        step.step.startsWith("warning:"),
-      ).length;
-      const warnings = breakdown.locator(".updates-history__warnings");
-      expect(await warnings.locator("> summary").textContent()).toBe(`Warnings (${warningCount})`);
-      // The automation warnings differ only in name and id: one line with their count.
-      await warnings.locator("> summary").click();
-      expect(await warnings.locator(".updates-history__warning-count").allTextContents()).toEqual([
-        `${warningCount - 1}×`,
-        "1×",
-      ]);
-      expect(await warnings.locator(".updates-history__warning-text").first().textContent()).toBe(
-        "Inference account was not migrated: The saved account no longer matches and no usable upgrade receipt proves it is the same account.",
+        await current.getByRole("link", { name: "Compare on GitHub" }).getAttribute("target"),
+      ).toBe("_blank");
+      expect(await page.locator(".updates-facts").textContent()).toContain(
+        "Installed asGit checkout on main",
       );
-      expect(await history.textContent()).not.toMatch(/an unknown version|—/u);
-      await shot(page, "in-place");
-      await quiet.click();
-      expect(await history.locator(".updates-history__row").count()).toBe(9);
-      await shot(page, "in-place-quiet");
+      await shot(page, "updates-git-light-1280");
     });
-    // A release-managed Git install: daily same-version rebuilds, failed runs, and ledger notes.
-    await suite.withPage(options, async ({ page }) => {
-      await openUpdates(page, releaseGitRuns, releaseGitRuns[0]!);
-      const history = page.locator(".updates-history");
-      await expect
-        .poll(() => history.getByTestId("updates-history-summary").textContent())
-        .toBe("Updated to 2026.12.2 in 17m 23s.");
-      // The newest 25 runs hold 10 same-version rebuilds or skipped checks and 15 version changes
-      // or failures (a same-version rebuild whose plugin step failed counts); the list shows 10.
-      expect(await history.locator(".updates-history__quiet").textContent()).toContain("(10)");
-      expect(await history.locator(".updates-history__row").count()).toBe(10);
-      const breakdown = history.locator(".updates-history__breakdown");
-      expect(await breakdown.getAttribute("data-run-id")).toBe(releaseGitRuns[0]!.runId);
-      // Ledger notes leave the stage list: only timed stages and their sub-steps remain.
-      expect(
-        await breakdown
-          .locator(
-            '[data-step^="warning:"], [data-step^="notice:"], [data-step^="diagnostic:"], [data-step^="finalize:"], [data-step="post-activation doctor inspections"]',
-          )
-          .count(),
-      ).toBe(0);
-      expect(await breakdown.locator(".updates-history__step").count()).toBeGreaterThan(3);
-      await shot(page, "release-git");
-
-      const failedRelease = releaseGitRuns.find(
-        (run) =>
-          run.status === "failed" && run.steps.some((step) => step.step.startsWith("prepare:")),
-      )!;
-      await history.locator(`button[data-run-id="${failedRelease.runId}"]`).click();
-      await expect.poll(() => breakdown.getAttribute("data-run-id")).toBe(failedRelease.runId);
-      expect(await history.locator(".updates-history__failure").textContent()).toContain(
-        "Failed at restarting.",
+    await suite.withPage(pageOptions(390), async ({ page }) => {
+      await openUpdates(page, runs, runs[0]!, {
+        serverVersion: "2026.12.2",
+        updateSchedule: {
+          channel: "extended-stable",
+          autoEnabled: false,
+          install: { kind: "immutable" },
+        },
+      });
+      const facts = page.locator(".updates-facts");
+      await expect.poll(() => facts.textContent()).toContain("Installed asImmutable release");
+      expect(await facts.textContent()).toContain(
+        "Extended stable reports available releases but never installs",
       );
-      await shot(page, "release-failed");
+      // The facts column drops below the timeline on a phone.
+      const timelineBox = await page.locator(".updates-timeline").boundingBox();
+      const factsBox = await facts.boundingBox();
+      expect(factsBox!.y).toBeGreaterThan(timelineBox!.y + timelineBox!.height - 1);
+      await shot(page, "updates-immutable-390");
+    });
+  });
 
-      // The older table lists every remaining update, including runs past the first read.
-      await history.getByRole("button", { name: "Show older updates", exact: true }).click();
-      await expect.poll(() => history.locator(".updates-history__older tbody tr").count()).toBe(8);
-      // An older in-place update, selected from that table, keeps its recorded stages.
-      const legacy = releaseGitRuns.find(
-        (run) =>
-          run.status === "succeeded" &&
-          !run.before.version &&
-          !run.steps.some((step) => step.step.startsWith("prepare:")),
-      )!;
-      await history.locator(`tr[data-run-id="${legacy.runId}"] button`).click();
-      await expect.poll(() => breakdown.getAttribute("data-run-id")).toBe(legacy.runId);
-      expect(await breakdown.locator(".updates-history__step").count()).toBeGreaterThan(1);
-      await shot(page, "release-legacy");
+  it.each([1280, 1024, 390])(
+    "keeps long plugin output inside the timeline at %i px",
+    async (width) => {
+      const now = Date.now();
+      const source = `/var/lib/openclaw-team-example/${"workspaces/shared/plugins/".repeat(6)}dist`;
+      const run = createUpdateRunRecordFixture("6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e09", {
+        trigger: "api",
+        status: "succeeded",
+        createdAtMs: now - 600 * S,
+        updatedAtMs: now,
+        finishedAtMs: now,
+        target: { kind: "git", version: "2026.12.3", sha: "b".repeat(40) },
+        before: { version: "2026.12.3", sha: "a".repeat(40) },
+        after: { version: "2026.12.3" },
+        steps: [
+          ...phases(now - 600 * S, [
+            ["requested", S],
+            ["staging", 190 * S],
+            ["validating", S],
+          ]),
+          {
+            step: "plugins",
+            status: "failed",
+            detail: [
+              `Plugin "team-birdclaw" is operator-managed by plugins.load.paths. Source: ${source}.`,
+              'Plugin "linear" requires capability consent. Re-run the same "openclaw plugins update" command with --accept-capabilities, keeping its source and other options.',
+            ].join("\n"),
+            failureFacts: [
+              {
+                check: "plugins",
+                code: "plugin-maintenance-retry",
+                message: "Run `openclaw plugins update linear` to retry.",
+              },
+            ],
+          },
+        ],
+      });
+      await suite.withPage(pageOptions(width), async ({ page }) => {
+        const commits = [
+          "fix: restore New Agent and prompt-cache CI fixtures (#214642)",
+          "chore(workers): log large startup frame writes so a slow gateway boot points at the frame that held it (#214777)",
+        ].map((subject, index) => ({ sha: `${index}4481bf3`.padEnd(40, "0"), subject }));
+        const git = {
+          channel: "dev",
+          currentVersion: "2026.12.3",
+          latestVersion: "2026.12.3",
+          currentSha: "a".repeat(40),
+          upstreamSha: "c".repeat(40),
+          commitsBehind: 15,
+        };
+        await openUpdates(page, [run, ...seededRuns(now)], run, {
+          serverVersion: "2026.12.3",
+          updateAvailable: { ...git, commits },
+          updateSchedule: {
+            channel: "dev",
+            autoEnabled: true,
+            install: { kind: "git", git: { status: "behind", ...git } },
+          },
+        });
+        const entry = page.locator(`[data-run-id="${run.runId}"]`);
+        await entry.getByText("Show details", { exact: true }).click();
+        await entry.getByText("Plugin messages", { exact: true }).click();
+        expect(await entry.locator(".updates-event__title").textContent()).toBe(
+          "Updated to 2026.12.3 (bbbbbbb), but some plugins need attention",
+        );
+        expect(await entry.textContent()).not.toContain("plugin-maintenance-retry");
+        const layout = await page.evaluate(() => {
+          const right = document.querySelector(".updates-layout")!.getBoundingClientRect().right;
+          return {
+            overflow: Math.max(
+              ...[...document.querySelectorAll(".updates-layout *")].map(
+                (element) => element.getBoundingClientRect().right - right,
+              ),
+            ),
+            // Each short commit hash renders as one line box beside its subject.
+            hashLines: [...document.querySelectorAll(".updates-commits code")].map((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+            }),
+            factTitles: Math.min(
+              ...[...document.querySelectorAll(".updates-facts .settings-row__text")].map(
+                (element) => element.getBoundingClientRect().width,
+              ),
+            ),
+          };
+        });
+        expect(layout.overflow).toBeLessThanOrEqual(0);
+        expect(layout.hashLines).toEqual([1, 1]);
+        // A fact's title keeps its words on one line instead of one letter per line.
+        expect(layout.factTitles).toBeGreaterThan(40);
+        await shot(page, `updates-long-output-${width}`);
+      });
+    },
+  );
+
+  it("folds checks and same-version rebuilds in real-shaped histories", async () => {
+    await suite.withPage(pageOptions(1280), async ({ page }) => {
+      await openUpdates(page, inPlaceRuns, inPlaceRuns[0]!);
+      const timeline = page.locator(".updates-timeline");
+      await expect.poll(() => timeline.locator("[data-run-id]").count()).toBe(3);
+      expect(await timeline.textContent()).toContain("6 checks with no new version");
+      // In-place CLI updates record only a total.
+      const latest = timeline.locator(`[data-run-id="${inPlaceRuns[0]!.runId}"]`);
+      expect(await latest.locator(".updates-event__meta").textContent()).toContain("52m 6s");
+      await shot(page, "updates-real-in-place-1280");
+    });
+    await suite.withPage(pageOptions(1280), async ({ page }) => {
+      await openUpdates(
+        page,
+        releaseGitRuns,
+        releaseGitRuns[0]!,
+        {},
+        "settings/updates?tab=history",
+      );
+      const timeline = page.locator(".updates-timeline");
+      await expect.poll(() => timeline.locator("[data-run-id]").count()).toBe(18);
+      expect(await timeline.locator(".updates-month").allTextContents()).toEqual([
+        "December 2026",
+        "November 2026",
+      ]);
+      expect(await timeline.textContent()).toContain("12 checks with no new version");
+      expect(await page.locator(".updates-facts").textContent()).toContain("Typical update");
+      await shot(page, "updates-real-release-git-history-1280");
     });
   });
 });

@@ -112,13 +112,16 @@ const qaTestFileScenarioExecutionBaseSchema = z.object({
   config: qaScenarioConfigSchema.optional(),
 });
 
+const qaVitestScenarioExecutionBaseSchema = qaTestFileScenarioExecutionBaseSchema.extend({
+  testNamePattern: z.string().trim().min(1).optional(),
+});
+
 const qaTestFileScenarioExecutionSchema = z.discriminatedUnion("kind", [
-  qaTestFileScenarioExecutionBaseSchema.extend({
+  qaVitestScenarioExecutionBaseSchema.extend({
     kind: z.literal("vitest"),
   }),
-  qaTestFileScenarioExecutionBaseSchema.extend({
+  qaVitestScenarioExecutionBaseSchema.extend({
     kind: z.literal("playwright"),
-    testNamePattern: z.string().trim().min(1).optional(),
   }),
   qaTestFileScenarioExecutionBaseSchema.extend({
     kind: z.literal("script"),

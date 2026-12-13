@@ -1,10 +1,12 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, invitedSessionAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   readSessionMethodAccess,
   readSessionMethodScopeAccess,
@@ -16,7 +18,10 @@ import {
   scopedAgentListParamsForSession,
   scopedAgentParamsForSession,
 } from "../../lib/sessions/navigation.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
@@ -173,7 +178,7 @@ export function renderChatPaneComposerControls(params: {
   canSelectFull: boolean;
   onModelSetup: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
-  onModelAccounts?: () => void;
+  navigate?: ApplicationContext["navigate"];
 }): {
   composerControls: Parameters<typeof ChatPaneModelControl>[0] & {
     component: typeof ChatPaneModelControl;
@@ -192,7 +197,7 @@ export function renderChatPaneComposerControls(params: {
     canSelectFull,
     onModelSetup,
     onProviderSettings,
-    onModelAccounts,
+    navigate,
   } = params;
   state.accessPreferences?.synchronize();
   const sessionKey = state.sessionKey;
@@ -316,7 +321,7 @@ export function renderChatPaneComposerControls(params: {
               modelAccess.allowed && canPatch({ model: `${accountModel}@${account.authProfileId}` })
                 ? switchChatModel(state, `${accountModel}@${account.authProfileId}`, sessionKey)
                 : Promise.resolve(false),
-            onManage: onModelAccounts,
+            navigate,
           }),
         activeRunId: state.chatRunId,
         agentDefaultModel,
@@ -521,7 +526,6 @@ export function createChatPaneSessionActionCallbacks(params: {
   state: ChatPageHost;
   sessionParticipationBlocked: boolean;
   onDenied: (reason: string) => void;
-  onAbort: () => void;
   onRewind: (entryId: string) => Promise<boolean>;
   onFork: (entryId: string) => Promise<void>;
 }): SessionActionCallbacks {
@@ -555,24 +559,34 @@ export function createChatPaneSessionActionCallbacks(params: {
           activeRunIds.every((id) => currentSession?.activeRunIds?.includes(id))))
     );
   };
+  let canStop = false;
+  let stopScope: "session" | undefined;
   const readAccess = () => {
     const snapshot = params.getSnapshot();
-    const hasLocalRun = Boolean(state.chatRunId);
-    const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
-      session: selectedChatSessionRow(state),
-      runId: state.chatRunId,
+    const session = selectedChatSessionRow(state);
+    const invited = invitedSessionAccess(session) === "send";
+    stopScope =
+      invited ||
+      isSubagentSessionKey(sessionKey) ||
+      !isGatewayCapabilityAdvertised(snapshot, "session-abort-keeps-queue")
+        ? undefined
+        : "session";
+    const access = readChatSessionActionAccess(snapshot, Boolean(runId) && !stopScope, {
+      session,
+      runId,
     });
     // Offline Stop captures intent only. The pane retires runs on client
     // replacement; replay checks the original client and current action access.
     if (
       snapshot.client &&
-      hasLocalRun &&
+      runId &&
       recoveryScope &&
       !access.abort.allowed &&
       access.abort.cause === "disconnected"
     ) {
       access.abort = { allowed: true, requiredScope: "operator.write" };
     }
+    canStop = access.abort.allowed && (!invited || Boolean(runId));
     return access;
   };
   const access = readAccess();
@@ -591,11 +605,11 @@ export function createChatPaneSessionActionCallbacks(params: {
         inputId: id.slice("pending-input:".length),
       }),
     onAbort:
-      params.sessionParticipationBlocked || !access.abort.allowed
+      params.sessionParticipationBlocked || !canStop
         ? undefined
         : () => {
-            if (ownsActionTarget() && requireCurrent("abort")) {
-              params.onAbort();
+            if (ownsActionTarget() && requireCurrent("abort") && canStop) {
+              void state.handleAbortChat({ preserveDraft: true, scope: stopScope });
             }
           },
     onCompact:

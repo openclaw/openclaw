@@ -1,8 +1,7 @@
 import { For, Show, onSettled } from "solid-js";
-import { IconButton } from "../../../components/solid/icon-button.tsx";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
-import { registerAssistantContextEnglish } from "../../../i18n/locales/en-assistant-context.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
@@ -12,11 +11,11 @@ import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
 import { AttachmentRemove, CompactAttachmentFile } from "./chat-attachment-file.tsx";
+import { AttachmentPreviewChip } from "./chat-attachment-preview-chip.tsx";
 import type { AttachmentPreviewEntry } from "./chat-attachments.tsx";
 import { ComposerPastedText } from "./chat-composer-pasted-text.tsx";
 import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
 
-registerEnglishCatalog(registerAssistantContextEnglish);
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -265,47 +264,37 @@ export function AttachmentPreviewStrip(props: {
   controls: ChatAttachmentControlsProps;
 }) {
   return (
-    <>
+    <div
+      class="chat-attachments-preview"
+      data-disabled={props.controls.disabled ? "true" : undefined}
+      ref={useScrollState(true)}
+    >
+      <ChatSelectionAnnotations {...props.controls} />
       <For
-        each={props.entries.filter(({ attachment }) => attachment.workContext)}
+        each={props.entries.filter(({ attachment }) => !attachment.selectionAnnotation)}
         keyed={(entry) => entry.attachment.id}
       >
         {(entry) => (
-          <div class="chat-reply-preview composer-context-strip">
-            <span class="chat-reply-preview__label composer-context-strip__label">
-              {t("assistantPanel.context", { context: entry().attachment.fileName ?? "" })}
-            </span>
-            <IconButton
-              size={28}
-              class="chat-reply-preview__dismiss composer-context-strip__dismiss"
-              icon="x"
-              label={t("chat.composer.removeNamedAttachment", {
-                name: entry().attachment.fileName ?? "",
-              })}
-              tooltip={false}
-              disabled={props.controls.disabled}
-              onClick={() => removeDraftAttachment(entry().attachment, props.controls)}
-            />
-          </div>
+          <Show
+            when={!entry().attachment.workContext}
+            fallback={
+              <AttachmentPreviewChip
+                label={entry().attachment.fileName}
+                icon={<Icon name="panelsTopLeft" />}
+                removal={{
+                  label: t("chat.composer.removeNamedAttachment", {
+                    name: entry().attachment.fileName ?? "",
+                  }),
+                  disabled: Boolean(props.controls.disabled),
+                  onRemove: () => removeDraftAttachment(entry().attachment, props.controls),
+                }}
+              />
+            }
+          >
+            <AttachmentTile entry={entry()} controls={props.controls} />
+          </Show>
         )}
       </For>
-      <Show when={props.entries.some(({ attachment }) => !attachment.workContext)}>
-        <div
-          class="chat-attachments-preview"
-          data-disabled={props.controls.disabled ? "true" : undefined}
-          ref={useScrollState(true)}
-        >
-          <ChatSelectionAnnotations {...props.controls} />
-          <For
-            each={props.entries.filter(
-              ({ attachment }) => !attachment.selectionAnnotation && !attachment.workContext,
-            )}
-            keyed={(entry) => entry.attachment.id}
-          >
-            {(entry) => <AttachmentTile entry={entry()} controls={props.controls} />}
-          </For>
-        </div>
-      </Show>
-    </>
+    </div>
   );
 }

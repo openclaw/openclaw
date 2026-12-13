@@ -119,6 +119,7 @@ type EndCause = {
   cause: string;
   keeps?: boolean;
   spawnMode?: "session";
+  sessionKind?: "dashboard";
   end: (runId: string, childKey: string) => unknown;
 };
 
@@ -163,14 +164,20 @@ it.each<EndCause>([
     spawnMode: "session",
     end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
   },
+  {
+    cause: "visible run (keeps)",
+    keeps: true,
+    sessionKind: "dashboard",
+    end: (runId: string, key: string) => lifecycle(runId, key, { phase: "end" }),
+  },
 ])(
   "subagent task end: $cause",
-  async ({ cause, end, keeps, spawnMode }) => {
+  async ({ cause, end, keeps, spawnMode, sessionKind = "subagent" }) => {
     if (process.platform === "win32") {
       return;
     }
     const runId = cause.replace(/\W+/g, "-");
-    const childKey = `agent:main:subagent:${runId}`;
+    const childKey = `agent:main:${sessionKind}:${runId}`;
     const storePath = await writeChildSession(fixture.stateDir, parentKey, "parent");
     await writeChildSession(fixture.stateDir, childKey, runId);
     await registerSubagentRun({

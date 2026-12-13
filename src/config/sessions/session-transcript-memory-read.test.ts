@@ -156,7 +156,6 @@ describe("memory transcript read adapters", () => {
     const result = await runWithSessionActorStorage(binding, () =>
       runWithSessionTranscriptReadFence(receipt, read),
     );
-    // The admitted turn stays readable by ID; the abandoned branch does not revive.
     expect(result).toMatchObject([
       { entryId: "root", message: { content: "Root" }, carriers: [{ content: "Root facts" }] },
       { entryId: "current", message: { content: "Current input" }, carriers: [] },
@@ -554,7 +553,6 @@ it("preflights incognito compaction through the explicit memory adapter without 
       entry,
     });
     expect(prepared.reason).toBeUndefined();
-    expect(prepared.preparedSession?.source).toBeUndefined();
     const memory = prepared.preparedSession?.memoryTranscript;
     expect(memory?.sessionManager.getBranch().map((row) => row.id)).toEqual(["first", "last"]);
     expect(memory?.sessionTarget).toMatchObject({

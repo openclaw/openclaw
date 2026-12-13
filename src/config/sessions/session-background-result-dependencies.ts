@@ -4,11 +4,6 @@ import {
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 
-/**
- * Reserve accepted artifacts before filling the ordinary suffix; a placement owns its payload cost.
- * The reserved boundary stands for all earlier history: it outranks newer rows, but never a
- * required payload.
- */
 export function fitBackgroundResultDependencies(
   selected: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly { seq: number; serialized_bytes: number; event: unknown }[],
@@ -38,8 +33,7 @@ export function fitBackgroundResultDependencies(
   );
 }
 
-/** The native compaction reader supplies navigation facts, never payload-shaped entries. */
-export function fitBackgroundResultDependencyFacts(
+function fitBackgroundResultDependencyFacts(
   selected: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly {
     seq: number;

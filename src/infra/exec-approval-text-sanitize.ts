@@ -12,6 +12,19 @@ const EXEC_APPROVAL_OVERSIZED_MARKER =
 const EXEC_APPROVAL_WARNING_OVERSIZED_MARKER =
   "[exec approval warning exceeds display size limit; full text suppressed]";
 
+function escapeApprovalCodePoint(char: string): string {
+  return `\\u{${char.codePointAt(0)?.toString(16).toUpperCase() ?? "FFFD"}}`;
+}
+
+/** Complete, already reviewer-safe evidence. Unlike previews, this never drops text. */
+export function escapeApprovalReviewText(text: string): string {
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
+      char === "\n" ? "\n" : escapeApprovalCodePoint(char),
+    );
+}
+
 /** Sanitized approval text plus size-cap status for callers that need UI affordances. */
 export type SanitizedExecApprovalDisplayText = {
   /** Spoof-resistant command or warning text for an approval prompt. */
@@ -34,9 +47,7 @@ function sanitizeExecApprovalDisplayTextInternal(
     };
   }
   const text = commandText.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
-    options?.preserveLineBreaks && char === "\n"
-      ? "\n"
-      : `\\u{${char.codePointAt(0)?.toString(16).toUpperCase() ?? "FFFD"}}`,
+    options?.preserveLineBreaks && char === "\n" ? "\n" : escapeApprovalCodePoint(char),
   );
   if (text.length <= EXEC_APPROVAL_MAX_OUTPUT) {
     return { text, truncated: false, oversized: false };

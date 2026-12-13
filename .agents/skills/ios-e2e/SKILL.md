@@ -52,10 +52,8 @@ Crashes land in `~/Library/Logs/DiagnosticReports/OpenClaw-*.ips`; the first `Op
 
 ## Tests
 
-1. Run the touched suites: `pnpm ios:test <Suite>` (selectors and `IOS_SIM`: `apps/ios/README.md`).
+1. Require the touched suites to pass: `pnpm ios:test <Suite>` (selectors and `IOS_SIM`: `apps/ios/README.md`).
 2. Prove a regression test red on the base: commit the change, check out the base version of the changed source files (`git checkout <base> -- <paths>`), run the suite, then `git checkout HEAD -- <paths>`.
-
-**Done:** the touched suites pass, and each new regression test fails on the base.
 
 ## Prove a change end to end
 
@@ -64,11 +62,11 @@ Crashes land in `~/Library/Logs/DiagnosticReports/OpenClaw-*.ips`; the first `Op
 3. Exercise the change through visible controls. A chat round trip: type into `chat-message-input`, tap `chat-send-message`, then wait for a word only the reply contains.
 4. Compare builds: the same steps on `main` and on the change, each on its own fresh simulator, with matching screenshots.
    For visual PR evidence, follow the shared [PR visual-proof standard](../openclaw-pr-maintainer/references/media.md#pr-visual-proof) and [native annotation geometry](../proof-video/references/annotations.md#geometry). Generate separate annotated copies in the task's PR artifact directory. This step does not apply to App Store screenshots; do not change `ios:screenshots`, Fastlane/release workflows, or their output directories.
-5. Stop the Gateway and delete the simulators.
+5. Stop the Gateway and delete the simulators. Verify the port is closed and no `openclaw-pair-*` simulator remains.
 
 Node commands, permissions, auth failures, outages, rejected sends, upgrades and iPad layout: [PROOF.md](PROOF.md), which also lists what only a device proves. Chat scrolling, streaming, keyboard and relaunch stability (rows jumping, drifting or rebuilding), measured against a scripted model: [BEHAVIOR.md](BEHAVIOR.md).
 
-**Done:** screenshots or recorded output show the behavior on the change and its absence on `main`; the Gateway port is closed and no `openclaw-pair-*` simulator remains.
+Show the behavior on the change and its absence on `main` with screenshots or recorded output.
 
 ## Setup
 

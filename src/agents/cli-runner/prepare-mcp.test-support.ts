@@ -29,10 +29,13 @@ import {
   createTestMcpLoopbackServer,
   createTestMcpLoopbackServerConfig,
 } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover-error.js";
+import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import {
   acceptsCliLiveSession,
   createCliLiveSessionCapability,
 } from "./cli-live-session-registry.js";
+import { runCliRecovery } from "./cli-run-recovery.js";
 import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
@@ -193,12 +196,11 @@ export function registerCliMcpPreparationTests({
   getFixture: () => ReturnType<typeof createCliRunnerPrepareFixture>;
   createConfig: () => OpenClawConfig;
 }) {
-  it("revokes each minted warm turn while reusing the same process for the next turn", async () => {
-    const fixture = getFixture();
+  const setupLiveMcp = (turnOwnerToken: string) => {
     // Keep real mint, transfer, capture and cleanup. Only external preparation
     // seams are replaced, so the same regression also runs against token cleanup.
     resetCliRunnerPrepareTestDeps();
-    const turnOwnerToken = `minted-turn-runtime-${randomUUID()}`;
+
     setCliRunnerPrepareTestDeps({
       isWorkspaceBootstrapPending: async () => false,
       makeBootstrapWarn: () => () => undefined,
@@ -226,6 +228,103 @@ export function registerCliMcpPreparationTests({
         liveSession: "claude-stdio",
       },
     });
+  };
+
+  it.each(["released", "cleanup failed"])(
+    "starts same-turn recovery only after the rejected fork retires: %s",
+    async (retirement) => {
+      const retryRuntime = randomUUID();
+      setupLiveMcp(retryRuntime);
+      const fixture = getFixture();
+      const context = await fixture.prepare({
+        agentId: "main",
+        sessionKey: fixture.session.sessionTarget.sessionKey,
+        provider: "native-cli",
+        config: {},
+        timeoutMs: 60_000,
+        forkCliSessionOnResume: true,
+      });
+      context.reusableCliSession = { mode: "reuse", sessionId: "missing-checkpoint" };
+      context.openClawHistoryPrompt = "original task";
+      const requests: { token: string; runtimeOwnerToken: string; captureKey: string }[] = [];
+      const minted = vi.spyOn(grants, "mintMcpLoopbackClientGrant");
+      try {
+        const run = runCliRecovery({
+          context,
+          executeAttempt: async (sessionId) => {
+            const backend = context.preparedBackend;
+            const captureKey = randomUUID();
+            await prepareCliBundleMcpCaptureAttempt({ preparedBackend: backend, captureKey });
+            const argv = backend.backend.args ?? [];
+            const file = expectDefined(argv[argv.indexOf("--mcp-config") + 1], "Claude MCP config");
+            const { headers } = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.openclaw;
+            const request = {
+              token: headers.Authorization.slice(7),
+              runtimeOwnerToken: retryRuntime,
+              captureKey: headers["x-openclaw-cli-capture-key"],
+            };
+            requests.push(request);
+            const capture = expectDefined(backend.mcpClientGrantCapture, "capture");
+            const live = createCliLiveSessionCapability({
+              context,
+              argv,
+              env: backend.env ?? {},
+              captureKey,
+              abortSignal: new AbortController().signal,
+              beginCapture: (key) => capture.activate(expectDefined(key, "capture key"), () => {}),
+              claimResources: () => async () => {
+                if (retirement === "cleanup failed") {
+                  throw new Error("retired process cleanup failed");
+                }
+              },
+            });
+            const handle = {
+              generation: randomUUID(),
+              fingerprint: live.fingerprint,
+              isIdle: () => true,
+              close: () => {},
+              waitForExit: async () => {},
+            };
+            live.register(handle);
+            try {
+              live.activate(handle);
+              const grant = grants.resolveMcpLoopbackClientGrant(request);
+              expect(grant?.admittedRunContext).toBe(context.params.admittedRunContext);
+              expect(grant?.context.sessionKey).toBe(fixture.session.sessionTarget.sessionKey);
+              if (sessionId) {
+                throw new FailoverError("fork checkpoint rejected", { reason: "session_expired" });
+              }
+              const retired = expectDefined(requests[0], "retired request");
+              expect(request.token).not.toBe(retired.token);
+              expect(grants.activateMcpLoopbackClientGrantCapture(retired)).toBe(false);
+            } finally {
+              live.remove(handle);
+            }
+          },
+          finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+          finishDeliveredFailure: async () => undefined,
+          onTerminalFailure: async () => {},
+        });
+        if (retirement === "cleanup failed") {
+          await expect(run).rejects.toThrow("retired process cleanup failed");
+          expect(minted).not.toHaveBeenCalled();
+        } else {
+          await run;
+          expect(minted).toHaveBeenCalledOnce();
+          expect(requests).toHaveLength(2);
+        }
+      } finally {
+        minted.mockRestore();
+        await context.preparedBackend.cleanup?.();
+        grants.revokeMcpLoopbackClientGrantsForRuntime(retryRuntime);
+      }
+    },
+  );
+
+  it("revokes each minted warm turn while reusing the same process for the next turn", async () => {
+    const fixture = getFixture();
+    const turnOwnerToken = `minted-turn-runtime-${randomUUID()}`;
+    setupLiveMcp(turnOwnerToken);
     const prepared: PreparedCliRunContext[] = [];
     const originalCaptureKey = "original-process-capture";
     const signal = new AbortController().signal;
@@ -344,20 +443,25 @@ export function registerCliMcpPreparationTests({
     const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
+    let scopedArgs: unknown;
     const { mint, revoke, revokeMinted } = mockCliMcpPreparation({
       activateMcpLoopbackClientGrantCapture: activateCapture,
       deactivateMcpLoopbackClientGrantCapture: deactivateCapture,
       transferMcpLoopbackClientGrant: transferGrant,
-      resolveMcpLoopbackScopedTools: () => ({
-        agentId: "main",
-        tools: [createCliMcpTool("message", "Message", "Send a message")],
-      }),
+      resolveMcpLoopbackScopedTools: (args: unknown) => {
+        scopedArgs = args;
+        return {
+          agentId: "main",
+          tools: [createCliMcpTool("message", "Message", "Send a message")],
+        };
+      },
     });
     setRawCliBackendForPrepareTest({
       id: "native-cli",
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "codex-config-overrides",
+      nativeToolMode: "none",
       config: { command: "native-cli", args: ["--print"], input: "arg", sessionMode: "existing" },
     });
     const sessionKey = "agent:main:telegram:group:chat123";
@@ -420,6 +524,7 @@ export function registerCliMcpPreparationTests({
       OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
     });
     expect(JSON.stringify(preparedBackend.env)).not.toContain(messageActionTurnCapability);
+    expect(scopedArgs).toMatchObject({ messageActionTurnCapability });
     const settings = { permissionMode: undefined, toolOverrides: undefined };
     expect(mint).toHaveBeenCalledWith({
       context: {
@@ -494,7 +599,12 @@ export function registerCliMcpPreparationTests({
       const projectTools = (scope: McpProjectionParams) => ({
         agentId: "main",
         tools: ["exec", "process", "message"]
-          .filter((name) => !scope.context.toolsAllow || scope.context.toolsAllow.includes(name))
+          .filter(
+            (name) =>
+              !scope.context.toolsAllow ||
+              scope.context.toolsAllow.includes("*") ||
+              scope.context.toolsAllow.includes(name),
+          )
           .map((name) => ({ name })),
       });
       const { mint } = mockCliMcpPreparation({
@@ -520,8 +630,11 @@ export function registerCliMcpPreparationTests({
       });
       expect(context.hostOwnedTools).toEqual(managed ? ["exec", "process"] : undefined);
       expect(mint.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(
-        overrides.toolsAllow ?? (managed ? ["exec", "process", "message"] : undefined),
+        overrides.toolsAllow ?? ["exec", "process", "message"],
       );
+      if (!managed) {
+        expect(context.params.cliToolAvailability?.native).toEqual([]);
+      }
     },
   );
 

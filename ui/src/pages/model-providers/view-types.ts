@@ -25,6 +25,8 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   catalogDiscoveryError: string | null;
   providerDetailsReady?: boolean;
   installedAgents: JSX.Element | typeof undefined;
+  /** Pull a model onto the llmman or Ollama server; absent unless the Gateway offers it. */
+  modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
   /** First-run recovery and detected models, above the catalog. */
   firstRunSetup?: JSX.Element | typeof undefined;

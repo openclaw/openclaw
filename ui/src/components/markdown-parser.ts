@@ -22,6 +22,7 @@ import {
 import { installMarkdownGitHubRefs } from "./markdown-github-refs.ts";
 import { installMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
+import { installMarkdownMath } from "./markdown-math.ts";
 import type { MarkdownRenderEnv } from "./markdown-render-options.ts";
 import { installMarkdownSessionLinks } from "./markdown-session-links.ts";
 import { installMarkdownTables } from "./markdown-tables.ts";
@@ -170,6 +171,7 @@ export function createMarkdownParser(): MarkdownItParser {
   );
   installAssistantTranscriptRoleMarkdown(markdownParser);
   installMarkdownDetails(markdownParser);
+  installMarkdownMath(markdownParser);
   installMarkdownTables(markdownParser);
   installMarkdownWindowsPaths(markdownParser);
 
@@ -299,8 +301,24 @@ export function createMarkdownParser(): MarkdownItParser {
             !token.attrGet("data-template-package")
           ) {
             let decodedHref = href;
+            let localTarget: { path: string; line: number | null } | null | undefined;
             try {
-              decodedHref = decodeURIComponent(href);
+              if (/^(?:file:|sandbox:\/(?!\/))/i.test(href)) {
+                localTarget = null;
+                const url = new URL(href.replace(/^sandbox:/i, "file://"));
+                const { path: encoded, line } = splitMarkdownFileLineSuffix(url.pathname);
+                const path = decodeURIComponent(encoded).replace(/^\/(?=[A-Za-z]:\/)/, "");
+                if (
+                  /^(localhost)?$/i.test(url.hostname) &&
+                  !/%2f|%5c/i.test(encoded) &&
+                  !/\p{Cc}|(^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])/u.test(path)
+                ) {
+                  decodedHref = path;
+                  localTarget = { path, line };
+                }
+              } else {
+                decodedHref = decodeURIComponent(href);
+              }
             } catch {
               // Keep the raw href when malformed percent escapes cannot be decoded.
             }
@@ -315,10 +333,12 @@ export function createMarkdownParser(): MarkdownItParser {
               const target =
                 documentTarget ??
                 (env.fileLinks
-                  ? (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
-                    (isHostLocalMarkdownFileHref(decodedHref)
-                      ? splitMarkdownFileLineSuffix(decodedHref.trim())
-                      : null))
+                  ? localTarget !== undefined
+                    ? localTarget
+                    : (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
+                      (isHostLocalMarkdownFileHref(decodedHref)
+                        ? splitMarkdownFileLineSuffix(decodedHref.trim())
+                        : null))
                   : null);
               if (target) {
                 token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;

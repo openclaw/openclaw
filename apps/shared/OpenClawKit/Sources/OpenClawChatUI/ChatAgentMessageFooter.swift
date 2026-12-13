@@ -2,8 +2,6 @@
 import SwiftUI
 
 extension View {
-    /// A held agent reply opens the message menu over its opening lines; a reply with no text
-    /// lifts as it is. VoiceOver offers the same items as the reply's actions.
     @ViewBuilder
     func chatAgentReplyMenu(previewText: String, @ViewBuilder items: () -> some View) -> some View {
         if previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -18,11 +16,7 @@ extension View {
     }
 }
 
-/// What a held agent reply lifts above its menu: the reply's opening lines at reading size, never
-/// a shrunken picture of the whole message.
 struct ChatReplyMenuPreview: View {
-    /// The preview's width and height bound. The width matches the transcript's reading column on
-    /// a phone; the height keeps the menu on screen for any reply length.
     static let width: CGFloat = 370
     static let maximumLines = 8
 
@@ -36,13 +30,10 @@ struct ChatReplyMenuPreview: View {
             .multilineTextAlignment(.leading)
             .frame(width: Self.width - 32, alignment: .leading)
             .padding(16)
-            // The reply's own surface, so the excerpt reads as the reply it came from.
             .background(Color(uiColor: OpenClawChatTheme.canvasUIColor))
     }
 
-    /// The reply's prose without its fenced blocks (code, diagrams) and heading marks; a reply that
-    /// is only a fenced block keeps it.
-    nonisolated static func prose(_ text: String) -> String {
+    private nonisolated static func prose(_ text: String) -> String {
         var lines: [Substring] = []
         var inFence = false
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -58,10 +49,72 @@ struct ChatReplyMenuPreview: View {
         return prose.isEmpty ? text : prose
     }
 
-    /// Inline Markdown only (bold, italic, code spans, links), so the excerpt reads like the reply
-    /// without laying out its blocks.
+    nonisolated static func excerpt(_ text: String) -> String {
+        let bytes = text.utf8
+        guard bytes.index(bytes.startIndex, offsetBy: 2048, limitedBy: bytes.endIndex) != nil else {
+            return ChatReplyQuote.targetText(self.prose(text))
+        }
+        return self.boundedProse(text)
+    }
+
+    private nonisolated static func boundedProse(_ text: String) -> String {
+        let limit = ChatReplyQuote.targetTextUTF16Limit
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let scalars = text.unicodeScalars
+        var cursor = text.startIndex
+        var prefix = String()
+        var units = 0
+        var inFence = false
+
+        while cursor < text.endIndex {
+            let line = cursor
+            while cursor < text.endIndex, text[cursor] == " " {
+                text.formIndex(after: &cursor)
+            }
+            let start = text[cursor...]
+            let fence = start.hasPrefix("```") || start.hasPrefix("~~~")
+            if fence { inFence.toggle() }
+            let keep = !fence && !inFence
+            if keep {
+                if start.hasPrefix("#") {
+                    while cursor < text.endIndex, text[cursor] == "#" {
+                        text.formIndex(after: &cursor)
+                    }
+                    while cursor < text.endIndex, text[cursor] == " " {
+                        text.formIndex(after: &cursor)
+                    }
+                } else {
+                    cursor = line
+                }
+                if units > 0, units < limit {
+                    prefix.append("\n")
+                    units += 1
+                }
+            }
+
+            while cursor < scalars.endIndex {
+                let scalar = scalars[cursor]
+                let isLineBreak = scalar == "\n" &&
+                    (cursor == scalars.startIndex || scalars[scalars.index(before: cursor)] != "\r")
+                scalars.formIndex(after: &cursor)
+                if isLineBreak { break }
+                guard keep else { continue }
+                if units == 0, whitespace.contains(scalar) { continue }
+                if units < limit {
+                    prefix.unicodeScalars.append(scalar)
+                    units += scalar.value > 0xFFFF ? 2 : 1
+                }
+                if units >= limit, !whitespace.contains(scalar) {
+                    return ChatReplyQuote.truncateUTF16Safe(prefix, limit: limit)
+                }
+            }
+        }
+
+        return ChatReplyQuote.targetText(prefix.isEmpty ? text : prefix)
+    }
+
     private static func attributed(_ text: String) -> AttributedString {
-        let excerpt = ChatReplyQuote.targetText(self.prose(text))
+        let excerpt = self.excerpt(text)
         return (try? AttributedString(
             markdown: excerpt,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(excerpt)

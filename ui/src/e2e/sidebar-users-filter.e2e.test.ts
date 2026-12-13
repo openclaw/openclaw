@@ -322,16 +322,16 @@ suite.define(() => {
         await choosePresence("online");
         await expect.poll(() => page.locator(".sidebar-online__person").count()).toBe(2);
 
-        // Every panel shares the Sessions header geometry, including the collapse control.
+        // Every panel shares the Sessions header geometry; its trailing action ends on one column.
         await page.setViewportSize({ width: 1280, height: 320 });
-        const headerGeometry = async () => ({
+        const headerGeometry = async (trailing: string) => ({
           header: await header.boundingBox(),
-          collapse: await header.getByRole("button", { name: "Collapse sidebar" }).boundingBox(),
+          trailing: await header.locator(trailing).boundingBox(),
         });
-        const usersGeometry = await headerGeometry();
+        const usersGeometry = await headerGeometry(".sidebar-session-toolbar__collapse");
         await page.locator('[data-navigation-view="sessions"]').click();
         await header.locator(".sidebar-session-sort").waitFor();
-        expect(await headerGeometry()).toEqual(usersGeometry);
+        expect(await headerGeometry(".sidebar-new-session")).toEqual(usersGeometry);
         await usersTitle.getByText("Sessions", { exact: true }).waitFor();
         expect(await titleStyle(usersTitle)).toEqual(usersTitleStyle);
       },

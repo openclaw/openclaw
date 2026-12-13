@@ -40,7 +40,10 @@ function nativeGenerationSchema(schema: unknown): unknown {
 }
 
 /** Native tools propose calls; the OpenClaw agent loop validates and executes them. */
-export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamFn {
+export function createAppleFmStream(
+  native: Pick<AppleFmNative, "run">,
+  timeoutSeconds?: number,
+): StreamFn {
   return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
     const message: AssistantMessage = buildAssistantMessage({
@@ -88,7 +91,10 @@ export function createAppleFmStream(native: Pick<AppleFmNative, "run">): StreamF
                 )
               : payload.tools,
           },
-          { signal: options?.signal },
+          {
+            signal: options?.signal,
+            timeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1_000,
+          },
         );
         options?.signal?.throwIfAborted();
         if (responseFormat && result.toolCalls.length === 0) {

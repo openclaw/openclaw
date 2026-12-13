@@ -36,6 +36,56 @@ async function receiveRoomMessage(
 }
 
 describe("Matrix inbound room identity", () => {
+  it("applies existing room and sender policy before waiting for a key", async () => {
+    const event = (sender: string) => ({
+      event_id: "$ciphertext",
+      origin_server_ts: 123_456,
+      sender,
+      type: "m.room.encrypted",
+      content: {},
+    });
+    const { shouldAwaitDecryption, runPrepared } = createMatrixHandlerTestHarness({
+      isDirectMessage: false,
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["@owner:example.org"],
+      cfg: { channels: { matrix: { groupAllowFrom: ["@owner:example.org"] } } },
+      roomsConfig: {
+        "!room:example.org": { requireMention: false },
+        "!disabled:example.org": { enabled: false },
+      },
+    });
+    const wait = (room: string, sender: string) => shouldAwaitDecryption(room, event(sender));
+    await expect(wait("!room:example.org", "@owner:example.org")).resolves.toBe(true);
+    await expect(wait("!room:example.org", "@mallory:example.org")).resolves.toBe(false);
+    await expect(wait("!unlisted:example.org", "@owner:example.org")).resolves.toBe(false);
+    await expect(wait("!disabled:example.org", "@owner:example.org")).resolves.toBe(false);
+    await expect(wait("!room:example.org", "@bot:example.org")).resolves.toBe(false);
+    await expect(
+      shouldAwaitDecryption("!room:example.org", {
+        ...event("@owner:example.org"),
+        unsigned: { redacted_because: {} },
+      }),
+    ).resolves.toBe(false);
+    expect(runPrepared).not.toHaveBeenCalled();
+  });
+
+  it("retains direct-room key recovery without sending an early pairing reply", async () => {
+    const { shouldAwaitDecryption, upsertPairingRequest } = createMatrixHandlerTestHarness({
+      isDirectMessage: true,
+      dmPolicy: "pairing",
+    });
+    await expect(
+      shouldAwaitDecryption("!dm:example.org", {
+        event_id: "$ciphertext",
+        origin_server_ts: 123_456,
+        sender: "@stranger:example.org",
+        type: "m.room.encrypted",
+        content: {},
+      }),
+    ).resolves.toBe(true);
+    expect(upsertPairingRequest).not.toHaveBeenCalled();
+  });
+
   it.each(["x", 1, true, null, []])(
     "applies sender policy to an invalid relation %j",
     async (relation) => {

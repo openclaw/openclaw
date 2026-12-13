@@ -46,17 +46,6 @@ export function createInterruptedCommitter(store: WorkerTranscriptCommitStore, m
 
 export const ZERO_USAGE = createZeroUsageFixture();
 const MODEL = { provider: "openai", api: "openai-responses", model: "gpt-5.5" };
-export const PROVIDER_REPLAY = {
-  v: 1 as const,
-  type: "openai-responses-compaction",
-  id: "cmp_worker_commit",
-  data: "opaque-worker-commit",
-  replayIndex: 1,
-  ...MODEL,
-  baseUrlHash: "ozhevd1smnk8s",
-  sessionHash: "171dzdv17gum5g",
-  authProfileHash: "oe8bkr3r8947",
-};
 
 export function createTurnMessages(userText = "Inspect the workspace"): WorkerTranscriptMessage[] {
   return [
@@ -77,7 +66,6 @@ export function createTurnMessages(userText = "Inspect the workspace"): WorkerTr
         },
       ],
       ...MODEL,
-      providerReplay: structuredClone(PROVIDER_REPLAY),
       diagnostics: [
         {
           type: "provider-warning",

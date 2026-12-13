@@ -1,4 +1,4 @@
-import { expandMarkdownCodeBlock } from "../../../components/markdown-code-blocks.ts";
+import { revealMarkdownCodeBlockMatches } from "../../../components/markdown-code-blocks.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type {
   HighlightBlockMatches,
@@ -80,10 +80,8 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
             parent.open = true;
           }
         }
-        if (entry.clip) {
-          expandMarkdownCodeBlock(entry.clip);
-        }
       }
+      revealMarkdownCodeBlockMatches(new Set(block.result.nodes.map((entry) => entry.clip)));
     }
     for (const entry of block.result.nodes) {
       let visibleViewport: HighlightViewport = viewport;

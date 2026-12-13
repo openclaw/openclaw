@@ -32,6 +32,8 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronJobCreate } from "../types.js";
 import {
@@ -78,6 +80,7 @@ it.each([
   "own",
   "foreign",
   "foreign-same-owner",
+  "foreign-managed",
   "foreign-unbound",
   "operator",
   "archived",
@@ -90,16 +93,30 @@ it.each([
   "isolated-child-managed",
   "isolated-child-reset",
 ] as const)("scheduled file access respects %s conversation workspace", async (scenario) => {
-  // An isolated job created in a conversation is its child and runs in that conversation's binding.
   const isolatedChild = scenario.startsWith("isolated-child");
   const foreignWorkspace = tempDirs.make("cron-foreign-workspace-");
   const foreignKey = "agent:main:dashboard:another-person";
-  const foreign = scenario === "foreign" || scenario === "foreign-same-owner";
+  const foreignManaged = scenario === "foreign-managed";
+  const foreign = scenario === "foreign" || scenario === "foreign-same-owner" || foreignManaged;
   const targetKey =
     foreign || scenario === "foreign-unbound" || scenario === "operator" ? foreignKey : SESSION;
   const config = await prepareAuthorityConfig({
     tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"], fs: { workspaceOnly: true } },
+    gateway: {
+      roles: {
+        default: "workspace-operator",
+        definitions: {
+          "workspace-operator": {
+            scopes: ["operator.admin"],
+            agents: "*",
+            sessions: { others: "write" },
+          },
+        },
+      },
+    },
   });
+  await setCanonicalUserProfileRole(workspaceOwner().id, "workspace-operator");
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const managedRoot = scenario.includes("managed")
     ? tempDirs.make("cron-managed-workspace-")
     : undefined;
@@ -110,12 +127,12 @@ it.each([
         stateDir: managedRoot,
         name: "scheduled-workspace",
         ownerKind: scenario === "managed-manual-owner" ? "manual" : "session",
-        ownerId: scenario === "managed-foreign-owner" ? foreignKey : SESSION,
+        ownerId: scenario === "managed-foreign-owner" || foreignManaged ? foreignKey : SESSION,
         now: Date.now(),
       })
     : undefined;
   const ownWorkspace =
-    worktree?.path ??
+    (foreignManaged ? undefined : worktree?.path) ??
     (scenario === "isolated-child" || scenario === "isolated-child-reset"
       ? tempDirs.make("cron-parent-workspace-")
       : stateDir);
@@ -141,9 +158,10 @@ it.each([
     lifecycleRevision: "original",
     createdActor: workspaceOwner(),
     spawnedCwd: boundWorkspace,
-    worktree: worktree
-      ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
-      : undefined,
+    worktree:
+      worktree && !foreignManaged
+        ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
+        : undefined,
   };
   replaceSessionEntrySync({ sessionKey: SESSION }, creatorEntry);
   replaceSessionEntrySync(
@@ -152,12 +170,19 @@ it.each([
       ...creatorEntry,
       sessionId: "foreign-conversation",
       lifecycleRevision: "foreign",
-      spawnedCwd: scenario === "foreign-unbound" ? undefined : foreignWorkspace,
+      spawnedCwd: foreignManaged
+        ? worktree?.path
+        : scenario === "foreign-unbound"
+          ? undefined
+          : foreignWorkspace,
       createdActor:
-        scenario === "foreign-same-owner"
+        scenario === "foreign-same-owner" || foreignManaged
           ? creatorEntry.createdActor
           : { type: "human", source: "profile", id: "another-person" },
-      worktree: undefined,
+      worktree:
+        foreignManaged && worktree
+          ? { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot }
+          : undefined,
     },
   );
   const fixture = createCronFixture(undefined, config);
@@ -192,16 +217,14 @@ it.each([
           admitted,
           senderIsOwner: true,
         });
-        // The same creator cannot read the other directory directly. Scheduling must not widen it.
         await expect(
           tools.invoke("read", { path: path.join(foreignWorkspace, "sentinel.txt") }),
         ).rejects.toThrow(/outside|sandbox root|escapes/i);
         if (foreign) {
           await expect(
             tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition }),
-          ).rejects.toThrow(/Create the automation from the target conversation/);
+          ).rejects.toThrow(/can only use the workspace of the conversation that created it/);
           expect(await fixture.read()).toHaveLength(0);
-          // Persist an old definition through the scheduler owner to preserve the runtime backstop proof.
           const legacy = await fixture.context.cron.add({
             ...definition,
             owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
@@ -217,9 +240,8 @@ it.each([
                 jobId: legacy.id,
                 job: patch,
               }),
-            ).rejects.toThrow(/Create the automation from the target conversation/);
+            ).rejects.toThrow(/can only use the workspace of the conversation that created it/);
           }
-          // Recovery controls must remain usable for invalid legacy jobs.
           await tools.invoke(AUTOMATIONS_TOOL_NAME, {
             action: "update",
             jobId: legacy.id,
@@ -258,12 +280,10 @@ it.each([
           expect(hasLiveWorktreeRunLease(process.env, worktree.id)).toBe(true);
         }
         if (scenario === "isolated-child-reset") {
-          // Embedded tool authority captures this check at run start and runs it before every tool effect.
           const assertRunActive = expectDefined(
             resolveAdmittedRunActiveAssertion(admitted),
             "admitted run assertion",
           );
-          // The parent conversation is reset (`/new`) while its child is running.
           await resetSessionEntryLifecycle({
             storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
             target: { canonicalKey: SESSION, storeKeys: [SESSION] },
@@ -299,7 +319,6 @@ it.each([
     await execution.run(job.id, "force");
     const result = execution.getJob(job.id)?.state;
     if (scenario === "archived") {
-      // The occurrence admission pauses the job before any session turn runs.
       expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(result?.lastRunStatus).toBe("skipped");
       expect(result?.lastError).toMatch(/it was archived/);
@@ -314,7 +333,7 @@ it.each([
       expect(result?.lastRunStatus).toBe("error");
       expect(result?.lastError).toMatch(
         foreign
-          ? /only use its owning conversation’s workspace/
+          ? /can only use the workspace of the conversation that created it/
           : scenario === "managed-escape"
             ? /workspace does not match its managed worktree/
             : /worktree is missing, retired, or mismatched/,

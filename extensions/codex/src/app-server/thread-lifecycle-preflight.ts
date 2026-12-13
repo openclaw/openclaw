@@ -8,12 +8,16 @@ import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
-import { collectCodexSafeDenyRequiredDisabledFeatures } from "../../native-tool-policy.js";
+import {
+  collectCodexSafeDenyRequiredDisabledFeatures,
+  deniesCodexNativeAskUser,
+  deniesCodexNativeWebSearch,
+} from "../../native-tool-policy.js";
 import { normalizeCodexAppServerBindingModelProvider } from "./auth-profile.js";
 import { readCodexThreadToolResultMaxBytes } from "./client-fork-settings.js";
 import {
+  assertCodexManagedConfigDoesNotPinDeniedSettings,
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
-  readCodexConfigValue,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
@@ -79,6 +83,7 @@ import {
   buildCodexRingZeroThreadConfigPatch,
   buildThreadResumeParams,
   CODEX_RING_ZERO_BASE_INSTRUCTIONS,
+  CODEX_RING_ZERO_RESTRICTED_FEATURES,
   readCodexInheritedMcpServerNames,
 } from "./thread-requests.js";
 import { mergeCodexNativeShellEnvironment } from "./thread-shell-environment.js";
@@ -209,6 +214,7 @@ export async function prepareCodexThreadRequestContext(
       clientId: options.clientId,
       operatorBacked: source !== undefined,
       modelPolicyEnforced,
+      cacheKey: codexRunCacheKey(params),
       modelProvider:
         options.binding?.preserveNativeModel || options.binding?.connectionScope === "supervision"
           ? options.binding.modelProvider
@@ -408,12 +414,22 @@ export async function publishCodexThreadInferenceBinding(
   return params.authority ? await params.authority.withCurrent(publish) : publish();
 }
 
-export function resolveCodexThreadAgentDir(params: CodexStartOrResumeThreadParams): string {
-  const agentId = resolveSessionAgentIdsStrict({
+function codexThreadAgentId(params: CodexStartOrResumeThreadParams): string {
+  return resolveSessionAgentIdsStrict({
     config: params.params.config,
     sessionKey: params.params.sessionKey,
     agentId: params.agentId ?? params.params.agentId,
   }).sessionAgentId;
+}
+
+/** A run's own prompt-cache key, scoped to its agent: equal keys never share a route across agents. */
+function codexRunCacheKey(params: CodexStartOrResumeThreadParams): string | undefined {
+  const key = params.params.promptCacheKey?.trim();
+  return key ? JSON.stringify([codexThreadAgentId(params), key]) : undefined;
+}
+
+export function resolveCodexThreadAgentDir(params: CodexStartOrResumeThreadParams): string {
+  const agentId = codexThreadAgentId(params);
   return (
     params.agentDir ??
     params.params.agentDir ??
@@ -516,13 +532,19 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   const dynamicToolsContainDeferred = flattenCodexDynamicToolFunctions(params.dynamicTools).some(
     (tool) => tool.deferLoading === true,
   );
+  const webSearchDenied = deniesCodexNativeWebSearch(
+    params.params.pluginHarnessToolPolicySafeDeniedTools,
+  );
+  const askUserDenied = deniesCodexNativeAskUser(
+    params.params.pluginHarnessToolPolicySafeDeniedTools,
+  );
   const webSearchPlan = lifecycleTiming.measureSync("web-search-plan", () =>
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
       nativeToolSurfaceEnabled: params.nativeCodeModeEnabled,
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
-      webSearchAllowed: params.webSearchAllowed,
+      webSearchAllowed: webSearchDenied ? false : params.webSearchAllowed,
     }),
   );
   const webSearchThreadConfigFingerprint = fingerprintJsonObject(webSearchPlan.threadConfig);
@@ -585,11 +607,13 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     params.params.scheduledRuntimeAuthority === undefined;
   // A hidden child at its current depth cap cannot delegate through Codex either.
   const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
+  // Kept apart so conflict errors name the depth cap rather than a tools.deny entry.
+  const depthLimitedFeatures = leafSubagent ? ["multi_agent", "multi_agent_v2"] : [];
   const additionalDeniedFeatures = [
     ...collectCodexSafeDenyRequiredDisabledFeatures(
       params.params.pluginHarnessToolPolicySafeDeniedTools,
     ),
-    ...(leafSubagent ? ["multi_agent", "multi_agent_v2"] : []),
+    ...depthLimitedFeatures,
   ];
   if (restrictedToolSurface && params.nativeCodeModeEnabled !== false) {
     throw new Error("Codex restricted tool surfaces require native code mode to be disabled");
@@ -615,6 +639,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   if (
     restrictedToolSurface ||
     additionalDeniedFeatures.length > 0 ||
+    webSearchDenied ||
     params.nativeCodeModeEnabled !== false
   ) {
     await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
@@ -625,6 +650,8 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           requiredNativeShell: params.nativeCodeModeEnabled !== false,
           additionalDeniedFeatures:
             additionalDeniedFeatures.length > 0 ? additionalDeniedFeatures : undefined,
+          depthLimitedFeatures: depthLimitedFeatures.length > 0 ? depthLimitedFeatures : undefined,
+          denyWebSearch: webSearchDenied,
           allowedManagedRequirementsFingerprint:
             params.params.requireWorkspaceOnly === true
               ? undefined
@@ -654,8 +681,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       "Codex native code mode requires shell_tool, but the effective shell setting cannot be overridden. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
     );
   }
-  // Legacy managed layers can also pin denied features on outside requirements, as a
-  // boolean, an alias such as collab, or a table such as [features.multi_agent_v2].
+  // Legacy managed layers can also pin denied features or settings on outside requirements,
+  // as a boolean, an alias such as collab, a table such as [features.multi_agent_v2],
+  // or a top-level setting such as web_search or tools.experimental_request_user_input.enabled.
   // The same holds for plugins this thread disables, such as Computer Use under a
   // `computer` deny.
   const threadPlugins = params.config?.plugins;
@@ -665,21 +693,23 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         return isJsonObject(plugin) && plugin.enabled === false;
       })
     : [];
-  if (additionalDeniedFeatures.length > 0 || deniedPluginIds.length > 0) {
-    assertCodexManagedConfigDoesNotPinDeniedFeatures(
-      effectiveConfig.config,
-      effectiveConfig.origins,
-      effectiveConfig.layers,
-      [
-        ...additionalDeniedFeatures.map((feature) => ({
-          label: `feature ${feature}`,
-          paths: [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])].map(
-            (key) => `features.${key}`,
-          ),
-        })),
-        ...deniedPluginIds.map((id) => ({ label: `plugin ${id}`, paths: [`plugins.${id}`] })),
-      ],
-    );
+  if (
+    effectiveConfig &&
+    (additionalDeniedFeatures.length > 0 ||
+      deniedPluginIds.length > 0 ||
+      askUserDenied ||
+      webSearchDenied)
+  ) {
+    assertCodexManagedConfigDoesNotPinDeniedSettings(effectiveConfig, {
+      deniedFeatures: additionalDeniedFeatures,
+      depthLimitedFeatures,
+      restrictedSurfaceFeatures: restrictedToolSurface
+        ? CODEX_RING_ZERO_RESTRICTED_FEATURES
+        : undefined,
+      deniedPluginIds,
+      askUserDenied,
+      webSearchDenied,
+    });
   }
   const ringZeroConfigFingerprint = ringZeroActive
     ? fingerprintJsonObject({
@@ -731,62 +761,5 @@ export async function withCodexThreadWriteCurrent(
     await params.authority.withCurrent(write);
   } else {
     write();
-  }
-}
-
-const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
-  ["multi_agent", ["collab"]],
-  ["image_generation", ["imagegenext"]],
-]);
-
-const isCodexSettingEnabled = (value: unknown) =>
-  value === true || (isJsonObject(value) && value.enabled === true);
-
-/** Whether an active layer that session flags cannot override itself enables one of these settings. */
-function codexManagedLayerEnablesSetting(
-  layers: readonly unknown[] | null | undefined,
-  paths: readonly string[],
-): boolean {
-  return (
-    layers?.some((layer) => {
-      if (
-        !isJsonObject(layer) ||
-        layer.disabledReason ||
-        !isJsonObject(layer.name) ||
-        typeof layer.name.type !== "string" ||
-        CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(layer.name.type) ||
-        !isJsonObject(layer.config)
-      ) {
-        return false;
-      }
-      const config = layer.config;
-      return paths.some((path) => isCodexSettingEnabled(readCodexConfigValue(config, path)));
-    }) === true
-  );
-}
-
-/** Rejects a non-overridable effective setting that enables a denied feature or plugin. */
-function assertCodexManagedConfigDoesNotPinDeniedFeatures(
-  config: JsonObject,
-  origins: Record<string, { name: { type: string } } | undefined> | undefined,
-  layers: readonly unknown[] | null | undefined,
-  denied: readonly { label: string; paths: readonly string[] }[],
-): void {
-  for (const { label, paths } of denied) {
-    for (const path of paths) {
-      if (!isCodexSettingEnabled(readCodexConfigValue(config, path))) {
-        continue;
-      }
-      // Codex reports a table's (and a boolean's) origin on its enabled field.
-      // Built-in defaults have no origin and remain overridable by session flags, so
-      // an origin-less value is managed only when an active managed layer enables it.
-      const origin = origins?.[`${path}.enabled`] ?? origins?.[path];
-      const nonOverridable = origin
-        ? !CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin.name.type)
-        : codexManagedLayerEnablesSetting(layers, paths);
-      if (nonOverridable) {
-        throw new Error(`Codex tool policy cannot override managed ${label}`);
-      }
-    }
   }
 }

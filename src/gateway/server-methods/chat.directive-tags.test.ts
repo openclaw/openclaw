@@ -70,6 +70,7 @@ import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { markChatAbortTerminalOutcome } from "../chat-abort-lifecycle-internal.js";
 import { consumeCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import { createChatRunState } from "../server-chat-state.js";
@@ -579,7 +580,6 @@ const runNonStreamingChatSend = createChatDirectiveSender({
   external: handleDirectExternalChatSend,
 });
 
-// Multi-media transcript mirroring can exceed 1s on loaded CI before the async broadcast lands.
 async function waitForAssertion(assertion: () => void, timeoutMs = 5_000, stepMs = 2) {
   await vi.waitFor(assertion, { interval: stepMs, timeout: timeoutMs });
 }
@@ -820,8 +820,6 @@ function createChatContext() {
     dedupe: new ChatDirectiveDedupe(testSignal),
     loadGatewayModelCatalog: async () =>
       mockState.modelCatalog ?? [
-        // Keep the default model image-capable here; otherwise attachment tests
-        // exercise the unsupported-model fallback instead of Pi persistence.
         {
           provider: "openai",
           id: "gpt-6-astra",
@@ -909,6 +907,18 @@ async function sendNewChatRequest(
   const fixture = createChatRequestFixture();
   const payload = await fixture.send(params);
   return { ...fixture, payload };
+}
+
+async function expectFailedChatReplay(request: { idempotencyKey: string; message: string }) {
+  const dispatches = dispatchInboundMessageMock.mock.calls.length;
+  const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    false,
+    expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
+    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({ cached: true }),
+  );
+  expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
 }
 
 async function createSqliteChatRequest(prefix: string) {
@@ -1106,7 +1116,6 @@ async function expectImageOnlyFinal(params: {
   expect(JSON.stringify(content)).not.toContain(mediaUrl);
 }
 
-// Global tool-recipient fixtures retain their controller-owned physical identity.
 const globalToolEventRunReleases: Array<() => void> = [];
 
 async function registerGlobalToolEventRun(runId: string, sessionId: string, agentId?: string) {
@@ -1114,7 +1123,6 @@ async function registerGlobalToolEventRun(runId: string, sessionId: string, agen
     {},
     { sessionId, sessionKey: "global", agentId, storeScope: mockState.storePath },
   );
-  // Keep the legacy agentless projection while binding its known controller owner.
   bindSessionControllerTarget(
     expectDefined(source.input.claim?.operation, "global fixture operation"),
     captureSessionTarget({
@@ -1142,7 +1150,6 @@ afterEach(async () => {
       release();
     }
     await suiteResources.settleFixtures();
-    // ACKs and terminal errors can precede detached transcript cleanup.
     await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
   } finally {
     await suiteResources.closeCaseDatabases();
@@ -1180,7 +1187,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     const { context, respond, send } = await createSqliteChatRequest(
       "openclaw-chat-send-active-ancestor-",
     );
-    // Capture the physical session before another participant appends the first turn.
     const requestedSessionId = sessionId === "current" ? mockState.sessionId : sessionId;
     await appendTestTranscriptMessage({
       eventId: "rendered-leaf",
@@ -1245,9 +1251,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     }
   });
 
-  // A branch switch keeps the transcript identity, so the session id no longer
-  // fences a stale pane. The active path does: a pane that still displays the
-  // pre-switch leaf is refused even though it names the session's current id.
   it.each(["active-sibling"])(
     "rejects leaf %s from before a branch switch",
     async (expectedLeafEntryId) => {
@@ -1292,7 +1295,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       if (switched.status !== "created") {
         throw new Error("expected branch switch test invariant");
       }
-      // The in-place switch keeps the id the stale pane is still holding.
       expect(switched.entry.sessionId).toBe(preSwitchSessionId);
       mockState.sessionId = switched.entry.sessionId;
       const before = loadTranscriptEventsSync(transcriptScope());
@@ -1988,7 +1990,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     const rejection = new Error("native turn ended");
     try {
       await waitForAssertion(() => expect(queueMessage).toHaveBeenCalledOnce());
-      // A negative callback is provisional; only the terminal rejection permits fallback.
       expect(respond).toHaveBeenCalledOnce();
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatchCallsBefore);
       delivery.reject(rejection);
@@ -3278,12 +3279,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       const { context, send } = createChatRequestFixture();
 
-      await send({
-        idempotencyKey: runId,
-        message: "please keep working",
-        waitFor: "none",
-      });
-      // Admission already owns a dedupe entry; observe the first terminal write, not key presence.
+      const request = { idempotencyKey: runId, message: "please keep working" };
+      await send({ ...request, waitFor: "none" });
       await waitForAssertion(() => {
         expect(["ok", "error"]).toContain(
           asOptionalRecord(context.dedupe.get(`chat:${runId}`)?.payload)?.status,
@@ -3341,6 +3338,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(JSON.stringify(assistantEntries[0])).toContain("/api/chat/media/outgoing/");
         expect(JSON.stringify(assistantEntries[0]?.content)).not.toContain(mediaUrl);
         expect(fs.existsSync(mockState.transcriptPath)).toBe(false);
+      }
+      if (outcome === "failed") {
+        await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        await expectFailedChatReplay(request);
       }
       if (presentation === "error") {
         expectUserUpdateIdentity(findUserUpdate());
@@ -4356,10 +4357,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       expectBroadcast: false,
     });
 
-    // The bridge defers its commit to the agent runtime, so the resolved user turn is
-    // the durable record the Control UI reloads. Only the managed claim survives there:
-    // the staged path and the uploaded bytes stay out, and the model still receives the
-    // photo exactly once, from the inline prompt image.
     await waitForAssertion(() => {
       const userTurn = mockState.lastDispatchUserTurnInput as { content?: unknown } | undefined;
       const claim = [expect.objectContaining({ url: "media://inbound/acp.png", kind: "image" })];
@@ -4550,9 +4547,16 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         fileName: "attachment-1",
         path: "/tmp/1.png",
         contentType: "image/png",
-        url: "media://inbound/saved-media",
+        hydrationSuppressed: true,
       },
     ]);
+    expect(dispatchInboundMessageMock.mock.lastCall?.[0]).toMatchObject({
+      replyOptions: {
+        media: [
+          { path: "/tmp/1.png", url: "media://inbound/saved-media", contentType: "image/png" },
+        ],
+      },
+    });
     expect(mockState.savedMediaCalls).toEqual([
       {
         contentType: "image/png",
@@ -4620,7 +4624,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       .spyOn(media, "stageSandboxMedia")
       .mockRejectedValue(new Error("attachment staging must belong to the accepted turn"));
     const { respond, send } = createChatRequestFixture();
-    // Empty ZIP end-of-central-directory record, not a renamed text payload.
     const zip = Buffer.from("504b05060000000000000000000000000000000000000000", "hex");
     try {
       await send({
@@ -4650,7 +4653,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
   });
 
   it("offloads non-image attachments above the generic media-store limit", async () => {
-    // The upload parser limit, rather than the generic 5 MiB media-store default, applies.
     await createReadyChatTranscript("openclaw-chat-send-sandbox-oversize-");
     useChatTestModel("vision-model");
     setSavedMediaResults([
@@ -4658,7 +4660,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       "application/octet-stream",
     ]);
     const { send } = createChatRequestFixture();
-    // 6 MiB buffer — above MEDIA_MAX_BYTES but below the default 20 MiB parser cap.
     const oversized = Buffer.alloc(6 * 1024 * 1024);
     oversized.set(Buffer.from("OPENCLAW-BINARY\n"), 0);
     const oversizedPayload = oversized.toString("base64");
@@ -4728,7 +4729,30 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
-  it("does not duplicate fallback user transcript rows when chat.send is replayed", async () => {
+  it("replays a delegated dispatch rejection after the runtime terminal", async () => {
+    await createSqliteTranscriptFixture("openclaw-chat-send-terminal-rejection-");
+    const runId = "delegated-terminal-rejection";
+    const request = { idempotencyKey: runId, message: "Keep working" };
+    mockState.agentRunId = runId;
+    mockState.triggerAgentRunStart = true;
+    mockState.onAfterAgentRunStart = () => {
+      const source = expectDefined(rpcSourceTesting.get(runId), "active chat source");
+      markChatAbortTerminalOutcome(source);
+      source.adapter.chatErrorDispatchOwned = true;
+    };
+    mockState.dispatchErrorAfterAgentRunStart = new Error("late dispatch rejection");
+    const { context } = await sendNewChatRequest({ ...request, waitFor: "dedupe" });
+    expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+      status: "error",
+      summary: expect.stringContaining("late dispatch rejection"),
+    });
+    await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+    mockState.dispatchErrorAfterAgentRunStart = null;
+    await expectFailedChatReplay(request);
+    expect(readPersistedUserMessages()).toHaveLength(1);
+  });
+
+  it("replays a failed chat.send as an error without repeating dispatch or the user row", async () => {
     await createSqliteTranscriptFixture("openclaw-chat-send-user-transcript-error-replay-");
     mockState.dispatchError = new Error("upstream unavailable");
 
@@ -4737,15 +4761,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       message: "hello from replayed failed dispatch",
     };
     await sendNewChatRequest({ ...request, expectBroadcast: false });
-    const dispatchCallsBeforeReplay = dispatchInboundMessageMock.mock.calls.length;
-    const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
-    expect(respond).toHaveBeenCalledExactlyOnceWith(
-      true,
-      { runId: "idem-user-transcript-error-replay", status: "ok", messageSeq: 1 },
-      undefined,
-      { cached: true, runId: "idem-user-transcript-error-replay" },
-    );
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatchCallsBeforeReplay);
+    mockState.dispatchError = null;
+    await expectFailedChatReplay(request);
 
     expect(readPersistedUserMessages()).toEqual([
       expect.objectContaining({

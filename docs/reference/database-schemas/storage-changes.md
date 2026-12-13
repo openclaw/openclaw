@@ -3111,8 +3111,10 @@ report snapshot, selects and re-checks visible sessions, and a compute worker
 expands those rows and runs the shared overview aggregation, returning only the
 page, selected rows and aggregates.
 Quarter grain is exact for zones whose offsets and transitions fall on quarter
-hours (including +05:30, +05:45 and DST changes). A per-day p95 is the largest
-quarter p95. Ranges or zones that split a quarter with activity report
+hours (including +05:30, +05:45 and DST changes). Daily latency carries no p95. On
+SQLite, the report and per-session p95 are read from the transcript at request time;
+the stored quarter p95 is read only when the transcript has no timed turn for the range
+or row. Ranges or zones that split a quarter with activity report
 `aggregate-boundary` for the overview; `usage.cost` replays those transcripts
 within its bounded allowance. Overview and summary freshness compare the checkpoint
 with the session window's last mutation time and rewrite generation instead of

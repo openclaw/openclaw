@@ -733,6 +733,7 @@ async function refreshDashboardPages(params: {
             updatedAt,
           },
           body: updatedBody,
+          original,
         }),
       );
     if (renderWithUpdatedAt(preservedUpdatedAt) !== original) {

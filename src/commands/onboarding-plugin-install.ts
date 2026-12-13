@@ -23,6 +23,7 @@ import {
 } from "../plugins/capability-consent.js";
 import { isUnavailableClawHubTarget } from "../plugins/clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "../plugins/clawhub-install-records.js";
+import { resolveBundledPluginSourceRoot } from "../plugins/dev-source-root.js";
 import { enableExplicitlySelectedPluginInConfig } from "../plugins/enable.js";
 import {
   installWithSourceFallback,
@@ -121,7 +122,7 @@ function resolveGitDirectoryMarker(dir: string): string | null {
   }
 }
 
-function hasTrustedGitWorkspace(root: string): boolean {
+function hasGitWorkspace(root: string): boolean {
   const realRoot = resolveRealDirectory(root);
   if (!realRoot) {
     return false;
@@ -190,22 +191,17 @@ function formatPortableLocalPath(localPath: string, workspaceDir?: string): stri
 
 function resolveLocalPath(params: {
   entry: OnboardingPluginInstallEntry;
-  workspaceDir?: string;
-  allowLocal: boolean;
+  roots: readonly string[];
 }): string | null {
-  if (!params.allowLocal) {
-    return null;
-  }
   const raw = params.entry.install.localPath?.trim();
   if (!raw) {
     return null;
   }
-  const bases = resolveLocalPluginRoots(params.workspaceDir)
+  const bases = params.roots
     .map(resolveRealDirectory)
     .filter((base): base is string => base !== null);
   for (const base of bases) {
     const resolved = resolveRealDirectory(path.resolve(base, raw));
-    // Catalog metadata cannot escape the current repo/workspace through symlinks.
     if (resolved && bases.some((root) => isPathInside(root, resolved))) {
       return resolved;
     }
@@ -358,8 +354,6 @@ async function finishOnboardingPluginInstall(
   const cfg = options.install
     ? recordPluginInstall(enableResult.config, options.install)
     : ((await options.prepareConfig?.(enableResult.config)) ?? enableResult.config);
-  // Onboarding has not committed config yet, so invalidate only process-local
-  // discovery. The next lookup recovers the new package alongside persisted records.
   clearLoadInstalledPluginIndexInstallRecordsCache();
   clearPluginMetadataLifecycleCaches();
   await invalidatePluginRuntimeDiscoveryAfterConfigMutation({
@@ -415,7 +409,6 @@ async function runInstallWatchdog<T>(install: (signal: AbortSignal) => Promise<T
     return await withTimeout(ownedInstallPromise, ONBOARDING_PLUGIN_INSTALL_WATCHDOG_TIMEOUT_MS);
   } catch (error) {
     if (isTimeoutError(error)) {
-      // Cancel owned child processes, then retain the lifecycle lease through rollback.
       controller.abort();
       await ownedInstallPromise.catch(() => undefined);
     }
@@ -462,6 +455,7 @@ async function installPluginWithProgress(
     expectedPluginId: params.entry.pluginId,
     expectedIntegrity: params.entry.install.expectedIntegrity,
     extensionsDir: resolveDefaultPluginExtensionsDir(),
+    onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
     onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
     beforePersistentApply: params.beforePersistentApply,
     logger: {
@@ -538,7 +532,6 @@ async function installPluginWithProgress(
     if (timedOut) {
       return { status: "timed_out" };
     }
-    // Archives propagate unexpected errors; ClawHub also owns wizard navigation.
     if (
       (source.kind === "npm-pack" && !(error instanceof ManagedPluginLifecycleError)) ||
       (source.kind === "clawhub" &&
@@ -563,8 +556,6 @@ async function installPluginFromOverride(
   runtime.log?.(
     `Using plugin install override for ${sanitizeTerminalText(entry.pluginId)} from ${PLUGIN_INSTALL_OVERRIDES_ENV} (${ALLOW_PLUGIN_INSTALL_OVERRIDES_ENV}=1).`,
   );
-  // Overrides are explicit operator/developer input and intentionally bypass
-  // catalog trust defaults while still recording the resulting install source.
   const installOutcome = await installPluginWithProgress({
     ...params,
     source: params.override,
@@ -619,7 +610,6 @@ async function installPluginFromOverride(
   });
 }
 
-/** Ensures an onboarding plugin is installed, enabled, and recorded in config. */
 export async function ensureOnboardingPluginInstalled(
   params: OnboardingPluginInstallOptions,
 ): Promise<OnboardingPluginInstallResult> {
@@ -629,8 +619,6 @@ export async function ensureOnboardingPluginInstalled(
     params.onCapabilityConsent ?? createPluginCapabilityConsentPrompter(prompter);
   const installOverride = resolvePluginInstallOverride({ pluginId: entry.pluginId });
   if (installOverride) {
-    // Any install override mutates config/install records, so guard it with the
-    // same write-mode check as normal installs.
     assertConfigWriteAllowedInCurrentMode();
     return await withPluginLifecycleLeaseAsync({}, async () =>
       installPluginFromOverride({
@@ -640,9 +628,20 @@ export async function ensureOnboardingPluginInstalled(
       }),
     );
   }
-  const allowLocal = resolveLocalPluginRoots(workspaceDir).some(hasTrustedGitWorkspace);
+  const localRoots = resolveLocalPluginRoots(workspaceDir);
   const bundledLocalPath = resolveBundledLocalPath({ entry, workspaceDir });
-  const localPath = bundledLocalPath ?? resolveLocalPath({ entry, workspaceDir, allowLocal });
+  const sourceRoot = entry.trustedSourceLinkedOfficialInstall
+    ? resolveBundledPluginSourceRoot()
+    : null;
+  const sourceLinkedLocalPath = sourceRoot
+    ? resolveLocalPath({ entry, roots: [sourceRoot] })
+    : null;
+  const localPath =
+    bundledLocalPath ??
+    sourceLinkedLocalPath ??
+    (localRoots.some(hasGitWorkspace) ? resolveLocalPath({ entry, roots: localRoots }) : null);
+  const allowDefaultLocal =
+    !entry.trustedSourceLinkedOfficialInstall || Boolean(bundledLocalPath || sourceLinkedLocalPath);
   const rawClawHubSpec = entry.install.clawhubSpec?.trim();
   const clawhubSpec =
     rawClawHubSpec && parseClawHubPluginSpec(rawClawHubSpec) ? rawClawHubSpec : null;
@@ -658,16 +657,14 @@ export async function ensureOnboardingPluginInstalled(
     const remoteDefault = (): InstallChoice =>
       resolvePluginInstallSources(entry.install)[0]?.source ?? "skip";
     if (!hasRemoteSpec) {
-      return localPath ? "local" : "skip";
+      return localPath && allowDefaultLocal ? "local" : "skip";
     }
-    if (!localPath) {
+    if (!localPath || !allowDefaultLocal) {
       return remoteDefault();
     }
     if (bundledLocalPath) {
       return "local";
     }
-    // Dev builds prefer checked-out local plugins; stable/beta prefer published
-    // artifacts so installed records match the user's release channel.
     switch (next.update?.channel) {
       case "dev":
         return "local";
@@ -685,7 +682,6 @@ export async function ensureOnboardingPluginInstalled(
       : await (async (): Promise<InstallChoice> => {
           const label = entry.label;
           const autoConfirmSingleSource = params.autoConfirmSingleSource;
-          // Bundled plugins are version-locked; remote specs are fallback metadata only.
           const promptClawHubSpec = bundledLocalPath ? null : clawhubSpec;
           const promptNpmSpec = bundledLocalPath ? null : npmSpec;
           const safeLabel = sanitizeTerminalText(label);
@@ -714,7 +710,11 @@ export async function ensureOnboardingPluginInstalled(
               ...(safeLocalPath ? { hint: safeLocalPath } : {}),
             });
           }
-          if (autoConfirmSingleSource && options.length === 1) {
+          if (
+            autoConfirmSingleSource &&
+            options.length === 1 &&
+            (options[0]!.value !== "local" || allowDefaultLocal)
+          ) {
             return options[0]!.value;
           }
           options.push({ value: "skip", label: t("common.skipForNow") });
@@ -744,14 +744,13 @@ export async function ensureOnboardingPluginInstalled(
         return await finishOnboardingPluginInstall(params, {
           pluginId: installEntry.pluginId,
           prepareConfig: async (enabledConfig) => {
-            // Bundled sources already belong to the release; linked artifacts still require review.
             if (pathsReferToSameDirectory(selectedPath, bundledLocalPath)) {
               return enabledConfig;
             }
             const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
               config: cfg,
               source: "path",
-              spec: npmSpec ?? selectedPath,
+              spec: selectedPath,
               onCapabilityConsent: consent.onCapabilityConsent,
               beforePersistentEffect,
             });
@@ -854,7 +853,6 @@ export async function ensureOnboardingPluginInstalled(
         if (source.source === "npm") {
           return await install(npmSpecs?.installSpec ?? source.spec);
         }
-        // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
         clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
           spec: source.spec,
           updateChannel,

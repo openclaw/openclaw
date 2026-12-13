@@ -24,6 +24,7 @@ import {
   appendTranscriptMessageSync,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
+  persistSessionTranscriptTurn,
   readSessionSubmittedInput,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
@@ -174,6 +175,26 @@ afterEach(async () => {
   }
   await Promise.allSettled(retained.map(async (receipt) => receipt.settled?.()));
   await close();
+});
+
+it("retries display-only input after its receipt is retired without accepting changed text", async () => {
+  const runId = "display-only-retry";
+  const source = await stage(runId);
+  const displayOnly = { ...source.message, excludeFromContext: true as const };
+  const committed = await source.run(() =>
+    persistSessionTranscriptTurn(scope(), { messages: [{ message: displayOnly }] }),
+  );
+  expect(committed.messages).toEqual([
+    expect.objectContaining({ appended: true, message: displayOnly }),
+  ]);
+  await finish(source);
+  expect(pendingRows("input_id")).toEqual([]);
+  const retry = await stage(runId, { trackCompletion: true });
+  expect(retry.message).toEqual(displayOnly);
+  await finish(retry);
+  await expect(
+    request(runId, { trackCompletion: true, message: message(runId, "changed text") }),
+  ).rejects.toThrow("conflicts with the committed input");
 });
 
 it.each([false, true])(

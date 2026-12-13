@@ -35,12 +35,11 @@ import { createSessionRowChildVisibility } from "./session-row-child-visibility.
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
-  selectionRow,
   sort as sortSessionRows,
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
-import { createSessionRowSelection, selectUniqueSessionRow } from "./session-row-selection.js";
+import { selectUniqueSessionRow } from "./session-row-selection.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
@@ -173,8 +172,11 @@ export function createSessionRowProjectionFixture(params: {
     ),
   );
   const childVisibility = createSessionRowChildVisibility();
-  const revisions = createSessionRowProjectionRevisions(rows, new Map());
+  const revisions = createSessionRowProjectionRevisions(rows, new Map(), (at) =>
+    rowContext.subagentRuns.atTime(at),
+  );
   const store = { ...params.store };
+  let disposed = false;
   let revision = 0;
   let revisionToken = {};
   const id = (row: Pick<Row, "agentId" | "key" | "storeTarget">) =>
@@ -215,9 +217,9 @@ export function createSessionRowProjectionFixture(params: {
     revision++;
     revisionToken = {};
     revisions.publishSelection();
-    revisions.publishFacts();
     if (!entry || entry.incognito || isIncognitoSessionKey(key)) {
       rows.delete(id(fields));
+      revisions.publishFacts(fields);
       return;
     }
     store[key] = entry;
@@ -264,6 +266,7 @@ export function createSessionRowProjectionFixture(params: {
           ? previous.generation
           : Symbol("fixture-row"),
     });
+    revisions.publishFacts(fields);
   }
   for (const [key, entry] of Object.entries(store)) {
     setEntry(key, entry);
@@ -349,6 +352,9 @@ export function createSessionRowProjectionFixture(params: {
           (!query.storePath || row.storeTarget.storePath === query.storePath),
       ),
     describe,
+    async recoverMissingWorktree() {
+      throw new Error("Worktree recovery requires a real session row projection");
+    },
     readPreview: () => undefined,
     readSource: () => undefined,
     readMembership: (query) => describe(query)?.membership,
@@ -357,6 +363,7 @@ export function createSessionRowProjectionFixture(params: {
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
       rows: () => rows.values(),
+      rowsForKey: (key) => matching({ key }),
       lookup: describe,
       dirty: new Set(),
       onFactsChange: revisions.onFactsChange,
@@ -455,9 +462,18 @@ export function createSessionRowProjectionFixture(params: {
     },
     dirtyRowCount: 0,
     needsMaterialization: false,
+    membershipPublished: true,
     getPolicyConfig: () => cfg,
+    exactSharingTarget(config, query) {
+      return !disposed && config === cfg
+        ? (projection.sharingTarget(query) ?? undefined)
+        : undefined;
+    },
     get sharingRevision() {
       return revisionToken;
+    },
+    get disclosureRevision() {
+      return disposed ? undefined : revisions.disclosure();
     },
     physicalPaths: (locator) => [locator],
     state: {
@@ -489,24 +505,15 @@ export function createSessionRowProjectionFixture(params: {
     },
     isCurrent: (row) => rows.get(id(row))?.generation === row.generation,
     selectEntries,
+    residentAgentIds: () => new Set(Array.from(rows.values(), (row) => row.agentId)).keys(),
     withExactEntrySelection(consume) {
       const scope = projection.state.scope({});
-      return consume((key) =>
-        selectUniqueSessionRow(cfg, scope, selectEntries({ key, sortBy: null })),
-      );
-    },
-    async projectRecentCandidates(profileIds) {
-      const selection = createSessionRowSelection(
-        cfg,
-        projection.state.scope({}),
-        false,
-        () => rowContext,
-        true,
-      );
-      for (const row of rows.values()) {
-        selection.add(selectionRow(row)!);
-      }
-      return selection.createdEntries(profileIds);
+      return consume((key, agentQualified) => {
+        const matches = selectEntries({ key, sortBy: null });
+        return agentQualified && matches[0]?.selection.parsedKey === null
+          ? undefined
+          : selectUniqueSessionRow(cfg, scope, matches);
+      });
     },
     listCreatedActors: () =>
       selectEntries({ sortBy: null }).flatMap((row) =>
@@ -519,6 +526,7 @@ export function createSessionRowProjectionFixture(params: {
         : { row: null };
     },
     dispose: () => {
+      disposed = true;
       revision++;
       revisionToken = {};
       rows.clear();

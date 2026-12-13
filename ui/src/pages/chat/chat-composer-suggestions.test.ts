@@ -303,6 +303,42 @@ it("leaves mobile Return for editing even with slash suggestions open", async ()
   }
 });
 
+it.each([
+  { steps: 0, expected: "/usage" },
+  { steps: 1, expected: "/usage off" },
+  { steps: 4, expected: "/usage cost" },
+])(
+  "runs $expected from the usage menu without changing Enter selection",
+  async ({ steps, expected }) => {
+    const onSend = vi.fn();
+    const { container, readDraft } = createReactiveDraftHarness({
+      onSend: () => onSend(readDraft()),
+    });
+    inputDraftAtEnd(container, "/usage");
+    await waitForSolid(() => expect(menu(container)).not.toBeNull());
+    keydownComposer(container, "Enter");
+    await waitForSolid(() => {
+      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+      expect(
+        text(container.querySelector('[role="option"][aria-selected="true"]'), ".slash-menu-name"),
+      ).toBe("/usage");
+    });
+    const selected = container.querySelector('[role="option"][aria-selected="true"]')!;
+    expect(activeId(container)).toBe(selected.id);
+    expect(container.querySelector("#chat-single-slash-active-announcement")?.textContent).toBe(
+      "/usage",
+    );
+    for (let step = 0; step < steps; step += 1) {
+      keydownComposer(container, "ArrowDown");
+    }
+    expect(
+      text(container.querySelector('[role="option"][aria-selected="true"]'), ".slash-menu-name"),
+    ).toBe(expected === "/usage" ? expected : expected.slice(7));
+    keydownComposer(container, "Enter");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(expected);
+  },
+);
+
 // A slash token at the draft start is the draft's command, not an inline shortcut.
 it.each([{ dispatchable: true }, { dispatchable: false }])(
   "offers native commands for a leading slash token before prose (dispatchable: $dispatchable)",

@@ -31,10 +31,8 @@ export function profileMeta(profile: ModelAuthStatusProfile): string {
   } else if (profile.expiry && profile.refreshExpiresAt === undefined) {
     parts.push(
       t(
-        profile.type === "oauth"
-          ? profile.status === "expired"
-            ? "modelProviders.accessTokenExpired"
-            : "modelProviders.accessTokenExpiresIn"
+        profile.type === "oauth" && profile.status === "expired"
+          ? "modelProviders.status.signInExpired"
           : "modelProviders.expiresIn",
         { time: profile.expiry.label },
       ),

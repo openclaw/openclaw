@@ -1120,6 +1120,28 @@ printf 'status=%s\\n' "$status"
     }
   });
 
+  it("lets the candidate restore staged bundles from the served tarball", () => {
+    const { bin } = fixturePaths("install-smoke-update-spec");
+    writeCommands(bin, {
+      openclaw: `#!/usr/bin/env bash
+printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
+`,
+    });
+    const invocation = extractScript(
+      SMOKE_RUNNER_PATH,
+      /UPDATE_JSON="\$\(\n([\s\S]*?)\n {2}\)"\n {2}update_status=/u,
+    );
+    const result = runBash(
+      `run_with_heartbeat() { shift; "$@"; }\nupdate_stderr_file=/dev/null\n${invocation}\n`,
+      { ...process.env, PATH: `${bin}:${process.env.PATH}`, UPDATE_TAG_URL: UPDATE_URL },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(
+      `${UPDATE_URL}|update --channel stable --tag ${UPDATE_URL} --yes --json`,
+    );
+  });
+
   it("packages and validates local updates through the trusted harness", () => {
     const script = readFileSync(SCRIPT_PATH, "utf8");
     expect(script).toContain('node "$HARNESS_ROOT/scripts/package-openclaw-for-docker.mjs"');
@@ -1354,6 +1376,7 @@ printf 'command-status=%s\\n' "$command_result"
     { scenario: "idle", exitCode: 0, updateCount: 2 },
     { scenario: "resident activation", exitCode: 0, updateCount: 2 },
     { scenario: "resident rollback", exitCode: 1, updateCount: 1 },
+    { scenario: "resident wrong serving build", exitCode: 1, updateCount: 1 },
     { scenario: "candidate refusal", exitCode: 21, updateCount: 2 },
     { scenario: "live process", exitCode: 1, updateCount: 0 },
     { scenario: "service definition", exitCode: 1, updateCount: 0 },
@@ -1392,6 +1415,7 @@ printf 'command-status=%s\\n' "$command_result"
         timeout: '#!/bin/bash\nshift 2\nexec "$@"\n',
         openclaw: `#!${testNodeExecPath}
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 const args = process.argv.slice(2);
 const scenario = process.env.FAKE_SCENARIO;
@@ -1406,7 +1430,10 @@ if (args[0] === "--version") {
     fs.appendFileSync(process.env.FAKE_GATEWAY_EVENTS, JSON.stringify("stopped") + "\\n");
     process.exit(0);
   });
-  setInterval(() => {}, 1000);
+  http.createServer((request, response) => {
+    response.writeHead(request.url === "/readyz" ? 200 : 404);
+    response.end();
+  }).listen(Number(args[args.indexOf("--port") + 1]), "127.0.0.1");
   if (scenario === "resident rollback") {
     fs.mkdirSync(path.join(releaseDir, "releases"), { recursive: true });
     fs.writeFileSync(path.join(releaseDir, "releases/.trial"), JSON.stringify({
@@ -1420,7 +1447,16 @@ if (args[0] === "--version") {
   }
 } else if (resident && args[0] === "update" && args[1] === "status") {
   if (fs.readFileSync(process.env.FAKE_VERSION_FILE, "utf8") === "2026.9.1") {
-    console.log(JSON.stringify({ lastRun: { runId, phase: "finished", status: "succeeded" } }));
+    console.log(JSON.stringify({
+      lastRun: { runId, phase: "finished", status: "succeeded" },
+      releaseStatus: {
+        selectedRelease: { version: "2026.9.1", build: "candidate-build" },
+        gateway: {
+          kind: "responding", version: "2026.9.1",
+          buildId: scenario === "resident wrong serving build" ? "wrong-build" : "candidate-build",
+        },
+      },
+    }));
   } else {
     console.log("{}");
   }
@@ -1535,7 +1571,7 @@ fs.readFileSync = (file, ...args) => {
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-        expect(events).toEqual([
+        const lifecycle = [
           [
             "gateway",
             "run",
@@ -1546,9 +1582,16 @@ fs.readFileSync = (file, ...args) => {
             expect.stringMatching(/^[1-9]\d*$/u),
           ],
           "stopped",
-        ]);
+        ];
+        expect(events).toEqual(
+          scenario === "resident activation" ? [...lifecycle, ...lifecycle] : lifecycle,
+        );
         if (scenario === "resident rollback") {
           expect(result.stderr).toContain("trial rolled back: fixture failed to start");
+        } else if (scenario === "resident wrong serving build") {
+          expect(result.stderr).toContain(
+            "selected or serving build did not match prepared candidate",
+          );
         } else {
           expect(result.stdout).toContain("installed build unchanged, no activation");
         }

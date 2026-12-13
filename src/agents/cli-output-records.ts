@@ -60,6 +60,15 @@ export function isClaudeSyntheticNoResponse(parsed: Record<string, unknown>): bo
   );
 }
 
+/** Serving model named by a parent frame; undefined for the synthetic meta marker and unnamed frames. */
+export function normalizeClaudeObservedModel(model: unknown): string | undefined {
+  if (typeof model !== "string") {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  return trimmed && trimmed !== "<synthetic>" ? trimmed : undefined;
+}
+
 export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -568,7 +577,7 @@ export function parseClaudeCliJsonlResult(params: {
       return null;
     }
     // Tool-only turns may have an empty result and still carry continuity and usage.
-    text = unwrapNestedCliResultText(params.parsed.result).trim();
+    text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
   const childReceipt = isClaudeStreamJsonDialect(params)
     ? params.parsed.openclaw_child_runs

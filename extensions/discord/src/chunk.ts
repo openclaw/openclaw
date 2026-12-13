@@ -64,7 +64,10 @@ function closesFence(open: OpenFence, close: OpenFence): boolean {
 
 type DiscordFrame = { start: number; end: number };
 function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string[] {
-  const hardMaxChars = resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, { min: 1 });
+  const hardMaxChars = resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, {
+    min: 1,
+    max: DEFAULT_MAX_CHARS,
+  });
   const maxLines = resolveIntegerOption(opts.maxLines, DEFAULT_MAX_LINES, { min: 1 });
   if (!text) {
     return [];
@@ -203,7 +206,7 @@ export function chunkDiscordTextWithMode(
   }
   const lineChunks = chunkByParagraph(
     text,
-    resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, { min: 1 }),
+    resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, { min: 1, max: DEFAULT_MAX_CHARS }),
     { splitLongParagraphs: false },
   );
   return lineChunks.flatMap((line) => {

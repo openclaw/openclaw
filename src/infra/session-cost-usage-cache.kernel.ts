@@ -1,4 +1,4 @@
-import type { ExpressionBuilder } from "kysely";
+import { sql, type ExpressionBuilder } from "kysely";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -6,7 +6,11 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "./kysely-sync.js";
-import { boundedUsageCacheColumn, usageCacheJsonText } from "./session-cost-usage-expressions.js";
+import {
+  boundedUsageCacheColumn,
+  usageCacheJsonText,
+  UsageMemoryLimitError,
+} from "./session-cost-usage-expressions.js";
 import {
   LEGACY_USAGE_COST_PARTITION_SCOPE,
   USAGE_COST_PARTITION_SCOPE,
@@ -27,7 +31,9 @@ import {
 } from "./session-cost-usage-rollup-codec.js";
 import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { SQLITE_BYTE_PAGE_ROWS, takeSqliteBytePage } from "./sqlite-byte-page.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 const LEGACY_CACHE_SCOPE = "session-cost-usage";
 const LEGACY_CACHE_KEY = "cache";
@@ -147,6 +153,60 @@ export function readSessionCostUsageRollupRowsInDatabase(
     }
   }
   return result;
+}
+
+export type UsageCostRollupPageScope = {
+  key?: string;
+  archive?: { prefix: string; currentKey: string };
+  after?: string;
+  first?: true;
+  include?: (row: Pick<SessionCostUsageRollupRow, "key" | "updatedAt">) => boolean;
+};
+
+export function readSessionCostUsageRollupPageInDatabase(
+  db: EngineConnection,
+  { key, after, archive, first, include }: UsageCostRollupPageScope,
+) {
+  const limit = key !== undefined || first ? 1 : SQLITE_BYTE_PAGE_ROWS;
+  return runSqliteReadSnapshotSync(db, () => {
+    let query = getNodeSqliteKysely<AgentCacheDatabase>(db)
+      .selectFrom("cache_entries")
+      .select(["key", "updated_at as updatedAt"])
+      .select((eb) =>
+        /* kysely-allow-raw: Charge worst-case JS string bytes before reading rollup headers. */
+        sql<number>`2 * (octet_length(${eb.ref("key")}) + octet_length(${eb.ref("value_json")}))`.as(
+          "bytes",
+        ),
+      )
+      .where("scope", "=", ROLLUP_SCOPE)
+      .where("value_json", "is not", null)
+      .orderBy("key")
+      .limit(limit);
+    if (key !== undefined) {
+      query = query.where("key", "=", key);
+    }
+    if (after !== undefined) {
+      query = query.where("key", ">", after);
+    }
+    if (archive) {
+      query = query
+        .where("key", ">=", archive.prefix)
+        .where("key", "<", archive.prefix.slice(0, -1) + ".")
+        .where("key", "!=", archive.currentKey);
+    }
+    const identities = executeSqliteQuerySync(db, query).rows;
+    const { rows, deferred } = takeSqliteBytePage(
+      include ? identities.filter(include) : identities,
+      () => new UsageMemoryLimitError(),
+    );
+    return {
+      rows: readSessionCostUsageRollupRowsInDatabase(
+        db,
+        rows.map((row) => row.key),
+      ),
+      nextKey: (deferred ? rows : identities.length === limit ? identities : []).at(-1)?.key,
+    };
+  });
 }
 
 export function writeSessionCostUsageRollupsInDatabase(

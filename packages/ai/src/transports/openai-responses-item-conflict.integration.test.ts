@@ -40,13 +40,11 @@ it.each([
   "sse",
   "sse-progress",
   "sse-error-progress",
-  "sse-compaction",
   "sse-failed-snapshot",
   "http-error",
   "websocket-cached",
   "websocket-progress",
   "websocket-error-progress",
-  "websocket-compaction",
   "websocket-failed-snapshot",
   "provider",
   "interrupted",
@@ -75,68 +73,28 @@ it.each([
           argumentDelta(partial.id, " ".repeat(4096)),
         ];
       }
-      // Model a rejected saved identity, not a fixed failure count.
       const input = server.requests.at(-1)?.input as Array<Record<string, unknown>>;
       if (input.some((item) => item.call_id === call.call_id)) {
         return mode === "http-error"
           ? { status: 400, body: { error: conflict.response.error } }
           : [
-              ...(mode.endsWith("-compaction")
-                ? [
-                    outputItem("added", {
-                      type: "compaction",
-                      id: "cmp_pending",
-                      encrypted_content: "",
-                    }),
-                    {
-                      type: "response.compaction.compacting",
-                      item_id: "cmp_pending",
-                      output_index: 0,
-                      sequence_number: 1,
-                    },
-                    outputItem("done", {
-                      type: "compaction",
-                      id: "cmp_pending",
-                      encrypted_content: "synthetic-checkpoint",
-                    }),
-                  ]
-                : []),
               ...(mode.endsWith("-progress")
                 ? [
                     { type: "response.created", response: { id: "resp_rejected", output: [] } },
-                    {
-                      type: "response.compaction.compacting",
-                      item_id: "cmp_pending",
-                      output_index: 0,
-                      sequence_number: 1,
-                    },
+                    { type: "response.in_progress", response: { id: "resp_rejected", output: [] } },
                   ]
                 : []),
               mode.includes("error-progress")
                 ? { type: "error", error: conflict.response.error }
-                : mode.endsWith("-compaction")
+                : mode.endsWith("-failed-snapshot")
                   ? {
                       ...conflict,
                       response: {
                         ...conflict.response,
-                        output: [
-                          {
-                            type: "compaction",
-                            id: "cmp_pending",
-                            encrypted_content: "synthetic-checkpoint",
-                          },
-                        ],
+                        output: [reasoning, wireMessage("msg_rejected", "")],
                       },
                     }
-                  : mode.endsWith("-failed-snapshot")
-                    ? {
-                        ...conflict,
-                        response: {
-                          ...conflict.response,
-                          output: [reasoning, wireMessage("msg_rejected", "")],
-                        },
-                      }
-                    : conflict,
+                  : conflict,
             ];
       }
       return [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, "Recovered.")])];
@@ -163,7 +121,6 @@ it.each([
     if (tool?.type !== "toolCall") {
       throw new Error("Missing fixture tool call");
     }
-    // Legacy transcripts have parsed arguments but no exact-byte replay signature.
     delete tool.argumentsSignature;
     expect(tool.arguments).toEqual({ n: 1 });
     messages.push(first, makeTextToolResult(tool.id, tool.name, "tool failed", true, 2));
@@ -194,7 +151,6 @@ it.each([
       output: "tool failed",
     });
     messages.push(recovered, userMessage("Continue.", 3));
-    // Model a process reload: retain only serialized transcript state.
     const serialized = JSON.stringify(messages);
     const reloaded: Context["messages"] = JSON.parse(serialized);
     messages.splice(0, messages.length, ...reloaded);
@@ -282,7 +238,6 @@ it.each([
         arguments: identity === "same" ? argumentsText : '{"n":"9007199254740993"}',
       }),
     );
-    // A real argument edit must not resurrect the original provider bytes.
     const edited = saved.content.find((block) => block.type === "toolCall");
     assert(edited);
     edited.arguments = { n: 2 };
@@ -323,7 +278,6 @@ it.each([
       if (replay.arguments.length > 1_048_576) {
         return { status: 400, body: { error: { message: "input.arguments: string too long" } } };
       }
-      // Saved provider items are immutable, even when the call/result ID is retained.
       if (replay.id) {
         return { status: 400, body: { error: conflict.response.error } };
       }
@@ -467,7 +421,6 @@ it.each(
         ];
       }
       const input = server.requests.at(-1)?.input as Array<Record<string, unknown>>;
-      // The repair drops the rejected reasoning; stored IDs are no longer replayed.
       if (input.some((item) => item.encrypted_content === reasoning.encrypted_content)) {
         if (output.endsWith("-snapshot")) {
           return [
@@ -552,9 +505,6 @@ it.each(["sse", "websocket-cached"] as const)(
     const host = getAiTransportHost();
     configureAiTransportHost({});
     onTestFinished(() => configureAiTransportHost(host));
-    // Real Responses behavior: stored output may be replayed by ID. Ciphertext from an
-    // unstored response is recorded under its ID by the first stored replay; the next
-    // stored replay then fails after output has streamed.
     const storedOutput = new Set<string>();
     const recorded = new Set<string>();
     const server = await createResponsesLoopbackServer((turn) => {
@@ -566,7 +516,6 @@ it.each(["sse", "websocket-cached"] as const)(
           ? [item.id]
           : [],
       );
-      // A stored message ID also requires its reasoning ID in the same input.
       const orphan = input.find(
         (item) => item.type === "message" && storedOutput.has(String(item.id)),
       );
@@ -596,7 +545,6 @@ it.each(["sse", "websocket-cached"] as const)(
     });
     onTestFinished(() => server.close());
     const messages: Context["messages"] = [userMessage("Start.")];
-    // A compacted or side request runs with store:false; later turns store again.
     const respond = async (store: boolean) => {
       cleanupSessionResources();
       const options = {

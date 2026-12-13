@@ -116,18 +116,12 @@ export function beginMcpLoopbackToolCallCapture({
 /** Resolve yield state bound to the request's admitted CLI capture generation. */
 export function resolveMcpLoopbackYieldContext(
   captureHandle: McpLoopbackRequestCaptureHandle | undefined,
-):
-  | {
-      cacheKey: string;
-      onYield: (message: string, acknowledgment?: string) => Promise<void>;
-    }
-  | undefined {
+): { onYield: (message: string, acknowledgment?: string) => Promise<void> } | undefined {
   const capture = captureHandle?.capture;
   if (!capture?.onYield) {
     return undefined;
   }
   return {
-    cacheKey: String(capture.generation),
     onYield: async (message: string, acknowledgment?: string) => {
       await capture.onYield?.(message, acknowledgment);
     },

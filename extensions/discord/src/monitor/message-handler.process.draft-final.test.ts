@@ -106,6 +106,18 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     expectFreshFinalText("Hello\nWorld");
   });
 
+  it.each(["first", "all"] as const)(
+    "preserves the triggering message and %s mode for a queued answer",
+    async (replyToMode) => {
+      await runDraft({ replyToMode, message: { id: "1001", channelId: "c1" } });
+      expect(getLastDispatchReplyOptions()?.queuedOriginReply).toEqual({
+        source: "implicit",
+        replyToId: "1001",
+        mode: replyToMode,
+      });
+    },
+  );
+
   it("keeps the last message as the queued reply target for a shared-parent batch", async () => {
     await runDraft({
       ...createDirectMessageContextOverrides(),
@@ -595,7 +607,10 @@ describe("processDiscordMessage queued thread replies", () => {
         }
         return createNoQueuedDispatchResult();
       });
-      await runDraft({ discordConfig: { streaming: { mode: "off" } } });
+      await runDraft({
+        canonicalMessageId: "pluralkit-original",
+        discordConfig: { streaming: { mode: "off" } },
+      });
       const options = getLastDispatchReplyOptions();
       if (!startsBeforeReturn) {
         endQueuedRoute = options?.queuedDeliveryCorrelations?.at(-1)?.begin();

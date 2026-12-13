@@ -100,7 +100,7 @@ it.each([false, true])("uses Code Mode skill access only when admitted (%s)", (a
   if (admitted) {
     expect(prompt).toContain('`skills.read("<name>")`');
     expect(prompt).toContain("skills.search(query)");
-    expect(prompt).not.toContain("read exact `<location>` with `read`");
+    expect(prompt).not.toContain("`<location>` with `read`");
   } else {
     expect(prompt).not.toMatch(
       /## Skills|<available_skills>|read exact `?<location>|skills\.(read|search)\(/,
@@ -159,7 +159,6 @@ it("adds Ultra orchestration only when sessions_spawn is callable", () => {
   const unavailable = ultra({ toolNames: ["subagents"] });
   expect(unavailable).not.toContain(heading);
   expect(unavailable).toContain("## Ultra Execution");
-  expect(unavailable).toContain("verify the result before replying");
   expect(unavailable).not.toContain("Use `sessions_spawn` when independent work");
   expect(ultra({ promptMode: "none" })).not.toContain(heading);
 });

@@ -217,6 +217,21 @@ describe("chat Details presentation", () => {
   });
 
   it("starts discovery without rendering an error in empty desktop Details", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    onTestFinished(() => {
+      visibility.mockRestore();
+    });
+    const idle =
+      typeof window.requestIdleCallback === "function"
+        ? vi.spyOn(window, "requestIdleCallback").mockReturnValue(1)
+        : undefined;
+    if (idle) {
+      const cancelIdle = vi.spyOn(window, "cancelIdleCallback").mockImplementation(() => {});
+      onTestFinished(() => {
+        idle.mockRestore();
+        cancelIdle.mockRestore();
+      });
+    }
     const started = Promise.withResolvers<void>();
     const observe = vi.fn(() => started.resolve());
     const { element } = await fixture(
@@ -225,6 +240,14 @@ describe("chat Details presentation", () => {
       false,
       "desktop",
     );
+    if (idle) {
+      const start = idle.mock.calls[0]?.[0];
+      if (!start) {
+        throw new Error("Expected Chat Details discovery to schedule an idle callback");
+      }
+      expect(observe).not.toHaveBeenCalled();
+      start({ didTimeout: false, timeRemaining: () => 10 });
+    }
     await started.promise;
     flush();
     expect(observe).toHaveBeenCalledTimes(1);

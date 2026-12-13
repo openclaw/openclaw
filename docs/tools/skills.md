@@ -968,6 +968,12 @@ directories. This extends the existing skill-read grant to that skill's files;
 it does not list directories or execute scripts. Sandbox, remote workspace,
 node-hosted, and required-workspace placements remain instruction-only.
 
+With `tools.fs.workspaceOnly`, the ordinary `read` tool can also read files in
+the installed skill directories selected for that run. Those reads retain the
+physical directory selected during preparation. Replacing that directory requires
+a newly prepared selection; it does not grant access to neighboring files or
+permit writes, directory listing, or script execution.
+
 For embedded runs, finite runtime tool allowlists retain the Skills catalog when
 the final callable tool set supports reading instructions. Missing readers are
 not added automatically, and an explicit `toolsAllow: []` remains tool-less.

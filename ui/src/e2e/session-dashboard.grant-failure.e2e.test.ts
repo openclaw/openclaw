@@ -14,7 +14,7 @@ const suite = createControlUiE2eSuite({
 const sessionKey = "agent:main:dashboard-grant-failure";
 
 suite.define(() => {
-  it("fits the network origin on a phone and keeps Allow retryable after a failure", async () => {
+  it("fits the network origin on a phone and keeps Allow retryable while an unconfirmed approval refreshes", async () => {
     const origin =
       "https://releaseverificationartifacts7cdf4ba8909144eaab80887329a59d94.example.org";
     await suite.withPage({ viewport: { height: 844, width: 390 } }, async ({ page }) => {
@@ -78,7 +78,10 @@ suite.define(() => {
       });
       const toast = page.locator("openclaw-toast-host .app-toast");
       await toast.waitFor();
-      expect(await toast.textContent()).toContain("Couldn’t allow widget access. Try again.");
+      expect(await toast.locator(".app-toast__message").textContent()).toBe(
+        "OpenClaw couldn’t confirm this widget approval.",
+      );
+      expect(await toast.locator(".app-toast__description").count()).toBe(0);
       expect(await toast.textContent()).not.toContain("internal capability service detail");
       await expect.poll(() => allow.isEnabled()).toBe(true);
       expect(await reject.isEnabled()).toBe(true);

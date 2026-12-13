@@ -109,6 +109,7 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
     "--check",
   ]),
   nodeStep("native-protocol", ["scripts/prepare-native-protocol.mjs"]),
+  nodeStep("protocol-validators", ["scripts/prepare-protocol-validators.mjs"]),
   nodeStep("clean:dist", [
     "-e",
     'require("node:fs").rmSync("dist", { recursive: true, force: true })',
@@ -172,7 +173,7 @@ const RUNTIME_FINALIZE_STEP_LABELS = [
   "runtime-postbuild-stamp",
 ] as const;
 const RUNTIME_STEP_LABELS = [...RUNTIME_SETUP_STEP_LABELS, ...RUNTIME_FINALIZE_STEP_LABELS];
-const RUNTIME_SOURCE_CHECK_STEP_LABELS = ["runtime:scripts:check"];
+const RUNTIME_SOURCE_CHECK_STEP_LABELS = ["runtime:scripts:check", "protocol-validators"];
 const ASSET_RUNTIME_STEP_LABELS = [
   ...RUNTIME_SOURCE_CHECK_STEP_LABELS,
   "plugins:assets:build",

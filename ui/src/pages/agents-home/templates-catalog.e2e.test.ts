@@ -137,7 +137,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
     await card.locator(".agents-home__template-card-link").click();
     const detail = page.locator(".plugin-catalog-detail");
-    await detail.getByRole("heading", { level: 1 }).waitFor();
+    await detail.locator("#template-catalog-detail-title").waitFor();
     return detail;
   }
 
@@ -493,18 +493,11 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
       );
-      const fileContent = "Personality file content.";
-      await gateway.setMethodResponse("templates.catalog.preview", {
-        preview: { kind: "instruction", name: "SOUL.md", content: fileContent },
-      });
-      await detail.getByRole("button", { name: "SOUL.md", exact: true }).press("Enter");
-      await gateway.waitForRequest("templates.catalog.preview", {
-        match: { kind: "instruction", name: "SOUL.md" },
-      });
-      await page
-        .getByRole("dialog", { name: "Workspace files", exact: true })
-        .getByText(fileContent, { exact: true })
-        .waitFor();
+      const filename = detail.getByText("SOUL.md", { exact: true });
+      expect(await detail.getByRole("button", { name: "SOUL.md", exact: true }).count()).toBe(0);
+      await filename.click();
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(0);
     },
   );
 
@@ -542,14 +535,17 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(readable, "the name and publisher both fit before Add").toBe(true);
   });
 
-  it("reads and collapses the full SOUL.md when its excerpt already fits", async () => {
+  it.each([false, true])("reads and collapses the full SOUL.md (inline: %s)", async (inline) => {
     const { page, gateway } = await fixture();
+    const markdown =
+      "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)";
     await gateway.setMethodResponse("templates.catalog.detail", {
       detail: {
         ...workflowOperator,
         version: "1.2.0",
         agentId: "workflow-operator",
         contents: {
+          ...(inline ? { personalityMarkdown: markdown } : {}),
           instructions: [
             { name: "SOUL.md", source: "workspace/SOUL.md", excerpt: "Short excerpt." },
           ],
@@ -561,8 +557,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     });
     await gateway.setMethodResponse("templates.catalog.preview", {
       preview: {
-        content:
-          "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)",
+        content: markdown,
       },
     });
     const detail = await openDetail(page);
@@ -573,7 +568,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       timeout: 5000,
     });
     await personality.getByText("A full instruction.", { exact: true }).waitFor();
-    expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(1);
+    expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(inline ? 0 : 1);
     expect(await personality.getByRole("img", { name: "External illustration" }).count()).toBe(0);
     await personality.getByRole("button", { name: "Show less", exact: true }).click();
     await personality.getByText("Short excerpt.", { exact: true }).waitFor();
@@ -797,6 +792,42 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(await modal.count()).toBe(0);
   });
 
+  it.each(["fresh", "expired", "reconnected"])("reconciles the %s shelf on Back", async (scope) => {
+    const { page, gateway } = await fixture(undefined, {
+      ...workflowOperator,
+      iconUrl: server.baseUrl + "favicon-32.png",
+    });
+    const detail = await openDetail(page);
+    if (scope === "expired") {
+      await page.clock.setFixedTime(new Date(Date.now() + 60_000));
+    } else if (scope === "reconnected") {
+      const reads = await gateway.getRequests("templates.catalog.detail");
+      await gateway.closeLatest(1012, "restarting");
+      await gateway.waitForRequest("templates.catalog.detail", { after: reads.length });
+      await detail.locator("#template-catalog-detail-title").waitFor();
+    }
+    await gateway.deferNext("templates.catalog.search");
+    await detail.getByRole("link", { name: "Templates", exact: true }).click();
+    const featured = page.locator("[data-templates-featured]");
+    if (scope !== "fresh") {
+      await page.locator("[data-templates-placeholder]").first().waitFor();
+      expect(await featured.count()).toBe(0);
+    } else {
+      await featured.getByRole("heading", { name: "Workflow Operator" }).waitFor();
+      expect(
+        await featured
+          .locator("img")
+          .evaluate((img) => img instanceof HTMLImageElement && img.naturalWidth > 0),
+      ).toBe(true);
+    }
+    expect(await gateway.getRequests("templates.catalog.search")).toHaveLength(2);
+    await gateway.resolveDeferred("templates.catalog.search", {
+      overview: { featured: [researchTemplate], sections: [] },
+    });
+    await featured.getByRole("heading", { name: "Release Scout" }).waitFor();
+    expect(await featured.locator("h3").allTextContents()).toEqual(["Release Scout"]);
+  });
+
   it("distinguishes an empty catalog from no matching templates", async () => {
     const { page, gateway } = await fixture();
     await page.locator("[data-templates-featured] [data-templates-entry]").first().waitFor();
@@ -860,6 +891,50 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await expect.poll(() => add.isEnabled()).toBe(true);
       expect(await gateway.getRequests("templates.add.apply")).toHaveLength(1);
       expect(await gateway.getRequests("templates.add.plan")).toHaveLength(0);
+    },
+  );
+
+  it.each([390, 1280])(
+    "keeps a restart-required Add in its chat with resume guidance at %i px",
+    async (width) => {
+      const { page, gateway } = await fixture({ width, height: 900 });
+      const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
+      await card.waitFor();
+      await gateway.deferNext("templates.add.apply");
+      await card.getByRole("button", { name: "Add", exact: false }).click();
+      const apply = await gateway.waitForRequest("templates.add.apply");
+      await page.waitForURL(/\/chat\/workflow-operator(?:\?|$)/u);
+      await gateway.emitGatewayEvent("templates.add.progress", {
+        requestId: apply.id,
+        stage: "agent-admitted",
+        agentId: "workflow-operator",
+        sessionKey: "agent:workflow-operator:main",
+      });
+      await gateway.resolveDeferred("templates.add.apply", {
+        agentId: "workflow-operator",
+        sessionKey: "agent:workflow-operator:main",
+        status: "partial",
+        agentRetained: true,
+        initializationPending: true,
+        readiness: { ready: false },
+        error: {
+          code: "agent_runtime_recovery_required",
+          message:
+            "The Gateway published the agent but requires a recovery restart. Wait for Gateway recovery before continuing setup.",
+        },
+      });
+      const alert = page.getByRole("alert").filter({ hasText: "was saved" });
+      await alert
+        .getByText(
+          "Workflow Operator was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
+        )
+        .waitFor();
+      await capture(page, `template-add-${width}-restart-required`, alert);
+      expect(page.url()).toMatch(/\/chat\/workflow-operator(?:\?|$)/u);
+      expect(await page.getByRole("button", { name: "Retry setup" }).isVisible()).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
     },
   );
 
