@@ -1,4 +1,3 @@
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import {
   createHookCtx,
@@ -284,23 +283,36 @@ describe("accepted continuation status delivery", () => {
     },
   );
 
-  it("releases an accepted continuation when finalization aborts before status dispatch", async () => {
-    const abortController = new AbortController();
-    const { payload: statusPayload, adopt } = continuationPayload();
+  it.each(["resolver", "metadata notification"])(
+    "releases an accepted continuation when the %s aborts before status dispatch",
+    async (phase) => {
+      const abortController = new AbortController();
+      const { payload: statusPayload, adopt } = continuationPayload();
 
-    await dispatchSettled({
-      dispatcher,
-      replyOptions: { abortSignal: abortController.signal },
-      replyResolver: async (_ctx, opts) => {
-        opts?.onPendingContinuation?.({ settle });
-        abortController.abort();
-        return statusPayload;
-      },
-    });
+      await dispatchSettled({
+        dispatcher,
+        replyOptions: { abortSignal: abortController.signal },
+        onSessionMetadataChanges: () => abortController.abort(),
+        replyResolver: async (ctx, opts) => {
+          opts?.onPendingContinuation?.({ settle });
+          if (phase === "resolver") {
+            abortController.abort();
+          } else {
+            markCommandSessionMetadataChanged({
+              ctx,
+              sessionKey: "agent:test:session",
+              agentId: "test",
+            });
+          }
+          return statusPayload;
+        },
+      });
 
-    expect(settle).toHaveBeenCalledExactlyOnceWith(false);
-    expect(adopt()).toBe(false);
-  });
+      expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(dispatcher.getQueuedCounts().final).toBe(0);
+      expect(adopt()).toBe(false);
+    },
+  );
 
   it.each(["before", "status", "after"] as const)(
     "settles an accepted continuation when dispatch fails %s the status",

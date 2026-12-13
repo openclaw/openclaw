@@ -189,17 +189,6 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
       prompter: ctx.prompter,
     }),
   );
-  const { maybeRepairCronInferenceBindings } =
-    await import("../commands/doctor/cron/inference-binding-migration.js");
-  const inference = await measureGatewayBootstrapStep("doctor.legacy-cron.inference", () =>
-    maybeRepairCronInferenceBindings({
-      cfg: ctx.cfg,
-      env: ctx.env,
-      shouldRepair: ctx.prompter.shouldRepair,
-    }),
-  );
-  noteDoctorRepairResult(inference);
-  recordDoctorHealthWarnings(ctx, [], inference.warnings);
   const { noteScheduledContextReport } =
     await import("../commands/doctor/cron/execution-context-check.js");
   await measureGatewayBootstrapStep("doctor.legacy-cron.execution-context", () =>

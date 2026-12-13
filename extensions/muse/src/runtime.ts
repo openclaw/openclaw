@@ -17,7 +17,6 @@ export type MuseOpenSession = {
   workspace: string;
   modelId: string;
   approvalMode: "allowAll" | "promptUnmatched" | "denyUnmatched";
-  /** Reports a refused resume that was replaced by a new Muse session. */
   onResumeRefused?: (message: string) => void;
 };
 const RESUME_RETRY_KINDS: Record<string, true> = {
@@ -30,7 +29,6 @@ export type MuseRuntime = {
   host: SpawnedMspConnection;
   credentialIdentity: string;
   sessions: Map<string, Session>;
-  /** MSP usage notices are consumer-folded, not routed to turn handles. */
   usageObservers: Map<string, (params: unknown) => void>;
   dead: boolean;
   closing: boolean;
@@ -69,10 +67,6 @@ export async function openMuseSession(runtime: MuseRuntime, options: MuseOpenSes
         excludeItems: true,
       });
     } catch (error) {
-      // A server-authored refusal means Muse ran nothing, so a new root session
-      // is safe (the OpenClaw transcript keeps the conversation). Transport
-      // failures stay ambiguous, and an in-use or overloaded session may still
-      // be live elsewhere, so those fail the turn instead.
       if (!(error instanceof MspError) || RESUME_RETRY_KINDS[error.kind]) {
         throw error instanceof MspError
           ? new Error(`Muse refused to resume session (${error.kind}): ${error.message}`, {
@@ -139,7 +133,6 @@ export class MusePool {
         throw error;
       }
     }
-    // An existing managed store remains authoritative even if its contents are unusable.
     const env: NodeJS.ProcessEnv = {
       ...inherited,
       MUSE_NO_AUTO_UPDATE: "1",
@@ -251,8 +244,6 @@ export class MusePool {
     try {
       const host = await handshake.initialize({
         clientInfo: { name: "openclaw", version: musePackage.version },
-        // OpenClaw never presents or answers userInput/request, and MSP treats an
-        // absent flag as capable, so a Muse question would block the turn until timeout.
         capabilities: { userInputDialogs: false },
       });
       signal.throwIfAborted();

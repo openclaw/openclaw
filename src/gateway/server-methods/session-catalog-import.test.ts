@@ -51,7 +51,6 @@ vi.mock("./session-catalog-visibility.js", () => ({
   isPublishedCatalogVisible: vi.fn(() => true),
 }));
 vi.mock("../session-identity-projection.js", () => ({ projectSessionParticipant: vi.fn() }));
-// Keep the real commit-guard composition without loading unrelated WS admission owners.
 vi.mock("../auth-policy.js", () => ({}));
 vi.mock("../operator-role-policy.js", () => ({}));
 vi.mock("../server-shared-auth-generation.js", () => ({}));

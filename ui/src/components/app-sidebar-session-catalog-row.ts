@@ -1,4 +1,6 @@
 import type { SessionCatalogSession } from "../../../packages/gateway-protocol/src/index.ts";
+import { t } from "../i18n/index.ts";
+import { formatRelativeTimestamp } from "../lib/format.ts";
 import type { CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import {
@@ -15,6 +17,22 @@ import { sidebarCatalogLiveRows } from "./app-sidebar-session-snooze-visibility.
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarProjectionHost } from "./sidebar-projection-memo.ts";
+
+export function formatSidebarTimestamp(timestampMs: number | null | undefined): string {
+  const now = Date.now();
+  if (
+    timestampMs != null &&
+    Number.isFinite(timestampMs) &&
+    timestampMs <= now &&
+    now - timestampMs < 60_000
+  ) {
+    return t("common.now");
+  }
+  return formatRelativeTimestamp(timestampMs, {
+    fallback: "",
+    suffix: timestampMs != null && timestampMs > now,
+  });
+}
 
 export type SidebarCatalogRuntime = {
   memoizedSidebarCatalogRows: typeof memoizedSidebarCatalogRows;

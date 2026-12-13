@@ -232,7 +232,7 @@ describe("terminal panel readiness", () => {
       };
       const expectTimeout = () =>
         expect(panel.querySelector(".tp-error")?.textContent).toContain(
-          "Session did not connect within 30 seconds",
+          "The terminal session didn’t become ready in time.",
         );
       if (siblingReady === "before timeout") {
         await resolveSibling();

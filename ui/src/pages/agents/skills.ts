@@ -70,7 +70,8 @@ async function readAgentSkills(
 async function clearAgentSkillFilter(
   runtimeConfig: RuntimeConfigCapability,
   agentId: string,
-  canDispatch: () => boolean = () => true,
+  canDispatch: () => boolean,
+  onFailureReported: () => void,
 ): Promise<boolean> {
   const target = runtimeConfig.agentEntry(agentId);
   if (!target || !Array.isArray(target.entry.skills) || !canDispatch()) {
@@ -80,19 +81,24 @@ async function clearAgentSkillFilter(
   if (typeof targetKey !== "string") {
     return false;
   }
-  return runtimeConfig.patch({
-    raw: {
-      agents: {
-        entries: {
-          [targetKey]: { skills: null },
+  return runtimeConfig.patch(
+    {
+      raw: {
+        agents: {
+          entries: {
+            [targetKey]: { skills: null },
+          },
         },
       },
+      note: "Reset agent skills to inherited defaults",
+      replacePaths: [`agents.entries.${targetKey}.skills`],
+      canDispatch,
     },
-    note: "Reset agent skills to inherited defaults",
-    replacePaths: [`agents.entries.${targetKey}.skills`],
-    canDispatch,
-  });
+    onFailureReported,
+  );
 }
+
+export class ReportedAgentSkillsResetError extends Error {}
 
 export function createAgentSkillsReset(options: {
   state: AgentSkillsState;
@@ -128,17 +134,19 @@ export function createAgentSkillsReset(options: {
         return undefined;
       }
       const retirement = options.retired();
-      const completion = clearAgentSkillFilter(runtimeConfig, agentId, canDispatch).then(
-        (updated) => {
-          if (!canDispatch()) {
-            return;
-          }
-          if (!updated) {
-            throw new Error(runtimeConfig.state.lastError ?? t("agents.skillsPanel.updateError"));
-          }
-          options.onUpdated(agentId);
-        },
-      );
+      let reported = false;
+      const completion = clearAgentSkillFilter(runtimeConfig, agentId, canDispatch, () => {
+        reported = true;
+      }).then((updated) => {
+        if (!canDispatch()) {
+          return;
+        }
+        if (!updated) {
+          const message = runtimeConfig.state.lastError ?? t("agents.skillsPanel.updateError");
+          throw reported ? new ReportedAgentSkillsResetError(message) : new Error(message);
+        }
+        options.onUpdated(agentId);
+      });
       // Retire presentation synchronously; the config owner still records the write outcome.
       return Promise.race([completion, retirement]);
     },

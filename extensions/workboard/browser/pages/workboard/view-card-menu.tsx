@@ -20,7 +20,7 @@ import {
   OpenSessionCardAction,
   StartExecutionButton,
 } from "./view-card-actions.tsx";
-import { openCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
+import { selectCardDetails, workboardCardDetailDrawerId } from "./view-card-details.tsx";
 import { workboardViewState, type WorkboardProps } from "./view-helpers.tsx";
 import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 
@@ -74,7 +74,6 @@ export function WorkboardCardMenus(props: {
   workboard: WorkboardProps;
   cards: WorkboardCard[];
   archiveFocusTarget: (card: WorkboardCard) => HTMLElement | undefined;
-  // The caller keeps this stable surface inside its existing inert boundary.
   children: (panel: JSX.Element, selectedCardId: () => string | undefined) => JSX.Element;
 }) {
   const id = `workboard-card-menu-${createUniqueId()}`;
@@ -153,10 +152,6 @@ function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard
     { equals: equalCardActions },
   );
   const detailOpen = () => state().detailCardId === props.card.id;
-  const showDetails = () => {
-    openCardDetails(state(), props.card);
-    props.workboard.onRequestUpdate?.();
-  };
   const MoveAction = () => (
     <CardMoveControl workboard={props.workboard} card={props.card} busy={action().busy} />
   );
@@ -171,7 +166,7 @@ function CardMenuContent(props: { workboard: WorkboardProps; card: WorkboardCard
           aria-haspopup="dialog"
           aria-expanded={detailOpen() ? "true" : "false"}
           aria-controls={workboardCardDetailDrawerId}
-          onClick={showDetails}
+          onClick={() => selectCardDetails(props.workboard, props.card.id)}
         >
           {icons.eye}
           <span>{t("workboard.viewDetails")}</span>

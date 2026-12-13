@@ -269,8 +269,6 @@ export async function createPluginReloadRecoveryFixture(
         expect(collectNestedErrorCandidates(failure)).toContain(options.expectedMetadataCloseError);
         expect(metadataState.owner).toBe(fixtureMetadataOwner);
       } finally {
-        // This deliberately unrecoverable fixture has asserted the real shutdown
-        // fence. Release its owned state so later tests can create Gateways.
         delete metadataState.owner;
       }
     } else {
@@ -280,7 +278,6 @@ export async function createPluginReloadRecoveryFixture(
       try {
         await disposePluginRegistryInstances(candidate.registry, previous.registry);
       } catch (error) {
-        // A deliberately failed sidecar still owns the same retirement failure.
         if (error !== retirementFailure) {
           throw error;
         }
@@ -682,8 +679,6 @@ export async function verifyChannelCleanupFailureFence(
     await stopGate.entered;
     await vi.advanceTimersByTimeAsync(5_000);
     if (failure === "timeout") {
-      // A timed-out stop still owns its resources. Let it finish while automatic
-      // recovery waits, before the fresh old registration can acquire them.
       cleanupAllowed = true;
       stopGate.release();
       await vi.advanceTimersByTimeAsync(0);

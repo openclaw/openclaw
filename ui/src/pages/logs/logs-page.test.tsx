@@ -359,8 +359,27 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
     await poll();
     expect(page.disabled("Export filtered")).toBe(true);
     page.expectRows([], false);
-    expect(page.text()).toContain("Couldn’t view logs. Ask an admin to grant read access.");
+    expect(page.text()).toContain(
+      "This connection doesn’t have read access to logs. Ask the person who manages your access to grant it.",
+    );
   }
+});
+
+it("shows the read-access denial without calling logs.tail", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const request = vi.fn();
+  const { gateway, publish } = createApplicationGateway({
+    client: { request } as unknown as GatewayBrowserClient,
+    phase: "connected",
+    hello: { auth: { role: "operator", scopes: ["operator.sessions.read"] } },
+  } as ApplicationGatewaySnapshot);
+  const page = mountPage({ gateway: Object.assign(gateway, { publish }) });
+  await settle();
+  await poll();
+  expect(page.text()).toContain(
+    "This connection doesn’t have read access to logs. Ask the person who manages your access to grant it.",
+  );
+  expect(request).not.toHaveBeenCalled();
 });
 
 it("keeps text and level filters active as quiet polls append rows", async () => {

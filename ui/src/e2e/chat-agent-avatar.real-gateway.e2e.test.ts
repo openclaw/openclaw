@@ -6,6 +6,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.js";
 import { appendTranscriptMessage } from "../../../src/config/sessions/session-accessor.js";
+import {
+  GATEWAY_HTTP_AUTHORIZATION_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
+} from "../../../src/gateway/http-authorization-contract.js";
 import { setAvatar } from "../../../src/state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.js";
 import {
@@ -82,8 +89,16 @@ async function startAvatarStreams(origin: string, image: Buffer) {
   const server = createServer((request, response) => {
     response.setHeader("Access-Control-Allow-Origin", origin);
     response.setHeader("Access-Control-Allow-Credentials", "true");
-    response.setHeader("Access-Control-Allow-Headers", "authorization");
-    response.setHeader("Access-Control-Expose-Headers", "x-avatar-response-id,retry-after");
+    response.setHeader("Access-Control-Allow-Headers", GATEWAY_HTTP_AUTHORIZATION_HEADER);
+    response.setHeader(
+      "Access-Control-Expose-Headers",
+      [
+        "x-avatar-response-id",
+        "retry-after",
+        GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+        GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+      ].join(","),
+    );
     if (request.method === "OPTIONS") {
       response.writeHead(204).end();
       return;
@@ -94,7 +109,7 @@ async function startAvatarStreams(origin: string, image: Buffer) {
       response.writeHead(404).end();
       return;
     }
-    const authorization = request.headers.authorization;
+    const authorization = request.headers[GATEWAY_HTTP_AUTHORIZATION_HEADER.toLowerCase()];
     const credential =
       authorization === "Bearer avatar-proof-stale"
         ? "stale"
@@ -129,6 +144,13 @@ async function startAvatarStreams(origin: string, image: Buffer) {
       "Cache-Control": "no-store",
       Connection: "close",
       "x-avatar-response-id": record.id,
+      ...(status === 401
+        ? {
+            [GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER]: GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
+          }
+        : {
+            [GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER]: GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+          }),
       ...(status === 503 ? { "Retry-After": "1" } : {}),
     });
     if (status === 200) {

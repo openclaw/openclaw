@@ -1,4 +1,3 @@
-// Shared Vitest mocks and runtime capture helpers for plugin CLI command tests.
 import { Command } from "commander";
 import type { Mock } from "vitest";
 import { expect, vi } from "vitest";
@@ -75,7 +74,6 @@ export function setHookInstallRecords(records: Record<string, HookInstallRecord>
 }
 
 function clonePluginInstallRecords(records: PluginInstallRecordMap): PluginInstallRecordMap {
-  // Tests mutate records freely; clone to keep helper state from leaking across assertions.
   return structuredClone(records);
 }
 
@@ -488,7 +486,6 @@ vi.mock("../plugins/manifest-registry.js", async (importOriginal) => {
     loadPluginManifestRegistryCore: (
       params: Parameters<typeof actual.loadPluginManifestRegistryCore>[0],
     ) =>
-      // Artifact reviews inspect the real staged fixture; only installed inventory is mocked.
       params?.discovery
         ? actual.loadPluginManifestRegistryCore(params)
         : invokeMock(loadPluginManifestRegistryMock, params),
@@ -1040,4 +1037,3 @@ export function resetPluginsCliTestState() {
     error: "hook npm install disabled in test",
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

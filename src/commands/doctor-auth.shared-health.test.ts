@@ -81,7 +81,11 @@ describe("Doctor shared auth health", () => {
   it("keeps inherited-profile recovery guidance local without duplicating shared expiry", async () => {
     await withFleet(async (state, cfg) => {
       profiles({
-        [profileId]: oauth({ provider: "diagnostic-provider", expires: Date.now() - 60_000 }),
+        [profileId]: oauth({
+          provider: "diagnostic-provider",
+          expires: Date.now() + 3_600_000,
+          refreshExpiresAt: Date.now() - 60_000,
+        }),
       });
       const agentDir = state.agentDir("alpha");
       profiles({}, agentDir);
@@ -158,6 +162,7 @@ describe("Doctor shared auth health", () => {
         provider: "diagnostic-provider",
         accountId: "shared-account",
         expires: Date.now() + (scenario.sharedExpired ? -60_000 : 7 * 86_400_000),
+        ...(scenario.sharedExpired ? { refreshExpiresAt: Date.now() - 60_000 } : {}),
       });
       const local = {
         ...shared,
@@ -165,6 +170,7 @@ describe("Doctor shared auth health", () => {
         refresh: "synthetic-old-local-refresh",
         accountId: scenario.sameAccount ? shared.accountId : "local-account",
         expires: Date.now() - 120_000,
+        refreshExpiresAt: Date.now() - 120_000,
       };
       const agentDir = state.agentDir("alpha");
       profiles({ [profileId]: shared });
@@ -188,7 +194,13 @@ describe("Doctor shared auth health", () => {
       if (scenario.owner) {
         refreshProfile.mockImplementationOnce(async () => {
           profiles(
-            { [profileId]: { ...shared, expires: Date.now() + 7 * 86_400_000 } },
+            {
+              [profileId]: {
+                ...shared,
+                expires: Date.now() + 7 * 86_400_000,
+                refreshExpiresAt: undefined,
+              },
+            },
             scenario.owner === "local" ? agentDir : undefined,
           );
         });

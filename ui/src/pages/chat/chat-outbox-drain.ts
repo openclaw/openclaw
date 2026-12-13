@@ -43,6 +43,8 @@ export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   /** Fresh selected-session sends may let the Gateway resolve its effective active-run mode. */
   allowActiveRunSend?: boolean;
+  /** The selected follow-up mode was captured before the first history result. */
+  queueModePendingHistory?: boolean;
   /** Confirmation-triggered sends retain their UI owner across preparation waits. */
   canDispatch?: () => boolean;
   /** Exact submit-time leaf; restored drains omit it so intervening advances park the draft. */

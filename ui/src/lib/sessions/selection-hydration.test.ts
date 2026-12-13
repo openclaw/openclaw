@@ -86,23 +86,20 @@ describe("session selection hydration", () => {
       const result = (agentId: string, ts: number) =>
         sessionsResult([row(`agent:${agentId}:main`, ts)], ts);
       const reads: string[] = [];
-      const client = createTestGatewayClient(async (method, params) => {
-        if (method === "sessions.subscribe") {
-          if (++subscriptions === 1 && recover) {
-            return subscription.promise;
-          }
-          return { subscribed: true };
-        }
-        if (method !== "sessions.list") {
-          throw new Error(`Unexpected request: ${method}`);
-        }
-        const agentId = requireRecord(params, "sessions.list params").agentId;
-        if (typeof agentId !== "string") {
-          throw new Error("Session query has no agent owner");
-        }
-        reads.push(agentId);
-        return agentId === "writer" ? writer.promise : result(agentId, reads.length);
-      });
+      const client = createTestGatewayClient(
+        sessionRequest({
+          "sessions.subscribe": () =>
+            ++subscriptions === 1 && recover ? subscription.promise : { subscribed: true },
+          "sessions.list": (params) => {
+            const agentId = requireRecord(params, "sessions.list params").agentId;
+            if (typeof agentId !== "string") {
+              throw new Error("Session query has no agent owner");
+            }
+            reads.push(agentId);
+            return agentId === "writer" ? writer.promise : result(agentId, reads.length);
+          },
+        }),
+      );
       const { gateway, publish, emitEvent } = createGatewayHarness(client);
       const selection = createAgentSelectionCapability(
         { ...gateway, connection: { gatewayUrl: "ws://gateway.example.test" } },

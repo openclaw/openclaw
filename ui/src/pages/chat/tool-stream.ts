@@ -5,6 +5,7 @@ import {
   MAX_TOOL_APPROVAL_REVIEWS,
   normalizeToolApprovalReview,
 } from "../../../../src/shared/tool-approval-reviews.js";
+import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { ChatGuardianNotice, ToolApprovalReview } from "../../lib/chat/chat-types.ts";
 import { readContentBlockText } from "../../lib/chat/message-extract.ts";
 import {
@@ -22,6 +23,7 @@ import {
   isAgentActivityItem,
 } from "../../lib/protocol-validators.generated/activity.js";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { updateChatReasoning } from "./chat-reasoning.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
 import { getChatRunOwner, getChatRunProjection } from "./history-merge.ts";
@@ -31,6 +33,7 @@ import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool, handlePreambleProgress } from "./tool-stream-preamble.ts";
 import {
   cancelToolStreamSync,
+  closeWidgetInput,
   refreshToolStreamMessage,
   syncToolStreamMessages,
 } from "./tool-stream-state.ts";
@@ -161,6 +164,14 @@ function acceptActivityEvent(
       return false;
     }
     identity = reviewId ? toolReviewSequenceIdentity(ownerIdentity, reviewId) : ownerIdentity;
+    // A metadata-only update must not fence out the full output at the same sequence.
+    if (phase === "update" && payload.data.partialResult === undefined) {
+      const previousOutput = host.activityEventSeqById?.get(ownerIdentity);
+      if (previousOutput !== undefined && seq <= previousOutput) {
+        return false;
+      }
+      identity = `${ownerIdentity}:compact-update`;
+    }
     if (phase === "result") {
       resultOwner = ownerIdentity;
     }
@@ -405,7 +416,7 @@ export function handleAgentEvent(
     payload.stream === "tool" &&
     payload.data.phase === "update" &&
     payload.data.outputOnly === true &&
-    (host.settings?.chatInlineCommands !== true || !host.inlineCommandPresentation)
+    !requestsLiveToolOutput(host)
   ) {
     return false;
   }
@@ -473,6 +484,29 @@ export function handleAgentEvent(
   }
 
   if (
+    payload.stream === "lifecycle" &&
+    (payload.data.phase === "end" || payload.data.phase === "error")
+  ) {
+    let changed = false;
+    for (const entry of host.toolStreamById.values()) {
+      if (entry.runId !== payload.runId) {
+        continue;
+      }
+      entry.widgetInputClosed = true;
+      if (!entry.widgetInputPreview) {
+        continue;
+      }
+      entry.widgetInputPreview = undefined;
+      refreshToolStreamMessage(entry);
+      changed = true;
+    }
+    if (changed) {
+      host.toolStreamStructureChanged = true;
+      flushToolStreamSync(host);
+    }
+  }
+
+  if (
     handleUsageEvent(host, payload) ||
     handleNoticeEvent(host, payload) ||
     handleStreamStatus(host, payload) ||
@@ -517,6 +551,19 @@ export function handleAgentEvent(
   }
   let entry = host.toolStreamById.get(toolStreamIdentity);
   const phase = data.phase;
+  const widgetInputPreview =
+    phase === "widget_preview" ? readWidgetInputPreview(data.preview) : undefined;
+  if (
+    phase === "widget_preview" &&
+    (source !== "live" ||
+      data.name !== "show_widget" ||
+      entry?.resultReceived ||
+      entry?.widgetInputClosed ||
+      (entry && entry.name !== "show_widget") ||
+      (data.preview !== null && !widgetInputPreview))
+  ) {
+    return true;
+  }
   const approvalReview = phase === "review" ? normalizeToolApprovalReview(data.review) : null;
   if (phase === "review" && !approvalReview) {
     return true;
@@ -565,7 +612,7 @@ export function handleAgentEvent(
   if (phase === "start" && data.args !== undefined) {
     entry.args = data.args;
   }
-  if (isUpdate || isResult) {
+  if (isResult || (isUpdate && value !== undefined)) {
     entry.output = formatToolOutput(value) || undefined;
     const status = isUpdate ? getChatRunProjection(host, payload.runId)?.status : undefined;
     entry.liveOutput =
@@ -587,7 +634,29 @@ export function handleAgentEvent(
           )
         : resultDetails;
   }
+  if (phase === "widget_preview") {
+    if (!entry.widgetInputPreview || !widgetInputPreview) {
+      entry.widgetLeadingTextSeq =
+        widgetInputPreview && host.chatStream
+          ? getChatRunProjection(host, payload.runId)?.seq
+          : undefined;
+    }
+    entry.widgetInputPreview = widgetInputPreview;
+  }
   if (isResult) {
+    // A ready widget replaces its visible preview in place. Bind only the same
+    // live text that preceded that preview, never a newer or replayed tail.
+    if (
+      source === "live" &&
+      !data.isError &&
+      !entry.parentToolCallId &&
+      entry.widgetInputPreview &&
+      entry.widgetLeadingTextSeq !== undefined &&
+      getChatRunProjection(host, payload.runId)?.seq === entry.widgetLeadingTextSeq
+    ) {
+      bindTextBeforeRootTool(host, entry, host.chatStream?.length);
+    }
+    closeWidgetInput(host, entry, data.isError === true);
     if (typeof data.isError === "boolean") {
       entry.isError = data.isError;
     }

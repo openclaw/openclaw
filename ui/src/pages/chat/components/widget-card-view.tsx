@@ -31,21 +31,21 @@ import {
 } from "../../../lib/chat/canvas-embed-policy.ts";
 import { createCanvasFramePresentation } from "../../../lib/chat/canvas-frame-presentation.ts";
 import { getCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
+import { isLoaderUncarriedFrame } from "../../../lib/chat/loader-frame.ts";
 import type {
   CanvasToolPreview,
   ToolPreview as ToolPreviewModel,
 } from "../../../lib/chat/tool-cards.ts";
 import { parseYouTubeVideoUrl } from "../../../lib/chat/youtube-video.ts";
-import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { createResizeObserver } from "../../../lib/reactive/observers.ts";
-import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../../lib/widget-theme.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { RawOutputToggle } from "./chat-tool-content.solid.tsx";
 import { TranscriptRowKeyContext } from "./chat-transcript-layout.ts";
+import type { LoaderCanvasExportSource } from "./loader-canvas-frame.tsx";
+import { widgetActionsPlacementRef } from "./widget-actions-placement.ts";
 import { WidgetCardMenu, type WidgetRawDetailsLabel } from "./widget-card-menu.tsx";
 import {
   createWidgetCommentInteraction,
@@ -60,6 +60,10 @@ import {
 } from "./widget-preview-layout.ts";
 
 registerEnglishCatalog(registerChatToolWidgetsEnglish);
+
+const LoaderCanvasFrame = lazy(() => import("./loader-canvas-frame.tsx"), {
+  export: "LoaderCanvasFrame",
+});
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -107,7 +111,11 @@ type WidgetCardOptions = {
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
 };
 
-type WidgetExportSource = HTMLIFrameElement | OpenClawCanvasWidgetView | undefined;
+type WidgetExportSource =
+  | HTMLIFrameElement
+  | OpenClawCanvasWidgetView
+  | LoaderCanvasExportSource
+  | undefined;
 
 // Sandboxed widget documents report their content height via postMessage so the
 // preview iframe can fit short/tall widgets. The event source must be one of our
@@ -374,10 +382,20 @@ function WidgetContent(props: {
   onExportSource: (source: WidgetExportSource) => void;
 }) {
   const rowKey = useContext(TranscriptRowKeyContext);
+  const input = () => (props.preview.render === "input" ? props.preview.input : undefined);
+  const allowScripts = createMemo(() => !input() && props.sandbox.includes("allow-scripts"));
   const managed = () =>
-    props.preview.sandbox !== "strict" && isManagedCanvasDocumentPreview(props.preview);
+    Boolean(input()) ||
+    (props.preview.sandbox !== "strict" && isManagedCanvasDocumentPreview(props.preview));
   const layoutKey = () => widgetPreviewLayoutKey(props.preview);
   const height = () => widgetPreviewHeight(props.preview, props.options?.widgetLayout);
+  const frameSrc = createMemo(() =>
+    resolveCanvasIframeUrl(
+      props.preview.url,
+      props.options?.canvasPluginSurfaceUrl,
+      props.options?.allowExternalEmbedUrls ?? false,
+    ),
+  );
   return (
     <Show
       when={props.options?.mediaReadAllowed !== false}
@@ -389,23 +407,41 @@ function WidgetContent(props: {
           <Show
             when={managed()}
             fallback={
-              <PreviewFrame
-                onExportSource={props.onExportSource}
-                params={{
-                  title: props.preview.title?.trim() || t("chat.toolCards.canvas"),
-                  src: resolveCanvasIframeUrl(
-                    props.preview.url,
-                    props.options?.canvasPluginSurfaceUrl,
-                    props.options?.allowExternalEmbedUrls ?? false,
-                  ),
-                  frameKey: props.preview.url?.trim() || props.preview.viewId?.trim(),
-                  height: height(),
-                  onHeightChange: (nextHeight, settled) =>
-                    props.options?.widgetLayout?.write(layoutKey(), nextHeight, rowKey(), settled),
-                  sandbox: props.sandbox,
-                  promptCapable: isInternalCanvasEntryUrl(props.preview.url),
-                }}
-              />
+              <Show
+                when={!isLoaderUncarriedFrame(frameSrc(), props.sandbox)}
+                fallback={
+                  <ChatLazyBoundary
+                    fallback={<div style={{ display: "block", "min-height": `${height()}px` }} />}
+                  >
+                    <LoaderCanvasFrame
+                      onExportSource={props.onExportSource}
+                      src={frameSrc() ?? ""}
+                      title={props.preview.title?.trim() || t("chat.toolCards.canvas")}
+                      sandbox={props.sandbox}
+                      height={height()}
+                    />
+                  </ChatLazyBoundary>
+                }
+              >
+                <PreviewFrame
+                  onExportSource={props.onExportSource}
+                  params={{
+                    title: props.preview.title?.trim() || t("chat.toolCards.canvas"),
+                    src: frameSrc(),
+                    frameKey: props.preview.url?.trim() || props.preview.viewId?.trim(),
+                    height: height(),
+                    onHeightChange: (nextHeight, settled) =>
+                      props.options?.widgetLayout?.write(
+                        layoutKey(),
+                        nextHeight,
+                        rowKey(),
+                        settled,
+                      ),
+                    sandbox: props.sandbox,
+                    promptCapable: isInternalCanvasEntryUrl(props.preview.url),
+                  }}
+                />
+              </Show>
             }
           >
             {(_managed) => {
@@ -430,7 +466,11 @@ function WidgetContent(props: {
                     onHeightChange={(nextHeight, settled) =>
                       props.options?.widgetLayout?.write(layoutKey(), nextHeight, rowKey(), settled)
                     }
-                    allowScripts={props.sandbox.includes("allow-scripts")}
+                    inputPreview={input()}
+                    getInputViewId={() =>
+                      props.preview.render === "url" ? props.preview.inputViewId : undefined
+                    }
+                    allowScripts={allowScripts()}
                     connectionGeneration={getCanvasWidgetFrameConnectionGeneration()}
                   />
                 </ChatLazyBoundary>
@@ -461,36 +501,6 @@ function WidgetContent(props: {
   );
 }
 
-function widgetActionsPlacementRef(enabled: () => boolean) {
-  const presented = useContext(ContentPresentation);
-  const active = createMemo(() => presented() && enabled());
-  let element!: HTMLElement;
-  const targets = () => {
-    if (!active()) {
-      return [];
-    }
-    const thread = element.closest<HTMLElement>(".chat-thread");
-    return thread ? [element, thread] : [];
-  };
-  // Keep observation stable through content updates; only geometry needs a new frame.
-  createResizeObserver(targets, () =>
-    scheduleLayout(element, () => {
-      const [target, thread] = targets();
-      if (!target || !thread) {
-        return undefined;
-      }
-      const clipRight =
-        thread.getBoundingClientRect().left + thread.clientLeft + thread.clientWidth;
-      const above = clipRight - target.getBoundingClientRect().right < 40;
-      return () => element.toggleAttribute("data-widget-actions-above", above);
-    }),
-  );
-  onSettled(() => () => cancelLayout(element));
-  return (next: HTMLDivElement) => {
-    element = next;
-  };
-}
-
 function CanvasPreview(props: {
   preview: CanvasToolPreview;
   surface: string;
@@ -513,6 +523,7 @@ function CanvasPreview(props: {
   const canPin = () => {
     const board = provider();
     return (
+      props.preview.render !== "input" &&
       board &&
       pinName() &&
       (props.preview.mcpApp
@@ -525,20 +536,26 @@ function CanvasPreview(props: {
   const canExportImage = () => !props.preview.mcpApp && isInternalCanvasEntryUrl(props.preview.url);
   const hasMenu = () => canExportImage() || Boolean(props.options?.rawText);
   const canAnnotate = () =>
+    props.preview.render !== "input" &&
     !props.preview.mcpApp &&
     sandbox().includes("allow-scripts") &&
     isManagedCanvasDocumentPreview(props.preview);
   const mediaAllowed = () => props.options?.mediaReadAllowed !== false;
   const annotationSource = () => {
     const source = exportSource();
-    return source instanceof HTMLIFrameElement ? undefined : source;
+    return source instanceof HTMLElement && !(source instanceof HTMLIFrameElement)
+      ? source
+      : undefined;
   };
   const annotation = createWidgetCommentInteraction({
     enabled: () => mediaAllowed() && canAnnotate(),
     source: annotationSource,
     title: () => props.preview.title?.trim() || t("chat.toolCards.canvas"),
   });
-  const hasActions = () => mediaAllowed() && Boolean(canAnnotate() || canPin() || hasMenu());
+  const hasActions = () =>
+    props.preview.render !== "input" &&
+    mediaAllowed() &&
+    Boolean(canAnnotate() || canPin() || hasMenu());
   const pinTarget = createMemo(
     (): WidgetPinTarget | undefined =>
       canPin()
@@ -561,7 +578,13 @@ function CanvasPreview(props: {
     <div
       ref={widgetActionsPlacementRef(hasActions)}
       class="chat-tool-card__preview"
-      data-content-kind={props.preview.mcpApp ? "mcp-app" : "canvas-html"}
+      data-content-kind={
+        props.preview.render === "input"
+          ? "widget-input"
+          : props.preview.mcpApp
+            ? "mcp-app"
+            : "canvas-html"
+      }
       data-has-widget-actions={hasActions() ? "" : undefined}
       data-widget-inspecting={annotation.inspecting() ? "" : undefined}
       data-kind="canvas"
@@ -597,13 +620,18 @@ function CanvasPreview(props: {
                     ? "chat.toolCards.hideRawDetails"
                     : "chat.toolCards.showRawDetails";
                 }
-                const frame = source instanceof HTMLIFrameElement ? source : source?.previewFrame;
-                if (!frame) {
+                const frame =
+                  source instanceof HTMLIFrameElement
+                    ? source
+                    : source && "previewFrame" in source
+                      ? source.previewFrame
+                      : undefined;
+                const documentHtml =
+                  source instanceof HTMLIFrameElement ? undefined : source?.documentHtml;
+                if (!frame && documentHtml === undefined) {
                   showToast({ severity: "error", message: t("chat.toolCards.widgetExportFailed") });
                   return;
                 }
-                const documentHtml =
-                  source instanceof HTMLIFrameElement ? undefined : source?.documentHtml;
                 void exportWidget(value, frame, title, { documentHtml })
                   .then((result) => {
                     if (result === "rerender-required") {

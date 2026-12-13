@@ -20,8 +20,6 @@ import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 
-// Unit selection and the bus read have their own owner tests; these tests feed
-// their observed results to admission and check the verdict a driver receives.
 const systemd = vi.hoisted(() => ({
   findScope:
     vi.fn<
@@ -102,7 +100,6 @@ beforeEach(() => {
     name: "openclaw",
     version: "2026.11.10",
   });
-  // Invalid on purpose: admission must refuse on the service account before reading this state.
   fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{ not json");
   contextPath = path.join(home, "context.json");
   const context: UpdateAdmissionContext = {
@@ -171,7 +168,14 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 
   it("identifies a custom unit skipped by discovery for its account", async () => {
+    vi.spyOn(process, "geteuid").mockReturnValue(0);
     systemd.findScope.mockImplementation(async (_env, options) => {
+      options?.onAccountMismatch?.(
+        mismatch({
+          unitName: "unrelated-gateway.service",
+          programArguments: ["/bin/bash", "/opt/other/start.sh"],
+        }).mismatch,
+      );
       options?.onAccountMismatch?.(mismatch({ unitName: "company-gateway.service" }).mismatch);
       return null;
     });
@@ -312,6 +316,18 @@ describe("candidate admission for a system unit run by another account", () => {
         }),
     },
     {
+      name: "a skipped custom wrapper has no installation identity",
+      setup: () => {
+        vi.spyOn(process, "geteuid").mockReturnValue(0);
+        systemd.findScope.mockImplementation(async (_env, options) => {
+          options?.onAccountMismatch?.(
+            mismatch({ programArguments: ["/bin/bash", "/opt/other/start.sh"] }).mismatch,
+          );
+          return null;
+        });
+      },
+    },
+    {
       name: "the unit could not be inspected",
       setup: () => systemd.readCommand.mockRejectedValue(new Error("bus unavailable")),
     },
@@ -328,7 +344,6 @@ describe("candidate admission for a system unit run by another account", () => {
     setup();
     const verdict = await admit();
 
-    // The broken fixture config is now inspected and judged on its own terms.
     const checks = verdict.facts.checks.map((check) => check.name);
     expect(checks).toContain("config");
     expect(checks).not.toContain("managed-service-account");

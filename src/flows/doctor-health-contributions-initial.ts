@@ -48,7 +48,6 @@ import {
 } from "./doctor-health-contribution.js";
 import { memberRolesCheck, runMemberRolesHealth } from "./doctor-member-roles.js";
 import { appContainerSpawnCheck, nativeStatusCheck } from "./doctor-native-status-check.js";
-import { openClawIdAccessCheck, runOpenClawIdAccessHealth } from "./doctor-openclaw-id-access.js";
 
 /** Under Gateway maintenance, Doctor removes abandoned runtimes before it stops the Gateway. */
 function retainedUpdateRuntimesCleanedBeforeStop(ctx: DoctorHealthFlowContext): boolean {
@@ -480,6 +479,29 @@ export function resolveInitialDoctorHealthContributions(params: {
         await noteProjectCloneShape(ctx.cfg, { repair: ctx.options.repair, env: ctx.env });
       },
     }),
+    createDoctorHealthContribution(
+      "doctor:session-maintenance-limits",
+      "Session maintenance limits",
+      {
+        pending: "diagnostic-only",
+        placement: "after-restart",
+        updateWork: { kind: "standalone" },
+        healthChecks: {
+          description: "Report warn-mode SQLite session stores above their configured limits.",
+          async detect(ctx) {
+            const { readSessionMaintenanceWarnings } =
+              await import("../config/sessions/session-maintenance-warnings.js");
+            const warnings = await readSessionMaintenanceWarnings(ctx.cfg);
+            return (warnings ?? []).map((message) => ({
+              checkId: "core/doctor/session-maintenance-limits",
+              severity: "warning" as const,
+              message,
+              path: "session.maintenance",
+            }));
+          },
+        },
+      },
+    ),
     createDoctorHealthContribution("doctor:db-bloat", "SQLite database size", {
       pending: "diagnostic-only",
       placement: "after-restart",
@@ -617,11 +639,7 @@ export function resolveInitialDoctorHealthContributions(params: {
       },
     }),
     createDoctorHealthContribution("doctor:legacy-cron", "Legacy cron", {
-      healthCheckIds: [
-        "core/doctor/legacy-whatsapp-crontab",
-        "core/doctor/legacy-cron-store",
-        "core/doctor/cron-inference-accounts",
-      ],
+      healthCheckIds: ["core/doctor/legacy-whatsapp-crontab", "core/doctor/legacy-cron-store"],
       run: runLegacyCronHealth,
     }),
     createDoctorHealthContribution("doctor:sandbox", "Sandbox", {
@@ -649,11 +667,9 @@ export function resolveInitialDoctorHealthContributions(params: {
           }, "legacy doctor sandbox contribution owns registry migration"),
         },
         memberRolesCheck,
-        openClawIdAccessCheck,
       ],
       pending: checkSandboxContributionPending,
       async run(ctx) {
-        await runOpenClawIdAccessHealth(ctx);
         await runMemberRolesHealth(ctx);
         const {
           maybeRepairSandboxImages,

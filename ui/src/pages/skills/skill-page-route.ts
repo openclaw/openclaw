@@ -41,19 +41,24 @@ function createSkillPageRoute(options: {
       ? `?agent=${encodeURIComponent(agentId)}`
       : "";
   };
+  const installedPath = (skillKey: string) =>
+    pathForInstalledSkill(skillKey, options.surface(), context.basePath);
+  const clawHubPath = (ref: string) => pathForClawHubSkill(ref, context.basePath);
   return {
     page,
     setLocation,
     listHref: () => `${pathForRoute(listRoute(), context.basePath)}${agentSearch(listRoute())}`,
+    installedHref: (skillKey: string) => installedPath(skillKey) + agentSearch(listRoute()),
+    clawHubHref: (ref: string) => clawHubPath(ref) + agentSearch("skills"),
     openInstalled(this: void, skillKey: string) {
       context.navigate(listRoute(), {
-        pathname: pathForInstalledSkill(skillKey, options.surface(), context.basePath),
+        pathname: installedPath(skillKey),
         search: agentSearch(listRoute()),
       });
     },
     openClawHub(this: void, ref: string) {
       context.navigate("skills", {
-        pathname: pathForClawHubSkill(ref, context.basePath),
+        pathname: clawHubPath(ref),
         search: agentSearch("skills"),
       });
     },

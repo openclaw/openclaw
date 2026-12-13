@@ -1,10 +1,3 @@
-/**
- * Ordered before_tool_call policy chain.
- *
- * Ordering is behavior: loop admission, owner probes,
- * trusted policies, approvals, normal hooks, and final owner approval must
- * remain in this sequence.
- */
 import { isDeepStrictEqual } from "node:util";
 import { freezeDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { buildAgentHookContextExecRequestFields } from "../plugins/hook-agent-context.js";
@@ -49,7 +42,6 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 const BEFORE_TOOL_CALL_HOOK_FAILURE_REASON =
   "Tool call blocked because before_tool_call hook failed";
 
-/** Keep receipt routing private without widening observable hook outcomes. */
 function markPrivateDecision(
   outcome: HookOutcome,
   marker: "genericDecision" | "ownerDecision",
@@ -78,6 +70,7 @@ export function runBeforeToolCallHook(args: {
   toolKind?: PluginHookToolKind;
   toolInputKind?: PluginHookToolInputKind;
   toolCallId?: string;
+  attemptId?: string;
   ctx?: HookContext;
   signal?: AbortSignal;
   approvalMode?: "request" | "report" | "deny" | "defer";
@@ -108,6 +101,7 @@ export async function runBeforeToolCallHookForRun(
       args.ctx?.cwd || args.ctx?.sandbox
         ? {
             ...(args.ctx.cwd ? { cwd: args.ctx.cwd } : {}),
+            ...(args.ctx.remoteCwd ? { remoteCwd: true } : {}),
             ...(args.ctx.sandbox ? { sandbox: args.ctx.sandbox } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
           }
@@ -137,8 +131,6 @@ export async function runBeforeToolCallHookForRun(
       ...buildAgentHookContextExecRequestFields(),
     });
     const toolContext = buildToolContext(toolIdentity);
-    // Policies form a mutation chain. Reconcile each decision against the prior
-    // alias pair so an explicit blank rewrite remains fail-closed.
     let trustedPolicyParams = normalizedParams;
     const trustedPolicyResult = shouldRunTrustedPolicies
       ? await runTrustedToolPolicies(
@@ -243,8 +235,6 @@ export async function runBeforeToolCallHookForRun(
         : policyAdjustedParams;
       const hookEventParams = isPlainObject(hookParamsValue) ? hookParamsValue : {};
       const callerIdentity = getGatewayToolCallerIdentity();
-      // Native tool calls and the Gateway caller carry the admitted run object.
-      // Its submitted input, not the hook's correlation ID, determines authorship.
       const run = nativeRun ?? callerIdentity?.operationalRunInstance;
       if (policyAdjustedToolContext.requester?.senderIsOwner && hasMixedCliInput(run)) {
         const { senderIsOwner: _opener, ...requester } = policyAdjustedToolContext.requester;
@@ -267,6 +257,7 @@ export async function runBeforeToolCallHookForRun(
           ...policyAdjustedToolIdentity,
           ...(args.ctx?.runId && { runId: args.ctx.runId }),
           ...(args.toolCallId && { toolCallId: args.toolCallId }),
+          ...(args.attemptId && { attemptId: args.attemptId }),
           ...(policyAdjustedDerivedToolParams.derivedPaths
             ? { derivedPaths: policyAdjustedDerivedToolParams.derivedPaths }
             : {}),

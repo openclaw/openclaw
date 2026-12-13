@@ -226,7 +226,7 @@ describe("cross-region Home composer ownership", () => {
     expect(other.notify).not.toHaveBeenCalled();
   }
 
-  it("keeps the unsent draft when the global Home dock and page use different keys", () => {
+  it("keeps the unsent draft when the global Home dock and page use different keys", async () => {
     const context = {} as ApplicationContext;
     const owner = { recoveryScope: "profile-a" } as GatewayBrowserClient;
     const page = presentation(context, owner, "page", "agent:work:main", "work", "global");
@@ -242,20 +242,14 @@ describe("cross-region Home composer ownership", () => {
     const caret = {
       selectionStart: 0,
       selectionEnd: 0,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     };
-    handleChatInputHistoryKey(dock.current, { ...caret, key: "ArrowUp" });
+    await handleChatInputHistoryKey(dock.current, { ...caret, key: "ArrowUp" });
     dock.view.presented = false;
     page.view.presented = true;
     page.handoff.claim();
     expect(page.current.chatMessage).toBe("Earlier prompt");
     expect(chatDraftForPersistence(page.current).chatMessage).toBe(draft);
-    handleChatInputHistoryKey(page.current, { ...caret, key: "ArrowDown" });
+    await handleChatInputHistoryKey(page.current, { ...caret, key: "ArrowDown" });
     expect(page.current.chatMessage).toBe(draft);
     expect(page.current.chatMentions).toEqual(mentions);
     expect(dock.current.chatInputRecall).toBeUndefined();
@@ -304,6 +298,7 @@ describe("cross-region Home composer ownership", () => {
         controls: dock.controller.attachmentInputProps(dock.current),
         showInputs: false,
       });
+      await vi.dynamicImportSettled();
       await waitForSolid(() =>
         expect(container.querySelector('.chat-attachment-thumb[aria-busy="true"]')).not.toBeNull(),
       );

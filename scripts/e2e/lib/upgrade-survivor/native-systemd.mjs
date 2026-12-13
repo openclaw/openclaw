@@ -551,8 +551,87 @@ try {
           }
           assert.equal(receipt.monitorError, undefined, "Availability monitor failed");
         }
+        // An operator's wrapper hides installation identity, not the unit's account.
+        const wrapper = path.join(runtime, "gateway-wrapper.sh");
+        // Linux preserves foreground argv unless inline auth requires hiding it.
+        // Use only the synthetic fixture token to exercise the native title rewrite.
+        fs.writeFileSync(
+          wrapper,
+          `#!/bin/bash\nexport WRAPPER_FIXTURE=1\nexec ${cli} gateway run --port ${port} --token ${token}\n`,
+          { mode: 0o755 },
+        );
+        const dropInDirectory = "/etc/systemd/system/openclaw-gateway.service.d";
+        const dropIn = path.join(dropInDirectory, "10-wrapper.conf");
+        fs.mkdirSync(dropInDirectory, { recursive: true });
+        fs.writeFileSync(dropIn, `[Service]\nExecStart=\nExecStart=/bin/bash ${wrapper}\n`);
+        run("wrapper-reload", "systemctl", ["daemon-reload"]);
+        run("wrapper-restart", "systemctl", ["restart", "openclaw-gateway.service"]);
+        probe("wrapper-before");
+        const beforeWrapper = unit("wrapper-before-unit");
+        assertUnit(beforeWrapper);
+        record.wrapperProcessTitle = fs
+          .readFileSync(`/proc/${beforeWrapper.MainPID}/cmdline`, "utf8")
+          .replaceAll("\0", " ")
+          .trim();
+        assert(record.wrapperProcessTitle.startsWith("openclaw-gateway"));
+        const definitions = [beforeWrapper.FragmentPath, dropIn];
+        const beforeDefinitions = definitions.map((file) => fs.readFileSync(file, "utf8"));
+        const beforePackage = fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8");
+        const refusal = run(
+          "wrapper-root-update",
+          cli,
+          ["update", "--tag", candidateFile, "--yes", "--json", "--timeout", "60"],
+          { env: rootEnv, allowFailure: true, timeout: 90_000 },
+        );
+        record.wrapperUpdate = {
+          exitCode: refusal.status,
+          stdout: refusal.stdout,
+          stderr: fs.readFileSync(path.join(cellDir, "wrapper-root-update.stderr"), "utf8"),
+          rootStateCreated: fs.existsSync("/root/.openclaw"),
+        };
+        assert.notEqual(refusal.status, 0, "Unidentified wrapper was updated");
+        const refusalText = record.wrapperUpdate.stdout + record.wrapperUpdate.stderr;
+        for (const action of ["stop", "reset-failed", "start"]) {
+          assert(
+            refusalText.includes(`sudo systemctl ${action} openclaw-gateway.service`),
+            `Wrapper refusal omitted ${action} recovery command: ${refusalText}`,
+          );
+        }
+        assert(refusalText.includes("sudo npm i -g"), "Wrapper refusal omitted package install");
+        assert.equal(record.wrapperUpdate.rootStateCreated, false, "Refusal created root state");
+        assert.deepEqual(
+          definitions.map((file) => fs.readFileSync(file, "utf8")),
+          beforeDefinitions,
+          "Wrapper refusal changed the unit",
+        );
+        assert.equal(fs.readFileSync(`${packageRoot}/dist/build-info.json`, "utf8"), beforePackage);
+        assert.deepEqual(
+          unit("wrapper-after-unit"),
+          beforeWrapper,
+          "Wrapper refusal restarted unit",
+        );
+        probe("wrapper-after");
         record.outcome = "manual-then-root-package-only-update";
       } else {
+        const chat = (stage, method, params = {}) =>
+          JSON.parse(
+            asUser(stage, cli, [
+              "gateway",
+              "call",
+              method,
+              "--url",
+              `ws://127.0.0.1:${port}`,
+              "--token",
+              token,
+              "--params",
+              JSON.stringify({ sessionKey: "agent:main:main", ...params }),
+              "--json",
+            ]).stdout,
+          );
+        const message = `upgrade-survivor-${randomUUID()}`;
+        assert(chat("chat-inject", "chat.inject", { message }).ok);
+        const original = chat("chat-before", "chat.history");
+        assert(original.sessionId && JSON.stringify(original.messages).includes(message));
         // Only the installed published updater may stop/restart the user service.
         const update = asUser(
           "update",
@@ -582,6 +661,9 @@ try {
           rpc: record.afterRpc,
           candidate,
         });
+        const restored = chat("chat-after", "chat.history");
+        assert.equal(restored.sessionId, original.sessionId);
+        assert(JSON.stringify(restored.messages).includes(message));
         record.outcome = "updated";
         oracle("state-survived", "assert-state");
         oracle("approvals-survived", "assert-exec-approvals");
@@ -619,6 +701,10 @@ try {
         run("disable-linger", "loginctl", ["disable-linger", user]);
       }
       if (system) {
+        fs.rmSync("/etc/systemd/system/openclaw-gateway.service.d/10-wrapper.conf", {
+          force: true,
+        });
+        run("wrapper-cleanup-reload", "systemctl", ["daemon-reload"]);
         for (const directory of [state, workspace, prefix, "/root/.openclaw"]) {
           fs.rmSync(directory, { recursive: true, force: true });
         }

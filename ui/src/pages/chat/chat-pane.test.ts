@@ -792,7 +792,11 @@ describe("chat pane session creation lifecycle", () => {
     const client = createGatewayBrowserClientFixture({ request });
     const { pane, state } = createTestChatPane({ client });
     const sessions = pane.context.sessions;
-    vi.spyOn(sessions, "create").mockImplementation(() => created.promise);
+    const createRequested = createDeferred();
+    vi.spyOn(sessions, "create").mockImplementation(() => {
+      createRequested.resolve();
+      return created.promise;
+    });
     state.sessionKey = "agent:main:dashboard:incognito-expired";
     state.chatMessage = "Unsent private draft";
     state.chatAttachments = [
@@ -815,11 +819,10 @@ describe("chat pane session creation lifecycle", () => {
 
     const pending = pane.createSession();
     await expect(pane.createSession()).resolves.toBe(false);
-    await vi.waitFor(() =>
-      expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
-        { agentId: "main", incognito: true },
-        { signal: expect.any(AbortSignal) },
-      ),
+    await createRequested.promise;
+    expect(sessions.create).toHaveBeenCalledExactlyOnceWith(
+      { agentId: "main", incognito: true },
+      { signal: expect.any(AbortSignal) },
     );
     const nextKey = "agent:main:dashboard:incognito-fresh";
     created.resolve(nextKey);

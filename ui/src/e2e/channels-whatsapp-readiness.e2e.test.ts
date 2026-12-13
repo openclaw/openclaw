@@ -121,9 +121,29 @@ suite.define(() => {
         expect.soft(await facts()).not.toContain("Linked");
         await gateway.resolveDeferred("channels.status");
         await expect.poll(() => linked.textContent()).toBe("Yes");
+        const connected = page.locator('[id="channelsPage.channel.whatsapp"]');
+        await page.keyboard.press("Escape");
+        await detail.waitFor({ state: "hidden" });
+        await expect
+          .poll(() => connected.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press("Tab");
+        const telegram = page.locator('[id="channelsPage.setup.telegram"] .channels-item__detail');
+        await expect
+          .poll(() => telegram.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await connected.click();
         await gateway.setMethodResponse("channels.status", result(false));
-        await refresh();
+        await detail.locator(".channels-detail__check").click();
         await expect.poll(() => linked.textContent()).toBe("No");
+        await detail.getByRole("button", { name: "Close", exact: true }).click();
+        const available = page.locator('[id="channelsPage.setup.whatsapp"] .channels-item__detail');
+        await expect
+          .poll(() => available.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press("Tab");
+        const setup = page.getByRole("button", { name: "Set up WhatsApp", exact: true });
+        await expect.poll(() => setup.evaluate((el) => el === document.activeElement)).toBe(true);
         await gateway.setMethodResponse("channels.status", {
           ...result(true),
           channels: {
@@ -135,7 +155,22 @@ suite.define(() => {
             },
           },
         });
-        await refresh();
+        const delayed = await gateway.deferNext("channels.status");
+        // An unconfigured channel has no detail probe: refresh the inventory, then
+        // open and dismiss its details while the original row is still available.
+        await page.locator(".channels-refresh").first().click();
+        await gateway.waitForRequest("channels.status", { after: delayed });
+        await available.click();
+        await detail.waitFor();
+        await page.keyboard.press("Escape");
+        await expect
+          .poll(() => available.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await gateway.resolveDeferred("channels.status");
+        await expect
+          .poll(() => connected.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await connected.click();
         await expect.poll(() => linked.textContent()).toBe("");
         expect(await facts()).not.toContain("Linked");
         expect(await detail.getByRole("button", { name: "Show QR", exact: true }).isEnabled()).toBe(

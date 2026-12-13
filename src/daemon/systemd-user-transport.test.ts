@@ -330,7 +330,6 @@ async function stopFixture(latency = 0, failedAttempts = 0, scope: "user" | "sys
     commands: new Array<string>(),
     timeouts: new Array<number | undefined>(),
     warn: vi.fn(),
-    // A custody read can legitimately spend the lease database's five-second busy wait.
     guard: vi.fn<() => void>(() => (f.clock.now += 6000)),
     stop: (custodyMs = 0) =>
       withGatewayServiceUpdateAuthority(

@@ -32,6 +32,10 @@ const chatInteractionEntries = new Set([
   "ui/src/pages/chat/chat-pane-session-operations.runtime.ts",
   // Image viewers and provider-review dialogs load only when their own UI is needed.
 ]);
+const offlineEntries = new Set([
+  "ui/src/components/login-gate-solid.tsx",
+  "ui/src/lib/protocol-validators.generated/history-state.js",
+]);
 
 export function collectControlUiStaticAssets(
   bundle: NonNullable<IndexHtmlTransformContext["bundle"]>,
@@ -68,7 +72,7 @@ export function collectControlUiBootAssets(
   }
   const routes = { chat: new Set(initial), new: new Set(initial) };
   const interactions = { chat: new Set<string>(), new: new Set<string>() };
-  const login = new Set(initial);
+  const offline = new Set(initial);
   // Browser admission signs before the shell can become interactive. Download
   // the signer first without evaluating it or requesting its dynamic fallback.
   for (const chunk of chunks) {
@@ -98,14 +102,8 @@ export function collectControlUiBootAssets(
   for (const chunk of chunks) {
     // Optimized dynamic imports can live inside a shared chunk without a facade.
     const entries = chunk.facadeModuleId ? [chunk.facadeModuleId] : Object.keys(chunk.modules);
-    // Forgetting local sign-in or rejecting cached admission must show the real
-    // gate offline, not fail while downloading its optional component.
-    if (
-      entries.some(
-        (id) => controlUiBootManifestKey(id) === "ui/src/components/login-gate-solid.tsx",
-      )
-    ) {
-      collectControlUiStaticAssets(bundle, chunk.fileName, login);
+    if (entries.some((id) => offlineEntries.has(controlUiBootManifestKey(id)))) {
+      collectControlUiStaticAssets(bundle, chunk.fileName, offline);
     }
     for (const route of ["chat", "new"] as const) {
       if (
@@ -137,7 +135,7 @@ export function collectControlUiBootAssets(
   // Grouping can emit dynamic re-export facades that the ungrouped capture did
   // not need. They introduce no code beyond the measured graph, but a warm
   // import still requests their URL (for example, a sidebar controller).
-  for (const assets of [...Object.values(routes), ...Object.values(interactions), login]) {
+  for (const assets of [...Object.values(routes), ...Object.values(interactions), offline]) {
     let added;
     do {
       added = false;
@@ -164,7 +162,7 @@ export function collectControlUiBootAssets(
       }
     }
   }
-  return { initial, ...routes, login, interactionOnly };
+  return { initial, ...routes, offline, interactionOnly };
 }
 
 export function controlUiBootPreloadsPlugin(): Plugin {

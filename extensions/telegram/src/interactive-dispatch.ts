@@ -47,10 +47,6 @@ export type TelegramInteractiveHandlerContext = {
 
 export type TelegramInteractiveHandlerResult = {
   handled?: boolean;
-  /**
-   * Submit text through Telegram's normal inbound path after the callback handler
-   * returns, so plugin buttons can act like user-authored replies.
-   */
   submitText?: string;
 } | void;
 

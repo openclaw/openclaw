@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
-import { createLoadSessionRequest, createPromptRequest } from "./translator.bridge-test-helpers.js";
+import { createPromptRequest } from "./translator.bridge-test-helpers.js";
 import type { AcpAgentWaitResult } from "./translator.prompt-state.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
@@ -169,6 +169,19 @@ it("keeps accepted prompts pending when the deadline recheck times out", async (
   expect(prompt.settlement).not.toHaveBeenCalled();
 });
 
+it("delivers a queued follow-up after reconnecting without the send acknowledgement", async () => {
+  const wait = vi
+    .fn()
+    .mockReturnValueOnce(timeout)
+    .mockReturnValue({ status: "pending", timeoutPhase: "queue" });
+  const h = timedHarness({ send: throwClose, wait });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await h.finish(prompt, { message: { content: [{ type: "text", text: "Queued answer" }] } });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["Queued answer"]);
+});
+
 it.each([true, false])(
   "recovers the ended run's late history at the deadline (reply metadata arrives: %s)",
   async (withMetadata) => {
@@ -241,6 +254,23 @@ it("preserves a newer disconnect deadline during reconciliation", async () => {
   expect(prompt.settlement).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   await expect(prompt.result).rejects.toThrow("Gateway disconnected: 1006: second disconnect");
+});
+
+it("recovers the saved reply when a second disconnect interrupts the history read", async () => {
+  const history = vi.fn((): unknown => ({
+    messages: [{ role: "assistant", content: "saved reply", __openclaw: { runId: h.runIds[0] } }],
+  }));
+  const h = timedHarness({ send: () => ({}), wait: () => visibleReply("summary"), history });
+  history.mockImplementationOnce(() => {
+    h.agent.handleGatewayDisconnect("1006: second disconnect");
+    throw closeError();
+  });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await vi.advanceTimersByTimeAsync(4_999);
+  h.agent.handleGatewayReconnect();
+  await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["saved reply"]);
 });
 
 it("isolates replacement disconnect handling from a cancelled send's late success", async () => {
@@ -394,10 +424,9 @@ async function recoveryHarness(
   };
 }
 
-async function reloadMessages(h: ReturnType<typeof harness>) {
-  const fresh = createPromptScenario({ sessions: [], eventLedger: h.eventLedger });
-  await fresh.agent.loadSession(createLoadSessionRequest(sessionId));
-  return fresh.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+async function recordedMessages(h: ReturnType<typeof harness>) {
+  const replay = await h.eventLedger.readReplay({ sessionId, sessionKey });
+  return replay.events.flatMap(({ update }) =>
     (update.sessionUpdate === "user_message_chunk" ||
       update.sessionUpdate === "agent_message_chunk") &&
     update.content.type === "text"
@@ -441,7 +470,7 @@ it.each([
       const second = await h.active(sessionId, "Q2");
       release.resolve();
       await h.finish(second, { message: { content: [{ type: "text", text: "A2" }] } });
-      expect({ beforeFollowUp, replay: await reloadMessages(h) }).toEqual({
+      expect({ beforeFollowUp, replay: await recordedMessages(h) }).toEqual({
         beforeFollowUp: outcome,
         replay: [
           ["user_message_chunk", "Q1"],
@@ -456,7 +485,7 @@ it.each([
   },
 );
 
-it("replays only the confirmed question when Stop wins during reconnect history lookup", async () => {
+it("records only the confirmed question when Stop wins during reconnect history lookup", async () => {
   const reading = createDeferred();
   const release = createDeferred();
   const h = harness({
@@ -475,17 +504,18 @@ it("replays only the confirmed question when Stop wins during reconnect history 
   reconnect(h.agent);
   try {
     await reading.promise;
+    await h.recorded;
     await h.agent.cancel({ sessionId });
     await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
   } finally {
     release.resolve();
   }
   await h.agent.shutdown();
-  expect(await reloadMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
+  expect(await recordedMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
 });
 
 it.each(["reconciled", "live final", "history unavailable"] as const)(
-  "replays the question and outcome after a lost acknowledgement (%s)",
+  "records the question and outcome after a lost acknowledgement (%s)",
   async (completion) => {
     const text = "Saved answer";
     const h = harness({
@@ -513,7 +543,7 @@ it.each(["reconciled", "live final", "history unavailable"] as const)(
     } else {
       await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
     }
-    expect(await reloadMessages(h)).toEqual([
+    expect(await recordedMessages(h)).toEqual([
       ["user_message_chunk", "hello"],
       [
         "agent_message_chunk",
@@ -619,6 +649,22 @@ it.each([null, "saved partial"])(
     expect(h.chunks()).toEqual(text ? [text] : []);
   },
 );
+
+it("keeps streamed progress when a reconnected turn ends silently", async () => {
+  const h = await recoveryHarness({ status: "ok", terminalReply: { disposition: "silent" } });
+  const progress = "Checking the workspace.";
+  await h.chat(progress);
+  h.reconnect();
+  await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.chunks()).toEqual([progress]);
+});
+
+it("rejects a visible reply whose recovered history lost the streamed prefix", async () => {
+  const h = await recoveryHarness(visibleReply("answer"), "");
+  await h.chat("Checking the workspace.");
+  h.reconnect();
+  await expect(h.promptPromise).rejects.toThrow("reply-rewritten");
+});
 
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {
   const h = await recoveryHarness(visibleReply("summary"), null);

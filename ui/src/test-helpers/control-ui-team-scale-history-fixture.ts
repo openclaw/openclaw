@@ -195,7 +195,7 @@ export function createTeamScaleHistoryFixture(options: {
         };
       },
     );
-  const selectHistory = <T>(messages: T[], pages = pagesFrom(messages, 24)) => {
+  const selectHistory = <T>(messages: T[], pages = pagesFrom(messages, 8)) => {
     const configuredHistory = {
       messages,
       sessionId: session.sessionId,
@@ -230,7 +230,7 @@ export function createTeamScaleHistoryFixture(options: {
     const fullInitialWindow =
       options.longSessionScenario !== "paging" &&
       (options.historyStateReceipt || options.longSessionScenario !== undefined);
-    const limitedHistory = windowedHistory(fullInitialWindow ? messages.length : 24);
+    const limitedHistory = windowedHistory(fullInitialWindow ? messages.length : 8);
     const selectedHistory = {
       cases: [
         {
@@ -261,7 +261,7 @@ export function createTeamScaleHistoryFixture(options: {
           }),
         ),
         {
-          match: { sessionKey: session.key, limit: 24, knownState: {} },
+          match: { sessionKey: session.key, limit: 8, knownState: {} },
           response: limitedHistory,
         },
         {
@@ -641,7 +641,7 @@ export function createTeamScaleHistoryFixture(options: {
       ...selectHistory(historyMessages),
     };
   }
-  const initialMessageCount = Math.min(24, historyMessages.length);
+  const initialMessageCount = Math.min(8, historyMessages.length);
   const pages = pagesFrom(historyMessages, initialMessageCount);
   const workload: LongSessionWorkload = {
     scenario: "paging",

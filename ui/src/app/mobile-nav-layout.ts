@@ -84,14 +84,10 @@ export function shouldMergeChatChrome(params: {
  */
 export function shouldFloatShellHeader(params: {
   mobileNavLayout: boolean;
-  routeId: RouteId;
   onboarding: boolean;
 }): boolean {
   return (
     params.mobileNavLayout &&
-    !isSessionRouteId(params.routeId) &&
-    // The draft wears chat's header instead.
-    params.routeId !== "new-session" &&
     !params.onboarding &&
     !hasNativeShellClass("openclaw-native-desktop") &&
     globalThis.matchMedia(FLOATING_HEADER_MEDIA_QUERY).matches

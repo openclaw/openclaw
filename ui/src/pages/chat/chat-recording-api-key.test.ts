@@ -27,6 +27,7 @@ it("shows voice guidance only on the recording with a captured key failure", asy
         },
       ],
     });
+    await import("./components/chat-read-aloud-status.tsx");
     await waitForSolid(() => {
       const bubbles = [...container.querySelectorAll(".chat-bubble")];
       const earlier = bubbles.find((bubble) => bubble.textContent?.includes("Earlier recording"));

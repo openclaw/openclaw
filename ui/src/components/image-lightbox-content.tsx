@@ -351,20 +351,11 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     originalBlobUrl = "";
   }
 
-  async function resolveOriginalUrl(fallbackSrc: string, fallbackOriginalSrc: string) {
+  async function resolveOriginalUrl(source: string) {
     const request = ++originalUrlRequest;
     revokeOriginalBlobUrl();
-    if (gallery.peek().current?.kind !== "video" || gallery.peek().current?.loadDisplayImage) {
-      return "";
-    }
-    const current = gallery.peek().current;
-    const source = (
-      current?.connectVideo
-        ? (video()?.getAttribute("src") ?? "")
-        : current?.originalSrc || current?.src || fallbackOriginalSrc || fallbackSrc
-    ).trim();
     const prepared = await resolveLightboxOriginalUrl(
-      source,
+      source.trim(),
       () => host.isConnected && !disposed && request === originalUrlRequest,
     );
     if (prepared && request === originalUrlRequest && !disposed) {
@@ -495,10 +486,18 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
         }
       }
       gallery.connectPlayer(video());
-      const source = video()?.getAttribute("src") ?? gallery.peek().current?.src ?? src;
+      const item = gallery.peek().current;
+      // A connected player may apply the same URL as the inline preview, but only after preparation.
+      const source = item?.connectVideo ? (video()?.getAttribute("src") ?? "") : (item?.src ?? src);
       if (selectionChanged || displayedSource !== source) {
         displayedSource = source;
-        setOriginalRead({ result: resolveOriginalUrl(src, originalSrc) });
+        const original =
+          item?.kind !== "video" || item.loadDisplayImage
+            ? ""
+            : item.connectVideo
+              ? source
+              : item.originalSrc || item.src || originalSrc || src;
+        setOriginalRead({ result: resolveOriginalUrl(original) });
         const current = image();
         if (current?.complete && current.naturalWidth > 0) {
           initializePanzoom(current);

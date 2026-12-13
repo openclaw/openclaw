@@ -9,7 +9,6 @@ import { ACPX_PROCESS_LEASE_MAX_ENTRIES, ACPX_PROCESS_LEASE_NAMESPACE } from "./
 
 export const OPENCLAW_ACPX_LEASE_ID_ARG = "--openclaw-acpx-lease-id";
 export const OPENCLAW_GATEWAY_INSTANCE_ID_ARG = "--openclaw-gateway-instance-id";
-/** Synthetic session identity for generated-wrapper health probes. */
 export const ACPX_PROBE_LEASE_SESSION_KEY = "openclaw:acpx:probe";
 
 export type AcpxProcessLeaseIdentity = {
@@ -20,8 +19,6 @@ export type AcpxProcessLeaseIdentity = {
 export function readAcpxProcessLeaseIdentity(
   command: AcpxAgentCommand | undefined,
 ): AcpxProcessLeaseIdentity | undefined {
-  // ps displays arguments verbatim. Parse only our fields so quotes and
-  // backslashes in unrelated arguments cannot swallow the lease identity.
   const parts =
     typeof command === "string"
       ? Array.from(
@@ -42,7 +39,6 @@ export function readAcpxProcessLeaseIdentity(
 
 type AcpxProcessLeaseState = "open" | "closing" | "closed" | "lost";
 
-/** Persisted identity and command metadata for one ACPX wrapper process. */
 export type AcpxProcessLease = {
   leaseId: string;
   gatewayInstanceId: string;
@@ -155,12 +151,10 @@ export function createAcpxProcessLeaseStore(params: {
   };
 }
 
-/** Hash a wrapper command so process leases can detect command drift. */
 export function hashAcpxProcessCommand(command: AcpxAgentCommand): string {
   return createHash("sha256").update(renderAgentCommand(command)).digest("hex");
 }
 
-/** Append portable wrapper arguments without changing the executable or argument bytes. */
 export function withAcpxLeaseArgs(params: {
   command: AcpxAgentCommand;
   leaseId: string;

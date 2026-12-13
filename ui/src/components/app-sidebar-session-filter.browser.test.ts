@@ -257,6 +257,10 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.element(role("button", "Group by: Custom groups")).toHaveFocus();
       await userEvent.keyboard("{Enter}{ArrowDown}{Enter}");
       await expect.poll(loadStoredSidebarSessionsGrouping).toBe("project");
+      await tabTo("switch", "Nest custom groups");
+      await expect
+        .element(role("switch", "Nest custom groups"))
+        .toHaveAttribute("aria-checked", "false");
       await tabTo("button", "Sort by: Last updated");
       await userEvent.keyboard("{Enter}{ArrowUp}{Enter}");
       await expect.poll(loadStoredSidebarSessionSortMode).toBe("created");

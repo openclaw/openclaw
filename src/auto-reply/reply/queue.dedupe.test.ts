@@ -50,7 +50,7 @@ beforeEach(() => {
   resetRecentQueuedMessageIdDedupe();
 });
 afterEach(() => {
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   vi.useRealTimers();
 });
 
@@ -249,7 +249,6 @@ describe("followup queue deduplication", () => {
       controller.abort(new Error("ingress watchdog released claim"));
       const retry = source("retry me");
       retry.turnAdoptionLifecycle = { onAdopted: () => {} };
-      // Retrying ingress must not need a drain or an owner-clear event.
       expect(enqueue(retry, settings)).toBe(true);
       expect(onAbandoned).toHaveBeenCalledOnce();
       await first.controllerInput!.settlement.promise;
@@ -271,7 +270,7 @@ describe("followup queue deduplication", () => {
     for (const messageId of ["m2", "m3"]) {
       expect(enqueueFollowupRun(key, source(messageId, { messageId }), capped)).toBe(true);
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     expect(onAbandoned).toHaveBeenCalledOnce();
     const retry = source("first");
     retry.turnAdoptionLifecycle = { onAdopted: () => {} };
@@ -290,7 +289,7 @@ describe("followup queue deduplication", () => {
     expect(enqueueFollowupRun(key, first, settings)).toBe(true);
     const admission = admitFollowupRunLifecycle(first);
     await vi.advanceTimersByTimeAsync(0);
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     const replacement = source("replacement");
     replacement.turnAdoptionLifecycle = { onAdopted: () => {} };
@@ -309,7 +308,7 @@ describe("followup queue deduplication", () => {
     await admitFollowupRunLifecycle(run);
     completeFollowupRunLifecycle(run);
     expect(onAbandoned).not.toHaveBeenCalled();
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     expect(enqueueFollowupRun(key, source("redelivery"), settings)).toBe(false);
   });
 });

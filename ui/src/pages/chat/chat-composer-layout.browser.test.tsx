@@ -325,6 +325,19 @@ describe("composer layout", () => {
       await prepareComposerWidthEdge();
     });
 
+    function startDrag(edge: HTMLElement, clientX: number) {
+      edge.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerId: 7,
+          isPrimary: true,
+          button: 0,
+          clientX: 300,
+          bubbles: true,
+        }),
+      );
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX }));
+    }
+
     function fixture(writable = true) {
       let width: string | undefined = "1081px";
       const onWidthChange = vi.fn((value: string | undefined) => {
@@ -447,16 +460,7 @@ describe("composer layout", () => {
         const edge = f.edge();
         const root = container.closest<HTMLElement>(".chat")!;
         const saved = root.style.getPropertyValue("--chat-thread-max-width");
-        edge.dispatchEvent(
-          new PointerEvent("pointerdown", {
-            pointerId: 7,
-            isPrimary: true,
-            button: 0,
-            clientX: 300,
-            bubbles: true,
-          }),
-        );
-        window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 330 }));
+        startDrag(edge, 330);
         expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1021px");
         if (reason === "blur") {
           window.dispatchEvent(new Event("blur"));
@@ -484,6 +488,8 @@ describe("composer layout", () => {
       expect(container.querySelector('[role="separator"]')).toBeNull();
       const stop = container.querySelector(".chat-send-btn--stop svg")!;
       expect(stop.getBoundingClientRect()).toMatchObject({ width: 18, height: 18 });
+      // DOM bounds alone miss a one-device-pixel shift when the SVG paints separately.
+      expect(getComputedStyle(stop.closest("button")!).contain).toContain("paint");
       edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       expect(f.width()).toBe("1081px");
       f.props.disabledBanner = undefined;
@@ -542,16 +548,7 @@ describe("composer layout", () => {
       edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       await settled();
       expect(f.width()).toBe("1061px");
-      edge.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          isPrimary: true,
-          button: 0,
-          clientX: 300,
-          bubbles: true,
-        }),
-      );
-      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 330 }));
+      startDrag(edge, 330);
       const root = container.closest<HTMLElement>(".chat")!;
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1001px");
       disposeComposer(container);
@@ -566,16 +563,7 @@ describe("composer layout", () => {
       await settled();
       const edge = f.edge();
       const root = container.closest<HTMLElement>(".chat")!;
-      edge.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          isPrimary: true,
-          button: 0,
-          clientX: 300,
-          bubbles: true,
-        }),
-      );
-      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: -2000 }));
+      startDrag(edge, -2000);
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
       await settled();
       const assertColumn = () => {
@@ -627,16 +615,7 @@ describe("composer layout", () => {
       await settled();
       const edge = f.edge();
       expect(edge).not.toBeNull();
-      edge.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          isPrimary: true,
-          button: 0,
-          clientX: 300,
-          bubbles: true,
-        }),
-      );
-      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 330 }));
+      startDrag(edge, 330);
       const root = container.closest<HTMLElement>(".chat")!;
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1021px");
       f.props.onComposerWidthChange = undefined;

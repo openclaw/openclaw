@@ -238,6 +238,7 @@ describe("chat.send persisted request identity", () => {
       );
       expect(
         abortChatRunById(createChatAbortOps(fixture.context), {
+          diagnosticReason: "rpc",
           runId: fixture.params.idempotencyKey,
           stopReason: "rpc",
         }),

@@ -154,6 +154,15 @@ button.button-back:hover {
   font-weight: 600;
   color: var(--text-strong);
 }
+.gateway-runtime {
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.gateway-runtime[hidden] {
+  display: none;
+}
 .gateway-empty p {
   max-width: 300px;
   color: var(--muted);

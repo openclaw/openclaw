@@ -10,10 +10,18 @@ import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu
 
 export { mcpDiscoveryNotice, toolsForServer };
 
-export function labelsForMcpTools(tools: readonly McpToolEntry[]): ReadonlyMap<string, string> {
+export function labelsForMcpTools(
+  tools: readonly McpToolEntry[],
+  savedNames: readonly string[] = [],
+): ReadonlyMap<string, string> {
   const labels = new Map<string, string>(
     tools.map((tool) => [tool.mcpToolName, tool.label?.trim() || tool.mcpToolName]),
   );
+  for (const name of savedNames) {
+    if (!labels.has(name)) {
+      labels.set(name, name);
+    }
+  }
   let changed: boolean;
   do {
     changed = false;

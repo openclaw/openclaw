@@ -17,7 +17,13 @@ import { t } from "../../lib/reactive/i18n.ts";
 import "../../components/tooltip.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import type { ProviderUsageSummary } from "./data-types.ts";
-import { formatAnalysisCost, formatDayLabel, formatUsageTokens } from "./metrics.ts";
+import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
+import {
+  formatAnalysisCost,
+  formatDayLabel,
+  formatUsageTokens,
+  unpricedCostLabel,
+} from "./metrics.ts";
 import type { UsageInsightStats } from "./metrics.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 
@@ -81,20 +87,18 @@ function renderFilterChips(
     return undefined;
   }
 
-  const selectedSessionKey = selectedSessions.at(0) ?? "";
-  const selectedSession =
-    selectedSessions.length === 1 ? sessions.find((s) => s.key === selectedSessionKey) : null;
-  const sessionsLabel = selectedSession
-    ? truncateUtf16Safe(selectedSession.label || selectedSession.key, 20) +
-      ((selectedSession.label || selectedSession.key).length > 20 ? "…" : "")
-    : selectedSessions.length === 1
-      ? truncateUtf16Safe(selectedSessionKey, 8) + "…"
-      : t("usage.filters.sessionsCount", { count: String(selectedSessions.length) });
-  const sessionsFullName = selectedSession
-    ? selectedSession.label || selectedSession.key
-    : selectedSessions.length === 1
-      ? selectedSessionKey
-      : selectedSessions.join(", ");
+  const selectedSessionKey = selectedSessions.length === 1 ? selectedSessions[0] : undefined;
+  const selectedSession = selectedSessionKey
+    ? sessions.find((session) => session.key === selectedSessionKey)
+    : undefined;
+  const sessionName = usageSessionName(selectedSession);
+  const sessionLabel = selectedSessionKey
+    ? (sessionName ?? usageSessionKeyLabel(selectedSessionKey))
+    : undefined;
+  const labelLimit = selectedSession ? 20 : 8;
+  const sessionsLabel = sessionLabel
+    ? truncateUtf16Safe(sessionLabel, labelLimit) + (sessionLabel.length > labelLimit ? "…" : "")
+    : t("usage.filters.sessionsCount", { count: String(selectedSessions.length) });
 
   const daysLabel =
     selectedDays.length === 1
@@ -114,7 +118,7 @@ function renderFilterChips(
       value: sessionsLabel,
       removeKey: "usage.filters.removeSession",
       onClear: onClearSessions,
-      title: sessionsFullName,
+      title: sessionName,
     },
   ];
 
@@ -217,7 +221,8 @@ export function UsageInsights(props: {
         : t("usage.common.emptyValue");
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
-        ? `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`
+        ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0
@@ -241,11 +246,9 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      // Usage with no known price is unpriced, never free.
       value:
-        entryTotals.totalCost === 0 && entryTotals.missingCostEntries > 0
-          ? t("usage.overview.unpriced")
-          : formatAnalysisCost(entryTotals.totalCost),
+        unpricedCostLabel(entryTotals.totalCost, entryTotals.missingCostEntries) ??
+        formatAnalysisCost(entryTotals.totalCost),
       // Bars rank by cost, which reflects model, speed tier and cache use better than tokens.
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [

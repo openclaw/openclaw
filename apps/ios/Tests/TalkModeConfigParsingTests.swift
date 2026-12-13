@@ -945,42 +945,6 @@ struct TalkModeManagerTests {
         #expect(TalkModeManager._test_isPCMFormatRejectedByAPI(error) == false)
     }
 
-    @Test func `history fallback only selects the current run reply`() {
-        let messages: [[String: Any]] = [
-            [
-                "role": "assistant",
-                "idempotencyKey": "old-run",
-                "content": [["type": "text", "text": "stale answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["runId": "current-run", "idempotencyKey": "native-message-key"],
-                "content": [["type": "text", "text": "current answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["idempotencyKey": "legacy-run"],
-                "content": [["type": "text", "text": "legacy answer"]],
-            ],
-            [
-                "role": "assistant",
-                "idempotencyKey": "current-run",
-                "__openclaw": ["runId": "other-run"],
-                "content": [["type": "text", "text": "unrelated answer"]],
-            ],
-        ]
-
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "current-run") == "current answer")
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "missing-run") == nil)
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "legacy-run") == "legacy answer")
-    }
-
     @Test func `native Talk chat request inherits Gateway run timeout and thinking policy`() {
         let request = TalkModeManager.chatSendRequest(
             message: "hello",

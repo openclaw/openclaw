@@ -3,6 +3,67 @@ import OpenClawChatUI
 import OpenClawProtocol
 
 enum ScreenshotFixtureMode {
+    /// A long answer with every prose block the transcript renders, for judging reading typography.
+    static func readingConversation(at now: Double) -> [OpenClawChatMessage]? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-reading-fixture") else { return nil }
+        let answer = """
+        Run it under its own profile. A profile keeps config, state and credentials apart, so the test \
+        Gateway never reads or writes your main one.
+
+        ## Set up the profile
+
+        Stop the test Gateway first, then set four values:
+
+        1. **Mode:** `local`, so it serves this machine only.
+        2. **Port:** any free port, for example `19031`.
+        3. **Auth:** `token`, with a random token.
+        4. **Model:** sign in once so the `main` agent can reply.
+
+        ```bash
+        openclaw --profile ios-sim config set gateway.mode local
+        openclaw --profile ios-sim config set gateway.port 19031
+        openclaw --profile ios-sim config set gateway.auth.mode token
+        openclaw --profile ios-sim gateway --bind loopback
+        ```
+
+        > The profile never touches `~/.openclaw`. Delete its folder and the test Gateway is gone.
+
+        ### What each surface needs
+
+        | Surface | Connects with |
+        | --- | --- |
+        | iOS app | Setup code, once per simulator |
+        | Control UI | Token, on the Gateway port |
+        | CLI | `--profile ios-sim` |
+
+        ## Check that it works
+
+        - `openclaw status` shows the Gateway *running* on the new port.
+        - A chat round trip returns a reply from the `main` agent.
+        - Your main Gateway still lists its own sessions, with nothing new.
+
+        If a step fails, run `openclaw doctor` and read the first error it reports. More in the \
+        [Gateway configuration guide](https://docs.openclaw.ai/gateway/configuration).
+        """
+        let turns: [(role: String, text: String)] = [
+            ("user", "How do I run a second Gateway for testing without touching my main one?"),
+            ("assistant", answer),
+            ("user", "Can both run at the same time?"),
+            (
+                "assistant",
+                "Yes. They use different ports and different state, so they don't see each other. Keep the " +
+                    "test one on loopback and it stays invisible to the rest of your network."),
+        ]
+        return turns.enumerated().map { index, turn in
+            OpenClawChatMessage(
+                role: turn.role,
+                content: [.init(type: "text", text: turn.text)],
+                timestamp: now - Double(turns.count - index) * 60000,
+                transcriptMessageID: "fixture-reading-\(index)",
+                stopReason: turn.role == "assistant" ? "stop" : nil)
+        }
+    }
+
     static func numberedPrompt(at now: Double) -> [OpenClawChatMessage]? {
         guard ProcessInfo.processInfo.arguments.contains("--openclaw-numbered-prompt-fixture") else { return nil }
         let items = (1...8).map { index in
@@ -59,6 +120,30 @@ enum ScreenshotFixtureMode {
 
     static var composerModelLayout: Bool {
         ProcessInfo.processInfo.arguments.contains("--openclaw-composer-model-layout-fixture")
+    }
+
+    /// Catalog rows shaped like a real Gateway's: a ClawRouter-routed Gemini, a direct Anthropic model and a
+    /// direct OpenAI model, each with the effort levels the Gateway reports for it.
+    static var providerMarksModels: [OpenClawChatModelChoice]? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-provider-marks-fixture") else { return nil }
+        return try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(Data(#"""
+        {"models":[
+          {"id":"google/gemini-4-neon","name":"Gemini 4 Neon","provider":"clawrouter","available":true,
+           "reasoning":true,"contextWindow":1048576,"thinkingDefault":"high","thinkingLevels":[
+             {"id":"off","label":"off"},{"id":"minimal","label":"minimal"},{"id":"low","label":"low"},
+             {"id":"medium","label":"medium"},{"id":"high","label":"high"},{"id":"ultra","label":"ultra"}]},
+          {"id":"claude-opus-5-5","name":"Claude Opus 5.5","provider":"anthropic","available":true,
+           "reasoning":true,"contextWindow":1000000,"thinkingDefault":"high","thinkingLevels":[
+             {"id":"low","label":"low"},{"id":"medium","label":"medium"},{"id":"high","label":"high"},
+             {"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},{"id":"ultra","label":"ultra"}]},
+          {"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai","available":true,
+           "reasoning":true,"contextWindow":1050000,"supportsFastMode":true,"thinkingDefault":"high",
+           "thinkingLevels":[
+             {"id":"minimal","label":"minimal"},{"id":"low","label":"low"},{"id":"medium","label":"medium"},
+             {"id":"high","label":"high"},{"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},
+             {"id":"ultra","label":"ultra"}]}
+        ]}
+        """#.utf8))
     }
 
     static let gatewayName = "OpenClaw Gateway"

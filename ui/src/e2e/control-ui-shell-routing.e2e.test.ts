@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -111,6 +112,41 @@ async function startBasePathProxy(upstreamBaseUrl: string) {
 }
 
 suite.define(() => {
+  it("keeps the gateway switch warning readable with a long hostname", async () => {
+    await suite.withPage(
+      {
+        hasTouch: true,
+        locale: "en-US",
+        serviceWorkers: "block",
+        viewport: { width: 390, height: 844 },
+      },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, { basePath, awaitInitialRoster: false });
+        const host = "w".repeat(63) + ".test";
+        const target = "wss://" + host;
+        const url = new URL(basePath + "/chat", proxy.baseUrl);
+        url.searchParams.set("gatewayUrl", target);
+        await page.goto(url.href);
+
+        const confirmation = page.locator("openclaw-gateway-url-confirmation");
+        await waitForConfirmModal(page, confirmation.locator("openclaw-modal-dialog"));
+        const note = confirmation.locator(".gateway-switch__note");
+        await expectBrowser(note).toBeVisible();
+        await expectBrowser(note).toContainText(host, { useInnerText: true });
+        const body = confirmation.locator(".oc-dialog__body");
+        const { scrollWidth, clientWidth } = await body.evaluate((element) => ({
+          clientWidth: element.clientWidth,
+          scrollWidth: element.scrollWidth,
+        }));
+        expect(scrollWidth).toBe(clientWidth);
+        await confirmation.getByRole("button", { name: "Keep current Gateway", exact: true }).tap();
+        await note.waitFor({ state: "hidden" });
+        const socketUrls = await gateway.getSocketUrls();
+        expect(socketUrls.map((socketUrl) => new URL(socketUrl).hostname)).not.toContain(host);
+      },
+    );
+  });
+
   it("opens a base-path route and connects to the confirmed alternate Gateway URL", async () => {
     await suite.withPage(
       {

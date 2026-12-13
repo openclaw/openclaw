@@ -113,6 +113,12 @@
   transition-property: translate, scale, opacity;
 }
 
+@media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  .app-toast--anchored {
+    padding-right: 36px;
+  }
+}
+
 .app-toast--anchored[data-active="true"] {
   translate: 0 0;
   scale: 1;

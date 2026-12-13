@@ -1,4 +1,4 @@
-import type { CronJob, CronRunStatus } from "../api/types.ts";
+import type { CronCompactJob, CronJob, CronRunStatus } from "../api/types.ts";
 
 type CronJobLastRunStatus = CronRunStatus | "unknown";
 type CronStatusJob = {
@@ -39,4 +39,21 @@ export function resolveCronJobAttention(
   }
   const outcome = job.state?.lastMeaningfulResult?.outcome;
   return outcome === "blocked" || outcome === "needs_attention" ? outcome : undefined;
+}
+
+/** A run that succeeded but whose result could not be sent. */
+export function hasMissedCronDelivery(
+  job: Partial<
+    Pick<
+      CronCompactJob,
+      "lastRunStatus" | "lastDeliveryStatus" | "deliverySuppressionReason" | "lastDeliveryError"
+    >
+  >,
+): boolean {
+  return (
+    job.lastRunStatus === "ok" &&
+    job.lastDeliveryStatus === "not-delivered" &&
+    job.deliverySuppressionReason === undefined &&
+    Boolean(job.lastDeliveryError?.trim())
+  );
 }

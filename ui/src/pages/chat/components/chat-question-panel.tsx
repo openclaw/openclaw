@@ -374,7 +374,10 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   ]}
                 >
                   {model().nonBlocking ? (
-                    <span class="chat-question-panel__prompt">{item().question}</span>
+                    <QuestionMessage
+                      class="chat-question-message chat-question-panel__prompt"
+                      message={item().question}
+                    />
                   ) : (
                     <div class="chat-question-panel__title">{model().title}</div>
                   )}
@@ -406,7 +409,10 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               <QuestionMessage message={model().message} />
               {!model().nonBlocking && item().question !== model().message && (
                 <div class="chat-question-panel__heading">
-                  <span class="chat-question-panel__prompt">{item().question}</span>
+                  <QuestionMessage
+                    class="chat-question-message chat-question-panel__prompt"
+                    message={item().question}
+                  />
                 </div>
               )}
               {item().url && (

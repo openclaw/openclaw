@@ -57,7 +57,6 @@ async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
   if (ctx.credentialOnly) {
     return credentialOnly;
   }
-  // The starter model only becomes the default when this workspace offers it.
   const defaultModel = await resolveOpencodeZenStarterModel({
     apiKey: credentials.access,
     preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
@@ -194,8 +193,6 @@ export default defineSingleProviderPluginEntry({
         if (ctx.providerIds !== undefined && !ctx.providerIds.includes(PROVIDER_ID)) {
           return null;
         }
-        // A browser sign-in reaches catalogs only through resolveProviderAuth; API keys,
-        // including the key shared with opencode-go, keep the existing lookup.
         const oauth = ctx.resolveProviderAuth(PROVIDER_ID, {
           oauthMarker: resolveOAuthApiKeyMarker(PROVIDER_ID),
         });
@@ -237,7 +234,8 @@ export default defineSingleProviderPluginEntry({
         code === "FreeTierError" ||
         /\bFreeTierError\b|OpenCode's free tier can only be used from within OpenCode/.test(
           errorMessage,
-        ))
+        ) ||
+        /Upstream request failed: Model access is disabled(?:"|$)/.test(errorMessage))
         ? "model_not_found"
         : undefined,
     wrapStreamFn: wrapOpencodeProviderStream,

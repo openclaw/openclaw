@@ -30,6 +30,10 @@ import type {
   RemoteModelCatalogPricing,
   RemoteModelCatalogPricingV2,
 } from "../packages/model-catalog-core/src/remote-catalog-bundle.js";
+import { projectModelProfileDefaultValue } from "../src/plugins/provider-manifest-defaults-values.js";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../src/plugins/provider-manifest-defaults.generated.js";
+import type { ProfileDefaultSource } from "../src/plugins/provider-manifest-defaults.types.js";
+import { readObjectPath } from "../src/shared/dot-path.js";
 import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
 import { catalogRowCount, catalogSchemaVersion } from "./lib/catalog-compare-released-gate.mts";
 import { importToolingTypeScript } from "./lib/import-tooling-typescript.mts";
@@ -40,6 +44,8 @@ type ModelCatalogManifestInput = {
   pluginId: string;
   manifestPath: string;
   manifest: {
+    id?: string;
+    providerCatalogEntry?: string;
     providers?: string[];
     modelCatalog?: {
       providers?: Record<string, unknown>;
@@ -88,6 +94,7 @@ const MODEL_CATALOG_MIN_MODELS = 200;
 const SCRIPT_LABEL = "publish-model-catalog";
 const PRICING_FETCH_TIMEOUT_MS = 60_000;
 const MAX_PRICING_CATALOG_BYTES = 5 * 1024 * 1024;
+const MODELS_DEV_CONDITIONS_URL = "https://models.opencode.ai/experimental/v2.0/api.json";
 // models.dev serves every provider's metadata in one document (5.1 MiB in October 2026).
 const MAX_MODELS_DEV_CATALOG_BYTES = 32 * 1024 * 1024;
 const CLIENT_BUNDLE_LIMIT_BYTES = 4 * 1024 * 1024;
@@ -377,6 +384,32 @@ export async function assembleModelCatalogBundle(options: {
     }
   }
   assertModelCatalogCompleteness(validated);
+  // Validate raw authoring first. Published values share the runtime projection,
+  // but only the admitted runtime producer can attach profile ownership.
+  const defaults: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
+  if (defaults.length === 0) {
+    return validated;
+  }
+  for (const { manifest } of options.manifests) {
+    for (const providerId of Object.keys(manifest.modelCatalog?.providers ?? {})) {
+      const provider = validated.providers[providerId];
+      if (provider) {
+        provider.models = provider.models.map((model) => {
+          // Match the runtime producer's first association for the same target.
+          const source = defaults.find(
+            (entry) =>
+              entry.pluginId === manifest.id &&
+              entry.providerCatalogEntry === manifest.providerCatalogEntry &&
+              entry.provider === providerId &&
+              entry.model === model.id,
+          );
+          return source
+            ? projectModelProfileDefaultValue(model, source.defaultThinkingLevel)
+            : model;
+        });
+      }
+    }
+  }
   return validated;
 }
 
@@ -658,7 +691,7 @@ function createModelCatalogSourceLoader(fetchImpl: typeof fetch = fetch): ModelC
           readJsonResponse(
             response,
             label,
-            url === MODELS_DEV_CATALOG_URL
+            url === MODELS_DEV_CATALOG_URL || url === MODELS_DEV_CONDITIONS_URL
               ? MAX_MODELS_DEV_CATALOG_BYTES
               : MAX_PRICING_CATALOG_BYTES,
           ),
@@ -955,11 +988,50 @@ export async function resolveProviderFeaturedModels(options: {
   return result;
 }
 
+function readModelsDevPricing(model: Record<string, unknown>, models: unknown) {
+  const cost = model.cost;
+  if (!isRecord(cost) || !Array.isArray(cost.tiers) || typeof model.id !== "string") {
+    return cost;
+  }
+  const text = readObjectPath(models, [model.id, "cost", "text"]);
+  const strict = new Set<number>();
+  const inclusive = new Set<number>();
+  for (const side of ["input", "output"]) {
+    const overrides = readObjectPath(text, [side, "overrides"]);
+    for (const override of Array.isArray(overrides) ? overrides : []) {
+      const when = readObjectPath(override, ["when"]);
+      if (!isRecord(when) || Object.keys(when).length !== 1 || !isRecord(when.context)) {
+        continue;
+      }
+      const { gt, gte } = when.context;
+      if (typeof gt === "number") {
+        strict.add(gt);
+      }
+      if (typeof gte === "number") {
+        inclusive.add(gte);
+      }
+    }
+  }
+  const tiers = [];
+  for (const price of cost.tiers) {
+    if (!isRecord(price) || !isRecord(price.tier) || price.tier.type !== "context") {
+      continue;
+    }
+    const { size } = price.tier;
+    if (typeof size !== "number" || inclusive.has(size) === strict.has(size)) {
+      return undefined;
+    }
+    tiers.push({ ...price, tier: { ...price.tier, inclusive: inclusive.has(size) } });
+  }
+  return { ...cost, tiers };
+}
+
 async function parsePricingCatalog(
   source: PricingSource,
   body: unknown,
   policies: PricingPolicies,
   modelsDevProviders: ReadonlyMap<string, string>,
+  loadSource: ModelCatalogSourceLoader,
 ): Promise<LoadedPricingSource> {
   const catalog: PricingCatalog = new Map();
   const aliases: string[][] = [];
@@ -1011,6 +1083,7 @@ async function parsePricingCatalog(
     // namespace for its catalog rows. Vendors are also keyed under their models.dev slug
     // (`moonshotai/…`), the `vendor/model` ID that gateways pass through.
     const gateways = readPassthroughProviders(policies);
+    let conditions: unknown;
     for (const [providerId, upstreamId] of modelsDevProviders) {
       if (!sourcePolicy(policies, providerId, source)) {
         continue;
@@ -1022,8 +1095,22 @@ async function parsePricingCatalog(
       const rows = Object.entries(provider.models).map(([id, model]) =>
         isRecord(model) && model.id === id ? model : undefined,
       );
+      if (
+        !conditions &&
+        rows.some((model) => Array.isArray(readObjectPath(model, ["cost", "tiers"])))
+      ) {
+        conditions = await loadSource(MODELS_DEV_CONDITIONS_URL, "models.dev conditions").catch(
+          (error: unknown) => {
+            process.stderr.write(
+              `[${SCRIPT_LABEL}] warning: skipping unverified context prices: ${String(error)}\n`,
+            );
+            return {};
+          },
+        );
+      }
+      const models = readObjectPath(conditions, [upstreamId, "models"]);
       const prices = normalizeModelPricingCatalog(rows, normalizeUpstreamModelPricing, {
-        readPricing: (model) => model.cost,
+        readPricing: (model) => readModelsDevPricing(model, models),
       });
       if (!prices) {
         process.stderr.write(
@@ -1083,7 +1170,7 @@ async function fetchPricingSources(
     sources.map(async (source) => {
       try {
         const body = await loadSource(source.url, source.label);
-        return await parsePricingCatalog(source, body, policies, modelsDevProviders);
+        return await parsePricingCatalog(source, body, policies, modelsDevProviders, loadSource);
       } catch (cause) {
         return {
           source,
@@ -1812,7 +1899,7 @@ export async function runPublishModelCatalog(
       ? [{ file: path.resolve(rootDir, args.outV3), content: serializedV3 }]
       : []),
   ];
-  // The v1-only run keeps its direct writer (#160157). Versioned outputs, including a
+  // The v1-only run keeps its direct writer. Versioned outputs, including a
   // lone v2/v3 left by --skip-oversized-v1, replace the previous file through the
   // temp-file publisher so an interrupted write never destroys it.
   if (outputs.length > 1 || skipV1) {

@@ -1,10 +1,12 @@
 // @vitest-environment node
+
 import { beforeEach, expect, it } from "vitest";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { projectRunFailureStreaks } from "./chat-run-failure-streaks.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { buildItems, createProps } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 beforeEach(() => resetChatThreadState());
 
@@ -78,7 +80,7 @@ it.each([false, true])(
           persistedFailure("third", 5),
         ],
         searchOpen,
-        searchQuery: searchOpen ? summary : "",
+        searchQuery: compileTranscriptSearch(searchOpen ? summary : ""),
       }),
     );
     expect(items.filter((item) => item.kind === "notice" && item.runError)).toMatchObject([

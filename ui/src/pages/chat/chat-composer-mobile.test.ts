@@ -24,7 +24,7 @@ beforeEach(() => {
 });
 afterEach(() => resetComposerFixture());
 
-function mount(overrides: Parameters<typeof renderComposerFixture>[0] = {}) {
+function mount(overrides: Parameters<typeof renderComposerFixture>[0]) {
   const fixture = renderComposerFixture({ mobileComposer: true, ...overrides });
   document.body.append(fixture.container);
   const textarea = fixture.container.querySelector<HTMLTextAreaElement>("textarea")!;

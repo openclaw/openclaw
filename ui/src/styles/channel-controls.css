@@ -1,0 +1,38 @@
+/* Compact refresh actions should not retain the spacing reserved for settings
+   headers with full-size controls. Actions are direct children or have one tooltip/form
+   wrapper; bounded child paths avoid scanning large section lists. */
+.settings-section:has(
+  > * > .settings-section__actions > .btn--xs.btn--icon,
+  > * > .settings-section__actions > * > .btn--xs.btn--icon,
+  > * > .settings-section__actions > * > .refresh-button
+) {
+  gap: var(--space-2);
+}
+
+.channels-tile {
+  display: grid;
+  width: var(--channels-art-size, 44px);
+  height: var(--channels-art-size, 44px);
+  flex: 0 0 var(--channels-art-size, 44px);
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.channels-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.channels-tile--fallback {
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--channels-art-a), var(--channels-art-b));
+  color: rgb(255 255 255 / 92%);
+  font-family: var(--mono);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 700;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}

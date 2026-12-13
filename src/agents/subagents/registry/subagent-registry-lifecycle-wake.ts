@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
-import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { dropParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -19,10 +19,12 @@ import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-announce-result.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
+import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
+import { hasConsumedRequesterInput } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -43,6 +45,7 @@ import {
   hasPendingRequesterSettlement,
   isRetainedRequesterSettleWakeMember,
   pendingRequesterSettlements,
+  settleLastRequesterWake,
   type RequesterWakeMutationReceipt,
 } from "./subagent-registry-requester-wake-mutation.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -64,7 +67,6 @@ const pendingRequesterTransitions = new WeakMap<
   { scope: string; commit: () => Promise<void> }
 >();
 
-/** Releases a settled batch's process-local custody, then re-evaluates the requester's other wakes. */
 function releaseRequesterSettleWakeBatch(
   context: SubagentLifecycleWakeContext,
   observedEntries: readonly SubagentRunRecord[],
@@ -84,7 +86,6 @@ function releaseRequesterSettleWakeBatch(
       params.resumedRuns.delete(getSubagentRunRuntimeKey(entry));
       params.clearPendingLifecycleError(entry.runId);
     }
-    // A provisional kill held by its cohort is confirmed once the cohort releases it.
     if (
       entry.requesterSettleWake === undefined &&
       entry.killReconciliation &&
@@ -93,18 +94,11 @@ function releaseRequesterSettleWakeBatch(
       params.confirmProvisionalKill(entry);
     }
   }
-  // Every member shares the requester; notify its siblings and ancestors once.
   if (entries[0]) {
     context.resumeAncestorCleanup(entries[0]);
   }
 }
 
-/**
- * Kill, suppression, and deletion retire a child's owed inputs. Unless its requester already
- * knows (the requester's own live turn retired it, or a requester-wide Stop or reset did), the
- * requester hears once: a yielded cohort keeps the retired member and its one continuation
- * reports it; any other row leaves its wave and its own completion reports it.
- */
 export async function retireSubagentObligationsInContext(
   context: SubagentLifecycleWakeContext,
   entry: SubagentRunRecord,
@@ -119,7 +113,7 @@ export async function retireSubagentObligationsInContext(
   const requesterNotified =
     options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
   const workerContext = captureOpenClawStateWorkerContext();
-  await mutateSubagentRuns(
+  const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
       const current = rows.get(entry.runId);
@@ -134,6 +128,10 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
+      if (current.delivery && hasConsumedRequesterInput(current)) {
+        next.delivery = { ...current.delivery };
+        settleRequesterBatchMemberDelivery(next, Date.now());
+      }
       const keepsCohort =
         !requesterNotified &&
         wake.requesterYieldBatch === true &&
@@ -163,12 +161,11 @@ export async function retireSubagentObligationsInContext(
         }
         const { wake, keepsCohort, scope } = retired;
         if (keepsCohort) {
-          // The cohort resolves now that this member has ended without a result.
           scheduleRequesterSettleWake(context, published.runId, published, workerContext);
           return;
         }
         clearRequesterSettleWait(context, scope);
-        revokeGoalContinuationReturn(published);
+        dropParkedGoal(published.requesterSessionKey);
         const requesterAgentId = resolveSubagentRequesterAgentId(
           context.options.getRuntimeConfig(),
           published,
@@ -181,22 +178,21 @@ export async function retireSubagentObligationsInContext(
             rearmGeneration: wake.rearmGeneration,
           });
         }
-        // Retiring a member re-evaluates its cohort; it can no longer hold the batch.
         releaseRequesterSettleWakeBatch(context, [published], wake.rearmGeneration);
       },
     },
   );
+  if (retirement && !retirement.keepsCohort) {
+    await settleLastRequesterWake([entry], retirement.wake, "aborted");
+  }
 }
 
-/** The requester's own running turn is the caller; it already knows what it stopped. */
 function isRetiredByLiveRequesterTurn(entry: SubagentRunRecord): boolean {
   const caller = getCurrentSessionControllerOwner();
   if (!caller || caller.result || !isCurrentSessionControllerOperation(caller)) {
     return false;
   }
   const target = getSessionControllerEntryForOperation(caller).target;
-  // A reused logical key is not proof that this physical requester heard the stop.
-  // Unbound legacy rows keep their notification rather than borrowing a live store.
   return (
     target !== undefined &&
     entry.requesterStorePath ===
@@ -219,7 +215,6 @@ function awaitsStoppedPauseRetirement(entry: SubagentRunRecord): boolean {
   );
 }
 
-/** One in-flight evaluation per owed continuation; members of one cohort share it. */
 function requesterSettleWakeScope(entry: SubagentRunRecord): string {
   const wake = entry.requesterSettleWake;
   const owner = `${entry.requesterStorePath ?? ""}\0${entry.requesterAgentId ?? ""}\0${entry.requesterSessionKey}`;
@@ -237,11 +232,6 @@ function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: 
   context.waitingRequesterSettleWakes.delete(scope);
 }
 
-/**
- * Evaluates the requester continuation this row owes. Only the requester's mailbox
- * decides when the continuation runs; this owner decides only whether it is owed.
- * A resume asks only that the row be evaluated; any other trigger reports changed state.
- */
 export function scheduleRequesterSettleWake(
   context: SubagentLifecycleWakeContext,
   runId: string,
@@ -257,7 +247,6 @@ export function scheduleRequesterSettleWake(
   let entry = published ?? observedEntry;
   const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
   const admittedWake = entry.requesterSettleWake;
-  // A committed settlement can remove the wake before its publication is acknowledged.
   const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
   if (scope === undefined) {
     return;
@@ -287,7 +276,6 @@ export function scheduleRequesterSettleWake(
     entry.execution.status === "running" ||
     !hasSubagentRunEnded(entry) ||
     awaitsStoppedPauseRetirement(entry) ||
-    // A live requester turn transfers its own children when it ends.
     isClaimedByLiveRequesterTurn(entry)
   ) {
     return;
@@ -298,8 +286,6 @@ export function scheduleRequesterSettleWake(
     (isSameSubagentRunOwner(params.runs.get(active.entry.runId), active.entry) ||
       hasPendingRequesterSettlement(context, active.entry))
   ) {
-    // The wake depends on sibling and descendant rows too, so a changed-state trigger reruns
-    // the evaluation once. A resume is satisfied by one that has not yet read, or read this row.
     const satisfied =
       active.entry.runId === entry.runId &&
       (active.evaluated === undefined || (resume && active.evaluated === entry));
@@ -321,7 +307,6 @@ export function scheduleRequesterSettleWake(
         admittedWake?.batchRunIds ?? [entry.runId],
         stateContext.admission,
       );
-      // A committed deletion owns only its receipt acknowledgment, not another delivery.
       if (pendingSettlement?.scope === scope && pendingSettlement.receipt.committed) {
         return hasPendingRequesterSettlement(context, entry);
       }
@@ -339,7 +324,6 @@ export function scheduleRequesterSettleWake(
     }
   };
   const pauseNotice = isSubagentPausedByYield(entry) && admittedWake?.pauseNotice;
-  // Failure settlement owns offered results, never a still-working member's future completion.
   const offeredBatch = (pauseNotice ? [runId] : (admittedWake?.batchRunIds ?? [runId])).flatMap(
     (id) => {
       const member = params.runs.get(id);
@@ -359,7 +343,6 @@ export function scheduleRequesterSettleWake(
     outcome?: SubagentAnnounceDeliveryResult,
     onCommitted?: () => void | Promise<void>,
   ) => {
-    // A retirement may have replaced the pause notice this evaluation was delivering.
     entry = currentSubagentRunOrObserved(params.runs, entry);
     if (Boolean(admittedWake?.pauseNotice) !== Boolean(entry.requesterSettleWake?.pauseNotice)) {
       return;
@@ -382,7 +365,6 @@ export function scheduleRequesterSettleWake(
       .runRequesterSettleWake(
         entry,
         async (releasePreparation) => {
-          // Admission can wait; reread the row before a blocked receipt is executed again.
           if (awaitsStoppedPauseRetirement(entry)) {
             return;
           }
@@ -419,7 +401,6 @@ export function scheduleRequesterSettleWake(
                     descendantWait = { entry, deadline };
                   },
                   transitionBatch: async (batch, state, onPublished, requesterDelivery) => {
-                    // New transitions need the whole batch; retained receipts may reconcile survivors.
                     if (!isSourceCurrent()) {
                       return;
                     }
@@ -504,8 +485,6 @@ export function scheduleRequesterSettleWake(
                 });
                 break;
               } catch (error: unknown) {
-                // Refresh changed results once in this evaluation. Persistent conflicts wait
-                // for a new lifecycle event instead of creating an unbounded rearm chain.
                 if (
                   preparationAttempt === 0 &&
                   !settleObserved &&
@@ -525,7 +504,6 @@ export function scheduleRequesterSettleWake(
               return;
             }
             if (error instanceof SubagentCompletionSourceChangedError) {
-              // A rejected owner must yield, not settle the current owner's owed results.
               for (const member of admittedBatch) {
                 const key = getSubagentRunRuntimeKey(member);
                 if (pendingRequesterSettlements.get(key)?.settle === settleObserved) {
@@ -535,15 +513,12 @@ export function scheduleRequesterSettleWake(
               return;
             }
             if (publishDispatch) {
-              // No Gateway effect started; a lifecycle trigger reconciles this exact receipt.
               params.warn("failed to publish requester settle dispatch", {
                 error: buildSafeLifecycleErrorMeta(error),
                 runId,
               });
               return;
             }
-            // A policy outage refuses this attempt without revoking its source: the finished
-            // result stays owed and the next lifecycle event retries it.
             const retryPreparation =
               !settleObserved &&
               ((error instanceof AgentDatabaseAdmissionError &&
@@ -553,8 +528,6 @@ export function scheduleRequesterSettleWake(
                 isOperatorAuthorityUnavailable(error));
             const safeError = buildSafeLifecycleErrorMeta(error);
             if (retryPreparation) {
-              // No delivery was admitted. Retain the exact cohort and its counters;
-              // readiness belongs to the preparation owner, never a lifecycle retry timer.
               if (!isSourceCurrent()) {
                 return;
               }
@@ -565,8 +538,6 @@ export function scheduleRequesterSettleWake(
                     ? error.capacityAvailable
                     : undefined;
               if (ready) {
-                // The preparation owner owns this wait; do not keep a Gateway root open.
-                // Failure re-enters too: a final admission refusal records the terminal outcome.
                 void ready
                   .then(resumeCurrentWake, resumeCurrentWake)
                   .catch((resumeError: unknown) => {
@@ -594,7 +565,6 @@ export function scheduleRequesterSettleWake(
             if (!isSourceCurrent()) {
               return;
             }
-            // Delivery may have succeeded before its bookkeeping failed. Preserve that result.
             await (
               settleObserved?.() ??
               completeBatch(admittedBatch, admittedWake?.rearmGeneration, {
@@ -629,8 +599,6 @@ export function scheduleRequesterSettleWake(
         if (rearm) {
           scheduleRequesterSettleWake(context, rearm.runId, rearm, stateContext);
         } else if (descendantWait && isSourceCurrent()) {
-          // Active descendants wake us by lifecycle event. Only terminal delivery has
-          // a bounded grace deadline, derived from durable end times by the reader.
           const waiting = descendantWait;
           context.waitingRequesterSettleWakes.set(scope, waiting);
           if (waiting.deadline !== undefined) {

@@ -16,6 +16,7 @@ import {
   selectUsageModelCohorts,
   type UsageModelCohorts,
 } from "../../shared/usage-model-cohorts.js";
+import { usageOverviewRowKey } from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import { usageOverviewPage } from "../../shared/usage-table-page.js";
 import type {
@@ -24,16 +25,11 @@ import type {
   UsageOverviewSlice,
 } from "../../shared/usage-types.js";
 
-/** Packed overview usage of one loaded snapshot; rows reference it by agent and key. */
 export type UsageOverviewUsage = {
   packed: UsageOverviewPackedUsage[];
   refs: Map<string, readonly [number, number]>;
-  /** Completed preparation follows this snapshot's existing cache lifetime. */
   prepared?: { members: string; cohorts: UsageModelCohorts };
 };
-
-export const usageOverviewRowKey = (row: Pick<SessionUsageEntry, "agentId" | "key">) =>
-  `${row.agentId ?? ""}\u0000${row.key}`;
 
 const pool = new WorkerTaskPool<UsageOverviewTask, UsageOverviewTaskResult>({
   workerClass: "compute",
@@ -47,10 +43,6 @@ type UsageOverviewReportParams = {
   dayBucket: UsageDailyBucket;
 };
 
-/**
- * Report input for the visible rows. Rows carry only the fields the shared overview
- * owner reads; the Gateway restores full rows on the returned page.
- */
 function usageOverviewReportInput(
   params: UsageOverviewReportParams & { rows: SessionUsageEntry[] },
 ): UsageOverviewReportInput {
@@ -111,18 +103,16 @@ export async function prepareUsageOverviewUsage(params: {
 
 function usageOverviewInputBytes(usage: UsageOverviewUsage, rows: number) {
   return usage.packed.reduce(
-    (sum, { batch }) => sum + batch.values.byteLength + batch.offsets.byteLength,
+    (sum, { batch }) =>
+      batch.values.reduce((bytes, chunk) => bytes + chunk.buffer.byteLength, sum) +
+      batch.offsets.byteLength,
     rows * 512,
   );
 }
 
-/** Overview report runner for one request; `undefined` when it has no packed overview. */
 export type UsageOverviewReporter = {
-  /** Aggregate off the Gateway thread; repeated rows reuse the running report. */
   run: (rows: SessionUsageEntry[]) => Promise<UsageOverviewSlice>;
-  /** True when the last `run` covered exactly these rows. */
   covers: (rows: readonly SessionUsageEntry[]) => boolean;
-  /** Aggregate on the calling thread without an await. */
   local: (rows: SessionUsageEntry[]) => UsageOverviewSlice;
 };
 
@@ -135,7 +125,6 @@ export function createUsageOverviewReporter(params: {
   if (!usage || !options) {
     return undefined;
   }
-  // Page hydration changes presentation, not aggregation, unless a predicate reads it.
   const contextAffectsQuery = extractQueryTerms(options.query ?? "").some(
     ({ key, value }) =>
       normalizeLowercaseStringOrEmpty(key) === "has" &&
@@ -188,7 +177,6 @@ export function createUsageOverviewReporter(params: {
           slice: pool
             .run(task, {
               signal: getAsyncWorkSignal(),
-              // Admission conservatively charges the request snapshot retained until completion.
               inputBytes: usageOverviewInputBytes(usage, rows.length),
             })
             .then((result) => {
@@ -207,7 +195,6 @@ export function createUsageOverviewReporter(params: {
   };
 }
 
-/** Report rows as the final visible rows, carrying the report's compact usage. */
 export function withVisibleUsageOverviewRows(
   slice: UsageOverviewSlice,
   visible: readonly SessionUsageEntry[],
@@ -217,7 +204,6 @@ export function withVisibleUsageOverviewRows(
     ...slice.overview.selectedRows.map((row) => row.key),
   ]);
   const byKey = new Map<string, SessionUsageEntry>();
-  // Only index returned rows, but visit every duplicate so the last one still wins.
   for (const row of visible) {
     if (requestedKeys.has(row.key)) {
       byKey.set(usageOverviewRowKey(row), row);

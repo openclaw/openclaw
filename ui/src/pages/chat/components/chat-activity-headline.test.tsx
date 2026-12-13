@@ -131,6 +131,29 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
   );
 }
 
+it("paints the first live command and its outcome without waiting for detail imports", () => {
+  document.body.append(container);
+  const args = { command: "sleep 9 && echo SAMPLE_OK" };
+  const draw = (phase: "start" | "result") => {
+    const activity = projectAgentToolActivity({
+      toolCallId: "call",
+      name: "exec",
+      args,
+      phase,
+      isError: false,
+    });
+    activityRoot.render([group("current", [activity], "active-run", args)], liveOptions);
+  };
+  draw("start");
+  advanceTimersByTime(200);
+  const summary = query("summary");
+  expect(summary?.closest("[hidden]")).toBeNull();
+  expect(label()).toBe("Running sleep 9 && echo SAMPLE_OK");
+  draw("result");
+  expect(query("summary")).toBe(summary);
+  expect(label()).toBe("Ran sleep 9 && echo SAMPLE_OK");
+});
+
 it.each([
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
   ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],

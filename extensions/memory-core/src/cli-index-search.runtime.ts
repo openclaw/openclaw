@@ -111,6 +111,9 @@ export async function runMemoryIndex(
         }
         await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
+        if (postIndexStatus.lastSyncError) {
+          throw new Error(postIndexStatus.lastSyncError);
+        }
         const scan = await scanMemoryManagerSources(postIndexStatus);
         const outcome = formatMemoryIndexOutcome(postIndexStatus, scan, agentId);
         let semanticVectorAvailable = postIndexStatus.vector?.semanticAvailable;
@@ -137,8 +140,6 @@ export async function runMemoryIndex(
         const vectorLoadErr = postIndexStatus.vector?.loadError;
         defaultRuntime.log(terminalText`${outcome}`);
         if (vectorEnabled && vectorAvailable === false) {
-          // Indexing still persisted chunks/FTS state; keep the command successful but
-          // emit a stderr warning so operators and scripts can detect degraded recall.
           defaultRuntime.error(
             terminalText`Memory index WARNING (${agentId}): chunks_vec not updated — ${formatMemoryVectorDegradedWriteReason(vectorLoadErr)}. Vector recall degraded.`,
           );
@@ -194,7 +195,6 @@ export async function runMemoryForget(opts: MemoryForgetCommandOptions) {
       dryRun: Boolean(opts.dryRun),
     });
     if (opts.json) {
-      // The sidecar notice goes to stderr; record it in the report scripts keep, as status --json does.
       defaultRuntime.writeJson(
         slotOwner
           ? { ...report, provider: slotOwner, memoryCore: "consolidation-sidecar" }
@@ -336,7 +336,6 @@ async function runMemoryPromotion(
             candidate,
             passes: {
               score: candidate.score >= thresholds.minScore,
-              // Engine gate is aggregate signalCount vs minRecallCount (config name unchanged).
               recallCount: candidate.signalCount >= thresholds.minRecallCount,
               uniqueQueries: candidate.uniqueQueries >= thresholds.minUniqueQueries,
               maxAge:

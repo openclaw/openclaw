@@ -23,6 +23,7 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -37,6 +38,25 @@ import type { ConfigPageRouteData } from "./config-page.tsx";
 import type { ConfigPageId } from "./config-sections.ts";
 import { configRouteData } from "./route-data.ts";
 import { pages } from "./route.ts";
+
+function readContext(
+  gateway: ReturnType<typeof createGatewayHarness>["gateway"],
+  display?: Record<string, unknown>,
+  router?: ApplicationContext["router"],
+) {
+  const runtimeConfig = createRuntimeConfigCapability(
+    gateway,
+    display && { current: () => display, subscribe: () => () => undefined },
+  );
+  // SAFETY: completeConfigContext fills the partial gateway around the real read owner.
+  const context = completeConfigContext({
+    ...routeContext(),
+    router,
+    gateway,
+    runtimeConfig,
+  } as unknown as ApplicationContext);
+  return { context, runtimeConfig };
+}
 
 describe("ConfigPage cold reads", () => {
   beforeEach(() => {
@@ -88,16 +108,9 @@ describe("ConfigPage cold reads", () => {
     );
     Object.defineProperty(client, "auth", { value: hello.auth });
     publish(true, client, hello);
-    const runtimeConfig = createRuntimeConfigCapability(gateway, {
-      current: () => ({ ui: { prefs: { themeMode: "dark" } } }),
-      subscribe: () => () => undefined,
+    const { context, runtimeConfig } = readContext(gateway, {
+      ui: { prefs: { themeMode: "dark" } },
     });
-    // SAFETY: completeConfigContext fills the partial route fixture around real read owners.
-    const context = completeConfigContext({
-      ...routeContext(),
-      gateway: { ...gateway, connection: { gatewayUrl: "ws://guest.test" } },
-      runtimeConfig,
-    } as unknown as ApplicationContext);
     const mounted = mountConfigPage(context, { pageId: "appearance" });
     try {
       const sidebar = expectDefined(
@@ -194,15 +207,8 @@ describe("ConfigPage cold reads", () => {
           ? configSnapshot({ gateway: { port: 18789 } }, "one")
           : { schema: { type: "object", properties: {} }, uiHints: {} };
       });
-      const client = createTestGatewayClient(request);
-      const { gateway } = createGatewayHarness(client);
-      const runtimeConfig = createRuntimeConfigCapability(gateway);
-      // SAFETY: the fixture supplies unrelated capabilities; configuration reads use their real owner.
-      const context = completeConfigContext({
-        ...routeContext(),
-        gateway: { ...gateway, connection: { gatewayUrl: "ws://denial.test" } },
-        runtimeConfig,
-      } as unknown as ApplicationContext);
+      const { gateway } = createGatewayHarness(createTestGatewayClient(request));
+      const { context, runtimeConfig } = readContext(gateway);
       const mounted = mountConfigPage(context, { pageId: "appearance" });
       try {
         mounted.container
@@ -228,7 +234,7 @@ describe("ConfigPage cold reads", () => {
     const retryRead = deferred<unknown>();
     const display = { ui: { prefs: { themeMode: "dark" } } };
     const config = { ...display, gateway: { controlUi: { sessionObserver: false } } };
-    const response = configSnapshot(config, "loaded", JSON.stringify(config));
+    const response = configSnapshot(config, "loaded");
     let reads = 0;
     const request = vi.fn((method: string) => {
       if (method === "config.get") {
@@ -243,31 +249,14 @@ describe("ConfigPage cold reads", () => {
       return Promise.reject(new Error(`Unexpected request: ${method}`));
     });
     const { gateway } = createGatewayHarness(createTestGatewayClient(request));
-    const runtimeConfig = createRuntimeConfigCapability(gateway, {
-      current: () => display,
-      subscribe: () => () => undefined,
-    });
     const router = createRouter<RouteId, ApplicationContext>({ routes: [] });
-    // SAFETY: real config and Gateway owners replace the partial presentation fixture.
-    const context = completeConfigContext({
-      ...routeContext(),
-      router,
-      gateway: { ...gateway, connection: { gatewayUrl: "ws://config.test" } },
-      runtimeConfig,
-    } as unknown as ApplicationContext);
+    const { context, runtimeConfig } = readContext(gateway, display, router);
     const location = { pathname: "/settings/appearance", search: "", hash: "" };
     const route = expectDefined(
       pages.find((page) => page.id === "appearance"),
       "appearance route",
     );
-    await route.loader!(context, {
-      signal: new AbortController().signal,
-      shouldRun: () => true,
-      revalidating: false,
-      location,
-      deps: "",
-      cause: "navigation",
-    });
+    await route.loader!(context, createRouteLoaderOptions(location));
     const mounted = mountConfigPage(context, {
       pageId: "appearance",
       routeData: configRouteData(location),
@@ -329,7 +318,7 @@ describe("ConfigPage cold reads", () => {
       const retryRead = deferred<unknown>();
       const pendingConfig = deferred<unknown>();
       const config = { gateway: { port: 18789 } };
-      const configResponse = configSnapshot(config, "recovered", JSON.stringify(config));
+      const configResponse = configSnapshot(config, "recovered");
       const schemaResponse = {
         schema: {
           type: "object",
@@ -354,26 +343,16 @@ describe("ConfigPage cold reads", () => {
         return Promise.resolve({});
       });
       const { gateway } = createGatewayHarness(createTestGatewayClient(request));
-      const runtimeConfig = createRuntimeConfigCapability(gateway);
-      // SAFETY: the real owners replace the partial route fixture; completion fills missing capabilities.
-      const context = completeConfigContext({
-        ...routeContext(),
-        gateway: { ...gateway, connection: { gatewayUrl: "ws://config.test" } },
-        runtimeConfig,
-      } as unknown as ApplicationContext);
+      const { context, runtimeConfig } = readContext(gateway);
       const configPages = pages.filter((page) => page.id !== "settings" && page.id !== "config");
       const route = expectDefined(
         configPages.find((page) => page.id === pageId),
         "config route",
       );
-      await route.loader!(context, {
-        signal: new AbortController().signal,
-        shouldRun: () => true,
-        revalidating: false,
-        location: { pathname: `/${pageId}`, search: "", hash: "" },
-        deps: "",
-        cause: "navigation",
-      });
+      await route.loader!(
+        context,
+        createRouteLoaderOptions({ pathname: `/${pageId}`, search: "", hash: "" }),
+      );
       // The lazy editor admits both reads independently before page presentation.
       await waitForSolid(() => {
         expect(request).toHaveBeenCalledWith("config.get", {});

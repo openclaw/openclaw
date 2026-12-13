@@ -67,6 +67,7 @@ describe("buildStatusMessageParts presentation", () => {
       const parts = buildStatusMessageParts({
         modelRefs: statusModelRefs({ provider, model: "verbosity-model" }),
         agent: { model: `${provider}/verbosity-model` },
+        preparedTextVerbosity: provider === "openai" ? "low" : undefined,
         config: {
           agents: {
             defaults: {

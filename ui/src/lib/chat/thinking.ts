@@ -262,7 +262,7 @@ const THINKING_LEVEL_LABELS = new Map([
   ["medium", "Medium"],
   ["high", "High"],
   ["xhigh", "Extra high"],
-  ["max", "Maximum"],
+  ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
 

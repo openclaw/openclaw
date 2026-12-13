@@ -102,6 +102,17 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
+  it.each([
+    ["full", "67f44246fa105b4fd3b35c746c90a45cfeb25a2c42267b3167f653249c79d698"],
+    ["runtime 0/0", "e6d30202c860978255f4bbf626fbe7e3faf153aa8265209337f96df157283cb0"],
+    ["runtime 0/1", "f2e053ad7604ae15e5a34978176ec85d2518032642cce0f2a47d5a669d88caf4"],
+    ["runtime 1/0", "70d4911da3a20eea5722d511ecba901aa2b2038fe796e1a08a70526746823ac2"],
+    ["runtime 1/1", "bc824158b3f37196bed2b9fdff4845fb8d2f975fd7aff836e48280515dcfe1ec"],
+  ])("serves the pre-session-inbox %s catalog after a build swap", (_layout, hash) => {
+    expect(readSqliteStateFingerprint(hash)).toBeDefined();
+    expect(readSqliteStateCatalog(hash)).toBeDefined();
+  });
+
   it("keeps predecessor schemas free of objects introduced after their version", () => {
     // A state schema edit without a matching predecessor transform retires every
     // derived hash, stranding real databases on the previous layout.

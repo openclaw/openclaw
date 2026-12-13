@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
-import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-pane-events.ts";
 import { ValueSignal } from "../../../lib/board/provider-signals.ts";
 import { mcpAppWidgetNameForViewId, type BoardProvider } from "../../../lib/board/provider.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
@@ -55,7 +55,7 @@ const widgets = new Map<
 
 function documentPreview(
   id: string,
-  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas" }>> = {},
+  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas"; render: "url" }>> = {},
 ) {
   return {
     ...canvasPreview,
@@ -921,4 +921,125 @@ describe("widget-card", () => {
       }
     },
   );
+});
+
+describe("Gateway canvas documents behind a remote-access loader", () => {
+  const entryUrl = "/__openclaw__/canvas/documents/cv_loader/index.html";
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-openclaw-id-enabled");
+    document.documentElement.removeAttribute("data-openclaw-control-ui-base-path");
+    vi.unstubAllGlobals();
+  });
+
+  function htmlResponse(html: string) {
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  }
+
+  async function mountLoader(ui: Parameters<typeof mountSolid>[0], read: () => Response) {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    const fetch = vi.fn(async () => read());
+    vi.stubGlobal("fetch", fetch);
+    const { gateway } = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const { wrapper } = createSolidApplicationContextProvider({ gateway } as ApplicationContext);
+    const { container } = mountSolid(ui, { wrapper });
+    await vi.dynamicImportSettled();
+    return { container, fetch };
+  }
+
+  it.each(["transcript", "strict transcript"] as const)(
+    "reads the %s document through the page instead of an uncarried sandboxed frame",
+    async (surface) => {
+      const { container, fetch } = await mountLoader(
+        () => (
+          <ToolPreview
+            preview={documentPreview("cv_loader", {
+              preferredHeight: 260,
+              sandbox: surface === "strict transcript" ? "strict" : "scripts",
+            })}
+            surface="chat_message"
+          />
+        ),
+        () => htmlResponse("<h1>Hosted canvas</h1>"),
+      );
+      await waitForSolid(() =>
+        expect(container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+      );
+      const preview = container.querySelector("openclaw-chat-html-preview")!;
+      expect(preview).toMatchObject({
+        html: "<h1>Hosted canvas</h1>",
+        assetBaseUrl: entryUrl,
+        embedSandboxMode: surface === "strict transcript" ? "strict" : "scripts",
+      });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+      expect(container.querySelector(`iframe[src="${entryUrl}"]`)).toBeNull();
+      expect(
+        container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+      ).toBe("260px");
+      const exportImage = vi.spyOn(widgetExport, "exportWidget").mockResolvedValue("html");
+      onTestFinished(() => exportImage.mockRestore());
+      await downloadWidget(container);
+      expect(exportImage).toHaveBeenCalledExactlyOnceWith("download", undefined, undefined, {
+        documentHtml: "<h1>Hosted canvas</h1>",
+      });
+    },
+  );
+  it("reads a side-panel document through the page instead of an uncarried sandboxed frame", async () => {
+    const { container, fetch } = await mountLoader(
+      () => (
+        <SidebarPanel
+          content={{ kind: "canvas", docId: "cv_loader", entryUrl, preferredHeight: 300 }}
+          showingRawText={false}
+          error={null}
+          onRetry={() => {}}
+          onClose={() => {}}
+          onViewRawText={() => {}}
+          onClick={() => {}}
+          onKeydown={() => {}}
+          attachmentRuntime={{}}
+        />
+      ),
+      () => htmlResponse("<h1>Side panel canvas</h1>"),
+    );
+    await waitForSolid(() =>
+      expect(container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+    );
+    expect(container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+      html: "<h1>Side panel canvas</h1>",
+      assetBaseUrl: entryUrl,
+      embedSandboxMode: "scripts",
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+    expect(container.querySelector("iframe.chat-tool-card__preview-frame")).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+    ).toBe("300px");
+  });
+
+  it("retries a Gateway canvas document whose first read failed", async () => {
+    let online = false;
+    const { container, fetch } = await mountLoader(
+      () => <ToolPreview preview={documentPreview("cv_loader")} surface="chat_message" />,
+      () =>
+        online
+          ? new Response("<h1>Back online</h1>", { headers: { "content-type": "text/html" } })
+          : new Response("offline", { status: 503 }),
+    );
+    const retry = () =>
+      container.querySelector<HTMLButtonElement>(".chat-html-preview__error button");
+    await waitForSolid(() => expect(retry()).not.toBeNull());
+    expect(container.textContent).toContain("Preview unavailable");
+    const failedReads = fetch.mock.calls.length;
+    online = true;
+    retry()!.click();
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+        html: "<h1>Back online</h1>",
+      }),
+    );
+    expect(fetch.mock.calls.length - failedReads).toBe(1);
+  });
 });

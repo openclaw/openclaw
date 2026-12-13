@@ -127,3 +127,26 @@ it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", 
   ).rejects.toThrow(/incomplete input/iu);
   await expect(fs.stat(refusedTarget)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("refuses schema entries that carry statements past the first", async () => {
+  const bystanderPath = path.join(root, "bystander.sqlite");
+  withDatabase(bystanderPath, (database) => database.exec("CREATE TABLE marks (value TEXT)"));
+  createGlobalDatabase(sourcePath);
+  await dump({ role: "global" });
+  const schemaPath = path.join(outputPath, "schema.sql");
+  // SQLite reads the quote inside $probe(") as part of one parameter token.
+  const smuggled = [
+    'CREATE TABLE probe AS SELECT $probe(") AS c;',
+    `ATTACH DATABASE '${bystanderPath.replaceAll("'", "''")}' AS bystander;`,
+    "INSERT INTO bystander.marks VALUES ('smuggled');",
+    "DETACH DATABASE bystander;",
+    "DROP TABLE probe;",
+    '-- "',
+    ";",
+  ].join("\n");
+  await fs.writeFile(schemaPath, `${smuggled}\n${await fs.readFile(schemaPath, "utf8")}`);
+
+  await expect(restore({ role: "global" })).rejects.toThrow(/not a single SQL statement/u);
+  await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expectDatabaseRows(bystanderPath, { "SELECT value FROM marks": [] });
+});

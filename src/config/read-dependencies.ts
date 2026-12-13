@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 type Reader = "metadata" | "sessions";
 type Dependency = Reader | "both" | "unknown";
 
-// Keep the shared conversation projection independent of server-only readers.
 const otherReaders = {
   $schema: true,
   wizard: true,
@@ -17,15 +16,9 @@ const otherReaders = {
   browser: true,
   ui: true,
   commands: true,
-  // refreshConfigReloadSkills publishes command eligibility after every commit,
-  // including arbitrary requires.config paths; metadata consumes its skills version.
   skills: true,
 } as const satisfies Partial<Record<keyof OpenClawConfig, true>>;
 
-// Model metadata reads catalog/auth/runtime resolution and agent policy.
-// Session rows also read workspace, sandbox, execution and response presentation.
-// Exhaustiveness makes a new schema root require an explicit reader decision;
-// unknown dependencies (including plugin-owned settings) retain invalidation.
 const dependencies: Record<string, Dependency> = {
   meta: "metadata",
   env: "both",
@@ -62,7 +55,6 @@ const dependencies: Record<string, Dependency> = {
   desktop: "unknown",
   memory: "unknown",
   mcp: "unknown",
-  // Plugin-derived rows follow completed catalog publications.
   plugins: "metadata",
   surfaces: "unknown",
   proxy: "unknown",
@@ -78,12 +70,10 @@ export function configPathAffectsReader(path: string, reader: Reader): boolean {
   return dependency === reader || dependency === "both" || dependency === "unknown";
 }
 
-/** The same dependency decision scopes both publication keys and client refreshes. */
 function configPathAffectsConversation(path: string): boolean {
   return path !== "meta.lastTouchedVersion" && !Object.hasOwn(otherReaders, path.split(".", 1)[0]!);
 }
 
-/** Config editors refresh every revision; conversations follow their readers' dependencies. */
 export function isConversationConfigChange(event: { event: string; payload?: unknown }): boolean {
   if (event.event !== "config.changed") {
     return false;
@@ -109,7 +99,6 @@ export function projectConfigReadDependencies(config: OpenClawConfig, reader: Re
     const { model: _model, ...realtimeConfig } = realtime ?? {};
     values.gateway = { ...gateway, auth: gatewayAuth };
     values.talk = { ...talk, realtime: realtimeConfig };
-    // Consume the readers' facts, not a second list of channel model/activation fields.
     values.channels = {
       activation: resolveChannelConfigActivationFacts(config),
       models: collectConfiguredModelRefs({ channels: config.channels }),

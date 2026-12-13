@@ -95,7 +95,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if ((key === "view" && value === null) || key === "activeTargetId") {
         stream.close();
       }
+      const previousUrl = panel.view?.url;
       Object.assign(panel, { [key]: value });
+      if (key === "view" && panel.selectMenu && previousUrl !== panel.view?.url) {
+        panel.selectMenu.dismiss();
+      }
       if (key === "view" && panel.view) {
         viewport.captured();
       }
@@ -634,6 +638,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!targetId || !panel.view) {
         return;
       }
+      panel.selectMenu?.dismiss();
       void panel.runAction((client) => goBrowserHistory(client, { targetId, delta }));
     },
 

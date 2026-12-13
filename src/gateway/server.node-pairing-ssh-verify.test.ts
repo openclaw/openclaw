@@ -27,7 +27,6 @@ vi.mock("./node-pairing-ssh-verify.runtime.js", () => ({
 
 vi.mock("../skills/runtime/remote.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../skills/runtime/remote.js")>()),
-  // Pairing coverage does not need the unrelated 5s connect-time bin refresh.
   refreshRemoteNodeBins: vi.fn(async () => {}),
 }));
 
@@ -36,7 +35,6 @@ installGatewayTestHooks({ scope: "suite" });
 const pendingPairingCleanups = new Set<() => Promise<void>>();
 const pendingPairingAttempts = new Set<Promise<void>>();
 afterEach(async () => {
-  // Runner timeouts do not unwind a body waiting for approval or its pairing lock.
   const outcomes = await Promise.allSettled([...pendingPairingCleanups].map((close) => close()));
   await Promise.allSettled(pendingPairingAttempts);
   const errors = outcomes.flatMap((outcome) =>
@@ -47,8 +45,6 @@ afterEach(async () => {
   }
 });
 
-// Observe the real verifier and approval owner so assertions and teardown join
-// their actual work, without replacing authorization or waiting on a timer.
 function observePairingWork(release?: () => void | Promise<void>) {
   const waiting = new AbortController();
   const approve = pairingApprovals.approveDevicePairing;
@@ -175,7 +171,6 @@ describeWithLanNodePairingServer("gateway ssh-verified node pairing auto-approve
   };
 
   beforeEach(() => {
-    // Each case uses a distinct identityName, matching the host+device cooldown key.
     probeMock.mockReset();
   });
 
@@ -276,7 +271,6 @@ describeWithLanNodePairingServer("gateway ssh-verified node pairing auto-approve
 
         const second = await connectNode();
         expect(second).toMatchObject({ ok: true, payload: { type: "hello-ok" } });
-        // Machine ownership also approves the first capability surface.
         const record = await devicePairing.getPairedDevice(loaded.identity.deviceId);
         expect(record?.nodeSurface).toBeDefined();
         expect(record?.pendingNodeSurface).toBeUndefined();
@@ -286,7 +280,6 @@ describeWithLanNodePairingServer("gateway ssh-verified node pairing auto-approve
 
   test("does not ssh-approve a pending request that carries scopes from an earlier attempt", async () => {
     await runPairing("ssh-verify-scoped-refresh", async ({ loaded, connectNode }) => {
-      // A scopeless reconnect must not smuggle the earlier request's scopes.
       await devicePairing.requestDevicePairing({
         deviceId: loaded.identity.deviceId,
         publicKey: loaded.publicKey,
@@ -299,7 +292,6 @@ describeWithLanNodePairingServer("gateway ssh-verified node pairing auto-approve
       const res = await connectNode();
       expect(res.ok).toBe(false);
 
-      // Eligibility is decided before the handshake response.
       expect(probeMock).not.toHaveBeenCalled();
       expect(await devicePairing.getPairedDevice(loaded.identity.deviceId)).toBeNull();
     });

@@ -29,6 +29,7 @@ import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
@@ -95,14 +96,12 @@ import {
 
 export type UpdateCoreCompletion = "completed" | "pending";
 
-/** What the interrupted-update stage hands its caller instead of a command result. */
 export type InterruptedUpdateFinalization = { runId?: string; status?: string };
 
 export async function updateFinalizeCommand(
   opts: UpdateFinalizeOptions,
   recoveryRunIds?: readonly string[],
   handoff?: ManagedHandoffRepair,
-  // Finalization can succeed while repair-retained custody still blocks the next update.
   retained?: RetainedUpdateCustodyReport,
 ): Promise<void> {
   await withUpdateDatabaseEngine(process.env, () =>
@@ -110,12 +109,6 @@ export async function updateFinalizeCommand(
   );
 }
 
-/**
- * Finish a killed update's installed version as `openclaw update repair` does: history
- * reconciliation, then Doctor, plugin convergence and Gateway restoration on a repair run
- * of its own, because the calling update's run does not exist yet. It prints no result
- * and never exits; deferred maintenance and failure throw.
- */
 export async function finishInterruptedUpdate(
   opts: UpdateFinalizeOptions,
   recoveryRunIds: readonly string[],
@@ -126,7 +119,6 @@ export async function finishInterruptedUpdate(
       env: resolveServiceRefreshEnv(process.env, tryProcessCwd()),
       busyTimeoutMs: parseUpdateTimeoutMs(opts.timeout) ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
     };
-    // As in repair: driver death is history; its reconciliation failure is only a warning.
     await reconcileAbandonedUpdateRunsAsync({ runIds: recoveryRunIds }, options).catch(
       (error: unknown) => {
         if (hasCommandProcessCleanupError(error)) {
@@ -149,9 +141,7 @@ async function finalizeUpdate(
   retained?: RetainedUpdateCustodyReport,
   stage?: InterruptedUpdateFinalization,
 ): Promise<void> {
-  // Refuse retained recovery before discovery; preflight rechecks before state writes.
   await assertUpdateRecoveryAdmission({ env: process.env });
-  // A stage's calling update has already refused host-owned and immutable installations.
   if (!stage) {
     const discoveredRoot = await resolveUpdateRoot();
     await refuseHostOwnedUpdate(discoveredRoot, opts);
@@ -172,7 +162,6 @@ async function finalizeUpdate(
       !stage,
     );
     lifecycle.handoff = handoff;
-    // A stage's failures reach its calling update, which owns the only report and exit.
     const reportAdmission: typeof withUpdateAdmissionReporting = stage
       ? (_opts, admit) => admit()
       : withUpdateAdmissionReporting;
@@ -186,9 +175,6 @@ async function finalizeUpdate(
           withCommandProcessScope(() =>
             withUpdateInProgressEnv(invocationCwd, () =>
               lifecycle.run("preflight", async (phase) => {
-                // Refused invocations cannot create a ledger or write failure-triage artifacts.
-                // A missing canonical path can be an interrupted publication, not a
-                // fresh installation. Only the recovery executor may reconcile it.
                 await assertUpdateRecoveryAdmission({ env: process.env });
                 assertConfigWriteAllowedInCurrentMode();
                 await assertOpenClawStateWriteAllowedAtPath({
@@ -198,7 +184,6 @@ async function finalizeUpdate(
                 await retainCliProcessJobUntilExit();
                 const reportResult = await readUpdateResultPolicy(process.env);
                 phase.assertCurrent();
-                // Public repair supplies a recovery selection, even when it is empty.
                 const admittedRunId = lifecycle.attachLedger(
                   recoveryRunIds !== undefined,
                   reportResult,
@@ -282,8 +267,6 @@ async function finalizeUpdate(
               ]);
               lifecycle.recordWarnings(warnings);
               defaultRuntime.error(warnings.join("\n"));
-              // An unfinished claim still stands in for cancelled custody until a
-              // later repair completes it; the rerun settles both.
               const custody =
                 retained ??
                 (handoff?.cancelledCustody
@@ -316,7 +299,6 @@ async function finalizeUpdate(
                 );
               }
               lifecycle.complete(0, nextAction);
-              // Keep the pending receipt; an older driver still owns its update's exit status.
               if (recoveryRunIds !== undefined && lifecycle.ownsUpdateRun) {
                 exitCode = 2;
               }
@@ -349,7 +331,6 @@ async function finalizeUpdate(
       }
       throw error;
     } finally {
-      // The exit watch belongs to a command that ends after its output, not to a stage.
       if (!stage) {
         lifecycle.finishRecovery();
       }
@@ -409,11 +390,9 @@ async function updateFinalizeCommandInternal(
       options: { repair: true, nonInteractive: true, json: opts.json },
       runtime: { ...defaultRuntime, log: defaultRuntime.error },
       serviceInspectionDeadlineAtMs,
-      // An update-owned stop is restored below; Doctor only reports other stopped services.
       reportStoppedService: lifecycle.ownsUpdateRepairRun && !interruptedGateway,
     });
     lifecycle.serviceUpdateVerdict = maintenance?.serviceUpdateVerdict;
-    // Fresh Doctor owns database fences; the parent retains service custody.
     await maintenance?.releaseState();
   };
   const restoreMaintenance = async (cfg: OpenClawConfig) => {
@@ -459,7 +438,7 @@ async function updateFinalizeCommandInternal(
       return await lifecycle.run(
         "plugins",
         (phase) =>
-          withPluginLifecycleLease(phase, () =>
+          withPluginLifecycleLease({ ...phase, ...pluginIndexWriteLeaseOptions }, () =>
             withCommandProcessScope(async () => {
               const preparedConfig = await preparePostCorePluginConfig({
                 requestedChannel,
@@ -489,7 +468,6 @@ async function updateFinalizeCommandInternal(
         pluginOutcome,
       );
     });
-    // Fresh Doctor acquires this same lease; convergence must run after release.
     const completedPluginUpdate = await lifecycle.run(
       "targetConfigConvergence",
       async (phase) => {
@@ -498,8 +476,6 @@ async function updateFinalizeCommandInternal(
           pluginUpdate: initialPluginUpdate,
           timeoutMs: lifecycle.budget("targetConfigConvergence"),
         });
-        // Post-plugin convergence rereads the ledger and reports each still-pending
-        // migration as a plugin warning; that final report supersedes Doctor's.
         const finallyReportedPluginIds = new Set(
           (result.pluginUpdate.warnings ?? []).flatMap((warning) =>
             warning.reason === "doctor-advisory" && warning.pluginId ? [warning.pluginId] : [],
@@ -521,7 +497,6 @@ async function updateFinalizeCommandInternal(
     lifecycle.recordWarnings(collectPostCorePluginAdvisories(pluginUpdate), "plugins");
     const { configSnapshot } = completedPluginUpdate;
     const completionBudget = lifecycle.budget("completionCache");
-    // Leave shutdown time inside the phase deadline so optional cache failures can settle.
     const completionTimeout = completionBudget - Math.min(1_000, completionBudget / 2);
     let completionFailure: string | undefined;
     await lifecycle.run(
@@ -540,8 +515,6 @@ async function updateFinalizeCommandInternal(
             ),
       (result) => result,
     );
-    // A post-core child defers completion to its parent, which then owns owed steps too.
-    // Owed steps are reported beside the status, which parents read as the maintenance outcome.
     const owedSteps = opts.deferCompletionCache
       ? []
       : await settleOwedStepsAfterFinalization(
@@ -553,7 +526,6 @@ async function updateFinalizeCommandInternal(
     }
 
     const restoresGateway = interruptedGateway && pluginUpdate.status !== "error" && !retained;
-    // Checked again after Doctor, whether or not the marked run stopped the Gateway.
     const checksMarks =
       ownsMaintenance && pluginUpdate.status !== "error" && !retained && hasUnverifiedDataAtRisk();
     const gateway =
@@ -567,10 +539,8 @@ async function updateFinalizeCommandInternal(
                 json: Boolean(opts.json),
                 phase,
                 timeoutMs: lifecycle.budget("gatewayRestoration"),
-                // Doctor maintenance ran above only with exclusive state ownership.
                 writersExcluded: true,
               }));
-            // Inconsistent state keeps every Gateway as it is, whichever run stopped it.
             if (markRefusal) {
               return {
                 restart: false,
@@ -639,13 +609,10 @@ async function updateFinalizeCommandInternal(
         plugins: pluginUpdate,
       },
     };
-    // A mark still refused after Doctor leaves recovery unfinished and retryable.
     const markRefusal = gateway && "refused" in gateway ? gateway.warning : undefined;
     outcome = {
       complete: async () => {
         if (result.status !== "error" && !markRefusal && recoveryRunIds.length) {
-          // Publish successful recovery only after convergence and the ledger's
-          // transactional inactivity/driver check both finish.
           await reconcileAbandonedUpdateRunsAsync({ explicit: true, runIds: recoveryRunIds });
           const unresolved = recoveryRunIds
             .map((runId) => getUpdateRun(runId))
@@ -675,8 +642,6 @@ async function updateFinalizeCommandInternal(
         if (!failure && !markRefusal) {
           lifecycle.handoff?.complete(invokingRunId);
         }
-        // Exit status and advisories do not distinguish completed core work from deferred maintenance.
-        // A refused mark leaves recovery unfinished; a handoff helper must not restart on it.
         const coreUpdate: UpdateCoreCompletion =
           failure || retained || markRefusal ? "pending" : "completed";
         if (stage) {

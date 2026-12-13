@@ -78,7 +78,15 @@ suite.define(() => {
 
         // Local session usage lives on the Usage page; the Models page never reads it.
         expect(await gateway.getRequests("sessions.usage")).toEqual([]);
-        await page.getByRole("button", { name: "View usage", exact: true }).click();
+        const usage = page.getByText("View usage", { exact: true });
+        const [usageTab] = await Promise.all([
+          page.context().waitForEvent("page", { timeout: 5_000 }),
+          usage.click({ button: "middle" }),
+        ]);
+        await usageTab.waitForURL(new URL("usage", suite.server.baseUrl).href);
+        expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
+        await usageTab.close();
+        await usage.click();
         await waitForControlUiRoute(page, { routeId: "usage" });
         await expect.poll(async () => (await gateway.getRequests("sessions.usage")).length).toBe(1);
       },

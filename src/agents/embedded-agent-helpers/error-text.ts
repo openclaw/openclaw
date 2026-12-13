@@ -1,3 +1,8 @@
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  formatReasoningDisabledError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -14,11 +19,13 @@ import {
   extractLeadingHttpStatus,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantFormatFailureCopy,
@@ -26,7 +33,10 @@ import {
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
-import { failoverReasonFromClassification } from "../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  isRefusedProviderRoute,
+} from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
   isProviderCompletedErrorFinishReasonMessage,
@@ -36,8 +46,9 @@ import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import {
+  ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
   AUTH_INVALID_TOKEN_USER_TEXT,
-  OAUTH_REFRESH_CONTENTION_USER_TEXT,
+  TEMPORARY_AUTHORIZATION_COPY,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
   formatBillingErrorMessage,
   formatDiskSpaceErrorCopy,
@@ -67,7 +78,7 @@ const RUNTIME_FAILURE_COPY: Partial<
 > = {
   auth_refresh:
     "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
-  refresh_contention: OAUTH_REFRESH_CONTENTION_USER_TEXT,
+  ...TEMPORARY_AUTHORIZATION_COPY,
   refresh_timeout:
     "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
   callback_timeout:
@@ -95,7 +106,6 @@ type AssistantErrorTextOptions = {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode; OAuth/token billing copy omits API-key language (#80877). */
   authMode?: string;
   sandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
@@ -108,8 +118,6 @@ function classifyAssistantErrorFacts(
   const signal = buildAssistantFailoverSignal(msg, {
     provider: opts?.providerOwner?.id ?? opts?.provider,
   });
-  // Both projections share the complete signal and explicit owner. Raw schema
-  // evidence stays distinct from the full classification used for safe copy.
   const providerPlugin = opts?.providerOwner ?? null;
   const classification = classifyFailoverSignal(signal, { providerPlugin });
   return {
@@ -130,10 +138,12 @@ export function formatAssistantErrorText(
   opts?: AssistantErrorTextOptions,
   facts?: ClassifiedAssistantErrorFacts,
 ): string | undefined {
-  // Also format errors if errorMessage is present, even if stopReason isn't "error"
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
+  }
+  if (msg.errorCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
+    return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
   }
   const providerRefusalText = formatProviderRefusalText(msg);
   if (providerRefusalText) {
@@ -155,7 +165,6 @@ export function formatAssistantErrorText(
   const unknownTool =
     raw.match(/unknown tool[:\s]+["']?([a-z0-9_-]+)["']?/i) ??
     raw.match(/tool\s+["']?([a-z0-9_-]+)["']?\s+(?:not found|is not available)/i);
-  // Error formatting uses prepared policy only; missing facts preserve the provider error.
   if (unknownTool?.[1] && opts?.sandboxRuntime) {
     const audit = !sandboxToolPolicyAuditMessages.has(msg);
     const rewritten = formatSandboxToolPolicyBlockedMessage({
@@ -224,16 +233,9 @@ export function formatAssistantErrorText(
     return "LLM request failed: provider returned an invalid streaming response. Please try again.";
   }
 
-  // Catch role ordering errors - including JSON-wrapped and "400" prefix variants
-  if (
-    /incorrect role information|roles must alternate|400.*role|"message".*role.*information/i.test(
-      raw,
-    )
-  ) {
-    return (
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session."
-    );
+  const roleOrderingError = formatRoleOrderingError(raw);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
 
   if (raw && (TOOL_CALL_INPUT_MISSING_RE.test(raw) || TOOL_CALL_INPUT_PATH_RE.test(raw))) {
@@ -271,8 +273,6 @@ export function formatAssistantErrorText(
     return transportCopy;
   }
 
-  // Provider finished the stream with finish_reason/stop-reason `error` — not a hang.
-  // Keep the raw reason in the message so operators still see the provider signal (#109218).
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
     return formatRawAssistantErrorForUi(raw);
   }
@@ -281,7 +281,6 @@ export function formatAssistantErrorText(
     return SYNTHESIZED_TIMEOUT_ERROR_TEXT;
   }
 
-  // Full assistant metadata can establish format rejection beyond the raw-text diagnostic.
   if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
     return formatCopy;
   }
@@ -300,7 +299,6 @@ export function formatAssistantErrorText(
     return "LLM streaming response contained a malformed fragment. Please try again.";
   }
 
-  // Never return raw unhandled errors - log for debugging but return safe message
   if (raw.length > 600) {
     log.warn(`Long error truncated: ${truncateUtf16Safe(raw, 200)}`);
   }
@@ -333,12 +331,18 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true } {
+): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
+  const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
+  if (localFailure?.error?.message) {
+    return { text: localFailure.error.message };
+  }
+  if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
+    return { text: formatReasoningDisabledError(msg) };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }
   if (msg.errorCode === TOOL_REPEAT_LIMIT_CODE) {
-    // Show only the agent-core template; never arbitrary text carried under this code.
     return {
       text:
         msg.errorMessage &&
@@ -349,16 +353,27 @@ export function formatUserFacingAssistantError(
           : TOOL_REPEAT_LIMIT_FALLBACK,
     };
   }
-  const modelLoadCopy = renderModelLoadFailureCopy(msg);
+  const facts = classifyAssistantErrorFacts(msg, opts);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    msg,
+    facts.storageFailure ? undefined : facts.reason,
+  );
   if (modelLoadCopy) {
-    return { text: modelLoadCopy };
+    return { text: modelLoadCopy, modelLoadFailure: true };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const facts = classifyAssistantErrorFacts(msg, opts);
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (
+    !facts.storageFailure &&
+    isRefusedProviderRoute(facts.reason, facts.signal) &&
+    Object.hasOwn(names, msg.provider)
+  ) {
+    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
   }
@@ -396,10 +411,13 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
+  const text = safeFriendlyError
+    ? safeFriendlyError.trim()
+    : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
   return {
-    text: safeFriendlyError
-      ? safeFriendlyError.trim()
-      : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT),
+    text: msg.rejectedEarlierItem
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`
+      : text,
   };
 }
 

@@ -283,6 +283,24 @@ suite.define(() => {
     },
   );
 
+  it("starts a goal with a pasted-text card as the entire objective", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.pressSequentially("/goal ");
+      await page.evaluate((text) => navigator.clipboard.writeText(text), pastedText);
+      await page.keyboard.press(nativePasteShortcut);
+      await button(page, pastedTextLabel).waitFor();
+      await button(page, "Send message").click();
+      await button(page, "Start goal").click();
+      await expect.poll(() => gateway.getRequests("chat.send")).toHaveLength(1);
+      const { params } = (await gateway.getRequests("chat.send"))[0]!;
+      expect(params).toMatchObject({ message: pastedText, intent: { kind: "session-goal-start" } });
+      expect(params).not.toHaveProperty("attachments");
+    });
+  });
+
   it("starts a new session with a pasted-text card as message text", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const gateway = await installMockGateway(page, {

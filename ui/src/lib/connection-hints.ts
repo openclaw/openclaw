@@ -21,6 +21,8 @@ const AUTH_FAILURE_CODES = new Set<string>([
   ConnectErrorDetailCodes.AUTH_PASSWORD_MISMATCH,
   ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID,
   ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH,
+  ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE,
+  ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY,
   ConnectErrorDetailCodes.AUTH_RATE_LIMITED,
   ConnectErrorDetailCodes.AUTH_TAILSCALE_IDENTITY_MISSING,
   ConnectErrorDetailCodes.AUTH_TAILSCALE_PROXY_MISSING,
@@ -108,7 +110,9 @@ export function resolveAuthHintKind(params: {
     // secret; without a typed token or password the Gateway is asking for its token,
     // not rejecting one (the client already dropped the stale device token).
     const staleDeviceTokenOnly =
-      params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH &&
+      (params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_MISMATCH ||
+        params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE ||
+        params.lastErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_LEGACY) &&
       !params.hasToken &&
       !params.hasPassword;
     return staleDeviceTokenOnly || AUTH_REQUIRED_CODES.has(params.lastErrorCode)
