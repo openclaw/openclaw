@@ -103,6 +103,11 @@ describe("ensureConfigReady", () => {
     return { snapshot, baseConfig: {}, pluginCache: cache, pluginMetadataSnapshot: metadata };
   }
 
+  function failedRead(cause: Error) {
+    const issue = { path: "", errorCode: "CONFIG_READ_FAILED", message: cause.message, cause };
+    return { ...makeSnapshot(), exists: true, valid: false, issues: [issue] };
+  }
+
   function throwOnExit() {
     runtime.exit.mockImplementation((code: number): never => {
       throw new ExitError(code);
@@ -253,15 +258,7 @@ describe("ensureConfigReady", () => {
       await guard("daemon start");
       expect(preflightMock).toHaveBeenCalledTimes(4);
       resetConfigGuardStateForTests();
-      const failed = makeSnapshot();
-      failed.exists = true;
-      failed.valid = false;
-      failed.issues.push(
-        Object.assign(
-          { path: "", errorCode: "CONFIG_READ_FAILED", message: held.message },
-          { cause: held },
-        ),
-      );
+      const failed = failedRead(held);
       preflightMock.mockResolvedValueOnce(preflightResult(failed));
       readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });
       await guard("gateway start");
@@ -300,8 +297,9 @@ describe("ensureConfigReady", () => {
     });
     const owners = await import("../../infra/gateway-state-owner.js");
     using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+    const held = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid, local);
     admission.mockImplementationOnce(() => {
-      throw new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid, local);
+      throw held;
     });
     const refusal = new StateDatabaseAdmissionPendingError(statePath, "schema lock", holderPid);
     preflightMock.mockRejectedValueOnce(refusal);
@@ -310,6 +308,16 @@ describe("ensureConfigReady", () => {
       expect(publishConfigMock).toHaveBeenCalled();
     } else {
       await expect(guard("gateway start")).rejects.toBe(refusal);
+    }
+    resetConfigGuardStateForTests();
+    preflightMock.mockResolvedValueOnce(preflightResult(failedRead(held)));
+    await guard("gateway start");
+    if (waits) {
+      expect(publishConfigMock).toHaveBeenCalledTimes(2);
+    } else {
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(errorOutput(runtime)).toContain("/tmp/openclaw.json");
+      expect(errorOutput(runtime)).toContain(held.message);
     }
   });
 

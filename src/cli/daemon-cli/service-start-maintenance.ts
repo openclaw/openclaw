@@ -87,7 +87,9 @@ export async function readServiceStartupState<T>(
   snapshotOf?: (value: T) => ConfigFileSnapshot,
   options?: StartupReadOptions,
 ): Promise<T> {
+  let failedRead: { cause: StartupMaintenance; value: T } | undefined;
   const readState = async () => {
+    failedRead = undefined;
     const result = await read();
     const snapshot = snapshotOf?.(result);
     const cause =
@@ -95,13 +97,14 @@ export async function readServiceStartupState<T>(
         ? createConfigReadError(snapshot).cause
         : undefined;
     if (isStartupMaintenance(cause, action)) {
+      if (cause instanceof StateDatabaseAdmissionPendingError) {
+        failedRead = { cause, value: result };
+      }
       throw cause;
     }
     return result;
   };
-  try {
-    return await readState();
-  } catch (error) {
+  const retry = async (error: unknown) => {
     if (isStartupMaintenance(error, action)) {
       const result = await waitForServiceStartupMaintenance(
         error,
@@ -112,6 +115,14 @@ export async function readServiceStartupState<T>(
       if (result !== undefined) {
         return result.value;
       }
+    }
+    throw error;
+  };
+  try {
+    return await readState().catch(retry);
+  } catch (error) {
+    if (failedRead && failedRead.cause === error) {
+      return failedRead.value;
     }
     throw error;
   }
