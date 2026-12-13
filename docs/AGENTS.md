@@ -1,48 +1,37 @@
 # Docs Guide
 
-Own docs authoring, published links, docs i18n policy.
-
 ## Source Ownership
 
-- Author `/clawhub/**` in [openclaw/clawhub](https://github.com/openclaw/clawhub/tree/main/docs), never here. `scripts/docs-sync-publish.mjs` replaces publish `docs/clawhub/` tree. Link audits accept routes declared in `docs/docs.json` without checkout; undeclared routes fail.
-- OpenClaw-specific skill/plugin installation, update, verification, removal, release-trust guidance stays here (`docs/cli/skills.md`, `docs/cli/plugins.md`). Standalone ClawHub CLI/publishing reference → upstream.
-- Plain `pnpm docs:check-links` skips ClawHub fragments. Use `pnpm docs:check-links:anchors` + `OPENCLAW_DOCS_SYNC_CLAWHUB_REPO` set to source checkout; otherwise declared-route fragments unverified.
+- Author `/clawhub/**` and standalone CLI/publishing docs in [ClawHub](https://github.com/openclaw/clawhub/tree/main/docs). `scripts/docs-sync-publish.mjs` replaces that tree. Keep OpenClaw installation, updates, verification, removal and release trust in `docs/cli/skills.md` and `docs/cli/plugins.md`.
+- `pnpm docs:check-links` accepts only declared ClawHub routes, not fragment proof. For fragments run `pnpm docs:check-links:anchors` with `OPENCLAW_DOCS_SYNC_CLAWHUB_REPO` pointing to source.
 - Release-doc/changelog edits: follow the `openclaw-changelog-update` skill.
 
 ## Local Preview
 
-- Uncommitted English content in current website UI: `pnpm docs:dev -- --page <route>`; repeat `--page` for more pages. Re-run after edits.
-- Clone `openclaw/docs` as `../openclaw-docs` beside main checkout; run `npm ci` there. Override: `--site-repo <path>` or `OPENCLAW_DOCS_SITE_REPO`.
-- Preview writes only ignored `.cache/docs-preview/`; no sync/translate/publish. Build-only/port options: `pnpm docs:dev --help`.
-- `openclaw/docs` publishes `https://docs.openclaw.ai` and owns styling/renderer; content, navigation, redirects, shared publishing parser → here.
+- Clone `openclaw/docs` beside the checkout as `../openclaw-docs` and run `npm ci` there. Override with `--site-repo <path>` or `OPENCLAW_DOCS_SITE_REPO`. That repo owns rendering and publication. This repo owns content, navigation, redirects and parser.
+- After edits run `pnpm docs:dev -- --page <route>` for local English preview. Repeat `--page` as needed. Only `.cache/docs-preview/` changes. Options: `pnpm docs:dev --help`.
 
 ## Published Link Rules
 
-- Internal `docs/**/*.md` links: root-relative, no `.md`/`.mdx`, including section anchors: `[Hooks](/gateway/config-hooks#hooks)`.
-- Heading IDs: `scripts/lib/docs-markdown.mjs`; verify via `pnpm docs:check-links:anchors`. Preserve published IDs + named anchors; compatibility aliases never replace existing targets. Heading wording may change → `<a id="stable-section-name" />`.
-- README/other GitHub-rendered docs: absolute docs URLs.
-- Placeholders: `user@gateway-host`, `~/path/to/skills`; credentials per [Secret Placeholder Conventions](/reference/secret-placeholder-conventions), obviously fake.
+- Use extensionless root paths like `[Hooks](/gateway/config-hooks#hooks)` in docs and absolute docs URLs on GitHub.
+- Preserve published IDs and named anchors, even with aliases. Pin variable headings with `<a id="stable-section-name" />`. Verify `scripts/lib/docs-markdown.mjs` IDs with `pnpm docs:check-links:anchors`.
+- Use fake hosts, paths and [credentials](/reference/secret-placeholder-conventions).
 
 ## Docs Content Rules
 
-- Runtime-floor changes in `node-version.mjs`, `package.json` engines, `src/infra/runtime-guard.ts` (Bun), or `src/infra/sqlite-runtime-version.ts`: update supported-version/history tables in `docs/install/node-compatibility.md` + `docs/install/bun-compatibility.md`.
-- Alphabetize services/providers in docs, UI copy, pickers, except explicit runtime/auto-detection order.
-- CI schema-checks JSON/JSON5 fences resembling whole `openclaw.json` files (`pnpm docs:check-config-examples`). Deliberately partial/legacy fences: `validate=false`.
-- Never hand-edit `docs/plugins/reference/**`, `docs/plugins/reference.md`, `docs/plugins/plugin-inventory.md`; run `pnpm plugins:inventory:gen`. `docs/maturity/**`: see below.
-- Only source stub in `docs/docs_map.md`; publishing/packaging generate expanded map from `pnpm docs:list --headings`. Never commit heading mirror.
+- Runtime floor changes: update support and history in `docs/install/node-compatibility.md` and `docs/install/bun-compatibility.md`.
+- Alphabetize services/providers in docs, UI and pickers except explicit runtime or discovery order.
+- Check whole JSON/JSON5 configs with `pnpm docs:check-config-examples`. Mark partial or legacy examples `validate=false`.
+- Generate plugin references and inventory with `pnpm plugins:inventory:gen`. Commit only the `docs/docs_map.md` stub. Publishing and packaging expand `pnpm docs:list --headings`.
 
 ## Internal Docs
 
-- Long-lived private operator docs → private operator repo. Local scratch/mirrors may use ignored `docs/internal/`; never link from public docs or include in `docs/docs.json`.
-- Publish sync prunes `docs/internal/**` and instruction files; public `docs/reference/templates/**` remain published.
-- Internal docs may name repo paths, private apps, 1Password items, runbooks; never secret values.
+Keep durable operator docs private. Use ignored `docs/internal/` for scratch copies and private references, never secret values. Exclude it from public links and `docs/docs.json`. Sync excludes internal docs and instructions but publishes `docs/reference/templates/**`.
 
 ## Maturity Scorecard Editing
 
-- `docs/maturity/**` is generated: edit `taxonomy.yaml` + `qa/maturity-scores.yaml`, refresh with `pnpm maturity:render`, verify with `pnpm maturity:check`. Scorecard work: `claw-score` skill.
-- Deterministic `qa-evidence.json.scorecard` stays in Actions artifacts unless maintainer requests sanitized committed projection. Human overrides: source-state PR with reasons + public/redacted evidence.
+Use `claw-score`. Edit `taxonomy.yaml` and `qa/maturity-scores.yaml`, never generated pages. Run `pnpm maturity:render` then `pnpm maturity:check`. Keep `qa-evidence.json.scorecard` in Actions unless maintainers request a sanitized projection. Human overrides need a source-state PR with reasons and publishable evidence.
 
 ## Docs i18n
 
-- English docs here are authoritative (ClawHub: Source Ownership). Never add/edit `docs/<locale>/**` here; generated translations + `docs/.i18n/*.tm.jsonl` → `openclaw/docs`.
-- Update the English source before publish-repo sync or `scripts/docs-i18n`. Translation prompts own language, formatting, and protected-literal rules. Pipeline: read `docs/.i18n/README.md`.
+Update English here before sync or `scripts/docs-i18n`. Follow `docs/.i18n/README.md` and translation prompts for language, formatting and literals. Only `openclaw/docs` owns generated `docs/<locale>/**` and `docs/.i18n/*.tm.jsonl`.

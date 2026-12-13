@@ -359,6 +359,54 @@ suite.define(() => {
     expect(await gateway.getRequests("cron.add")).toHaveLength(1);
   });
 
+  it("shimmers a held CI monitoring read until the empty inventory is ready", async () => {
+    const { page, gateway, sessionKey } = await setup();
+    const match = { sessionKey, compact: false };
+    await gateway.deferNext("cron.list", match);
+    const row = page.locator(".chat-pr").filter({
+      has: page.locator(`a.chat-pr__link[href="${pullRequest.url}"]`),
+    });
+    const menu = await openDesktopPullRequestPage(row, "monitoring");
+    await gateway.waitForRequest("cron.list", { match });
+
+    const monitoring = menu.locator("openclaw-chat-ci-automation");
+    const loading = monitoring.getByRole("status").filter({ hasText: /^Loading…$/ });
+    const switches = monitoring.getByRole("switch");
+    const shimmering = monitoring.locator(".chat-ci__automation-label.text-shimmer");
+    const rows = monitoring.locator(".chat-ci__automation-option--menu");
+    const bounds = () =>
+      rows.evaluateAll((items) =>
+        items.map((item) => {
+          const { x, y, width, height } = item.getBoundingClientRect();
+          return [x, y, width, height];
+        }),
+      );
+    await expect
+      .poll(() => switches.evaluateAll((items) => items.map((item) => item.matches(":disabled"))))
+      .toEqual([true, true, true]);
+    await loading.waitFor({ state: "attached" });
+    await polledCount(shimmering).toBe(3);
+    expect(await monitoring.locator('fieldset[aria-busy="true"]').count()).toBe(1);
+    expect(await monitoring.locator(".chat-ci__automation-status").count()).toBe(0);
+    const reading = await bounds();
+
+    await gateway.resolveDeferred("cron.list", undefined, { match });
+    await loading.waitFor({ state: "detached" });
+    await polledCount(shimmering).toBe(0);
+    await expect
+      .poll(() =>
+        switches.evaluateAll((items) =>
+          items.map((item) => item.matches(":enabled:not(:checked)")),
+        ),
+      )
+      .toEqual([true, true, true]);
+    expect(await bounds()).toEqual(reading);
+    expect(await monitoring.locator("fieldset[aria-busy]").count()).toBe(0);
+    expect(await gateway.getRequests("cron.list", match)).toHaveLength(1);
+    expect(await gateway.getRequests("cron.add")).toHaveLength(0);
+    expect(await gateway.getRequests("cron.update")).toHaveLength(0);
+  });
+
   it("shows stored automation state without checks and enforces read-only access", async () => {
     const { page, gateway, publish } = await setup({
       readOnly: true,

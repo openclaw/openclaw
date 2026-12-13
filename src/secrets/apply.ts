@@ -31,6 +31,7 @@ import {
   type SecretProviderConfig,
 } from "../config/types.secrets.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import {
   findPluginConfigEntry,
   hasPluginConfigId,
@@ -49,6 +50,7 @@ import {
   resolveValidatedPlanTarget,
 } from "./plan.js";
 import { listKnownSecretEnvVarNames } from "./provider-env-vars.js";
+import { resolveSecretProviderIntegrationConfig } from "./provider-integrations.js";
 import { resolveSecretRefValue } from "./resolve.js";
 import { prepareSecretsRuntimeSnapshot } from "./runtime.js";
 import { assertExpectedResolvedSecretValue } from "./secret-value.js";
@@ -367,6 +369,30 @@ async function projectPlanState(params: {
         });
         if (ref?.source === "env") {
           retainedEnvKeys.add(ref.id);
+        }
+      }
+    }
+    let manifestRegistry: ReturnType<typeof loadPluginManifestRegistryCore> | undefined;
+    for (const [providerAlias, provider] of Object.entries(nextConfig.secrets?.providers ?? {})) {
+      if (provider.source !== "exec") {
+        continue;
+      }
+      const resolved =
+        "pluginIntegration" in provider
+          ? resolveSecretProviderIntegrationConfig({
+              manifestRegistry: (manifestRegistry ??= loadPluginManifestRegistryCore({
+                config: nextConfig,
+                env: params.env,
+              })),
+              providerAlias,
+              providerConfig: provider,
+              config: nextConfig,
+              env: params.env,
+            })
+          : { ok: true as const, providerConfig: provider };
+      if (resolved.ok) {
+        for (const key of resolved.providerConfig.passEnv ?? []) {
+          retainedEnvKeys.add(key);
         }
       }
     }

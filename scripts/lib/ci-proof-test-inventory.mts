@@ -2213,7 +2213,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/gateway.chat-redaction.test.ts",
   "src/gateway/github-personal-publication-outcomes.test.ts",
   "src/gateway/github-publication-admission.test.ts",
-  "src/gateway/github-publication-boundaries.test.ts",
   "src/gateway/github-publication-deferred-profile.test.ts",
   "src/gateway/github-publication-personal-pending.test.ts",
   "src/gateway/github-publication-requester-aliases.test.ts",

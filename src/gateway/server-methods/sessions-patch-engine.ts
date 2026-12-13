@@ -477,7 +477,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           patch: target.fullPatch,
                           entry: projected.entry,
                           expectedEntry: existingEntry,
-                          callerCanConsent: callerIsAdmin,
+                          callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
                           validateModelSelection: projected.validateModelSelection,

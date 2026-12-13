@@ -11,7 +11,6 @@ import {
 } from "./github-publication-store-async.js";
 import { reportGitHubPublicationTranscript } from "./github-publication-transcript.js";
 import { createGitHubPublicationCoordinator } from "./github-publication.js";
-import { createGitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
@@ -20,14 +19,12 @@ import type {
 export function createGitHubPublicationRuntime(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Parameters<typeof createGitHubPublicationCoordinator>[0]["environments"];
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   loadSessionRuntime: Parameters<typeof reportGitHubPublicationTranscript>[0];
   warn: (message: string) => void;
 }) {
   const context = captureOpenClawStateWorkerContext();
   const scope = createGitHubPublicationWorkerScope(context);
-  const recovery = { repository: createGitHubRepositoryPublicationRecoveryBackoff() };
   const pendingRequests = new Set<string>();
   let pendingKnown = false;
   let reconcileNeeded = true;
@@ -104,7 +101,6 @@ export function createGitHubPublicationRuntime(params: {
   };
   const coordinator = createGitHubPublicationCoordinator({
     ...params,
-    recovery,
     assertCurrent: scope.assertCurrent,
     signal: scope.signal,
   });
@@ -158,7 +154,6 @@ export function createGitHubPublicationRuntime(params: {
         return;
       }
       if (!reconcileNeeded && pendingRequests.size === 0) {
-        recovery.repository.clear();
         return;
       }
       reconcileNeeded = false;
@@ -197,7 +192,6 @@ export function createGitHubPublicationRuntime(params: {
     ready,
     close: () => {
       stopFacts();
-      recovery.repository.clear();
       return scope.close();
     },
     coordinator,

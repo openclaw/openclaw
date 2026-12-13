@@ -33,9 +33,13 @@ import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worke
 const RECONCILE_PHASE = "attempt.setup.sandbox.workspace_selection.prepare.reconcile";
 
 export type LocalWorkspaceTemplateCloneOptions = {
+  source: string;
+  baseCommit: string;
+  temporaryRoot: string;
   branch: string;
   destination: string;
-  guard: WorktreeFilesystemOptions & Pick<WorktreeAllocationGuard, "requireDiskSpace">;
+  guard: WorktreeFilesystemOptions &
+    Pick<WorktreeAllocationGuard, "requireDiskSpace"> & { signal: AbortSignal };
 };
 
 type CheckoutAuthority = {
@@ -288,6 +292,7 @@ export async function initializeLocalWorkspaceProjection(
     dependencies?: {
       allocation?: WorktreeAllocationGuard;
       template?: {
+        record: { sourceCommit: string };
         clone: (
           options: LocalWorkspaceTemplateCloneOptions,
         ) => Promise<false | (TemplateManifest & { clonedDevice?: bigint })>;
@@ -389,7 +394,7 @@ export async function initializeLocalWorkspaceProjection(
     if (!cloned) {
       phases.mark(`${RECONCILE_PHASE}.checkout`);
       await timeWorktreePreparationPhase("checkout", () => prepareLocalWorkspaceCheckout(checkout));
-    } else {
+    } else if (dependencies?.template?.record.sourceCommit === checkout.baseCommit) {
       // A retained template may predate the fetch defaults; its key remains source-owned.
       await configureProjectionFetch(checkout, checkoutGitEnvironment(temporary));
     }

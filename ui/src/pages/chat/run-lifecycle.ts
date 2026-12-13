@@ -9,7 +9,6 @@ import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import type { ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
-import { isStopAllCommand } from "../../lib/chat/commands.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
@@ -158,8 +157,6 @@ type ChatAbortHost = ChatAbortRunState &
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
   };
 
-const CHAT_STOP_COMMANDS = new Set(["/stop", "stop", "esc", "abort", "wait", "exit"]);
-
 function setChatError(state: ChatAbortRunState, error: string | null) {
   state.lastError = error;
   state.chatError = error;
@@ -270,10 +267,10 @@ export function hasAbortableSessionRun(host: SessionRunHost): boolean {
 }
 
 export function isChatStopCommand(text: string) {
-  return CHAT_STOP_COMMANDS.has(normalizeLowercaseStringOrEmpty(text)) || isStopAllCommand(text);
+  return normalizeLowercaseStringOrEmpty(text) === "/stop";
 }
 
-type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" | "session-and-queue" };
+type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
 
 function ownsChatAbortIntent(state: ChatAbortRunState, intent: ChatAbortIntent): boolean {
   const conversation = resolveUiConversationIdentity(state, state.sessionKey);
@@ -325,24 +322,14 @@ async function settleChatAbortResponse(
   return result.ok;
 }
 
-async function abortChatRun(
-  state: ChatAbortRunState,
-  intent?: ChatAbortIntent,
-  scope?: ChatAbortOptions["scope"],
-) {
+async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, scope?: "session") {
   const client = state.client;
   if (!client || !state.connected) {
     return false;
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   // Session cancellation still answers to the run that owned the Stop action.
-  const target = scope
-    ? {
-        ...captured,
-        runId: null,
-        clearQueued: scope === "session-and-queue" ? (true as const) : undefined,
-      }
-    : captured;
+  const target = scope ? currentChatAbortIntent(state, client, scope) : captured;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   return settleChatAbortResponse(state, captured, result);
 }

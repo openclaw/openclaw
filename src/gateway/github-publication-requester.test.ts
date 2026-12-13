@@ -14,6 +14,7 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { GatewayOperatorAccessDeniedError } from "../infra/operator-authority-error.js";
 import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import {
   ensureCanonicalUserProfileForEmail,
@@ -24,11 +25,7 @@ import {
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
 } from "./github-publication-failure.js";
-import {
-  prepareGitHubPublicationRequesterV2,
-  prepareGitHubPublicationTaskRequester,
-  restoreGitHubPublicationRequester,
-} from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   capturePublicationGuest as guestRequester,
@@ -46,7 +43,6 @@ import {
   startVisitorPublicationFixture,
   withPublicationGuestRole,
 } from "./github-publication-requester.test-support.js";
-import { createGitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -101,16 +97,15 @@ describe("shared GitHub publication requester authority", () => {
   it("distinguishes explicit System authority from missing, unclassified, and closed sources", async () => {
     const f = await createRequesterPolicyFixture();
     const { context, session } = f.guestSource;
-    const system = await prepareGitHubPublicationRequesterV2(
-      {
+    const system = await admitGitHubPublicationRequester(session, {
+      request: {
         client: createSyntheticPluginRuntimeClient({
           operatorRoleActor: { kind: "system" },
           scopes: ["operator.admin"],
         }),
         context,
       },
-      session,
-    );
+    });
     onTestFinished(system.release);
     expect(system.requester.snapshot).toEqual({
       version: 1,
@@ -125,7 +120,7 @@ describe("shared GitHub publication requester authority", () => {
       ["unclassified", { ...f.guestSource.client, internal: undefined }],
     ] as const) {
       await expect(
-        prepareGitHubPublicationRequesterV2({ client, context }, session),
+        admitGitHubPublicationRequester(session, { request: { client, context } }),
         label,
       ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
     }
@@ -135,8 +130,8 @@ describe("shared GitHub publication requester authority", () => {
     }))!;
     source.release();
     await expect(
-      prepareGitHubPublicationRequesterV2(
-        {
+      admitGitHubPublicationRequester(session, {
+        request: {
           client: {
             ...f.guestSource.client,
             internal: {
@@ -146,8 +141,7 @@ describe("shared GitHub publication requester authority", () => {
           },
           context,
         },
-        session,
-      ),
+      }),
     ).rejects.toThrow("Operator execution ended.");
     expect(f.externalWrites).toEqual([]);
   });
@@ -170,32 +164,29 @@ describe("shared GitHub publication requester authority", () => {
       lifecycleRevision: entry.lifecycleRevision ?? null,
       runId: "publication-parent-run",
     };
-    const transferred = await prepareGitHubPublicationTaskRequester(
-      f.guest,
-      source,
+    const transferred = await admitGitHubPublicationRequester(source, {
+      transfer: f.guest,
       origin,
-      f.guestSource.context.getCommittedRuntimeConfig,
-    );
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(transferred.release);
     expect(transferred.requester.snapshot).toEqual({ ...f.guest.snapshot, origin });
     expect(transferred.requester.assertCurrent).not.toThrow();
-    const restored = await restoreGitHubPublicationRequester(
-      JSON.stringify(transferred.requester.snapshot),
-      source,
-      f.guestSource.context.getCommittedRuntimeConfig,
-    );
+    const restored = await admitGitHubPublicationRequester(source, {
+      stored: JSON.stringify(transferred.requester.snapshot),
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(restored.release);
     f.guestSource.release();
     expect(transferred.requester.assertCurrent).toThrow(GitHubPublicationRequesterUnavailableError);
-    expect(restored.assertCurrent).not.toThrow();
+    expect(restored.requester.assertCurrent).not.toThrow();
     await upsertSessionEntryCore(parent, { ...entry, lifecycleRevision: "parent-reset" });
-    expect(restored.assertCurrent).toThrow(GitHubPublicationRecoveryPendingError);
+    expect(restored.requester.assertCurrent).toThrow(GitHubPublicationRecoveryPendingError);
     await expect(
-      restoreGitHubPublicationRequester(
-        JSON.stringify(transferred.requester.snapshot),
-        source,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      ),
+      admitGitHubPublicationRequester(source, {
+        stored: JSON.stringify(transferred.requester.snapshot),
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      }),
     ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
     expect(f.externalWrites).toEqual([]);
   });
@@ -221,12 +212,11 @@ describe("shared GitHub publication requester authority", () => {
       origin,
     ]) {
       await expect(
-        prepareGitHubPublicationTaskRequester(
-          f.guest,
-          source,
-          target,
-          f.guestSource.context.getCommittedRuntimeConfig,
-        ),
+        admitGitHubPublicationRequester(source, {
+          transfer: f.guest,
+          origin: target,
+          getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+        }),
       ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
     }
     expect(f.externalWrites).toEqual([]);
@@ -237,12 +227,7 @@ describe("shared GitHub publication requester authority", () => {
     const accepted = await request(f, "revoked-before-checkpoint");
     expect(accepted.status).toBe("requested");
     await f.revoke();
-    const restarted = createTestGitHubPublicationCoordinator({
-      placements: f.placements,
-      recovery: {
-        repository: createGitHubRepositoryPublicationRecoveryBackoff(),
-      },
-    });
+    const restarted = createTestGitHubPublicationCoordinator({ placements: f.placements });
     await restarted.resumeSessionRequests();
     await expectResult(restarted, accepted.requestId, identityChanged);
     expect(f.externalWrites).toEqual([]);
@@ -259,8 +244,8 @@ describe("shared GitHub publication requester authority", () => {
     });
     const source = (await prepareGatewayOperatorRunAuthority({ client, context }))!;
     onTestFinished(source.release);
-    const captured = await prepareGitHubPublicationRequesterV2(
-      {
+    const captured = await admitGitHubPublicationRequester(session, {
+      request: {
         client: {
           ...client,
           connect: { ...client.connect, scopes: guestScopes },
@@ -268,8 +253,7 @@ describe("shared GitHub publication requester authority", () => {
         },
         context,
       },
-      session,
-    );
+    });
     onTestFinished(captured.release);
     expect(source.authority.scopes).toEqual(["operator.admin"]);
     expect(captured.requester.snapshot.scopes).toEqual(guestScopes);
@@ -329,7 +313,7 @@ describe("shared GitHub publication requester authority", () => {
       getCommittedRuntimeConfig,
     });
     setRuntimeConfigSnapshot(restricted);
-    const captured = await prepareGitHubPublicationRequesterV2(caller, caller.session);
+    const captured = await admitGitHubPublicationRequester(caller.session, { request: caller });
     onTestFinished(captured.release);
     const { requester } = captured;
     const runner = createTestGitHubPublicationCoordinator({
@@ -625,71 +609,63 @@ describe("shared GitHub publication requester authority", () => {
     },
   );
 
-  // The local flow has no readback recovery: a retry finds the PR by its head branch.
-  it.each(["repository"] as const)(
-    "keeps an accepted %s PR recoverable after revocation and an unavailable readback",
-    async (backend) => {
-      const f = await fixture(backend);
-      const writes: string[][] = [];
-      let responseLost = false;
-      let readbackAvailable = false;
-      let unavailableReads = 0;
-      interceptTransport(async (argv, options, transport) => {
-        if (
-          argv.includes("push") ||
-          argv.some((arg) => ["POST", "PUT", "PATCH", "DELETE", "graphql"].includes(arg))
-        ) {
-          writes.push([...argv]);
-        }
-        const commitRead = argv.find((arg) => arg.includes("/git/commits/"));
-        if (responseLost && commitRead && !readbackAvailable) {
-          unavailableReads += 1;
-          return commandResult("", 1);
-        }
-        const result = await transport(argv, options);
-        if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
-          responseLost = true;
-          throw new Error("Synthetic lost PR response");
-        }
-        return result;
-      });
-      const idempotencyKey = "lost-pr-response";
-      const publication = request(f, idempotencyKey);
-      const accepted = await publication;
-      expect(accepted.status).toBe("requested");
-      const requestId = accepted.requestId;
-      expect(responseLost).toBe(true);
-      expect(f.readReceipt(requestId)?.pull_request_url).toBeNull();
-      const acceptedWrites = [...writes];
-      await f.revoke();
-      expect(f.guest.assertCurrent).not.toThrow();
-      const restarted = f.restart();
-      const readsBeforeRecovery = unavailableReads;
-      await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
-      const pending = f.readReceipt(requestId)!;
-      expectPending(f, requestId);
-      expect(pending.pull_request_url).toBeNull();
-      expect(unavailableReads).toBeGreaterThan(readsBeforeRecovery);
-      expect(writes).toEqual(acceptedWrites);
+  it("refuses a guest who neither created the session nor holds operator.write", async () => {
+    const f = await createRequesterPolicyFixture();
+    const other = await ensureCanonicalUserProfileForEmail("publication-other-guest@example.test");
+    await expect(
+      createGitHubPublicationRequesterFixture({
+        profileId: other.id,
+        scopes: guestScopes,
+        ...f.guestSource.session,
+      }),
+    ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
+    expect(f.maintainer.snapshot.actor).toEqual({
+      kind: "operator",
+      profileId: f.maintainerProfile,
+    });
+    expect(f.externalWrites).toEqual([]);
+  });
 
-      readbackAvailable = true;
-      await restarted.resumeSessionRequests();
-      await expectResult(restarted, requestId, {
-        status: "published",
-        url: pullRequest({}, backend).url,
-      });
-      expect(writes).toEqual(acceptedWrites);
-      expect(f.publishedTitles).toEqual(["lost-pr-response"]);
+  it("admits a stored requester row in the format main writes", async () => {
+    const f = await createRequesterPolicyFixture();
+    const stored = `{"version":1,"actor":{"kind":"operator","profileId":"${f.guestProfile}"},"scopes":["operator.sessions.read","operator.sessions.write"],"authenticationSource":"non-member","grant":null}`;
+    const admitted = await admitGitHubPublicationRequester(f.guestSource.session, {
+      stored,
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
+    onTestFinished(admitted.release);
+    expect(encodeGitHubPublicationRequester(admitted.requester.snapshot)).toBe(stored);
+    expect(admitted.requester.assertCurrent).not.toThrow();
+  });
+
+  it.each(["system-configured", "agent-override"] as const)(
+    "publishes for an admitted guest under the %s publisher",
+    async (source) => {
+      const f = await fixture("local");
+      const identity = await mocks.prepareIdentity.getMockImplementation()!();
+      mocks.prepareIdentity.mockResolvedValue({ ...identity, source });
+      const result = await request(f, `publisher-${source}`);
+      expect(result).toMatchObject({ status: "published", publisher: { source } });
+      expect(f.publishedTitles).toEqual([`publisher-${source}`]);
     },
   );
-});
 
-describe("local production-owner proof", () => {
-  installGitHubPublicationTestHarness({
-    creatorEmail: email,
-    sandbox: "required",
-    realWorktree: true,
+  it("finishes a started request after revocation and refuses the next request", async () => {
+    const f = await fixture("local");
+    interceptTransport(async (argv, options, transport) => {
+      if (argv.includes("push")) {
+        await f.revoke();
+      }
+      return await transport(argv, options);
+    });
+    expect(await request(f, "started-before-revocation")).toMatchObject(published);
+    expect(f.guest.assertCurrent).not.toThrow();
+    // The public SDK method stays cancellation-only.
+    expect(f.guest.assertInvocationCurrent).not.toThrow();
+    await expect(guestRequester(f)).rejects.toThrow(GatewayOperatorAccessDeniedError);
+    expect(f.publishedTitles).toEqual(["started-before-revocation"]);
   });
+
   it.each(["allowed", "revoked", "reassigned"] as const)(
     "qualifies credential-before-network authority with real owners: %s",
     async (scenario) => {
@@ -715,11 +691,10 @@ describe("local production-owner proof", () => {
         if (scenario === "revoked") {
           await f.revoke();
           await expect(
-            restoreGitHubPublicationRequester(
-              encodeGitHubPublicationRequester(f.guest.snapshot),
-              f.guestSource.session,
-              f.guestSource.context.getCommittedRuntimeConfig,
-            ),
+            admitGitHubPublicationRequester(f.guestSource.session, {
+              stored: encodeGitHubPublicationRequester(f.guest.snapshot),
+              getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+            }),
           ).rejects.toBeInstanceOf(GitHubPublicationRequesterUnavailableError);
         }
         if (scenario === "reassigned") {

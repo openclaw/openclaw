@@ -689,7 +689,7 @@ describe("qa mock openai server", () => {
       userInputs(
         {
           role: "system",
-          content: [textBlock("Nothing to say: entire reply exactly NO_REPLY")],
+          content: [textBlock("With nothing to say, reply with exactly NO_REPLY")],
         },
         "QA routing marker: tool search qa check target=ask_user. Ask structured questions, then summarize their actual answers.",
         toolResult(

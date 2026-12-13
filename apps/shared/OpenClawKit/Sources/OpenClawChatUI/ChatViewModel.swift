@@ -12,6 +12,7 @@ let chatUILogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatUI")
 public final class OpenClawChatViewModel {
     public internal(set) var messages: [OpenClawChatMessage] = [] {
         didSet {
+            self.narratedTranscript = nil
             self.olderHistorySourceCounts = nil
             self.sourcePreviewState.update(self.messages)
         }
@@ -149,7 +150,22 @@ public final class OpenClawChatViewModel {
     var hasActiveSessionRunWithoutChatSnapshot = false
     var activeSessionRunIDs: [String] = []
     @ObservationIgnored var liveRunStateStorage: [String: ChatLiveRunState] = [:]
-    var narration = ChatNarration()
+    var narration = ChatNarration() {
+        didSet { self.narratedTranscript = nil }
+    }
+
+    @ObservationIgnored private var narratedTranscript: [OpenClawChatMessage]?
+
+    var transcriptMessages: [OpenClawChatMessage] {
+        let messages = self.messages
+        let narration = self.narration
+        guard !narration.isEmpty else { return messages }
+        if let narratedTranscript { return narratedTranscript }
+        let transcript = narration.projecting(messages)
+        self.narratedTranscript = transcript
+        return transcript
+    }
+
     @ObservationIgnored var cliAssistantStream: (runID: String, text: String, sealedPrefix: String)?
     public internal(set) var progressCard: ProgressCard?
     /// The current chat's PRs as the Gateway last pushed them, with the key they belong to.
@@ -931,15 +947,13 @@ extension OpenClawChatViewModel {
         guard self.displayedStreamingAssistantTextUntracked != text else { return }
         // Compare both projections against current history: a durable row may have suppressed
         // the previous live words since the last stream update.
-        var transcript: [OpenClawChatMessage]?
-        let previousShape = self.streamingTextShape(
-            self.displayedStreamingAssistantTextUntracked, transcript: &transcript)
+        let previousShape = self.streamingTextShape(self.displayedStreamingAssistantTextUntracked)
         // Keep the bubble's last words on a clear: emptied in its own observation scope, the bubble
         // laid out at zero a pass before the transcript swapped in the final row, which collapsed
         // the transcript and clamped the scroll offset to the top. The next run's words replace them.
         if let text { self.displayedStreamingAssistantText = text }
         self.displayedStreamingAssistantTextUntracked = text
-        guard self.streamingTextShape(text, transcript: &transcript) != previousShape else { return }
+        guard self.streamingTextShape(text) != previousShape else { return }
         self.liveTextShape &+= 1
         self.markTimelineChanged()
     }
