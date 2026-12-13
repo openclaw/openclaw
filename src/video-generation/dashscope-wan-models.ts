@@ -99,8 +99,6 @@ const dashscopeWanR2vCapabilities = {
   },
 };
 
-// One model catalog drives both agent-visible modes and request-local runtime
-// capability overlays, so the tool cannot advertise a mode the model rejects.
 export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
   Record<string, VideoGenerationCatalogModelEntry>
 > = {
@@ -108,7 +106,6 @@ export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
     modes: ["generate", "imageToVideo"],
     capabilities: {
       generate: DASHSCOPE_WAN_VIDEO_CAPABILITIES.generate,
-      // A single image routes to the cataloged I2V sibling before submission.
       imageToVideo: DASHSCOPE_WAN_VIDEO_CAPABILITIES.imageToVideo,
       videoToVideo: disabledVideoTransform,
     },

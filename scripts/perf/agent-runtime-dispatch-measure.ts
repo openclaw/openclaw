@@ -1,14 +1,3 @@
-// Gateway subscription owner workload (Node 26):
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-runtime-dispatch-measure.ts \
-//   --source .local/runtime-dispatch/base.ts --events 5000
-// Repeat with --allocations for a separate collected-object allocation pass. Compare
-// >=5 alternating pairs of frozen server-runtime-subscriptions.ts source files.
-// Executes the exact subscription block through the real event bus, lazy loader,
-// dispatch helper, root admission and 24 ambient ALS stores. 48 interleaved streams
-// deliver assistant/tool deltas in batches of 480. Audit/activity I/O and terminal
-// binding (unreachable for these deltas) are stubs; the loaded chat handler counts
-// and fingerprints delivery. This measures owner dispatch, not Gateway throughput,
-// lifecycle persistence, WebSockets, or resource-loader's session handler.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";

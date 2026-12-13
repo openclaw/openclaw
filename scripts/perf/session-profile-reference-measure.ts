@@ -1,4 +1,3 @@
-// Run with node --expose-gc --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -85,7 +84,6 @@ try {
     state: () => ({ cfg, epoch: 0, disposed: false }),
     prepareRegistry: () => undefined,
   });
-  // Existing-only admission gives retained identities a real, empty durable fallback.
   catalog = await profiles.prepareUserProfileCatalog();
   const sqlitePath = path.join(stateDir, "state", "openclaw.sqlite");
   assert.equal(existsSync(sqlitePath), false, "preparation must not create profile storage");
@@ -228,7 +226,6 @@ try {
     { name: "exclude-subagents", opts: { excludeSubagents: true } },
     { name: "exclude-system", opts: { excludeSystem: true } },
     { name: "exclude-dock", opts: { excludeDock: true } },
-    // Every session ID matches: dynamic model search requires the real Gateway preparation path.
     { name: "static-search", opts: { search: "session-" } },
   ];
   const requests = (values.ordinary ? ["all"] : ["all", "first", "second"]).flatMap(

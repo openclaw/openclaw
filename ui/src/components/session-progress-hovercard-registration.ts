@@ -22,7 +22,6 @@ const bootstrap = new LazyHovercardBootstrap<SessionProgressHovercardProvider>({
 installSessionTitleRegistrar((target, label, display) => {
   let active = true;
   let release: (() => void) | undefined;
-  // The registrar promise lets producers finish mounting before this lookup.
   const provider = bootstrap.providerFor(target);
   if (provider) {
     void bootstrap
@@ -42,11 +41,7 @@ installSessionTitleRegistrar((target, label, display) => {
 });
 
 async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigger): Promise<void> {
-  if (
-    // Touch pointers are rejected by sessionProgressHoverTargetFromEvent below.
-    trigger === "pointer" &&
-    !globalThis.matchMedia?.("(hover: hover)").matches
-  ) {
+  if (trigger === "pointer" && !globalThis.matchMedia?.("(hover: hover)").matches) {
     return;
   }
   const target = sessionProgressHoverTargetFromEvent(event);
@@ -70,5 +65,4 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   );
 }
 
-// The native link/title remains usable when optional hovercard code cannot load.
 bootstrap.install((event, trigger) => activateHovercard(event, trigger).catch(() => undefined));

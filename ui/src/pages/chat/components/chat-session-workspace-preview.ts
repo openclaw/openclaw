@@ -37,7 +37,6 @@ export function openWorkspaceItem(
     intent?: "navigate";
     line?: number | null;
     revalidate?: boolean;
-    /** Document links must validate their captured source before even a dirty tab is selected. */
     revalidateBeforeSelect?: boolean;
     label: string;
     resolveError?: (error: unknown) => string | undefined;
@@ -68,7 +67,6 @@ export function openWorkspaceItem(
       ];
     }),
   );
-  // Unknown aliases resolve through the existing authorized loader before any temporary tab retires.
   const begin = (readResult: typeof load, resolvedKey?: string) => {
     const request = {
       kind: "loading",
@@ -102,7 +100,6 @@ export function openWorkspaceItem(
       }
       workspace.previews = [...workspace.previews];
     }
-    // Reopening an unavailable file retries its read without creating another tab.
     if (preview.content.kind === "unavailable") {
       preview.content = request;
       workspace.previews = [...workspace.previews];

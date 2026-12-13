@@ -85,10 +85,7 @@ export class AcpSessionManager {
   private readonly actorQueue = new SessionActorQueue();
   private readonly runtimeHandles = new ManagerRuntimeHandleCache();
   private readonly activeTurnBySession = new Map<string, ActiveTurnState>();
-  // Live runTurn instances per actor and request ID; the run ID's terminal signal belongs to
-  // whichever same-ID instance actually reaches a terminal state, never to a cancelled duplicate.
   private readonly liveTurnRequests = new Map<string, number>();
-  // Disposal aborts in-flight and later turns of this retired instance.
   private readonly lifecycle = new AbortController();
   private readonly producerOwner = {};
   private readonly turnLatencyStats: TurnLatencyStats = {
@@ -109,7 +106,6 @@ export class AcpSessionManager {
         );
         return { isCurrent: ownership.isCurrent, release: ownership.release };
       },
-      /** Evicts only the captured runtime generation; old handles close in the background. */
       forceDiscardSessionRuntime: async (params) => {
         params.assertCurrent?.();
         if (params.isCurrent && !params.isCurrent()) {
@@ -260,7 +256,6 @@ export class AcpSessionManager {
       });
       return {
         ...initialized,
-        // Deletion and shutdown may have already released this exact handle.
         closeRuntimeOnFailure: () =>
           this.withSessionActor(target, () =>
             this.runtimeHandles.close({
@@ -381,10 +376,6 @@ export class AcpSessionManager {
     });
   }
 
-  /**
-   * Runs one ACP turn as a session-controller turn on its target session.
-   * A same-session caller's turn is inherited; any other caller waits in the target's mailbox.
-   */
   async runTurn(input: AcpRunTurnInput): Promise<void> {
     const target = resolveAcpSessionTarget(input);
     const { storePath, storeSessionKey } = resolveSessionStorePathForAcp({
@@ -447,8 +438,6 @@ export class AcpSessionManager {
       return terminal;
     };
     try {
-      // The mailbox reservation is synchronous, preserving arrival order. Its settlement
-      // owns queued terminal persistence so Stop cannot acknowledge an unfinished writer.
       await withSessionTurn(
         {
           ...target,
@@ -537,7 +526,6 @@ export class AcpSessionManager {
     }
   }
 
-  /** Cancels captured ACP invocations, or the idle backend when no turn was accepted. */
   async cancelSession(input: AcpCancelSessionInput): Promise<void> {
     await runManagerCancelSession({
       ...input,

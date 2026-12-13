@@ -16,13 +16,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Stores a fresh owner device key for `clawId` the way the Control UI does, returning its signer.
 async function storeDeviceKey(clawId: string): Promise<StatementSigner> {
   vi.stubGlobal("indexedDB", new IDBFactory());
   return await ensureOwnerDeviceSigner(clawId);
 }
 
-// An owner device certificate for `device`, issued by `issuer`.
 function cert(
   device: StatementSigner,
   issuer: StatementSigner,

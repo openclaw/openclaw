@@ -37,7 +37,6 @@ function computeDiff(
     return orig.some((value, index) => compare(value, curr[index], null, depth + 1));
   }
 
-  // A null path compares array contents without emitting their individual fields.
   function compare(
     orig: unknown,
     curr: unknown,
@@ -110,9 +109,6 @@ export function computeRawDiff(
     viewState.rawDiffCache = { original, current, diff };
     return diff;
   } catch {
-    // While the lazy JSON5 parser is still loading, a parse failure may be
-    // transient; skip the cache so the next render retries instead of pinning
-    // an empty diff for this text pair.
     if (isJson5Warm()) {
       viewState.rawDiffCache = { original, current, diff: [] };
     }
