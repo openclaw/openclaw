@@ -95,14 +95,39 @@ describe("session selection hydration", () => {
     expectRoster(sessions, "main", result);
     expect(reads).toBe(2);
   });
+  it("rehydrates an observed archive without opening the navigation roster", async () => {
+    const archived = row("agent:main:archived", 1, { archived: true });
+    const reads: unknown[] = [];
+    const request = listRequest((params) => {
+      reads.push(params?.archived);
+      return sessionsResult([archived]);
+    });
+    const h = createSubscriptionHydrationHarness(request, "main", { initialRosterVisible: false });
+    onTestFinished(() => h.sessions.dispose());
+    const scope = { agentId: "main", archivedFilter: "archived" } as const;
+    onTestFinished(h.sessions.subscribeList(scope, () => {}));
+    h.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true]);
+    h.disconnect();
+    h.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true, true]);
+    expect(h.sessions.listSnapshot(scope).result?.sessions).toEqual([archived]);
+    expect(h.sessions.state.result).toBeNull();
+  });
   it("parks hidden roster reads without retiring an in-flight window or an explicit consumer", async () => {
     const pending = createDeferred<SessionsListResult>();
-    const agents: unknown[] = [];
+    const agents: string[] = [];
     const request = listRequest((params) => {
-      agents.push(params?.agentId);
+      const agentId = params?.agentId;
+      if (typeof agentId !== "string") {
+        throw new Error("Session query has no agent owner");
+      }
+      agents.push(agentId);
       return agents.length === 1
         ? pending.promise
-        : sessionsResult([row(`agent:${params?.agentId}:active`)]);
+        : sessionsResult([row(`agent:${agentId}:active`)]);
     });
     const h = createSubscriptionHydrationHarness(request, "main", { initialRosterVisible: false });
     onTestFinished(() => h.sessions.dispose());
