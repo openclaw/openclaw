@@ -493,7 +493,11 @@ export async function installPackageDir<
       );
     }
   } catch (err) {
-    return await fail(`${params.copyErrorPrefix}: ${String(err)}`, err);
+    const detail =
+      hasErrnoCode(err, "ERR_FS_CP_DIR_TO_NON_DIR") || hasErrnoCode(err, "ERR_FS_CP_NON_DIR_TO_DIR")
+        ? "A file and a folder have the same name on this drive. Choose another version."
+        : String(err);
+    return await fail(`${params.copyErrorPrefix}: ${detail}`, err);
   }
 
   try {
