@@ -73,13 +73,10 @@ export type CommandOptions = CommandInputOptions & {
   executionScopeKey?: string;
   timeoutMs?: number;
   cwd?: string;
-  /** Synchronous admission with the spawned PID and argv, before input is released. */
   beforeInput?: (pid: number, argv?: readonly string[]) => void;
-  /** Prepare physical source facts after startup, before the final synchronous input grant. */
   prepareInput?: (pid: number, argv?: readonly string[]) => Promise<void>;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
-  /** Operation-owned output of resolveCommandEnv. */
   preparedEnv?: NodeJS.ProcessEnv;
   windowsVerbatimArguments?: boolean;
   noOutputTimeoutMs?: number;
@@ -87,21 +84,15 @@ export type CommandOptions = CommandInputOptions & {
   maxOutputBytes?: number | { stdout?: number; stderr?: number };
   maxCombinedOutputBytes?: number;
   outputCapture?: CommandOutputCaptureOption;
-  /** Observe raw output without owning child lifecycle. Return false to stop the command. */
   onOutputChunk?: (chunk: Buffer, stream: CommandOutputStream) => boolean | void;
-  /** Accept a successful exit when only the selected diagnostic output stream failed. */
   tolerateOutputError?: { stdout?: boolean; stderr?: boolean };
-  /** Terminate when the selected output stream emits an error. */
   terminateOnOutputError?: CommandOutputErrorOption;
   terminateOnOutputLimit?: CommandOutputLimitOption;
   maxPreservedOutputLines?: number;
   preserveOutputLine?: PreserveOutputLine;
   killProcessTree?: boolean;
-  /** Join owned descendants even after a successful root exits. */
   requireProcessTreeExtinction?: boolean;
-  /** Initial signal for direct-child and graceful process-group cancellation. */
   killSignal?: NodeJS.Signals | number;
-  /** Grace between graceful termination and the force-kill fallback. */
   killGraceMs?: number;
 };
 
@@ -112,7 +103,6 @@ export async function runCommandWithTimeout(
   return await runCommandWithOutputEncoding(argv, optionsOrTimeout, false);
 }
 
-/** Run a command whose stdout and stderr are defined to be UTF-8 on every platform. */
 export async function runUtf8CommandWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -126,7 +116,6 @@ export type BufferSpawnResult = Omit<SpawnResult, "stdout" | "stderr"> & {
   windowsEncoding: string | null;
 };
 
-/** Preserve the ordinary process lifecycle while deferring decoding to its consumer. */
 export async function runCommandBuffersWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -134,7 +123,6 @@ export async function runCommandBuffersWithTimeout(
   return await runCommandWithOutputEncoding(argv, optionsOrTimeout, false, true);
 }
 
-/** Retain raw bytes with UTF-8 capture boundaries, independent of the Windows console page. */
 export async function runUtf8CommandBuffersWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -362,22 +350,15 @@ async function runCommandWithOutputEncoding(
   };
   const onExit = (code: number | null, signalValue: NodeJS.Signals | null) => {
     childExitState = { code, signal: signalValue };
-    // Successful tree output belongs to its command deadline, not the diagnostic
-    // idle cutoff. Failed, terminated, and unowned output still gets a bounded drain.
     if (!ownsOutputDeadline || code !== 0 || termination) {
       boundOutput();
     }
-    // An inner timeout can become an ordinary failed exit while its descendants survive.
-    // Retain the existing tree owner through its drain without changing that exit result.
     if (killProcessTree && !termination && (code !== 0 || options.requireProcessTreeExtinction)) {
       terminationController.terminate();
     }
   };
 
   const cancel = (reason: Exclude<CommandTerminationReason, "exit">, eofGraceElapsed = false) => {
-    // Failed roots already own a drain; later deadlines must preserve their exit result.
-    // Successful POSIX roots retain deadline ownership of inherited descendants.
-    // Output caps remain meaningful for bytes drained after either exit.
     if (
       termination ||
       commandSettled ||
@@ -402,19 +383,16 @@ async function runCommandWithOutputEncoding(
         return;
       }
       if (!eofGraceElapsed) {
-        // EOF can follow root exit by a poll turn; bound that grace without renewing the command deadline.
         eofGraceTimer ??= setProcessTimeout(() => cancel(reason, true), EXIT_STDIO_GRACE_MS);
         return;
       }
     }
     eofGraceTimer?.clear();
     termination = reason;
-    // Keep the caller's file pinned through broker admission, even after cancellation.
     if (waitingForSpawn && !stdinFile) {
       startupCanceled.resolve(reason);
     }
     if (childExitState) {
-      // An escaped pipe holder can survive group termination; bound its final drain.
       boundOutput();
     }
     terminationController.cancel();
@@ -662,8 +640,6 @@ async function runCommandWithOutputEncoding(
     }
     if (interrupted) {
       clearTimers();
-      // The result cannot claim extinction before admission settles. Keep the same
-      // termination owner through late readiness and final output drainage.
       void processCleanup.finally(() => release?.dispose()).catch(() => {});
       const stopped = createInterruptedCommandOutcome({
         reason: interrupted,
@@ -687,7 +663,6 @@ async function runCommandWithOutputEncoding(
   let inputAdmissionError: Error | undefined;
   if (guardedInput && nodeChild) {
     nodeChild.stdin?.once("error", (cause) => {
-      // Execa preserves the child's result when it closes input early; other faults still cancel.
       if (hasErrnoCode(cause, "EPIPE")) {
         return;
       }
@@ -699,7 +674,6 @@ async function runCommandWithOutputEncoding(
         throw new Error("Child input admission has no spawned process");
       }
       if (options.prepareInput) {
-        // Preparation retains caller resources even when the child exits first.
         await options.prepareInput(nodeChild.pid, nodeChild.spawnargs);
       }
       signal?.throwIfAborted();
@@ -713,12 +687,10 @@ async function runCommandWithOutputEncoding(
         }
         throw new TypeError("Child input admission must complete synchronously");
       }
-      // A partial write or synchronous stream failure cannot claim withheld input.
       inputReleased = true;
       nodeChild.stdin.end(input);
     } catch (cause) {
       inputAdmissionError = toErrorObject(cause, "Child input admission failed");
-      // EOF releases children blocked on input; keep it withheld until process exit.
       cancel("signal");
     }
   }
@@ -742,7 +714,6 @@ async function runCommandWithOutputEncoding(
   });
   const resolvedSignal =
     completed.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
-  // An explicit POSIX tree join already confirmed extinction in the exit handler.
   if (
     cleanup === "normal" &&
     resolvedSignal &&
@@ -754,8 +725,6 @@ async function runCommandWithOutputEncoding(
     throw failedProcess(inputAdmissionError, cleanup);
   }
   throwOutputError(cleanup);
-  // Patched Node can report null/null after a cmd.exe shim exits. Execa turns
-  // that into a cause-less failure; preserve the shim fallback only post-spawn.
   const isCauseLessWindowsShimResult =
     result &&
     !termination &&
