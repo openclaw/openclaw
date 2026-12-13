@@ -250,7 +250,7 @@ function createResponsesTransportExecutor(config: {
             model,
             context,
             responsesOptions,
-            persistent: Boolean(persistent),
+            persistent,
             nativeEndpoint,
             asyncToolExecutionEligible,
           });
@@ -372,7 +372,7 @@ function createResponsesTransportExecutor(config: {
           requestSignal = firstEvent.signal;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: initialRequest,
+            request: persistent ? persistent.wireRequest(initialRequest) : initialRequest,
             requestOptions,
             model,
             encodeBody,
@@ -390,9 +390,10 @@ function createResponsesTransportExecutor(config: {
               requestedTier = attempt.request.service_tier;
               contextUsageEligible &&= attempt.kind === "initial";
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
-              continuationBaseline = attempt.request.previous_response_id
-                ? (params as ResponsesContinuationRequest)
-                : (attempt.request as ResponsesContinuationRequest);
+              continuationBaseline =
+                persistent || attempt.request.previous_response_id
+                  ? (params as ResponsesContinuationRequest)
+                  : (attempt.request as ResponsesContinuationRequest);
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               return withProviderResponseHook({
                 stream: observeResponsesStream(

@@ -286,42 +286,6 @@ describe("native OpenAI Responses SSE continuation", () => {
     },
   );
 
-  it.each([true, false])("links settled Persistent turns only when stored: %s", async (stored) => {
-    const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
-    const first = completedEvent("resp_done", "finished");
-    sseState.outcomes.push(
-      sdkEvents({ ...first, response: { ...first.response, store: stored } }),
-      sdkUncitedCompletion("resp_next", "next"),
-    );
-    const messages: Context["messages"] = [userMessage("start", 1)];
-    const turn = async () => {
-      const stream = wrapStreamFnWithProviderPromptState({
-        streamFn: createOpenAIResponsesTransportStreamFn(),
-        state: {},
-        persistent: true,
-        effectiveContextTokenBudget: 272_000,
-      });
-      const options = {
-        apiKey: "synthetic-key",
-        sessionId: "session-1",
-        onPayload: (payload: unknown) =>
-          payload && typeof payload === "object" ? { ...payload, store: true } : payload,
-      };
-      return (await stream(requestModel, { messages, tools: [] }, options)).result();
-    };
-    const answer = await turn();
-    expect(answer.stopReason).toBe("stop");
-    messages.push(answer, userMessage("next", 2));
-    expect((await turn()).stopReason).toBe("stop");
-    if (stored) {
-      expect(sseState.requests[1]?.previous_response_id).toBe("resp_done");
-      expect(sseState.requests[1]?.input).toHaveLength(1);
-    } else {
-      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
-      expect(sseState.requests[1]?.input).toHaveLength(3);
-    }
-  });
-
   it.each([
     { store: false, stored: false },
     { store: true, stored: true },

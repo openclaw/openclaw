@@ -4,6 +4,8 @@ import type {
   OpenAIResponsesOptions,
   OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
+import { isTimingItem } from "./openai-responses-input-replay.js";
+import type { PersistentResponsesTurn } from "./openai-responses-persistent-turn.js";
 import {
   assertCodeModeResponsesToolSurface,
   enforceCodeModeResponsesToolSurface,
@@ -23,10 +25,18 @@ export function applyOpenAIResponsesRequestToolPolicy({
   model: Model;
   context: Context;
   responsesOptions: OpenAIResponsesOptions | undefined;
-  persistent: boolean;
+  persistent: PersistentResponsesTurn | undefined;
   nativeEndpoint: boolean;
   asyncToolExecutionEligible: boolean;
 }): void {
+  if (
+    !persistent &&
+    nativeEndpoint &&
+    Array.isArray(params.input) &&
+    params.input.some(isTimingItem)
+  ) {
+    params.input = params.input.filter((item) => !isTimingItem(item));
+  }
   if (persistent) {
     if (
       !nativeEndpoint ||
@@ -42,7 +52,7 @@ export function applyOpenAIResponsesRequestToolPolicy({
       );
     }
     Object.assign(params, {
-      reasoning: { experimental: { persistent: { deadline: "24h" } } },
+      reasoning: persistent.reasoning,
       tools: [...(params.tools ?? []), { type: "clock" }],
     });
     if (!params.include?.includes("reasoning.encrypted_content")) {

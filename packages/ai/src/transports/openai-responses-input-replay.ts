@@ -45,7 +45,7 @@ type ResponsesTimingItem = {
   id: string;
 };
 
-function isTimingItem(item: unknown): item is ResponsesTimingItem {
+export function isTimingItem(item: unknown): item is ResponsesTimingItem {
   if (!isRecord(item) || typeof item.id !== "string") {
     return false;
   }
