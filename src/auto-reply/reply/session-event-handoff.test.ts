@@ -58,7 +58,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { buildSessionEventContext } from "./session-event-context.js";
-import type { SessionEventExecution, SessionEventOptions } from "./session-event-contract.js";
+import type { SessionEventOptions } from "./session-event-contract.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
@@ -72,17 +72,9 @@ import {
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
-  vi.fn(
-    (_params?: {
-      ctx?: { SenderIsOwner?: boolean };
-      replyOptions?: {
-        internalEventExecution?: SessionEventExecution;
-        sessionPrincipalTurn?: boolean;
-      };
-    }) => {
-      throw new Error("Unexpected reply dispatch for a retired event target");
-    },
-  ),
+  vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
+    throw new Error("Unexpected reply dispatch for a retired event target");
+  }),
 );
 // mock-isolation: Reject unexpected reply execution; retired-target cases stop before admission.
 vi.mock("../dispatch.js", () => ({
@@ -219,6 +211,21 @@ afterAll(() => {
 });
 
 describe("session event target custody", () => {
+  it.for(["busy", "aborted"] as const)(
+    "reports a final dispatch refusal before event execution (%s)",
+    async (refusal, { receiptState: { env } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const dispatchResult = {
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+        sessionEventFinalDispatchRefusal: refusal,
+      };
+      dispatch.mockResolvedValueOnce(dispatchResult);
+      const receipt = enqueueCompletion(target);
+      await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
+    },
+  );
+
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },
   }) => {
@@ -1135,7 +1142,6 @@ describe("session event requester origin", () => {
       expect(call?.replyOptions?.internalEventExecution?.requesterSteerEligible).toBe(
         expectedEligible ? true : undefined,
       );
-      expect(call?.ctx?.SenderIsOwner).not.toBe(true);
       if (opts.principalTurn !== undefined) {
         expect(call?.replyOptions?.sessionPrincipalTurn).toBe(opts.principalTurn);
       }

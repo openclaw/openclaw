@@ -70,6 +70,20 @@ struct JPEGTranscoderTests {
         #expect(out.heightPx == 2000)
     }
 
+    @Test func `quality retries reuse each thumbnail size`() throws {
+        let data = try self.makeSolidJPEG(width: 256, height: 128)
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let thumbnail = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        var requests = [Int]()
+        #expect(throws: JPEGTranscodeError.self) {
+            _ = try JPEGTranscoder.encodeToBudget(maxPixelSize: 256, quality: 0.9, maxBytes: 1) { size in
+                requests.append(size)
+                return thumbnail
+            }
+        }
+        #expect(requests == [256])
+    }
+
     @Test func `respects max bytes`() throws {
         let input = try makeNoiseJPEGFixture(width: 1600, height: 1200)
         let uncapped = try JPEGTranscoder.transcodeToJPEG(imageData: input, maxWidthPx: 1600, quality: 0.95)
