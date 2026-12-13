@@ -596,6 +596,78 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 
 describe("slack delivery trace goldens", () => {
   const store = createSlackSessionStoreFixture("slack-progress-clarification-");
+  it.each(["thread", "request"] as const)(
+    "accepts a plain reply only during an unanswered channel %s turn",
+    async (kind) => {
+      const channel = kind === "thread" ? "CSLACKPARTICIPATION" : "CSLACKREQUEST";
+      const threadTs = kind === "thread" ? "1767225599.000001" : INBOUND_TS;
+      const { client, requests } = createSlackHttpRecorder();
+      traceState.client = client as unknown as Record<string, unknown>;
+      const ingress = createSlackSystemEventTestHarness();
+      const ctx = createInboundSlackTestContext({
+        app: Object.assign(ingress.ctx.app, { client }),
+        defaultRequireMention: true,
+        cfg: {
+          session: { store: store.makeTmpStorePath().storePath },
+          messages: { ackReactionScope: "off", inbound: { debounceMs: 0 } },
+          channels: {
+            slack: {
+              requireMention: true,
+              replyToMode: kind === "thread" ? "all" : "off",
+              implicitMentions: { replyToBot: false, threadParticipation: true },
+              streaming: { mode: "off" },
+            },
+          },
+        },
+      });
+      ctx.readRuntimeContext = async () => ctx;
+      ctx.isRuntimePolicyCurrent = () => true;
+      ctx.resolveChannelName = async () => ({ name: "participation-test", type: "channel" });
+      ctx.resolveUserName = async (id) => ({ name: id });
+      ctx.runtime.error = traceRuntimeError.mockClear();
+      const handle = createSlackMessageHandler({ ctx });
+      registerSlackMessageEvents({
+        ctx,
+        handleSlackMessage: (event, opts) => handle(event, { ...opts, awaitDispatch: true }),
+      });
+      const send = (text: string, ts: string, root?: string) =>
+        ingress.getHandler("message")!({
+          body: { api_app_id: "A1", team_id: "T1" },
+          event: {
+            type: "message",
+            channel,
+            channel_type: "channel",
+            user: USER_ID,
+            text,
+            ts,
+            thread_ts: root,
+            parent_user_id: root ? USER_ID : undefined,
+          },
+        });
+      const turns: CapturedTurn["ctxPayload"][] = [];
+      traceState.scriptTurn = async (turn) => {
+        turns.push(turn.ctxPayload);
+        if (turns.length === 1) {
+          await turn.replyOptions?.turnAdoptionLifecycle?.onAdopted();
+          await send("Plain correction", "1767225601.000001", threadTs);
+          expect(turns).toHaveLength(2);
+          expect(turns[1]).toMatchObject({
+            SessionKey: turns[0]?.SessionKey,
+            ImplicitMentionKinds: ["bot_thread_participant"],
+          });
+          expect(requests.filter((request) => request.method.startsWith("chat."))).toEqual([]);
+        }
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      };
+      await send("<@B1> Start work", INBOUND_TS, kind === "thread" ? threadTs : undefined);
+      expect(traceRuntimeError).not.toHaveBeenCalled();
+      expect(turns).toHaveLength(2);
+      await send("Too late", "1767225602.000001", threadTs);
+      expect(turns).toHaveLength(2);
+      expect(requests.filter((request) => request.method.startsWith("chat."))).toEqual([]);
+    },
+  );
+
   const cases = [
     { channelType: "channel", progress: { style: "compact" }, replyToMode: "off" },
     { channelType: "channel", progress: { style: "card", toolProgress: true }, replyToMode: "off" },
@@ -700,7 +772,7 @@ describe("slack delivery trace goldens", () => {
         channelSession,
         channelSession,
         ...(replyToMode === "off" ? [channelSession] : []),
-        `${channelSession}:thread:${INBOUND_TS}`,
+        ...(channelType === "mpim" ? [`${channelSession}:thread:${INBOUND_TS}`] : []),
       ]);
     expect
       .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))
