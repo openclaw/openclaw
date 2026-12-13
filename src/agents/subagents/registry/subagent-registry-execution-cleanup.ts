@@ -22,10 +22,12 @@ import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runne
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
+import { isDeliveryTerminalForRequesterSettle } from "./subagent-delivery-state.js";
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
 import {
   getCurrentSubagentRunOwner,
   getSubagentRunsForChildSession,
+  getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -160,12 +162,57 @@ async function hasActiveBinding(sessionKey: string) {
   }
 }
 
+function pendingDescendantReview(entry: SubagentRunRecord) {
+  if (
+    entry.execution.outcome?.status !== "ok" ||
+    entry.cleanupCompletedAt !== undefined ||
+    entry.completion?.reviewedFinal ||
+    entry.suppressCompletionDelivery ||
+    entry.suppressAnnounceReason ||
+    isDeliveryTerminalForRequesterSettle(entry)
+  ) {
+    return false;
+  }
+  if (entry.wakeOnDescendantSettle) {
+    return true;
+  }
+  for (const child of getSubagentRunsForRequesterSession(entry.childSessionKey)) {
+    if (
+      (child.requesterTurnRunId ?? subagentRuns.getRequesterRunInstance(child)?.runId) ===
+        entry.runId &&
+      !isDeliveryTerminalForRequesterSettle(child)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function taskForReview(sessionKey: string, runId: string) {
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    const receipt = child.delivery?.requesterDelivery;
+    if (receipt?.state !== "consumed" || receipt.runId !== runId) {
+      continue;
+    }
+    const instance = subagentRuns.getRequesterRunInstance(child);
+    const parent = instance && subagentRuns.get(instance.runId);
+    if (parent && pendingDescendantReview(parent)) {
+      return parent;
+    }
+  }
+  return undefined;
+}
+
 export async function captureSubagentProcessTask(
   runId: string,
   session: { sessionKey?: string; agentId?: string; sessionId?: string },
 ) {
-  const entry = subagentRuns.get(runId);
-  if (!entry || entry.childSessionKey !== session.sessionKey || hasSubagentRunEnded(entry)) {
+  const registered = subagentRuns.get(runId);
+  if (!session.sessionKey || (registered && hasSubagentRunEnded(registered))) {
+    return undefined;
+  }
+  const entry = registered ?? taskForReview(session.sessionKey, runId);
+  if (!entry || entry.childSessionKey !== session.sessionKey) {
     return undefined;
   }
   const owner = resolveSubagentChildAuthority(entry);
@@ -186,7 +233,8 @@ function holdsProcesses(run: SubagentRunRecord) {
   return (
     !hasSubagentRunEnded(run) ||
     isYieldedSubagentRun(run) ||
-    run.suppressAnnounceReason === "steer-restart"
+    run.suppressAnnounceReason === "steer-restart" ||
+    pendingDescendantReview(run)
   );
 }
 

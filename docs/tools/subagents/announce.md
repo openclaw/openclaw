@@ -399,7 +399,9 @@ after `sessions_yield`. It comes from OpenClaw's process records, not the child'
 Each list shows at most five commands and says how many more were left out. The
 section is left out when there is nothing to report. It is read when the
 completion is built and does not wait for the stop to finish. Visible spawned
-sessions keep their commands, so they get no such section. A single announce that
+sessions keep their commands. A command started in a bound conversation stays
+with that conversation, even if it is later unbound. An active binding at
+follow-up completion also keeps the command running. A single announce that
 delivers only frozen terminal facts, without reading the child session, leaves it
 out too.
 

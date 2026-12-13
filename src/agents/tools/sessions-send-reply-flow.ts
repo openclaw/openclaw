@@ -444,7 +444,50 @@ export async function finishSessionsSendReply(params: {
     const { describeEndedSubagentCommands } =
       await import("../subagents/registry/subagent-registry-execution-cleanup.js");
     const { subagentRuns } = await import("../subagents/registry/subagent-registry-memory.js");
-    const commands = await describeEndedSubagentCommands(subagentRuns.get(runId));
+    const expected = subagentRuns.get(runId);
+    const { isSameSubagentRunOwner } =
+      await import("../subagents/registry/subagent-run-generation.js");
+    if (expected && expected.execution.endedAt === undefined) {
+      const { subscribeSubagentRunChanges } =
+        await import("../subagents/registry/subagent-registry-publication.js");
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          unsubscribe();
+          clearTimeout(timer);
+          params.signal?.removeEventListener("abort", finish);
+          resolve();
+        };
+        const check = () => {
+          const current = subagentRuns.get(runId);
+          if (
+            !isSameSubagentRunOwner(current, expected) ||
+            current?.execution.endedAt !== undefined
+          ) {
+            finish();
+          }
+        };
+        const unsubscribe = subscribeSubagentRunChanges("persistence", check);
+        const timer = setTimeout(finish, Math.max(0, params.deadlineAtMs - Date.now()));
+        params.signal?.addEventListener("abort", finish, { once: true });
+        if (params.signal?.aborted) {
+          finish();
+        } else {
+          check();
+        }
+      });
+    }
+    const entry = subagentRuns.get(runId);
+    if (
+      !entry ||
+      !isSameSubagentRunOwner(entry, expected) ||
+      entry.execution.endedAt === undefined
+    ) {
+      return accepted();
+    }
+    const commands = await describeEndedSubagentCommands(entry);
+    if (params.signal?.aborted || Date.now() >= params.deadlineAtMs) {
+      return accepted();
+    }
     if (commands) {
       commandNotice = wrapPromptDataBlock({ label: "Commands left behind", text: commands });
     }
