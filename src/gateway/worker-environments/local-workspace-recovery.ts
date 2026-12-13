@@ -7,6 +7,7 @@ import { root, type Root } from "../../infra/fs-safe.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import { resolveSessionWorkerPlacementContext } from "../session-worker-placement-context.js";
+import { readLocalWorkspaceGitExclusions } from "./local-workspace-inventory.js";
 import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
@@ -20,7 +21,10 @@ import {
 } from "./workspace-manifest-comparison.js";
 import { parseWorkspaceManifestPair, workspaceManifestPaths } from "./workspace-manifest-worker.js";
 import { manifestPath, MAX_RECONCILIATION_FILE_BYTES } from "./workspace-manifest.js";
-import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
+import {
+  isDerivedWorkspacePath,
+  isIgnoredWorkspaceBuildOutput,
+} from "./workspace-path-exclusions.js";
 import { hasWorkerWorkspaceResultRef } from "./workspace-result-staging.js";
 
 type RecoveryState = Pick<
@@ -96,21 +100,23 @@ async function openRecoverableFile(
       "Recovery requires an unstaged guest checkpoint or a settled local workspace; existing receipts were preserved",
     );
   }
+  const canonical = advice?.inCanonical === undefined ? await state.canonicalPaths() : undefined;
+  if (advice?.inCanonical || canonical?.has(selectedPath)) {
+    throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
+  }
   const source = path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
   const file = await stateRoot.open(source);
   try {
-    let inCanonical = advice?.inCanonical;
-    if (!advice && file.stat.size > MAX_RECONCILIATION_FILE_BYTES) {
-      const snapshot = await state.inspectResult();
-      if (snapshot.kind === "scan") {
-        inCanonical = snapshot.oversizedFiles?.find(([filePath]) => filePath === selectedPath)?.[1];
-      }
-      if (inCanonical === undefined) {
+    if (!advice && canonical && file.stat.size > MAX_RECONCILIATION_FILE_BYTES) {
+      const ignored = await readLocalWorkspaceGitExclusions(
+        owner.worktree.path,
+        selected.projection_path,
+        canonical,
+        selectedPath,
+      );
+      if (isIgnoredWorkspaceBuildOutput(selectedPath, ignored.paths)) {
         throw new Error("Select a retained workspace file currently left out of synchronization");
       }
-    }
-    if (inCanonical ?? (await state.canonicalPaths()).has(selectedPath)) {
-      throw new Error("Cannot relocate a source file already admitted to the canonical workspace");
     }
     if (
       file.stat.size <= MAX_RECONCILIATION_FILE_BYTES &&

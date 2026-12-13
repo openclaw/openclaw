@@ -137,14 +137,11 @@ export function parseLocalWorkspaceSourcePaths(value: string): string[] {
   return paths;
 }
 
-/**
- * Read guest ignore files with the host's index/config, never guest Git metadata.
- * Lists only build-output roots: `isIgnoredWorkspaceBuildOutput` is the sole consumer of `paths`.
- */
 export async function readLocalWorkspaceGitExclusions(
   root: string,
   projection: string,
   retainedPaths: ReadonlySet<string>,
+  selectedPath?: string,
 ) {
   const listed = await requireGitBuffer(root, [
     `--work-tree=${projection}`,
@@ -153,10 +150,10 @@ export async function readLocalWorkspaceGitExclusions(
     "--others",
     "--ignored",
     "--exclude-standard",
-    "--directory",
     "-z",
-    "--",
-    ...IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
+    ...(selectedPath === undefined
+      ? ["--directory", "--", ...IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS]
+      : ["--", `:(literal)${selectedPath}`]),
   ]);
   return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
 }

@@ -21,6 +21,7 @@ import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "./workspace-conflicts.js";
+import { MAX_WORKSPACE_INVENTORY_TOTAL_BYTES } from "./workspace-inventory-limits.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
 type WorkspaceRecoveryFixture = {
@@ -523,6 +524,13 @@ export async function proveOversizedWorkspaceRecovery(
     await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
       store.update(store.get()!, { pending_ref: null }),
     );
+  } else {
+    const growing = path.join(projection, "growing.bin");
+    await writeOversizedFile(growing, "retained output");
+    await fs.truncate(growing, MAX_WORKSPACE_INVENTORY_TOTAL_BYTES + 1);
+    const moved = await recover("growing.bin");
+    expect((await fs.stat(moved.path)).size).toBe(MAX_WORKSPACE_INVENTORY_TOTAL_BYTES + 1);
+    await expectMissing(projection, "growing.bin");
   }
   const { openOpenClawStateDatabase } = await import("../../state/openclaw-state-db.js");
   const { createWorkerSessionPlacementStore } = await import("./placement-store.js");
