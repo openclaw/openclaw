@@ -762,11 +762,12 @@ it("ignores manual and unrelated automation replies in a former conversation", a
     [run.runId]: [
       { ...userText("Check manually"), timestamp: reviewAt - 10 },
       { ...statusLine("failed", "Manual check"), timestamp: reviewAt + 5 },
+      { ...scheduledReply(), content: "Checked" },
       {
-        ...scheduledReply(),
+        ...statusLine("failed", "Other automation"),
+        timestamp: reviewAt + 80,
         openclawAutomation: { ...scheduledReply().openclawAutomation, jobId: "other" },
       },
-      { ...scheduledReply(), content: "Checked" },
     ],
   });
   expect(statusText(await render())).toMatch(/^On.*all succeeded/);
