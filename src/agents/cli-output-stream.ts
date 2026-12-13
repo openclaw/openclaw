@@ -498,7 +498,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const completedInterim = interim && completedText;
       const settled: CliOutput = {
         ...result,
-        ...(keepStreamed ? { preservedToolSplit: true } : {}),
+        ...(keepStreamed && completedText ? { preservedToolSplit: true } : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),

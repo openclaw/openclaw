@@ -216,16 +216,18 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
 const answer = "Three orders are due today.";
 const note = "Reading back.";
 const detail = "Two are already packed.";
+const fullAnswer = detail + "\n\n" + answer;
 
 it.each([
-  ["continuation", note, answer, true, answer, detail],
-  ["empty continuation", note, "", true, note + "\n\n" + answer, detail],
-  ["interactive continuation", note, answer, false, note + "\n\n" + answer, detail],
-  ["announcement", note, answer, true, answer],
-  ["missing native passage", note, answer, true, answer],
-  ["quiet chat", detail, answer, false, detail + "\n\n" + answer],
-  ["empty result", note, "", true, note + "\n\n" + answer],
-  ["silence", note, "NO_REPLY", true, ""],
+  ["repeated continuation", detail, answer, true, [fullAnswer], fullAnswer],
+  ["continuation", note, answer, true, [detail, answer], detail],
+  ["empty continuation", note, "", true, [detail, note + "\n\n" + answer], detail],
+  ["interactive continuation", note, answer, false, [detail, note + "\n\n" + answer], detail],
+  ["announcement", note, answer, true, [answer]],
+  ["missing native passage", note, answer, true, [answer]],
+  ["quiet chat", detail, answer, false, [fullAnswer]],
+  ["empty result", note, "", true, [note + "\n\n" + answer]],
+  ["silence", note, "NO_REPLY", true, []],
 ] as const)(
   "selects Claude tool-split delivery for %s",
   async (name, first, terminal, finalOnly, expected, earlier?: string) => {
@@ -268,16 +270,14 @@ it.each([
     ];
     const run = await session.run(records);
     expect(run?.meta.error).toBeUndefined();
-    const texts = expected ? [expected] : [];
+    expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(expected);
     if (earlier) {
-      texts.unshift(earlier);
       const { getReplyPayloadMetadata } = await import("../auto-reply/reply-payload.js");
       expect(
         run?.payloads?.map((payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex),
-      ).toEqual([0, 1]);
+      ).toEqual(expected.map((_, index) => index));
     }
-    expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(texts);
-    expect(run?.meta.finalAssistantVisibleText).toBe(expected ? answer : undefined);
+    expect(run?.meta.finalAssistantVisibleText).toBe(expected.length ? answer : undefined);
     if (name === "missing native passage") {
       expect(await loadCliSessionHistoryMessages({ sessionTarget: session.target })).toMatchObject([
         { content: [{ text: first }], endTurn: false, excludeFromContext: true },
