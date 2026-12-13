@@ -15,14 +15,16 @@ import {
 import * as work from "../process/gateway-work-admission.js";
 import { CommandLane } from "../process/lanes.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
-import { mockCronAvailableMemory } from "./service.test-harness.js";
+import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
 import {
   captureCronProviderBackoff,
   watchCronProviderPushback,
 } from "./service/provider-backoff.js";
+import { wakeCronRunQueues } from "./service/run-queue-wake.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { startCronScheduler } from "./service/scheduler-actor.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
@@ -367,6 +369,71 @@ it("checks conditions while every run slot is busy and runs a fired payload when
     finish.resolve();
     await waitForCronRunQueue(state);
     stop(state);
+  }
+});
+
+it("retries a timed condition after a transient run-slot error without evaluating it again", async () => {
+  let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
+  const dueAtMs = nowMs + 1_000;
+  const job = Object.assign(dueJob("timed-condition", nowMs, dueAtMs), {
+    schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
+    trigger: { script: "return { fire: true }" },
+  });
+  const store = await seedJobs([job]);
+  const log = createNoopLogger();
+  const evaluateCronTrigger = vi.fn(async () => ({ kind: "evaluated" as const, fire: true }));
+  const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    cronConfig: { triggers: { enabled: true } },
+    log,
+    evaluateCronTrigger,
+    runIsolatedAgentJob,
+  });
+  const running = await captureCronSchedulerWakeForTest(() => start(state));
+  const runWorker = stateWorker.runOpenClawStateWorkerOperation;
+  let attempts = 0;
+  using _ = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockImplementation((context, run, options) =>
+      runWorker(
+        context,
+        (scope) =>
+          run({
+            ...scope,
+            execute: async (command, executeOptions) => {
+              if (command.type === "cron.reconcileRunSlot" && ++attempts === 1) {
+                throw new Error("temporary run-slot storage failure");
+              }
+              return scope.execute(command, executeOptions);
+            },
+          }),
+        options,
+      ),
+    );
+  try {
+    nowMs = dueAtMs;
+    await running.wake(state);
+    await vi.waitFor(() =>
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ jobId: job.id }),
+        "cron: run slot request failed; still waiting",
+      ),
+    );
+    expect(attempts).toBe(1);
+    expect(evaluateCronTrigger).toHaveBeenCalledOnce();
+    expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+
+    wakeCronRunQueues(state);
+    await vi.waitFor(() => expect(runIsolatedAgentJob).toHaveBeenCalledOnce());
+    await waitForCronRunQueue(state);
+    expect(attempts).toBeGreaterThan(1);
+    expect(evaluateCronTrigger).toHaveBeenCalledOnce();
+    expect((await loadCronStore(store.storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+  } finally {
+    stop(state);
+    await waitForCronRunQueue(state);
   }
 });
 
