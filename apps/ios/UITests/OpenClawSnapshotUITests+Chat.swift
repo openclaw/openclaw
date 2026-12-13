@@ -422,7 +422,7 @@ extension OpenClawSnapshotUITests {
         ])
         let app = try XCTUnwrap(self.app)
         try self.startNewChatFromSidebar()
-        let model = self.inlineModelChip(in: app)
+        let model = app.buttons["chat-composer-inline-model"]
         self.waitForValue("GPT-5.6", of: model)
         let gauge = app.buttons["chat-composer-inline-effort"]
         let mic = app.buttons["chat-dictation-control"]
@@ -467,6 +467,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(send.frame, fixedFrames[3])
         send.tap()
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         self.waitForValue("Atlas Extended Context Research Preview", of: model)
         checkRow(gaugeExpected: true)
         // The far edge of the advertised 44 pt hit target must open Speed, not dictation.
@@ -941,6 +944,22 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "system-notices-recollapsed")
     }
 
+    func testRejectedSendKeepsKeyboardAndDraft() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("/")
+        let send = app.buttons["chat-send-message"]
+        self.waitForEnabled(send)
+        send.tap()
+        self.waitForValue("/", of: input)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        input.typeText("more")
+        XCTAssertEqual(input.value as? String, "/more")
+    }
+
     func testKeyboardOpenPreservesTranscriptAndFollowsLiveEdgeAfterSend() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone keyboard proof only")
         self.launchApp(
@@ -1019,9 +1038,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
-        // The transcript remains rendered while typing,
-        // then the sent turn follows the live edge without a manual redraw or scroll.
-        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
         let sentPrompt = app.staticTexts.matching(
             NSPredicate(format: "label == %@", prompt))
             .firstMatch
@@ -1031,9 +1048,8 @@ extension OpenClawSnapshotUITests {
             .firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["chat-working-status"].waitForNonExistence(timeout: 1))
-        let visibleArea = visibleAreaAboveKeyboard()
-        XCTAssertTrue(reply.frame.intersects(visibleArea))
-        XCTAssertLessThanOrEqual(reply.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertTrue(reply.frame.intersects(transcript.frame))
+        XCTAssertLessThanOrEqual(reply.frame.maxY, input.frame.minY + 1)
         self.assertElementHasRenderedContent(reply, named: "reply after send")
         XCTAssertFalse(app.buttons["Jump to latest reply"].exists)
         self.attachScreenshot(named: "keyboard-transcript-visible-after-send")
