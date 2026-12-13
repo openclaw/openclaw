@@ -493,7 +493,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   throwIfAborted(abortSignal);
 
   let ttsPayload = sendPayload.payload;
-  if (!dryRun) {
+  if (!dryRun && !input.beforeTextSend) {
     const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
@@ -556,6 +556,19 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     Boolean(gateway) &&
     (channelPlugin.actions?.resolveExecutionMode?.({ action, args: params }) === "gateway" ||
       channelPlugin.outbound?.deliveryMode === "gateway");
+  if (
+    input.beforeTextSend &&
+    (usesGatewayAction ||
+      channelPlugin.outbound?.deliveryMode !== "direct" ||
+      (!requiresCoreDelivery &&
+        (channelPlugin.actions?.prepareSendPayload ||
+          (channelPlugin.actions?.handleAction &&
+            channelPlugin.actions.supportsAction?.({ action }) !== false))))
+  ) {
+    throw new Error(
+      "Run requires direct text delivery on this route. Nothing was posted; omit run for a plain send.",
+    );
+  }
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;

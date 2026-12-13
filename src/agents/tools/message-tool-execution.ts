@@ -117,6 +117,9 @@ import {
 } from "./poll-vote-echo.js";
 import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 
+const partialRunNotice =
+  "Only part of the message was delivered. Do not resend it; inspect the destination.";
+
 export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
   const steps = createMessageToolSteps(options, readMessageToolSessionEntry(options));
   let next = steps.next();
@@ -708,8 +711,7 @@ function* createMessageToolSteps(
               return jsonResult({
                 post: "partial",
                 session: "not_started",
-                notice:
-                  "Only part of the message was delivered. Do not resend it; inspect the destination.",
+                notice: partialRunNotice,
               });
             }
             const partialResult = projectScheduledMessageActionPartialResult({
@@ -912,13 +914,18 @@ function* createMessageToolSteps(
               embeddedMessageDelivery.projectPluginMessageDeliveryFact(result.payload);
             let session = "not_started";
             const id = fact?.primaryPlatformMessageId?.trim();
+            const outcome = resolveMessageActionOutcome(result);
+            const partial =
+              fact?.partialDelivery ||
+              result.sendResult?.sentBeforeError ||
+              (!outcome.ok && outcome.sentBeforeError);
             const confirmed =
               !result.dryRun &&
               id &&
               id.toLowerCase() !== "unknown" &&
               fact?.status === "settled" &&
-              !fact.partialDelivery &&
-              resolveMessageActionOutcome(result).ok;
+              !partial &&
+              outcome.ok;
             const message = result.deliveredText;
             if (
               message &&
@@ -950,19 +957,25 @@ function* createMessageToolSteps(
                     : "unknown";
               }
             }
+            let runNotice: string | undefined;
+            if (partial) {
+              runNotice = partialRunNotice;
+            } else if (!confirmed) {
+              runNotice = "Post unconfirmed. Check the destination before retrying.";
+            } else if (!message) {
+              runNotice =
+                "No final delivered text was available. Check the destination; do not resend the post.";
+            } else if (session !== "accepted") {
+              runNotice =
+                session === "not_started"
+                  ? "No turn started. Check the session permissions and target; do not repeat a successful post."
+                  : "Check the destination. Do not repeat a successful post.";
+            }
             response = jsonResult({
               delivery: response.details,
-              post: confirmed ? "confirmed" : "unconfirmed",
+              post: partial ? "partial" : confirmed ? "confirmed" : "unconfirmed",
               session,
-              ...(session === "accepted"
-                ? {}
-                : {
-                    notice: !confirmed
-                      ? "Post unconfirmed. Check the destination before retrying."
-                      : session === "not_started"
-                        ? "No turn started. Check the session permissions and target; do not repeat a successful post."
-                        : "Check the destination. Do not repeat a successful post.",
-                  }),
+              ...(runNotice ? { notice: runNotice } : {}),
             });
           }
           const notice =

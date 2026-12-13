@@ -496,6 +496,29 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           message: "Second agenda.",
         });
         expect(unconfirmed.details).toMatchObject({ post: "unconfirmed", session: "not_started" });
+        vi.spyOn(messageActionRunner, "runMessageAction").mockResolvedValueOnce({
+          kind: "send",
+          action: "send",
+          channel,
+          to,
+          accountId,
+          handledBy: "core",
+          dryRun: false,
+          payload: { ok: false, sentBeforeError: true, messageId: "part-1" },
+          sendResult: {
+            channel,
+            to,
+            via: "direct",
+            mediaUrl: null,
+            deliveryStatus: "partial_failed",
+          },
+        });
+        const partial = await tool.execute("partial", { ...args, run: true });
+        expect(partial.details).toMatchObject({
+          post: "partial",
+          session: "not_started",
+          notice: expect.stringContaining("Do not resend"),
+        });
         expect(sessionsSend).toHaveBeenCalledOnce();
       },
     );

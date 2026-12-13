@@ -103,6 +103,58 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  it.each(["local", "gateway"] as const)(
+    "rejects %s plugin routes before a run post",
+    async (mode) => {
+      const handleAction = vi.fn();
+      const sendText = vi.fn();
+      const request = vi.fn();
+      registerTestChatPlugin(
+        { deliveryMode: "direct", sendText },
+        {
+          actions: {
+            describeMessageTool: () => ({ actions: ["send"] }),
+            handleAction,
+            resolveExecutionMode: () => mode,
+          },
+        },
+      );
+      await expect(
+        runMessageAction({
+          params: { message: "hello", accountId: "default" },
+          gateway: {
+            request,
+            clientName: GATEWAY_CLIENT_NAMES.CLI,
+            mode: GATEWAY_CLIENT_MODES.CLI,
+          },
+          beforeTextSend: vi.fn().mockResolvedValue(undefined),
+        }),
+      ).rejects.toThrow("direct text delivery");
+      expect(handleAction).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the run post text-only when automatic speech is enabled", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
+    const sendMedia = vi.fn();
+    registerTestChatPlugin({ deliveryMode: "direct", sendText, sendMedia });
+    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
+      mediaUrl: "file:///tmp/voice.ogg",
+      audioAsVoice: true,
+    });
+    const result = await runMessageAction({
+      cfg: { channels: { testchat: { enabled: true } }, tts: { auto: "always" } } as OpenClawConfig,
+      params: { message: "Please review the prepared agenda.", accountId: "default" },
+      beforeTextSend: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
+    expect(sendMedia).not.toHaveBeenCalled();
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ deliveredText: "Please review the prepared agenda." });
+  });
+
   it("keeps throwing core delivery failures for non-CLI callers", async () => {
     const sendText = vi.fn().mockRejectedValue(new Error("provider rejected the message"));
     registerTestChatPlugin({ deliveryMode: "direct", sendText });
