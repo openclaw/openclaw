@@ -636,7 +636,11 @@ it("edits the requester’s personal automations from any conversation without b
         jobId,
         job: {
           enabled: true,
-          payload: { kind: "agentTurn", message: "Reauthorized watch", toolsAllow: [] },
+          payload: {
+            kind: "agentTurn",
+            message: `Reauthorized watch after ${canRefresh ? "signed-in" : "personal"} pause`,
+            toolsAllow: [],
+          },
         },
       });
     });
