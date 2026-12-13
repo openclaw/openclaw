@@ -31,6 +31,7 @@ beforeEach(() => {
   feishuDedupeState.reset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
   vi.unstubAllEnvs();
@@ -39,12 +40,13 @@ afterEach(async () => {
 it.each(["pairing", "ACP"] as const)(
   "delivers %s notices for DM card actions without using callback IDs as reply targets",
   async (notice) => {
-    using _route = vi
-      .spyOn(bindingRuntime, "resolveConfiguredBindingRoute")
-      .mockReturnValue(createConfiguredFeishuRoute());
-    using _ready = vi
-      .spyOn(bindingRuntime, "ensureConfiguredBindingRouteReady")
-      .mockResolvedValue({ ok: false, error: "runtime unavailable" });
+    vi.spyOn(bindingRuntime, "resolveConfiguredBindingRoute").mockReturnValue(
+      createConfiguredFeishuRoute(),
+    );
+    vi.spyOn(bindingRuntime, "ensureConfiguredBindingRouteReady").mockResolvedValue({
+      ok: false,
+      error: "runtime unavailable",
+    });
     await withFeishuTransport(async ({ cfg, requests }) => {
       const sender = "ou_sender_1";
       const pairing = notice === "pairing";
@@ -76,8 +78,8 @@ it.each(["pairing", "ACP"] as const)(
       if (!pairing) {
         await click("om_original");
       }
-      const sends = requests.filter(({ path }) => path.startsWith(MESSAGE_PATH));
-      expect(sends.map(({ path }) => path)).toEqual(
+      const sends = requests.filter((request) => request.path.startsWith(MESSAGE_PATH));
+      expect(sends.map((request) => request.path)).toEqual(
         pairing ? [MESSAGE_PATH] : [MESSAGE_PATH, `${MESSAGE_PATH}/om_original/reply`],
       );
       expect(sends[0]?.receiveIdType).toBe("open_id");
