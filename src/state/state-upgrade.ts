@@ -109,7 +109,6 @@ export async function recordCommittedTrialConvergence(): Promise<void> {
     return;
   }
   trialConvergence = undefined;
-  const { writeConfigMachineStateAsync } = await import("./config-machine-state-async.js");
   await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, converged.buildId, {
     env: converged.env,
   });

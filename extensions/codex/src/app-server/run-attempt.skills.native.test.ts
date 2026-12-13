@@ -317,10 +317,10 @@ describe("native Codex skill delivery", () => {
         defaultQuestions: true,
         nativeTool: true,
       },
-    ].flatMap((row) => [
-      { ...row, toolMode: "direct" as const },
-      ...(!row.restricted ? [{ ...row, toolMode: "deferred" as const }] : []),
-    ]),
+    ].flatMap((row) => {
+      const direct = { ...row, toolMode: "direct" as const };
+      return row.restricted ? [direct] : [direct, { ...row, toolMode: "deferred" as const }];
+    }),
   )(
     "delivers skills and capability-aware collaboration for $label ($toolMode)",
     async ({ restricted, askUser, defaultQuestions, nativeTool, toolMode }) => {
