@@ -470,12 +470,13 @@ export function handleChatGatewayEvent(
       }
     }
   } else if (payload.state === "final") {
-    const finalMessage = normalizedFinalMessage;
-    if (authoritativeTerminalMatches && !hasPrivateDisplay) {
-    } else if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-      publishTerminalStream(finalMessage, materializeVisibleStream());
-    } else {
-      publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+    if (!authoritativeTerminalMatches || hasPrivateDisplay) {
+      const finalMessage = normalizedFinalMessage;
+      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
+        publishTerminalStream(finalMessage, materializeVisibleStream());
+      } else {
+        publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
+      }
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "aborted") {
