@@ -502,6 +502,16 @@ export const cronHandlers: GatewayRequestHandlers = {
         isDirectGatewayUserClient(client) &&
         client?.internal?.authenticatedControlUi === true &&
         (touchesToolRuntime || "name" in patch || "description" in patch || "displayName" in patch);
+      if (
+        sealed &&
+        !authenticatedSave &&
+        !takingOwnership &&
+        currentJob.ownerProfileId === nextJob.ownerProfileId &&
+        sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
+        cronJobControlInputsEqual(currentJob, nextJob)
+      ) {
+        keepExecutionSource = true;
+      }
       const renewScriptCopy =
         authenticatedSave &&
         currentJob.requiresOperatorSource &&

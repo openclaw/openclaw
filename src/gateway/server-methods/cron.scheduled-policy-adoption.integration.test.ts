@@ -196,7 +196,11 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     ensureProfileForEmail("automation-author@example.test").id,
     { context, config: cfg },
   );
-  author.client.internal = { ...author.client.internal, operatorAccessAuthority: null };
+  author.client.internal = {
+    ...author.client.internal,
+    authenticatedControlUi: true,
+    operatorAccessAuthority: null,
+  };
   const { snapshot } = author;
   const job = await service.add(makeJob({ enabled: false, owner: undefined }), {
     operatorSource: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "run", snapshot },
@@ -264,6 +268,16 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     );
     expect(captureRuntimeAuthority).not.toHaveBeenCalled();
     const expectedPaused = (await loadCronStore(storePath)).jobs;
+    for (const patch of [{ enabled: true }, { schedule }] as const) {
+      const control = await callCron(
+        context,
+        "cron.update",
+        { id: job.id, patch },
+        { client: author.client, hasCurrentClientAuthority: () => true },
+      );
+      expect(control.mock.calls[0]?.[0]).toBe(false);
+      expect((await loadCronStore(storePath)).jobs).toEqual(expectedPaused);
+    }
     const resume = await update({ enabled: true });
     expect.soft(resume[0]).toBe(false);
     expect.soft(resume[2]?.details).toMatchObject({ code: "automation-edit-sign-in" });

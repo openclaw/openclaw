@@ -842,6 +842,9 @@ it("keeps owner-only standing within the retained scope and fences control edits
       recoveryFixture(stateDir, profile.id, { context, openclawIdPrincipal: device, scopes });
     const broad = await fixture(["operator.admin"]);
     const narrow = await fixture(["operator.write"]);
+    for (const client of [broad.client, narrow.client]) {
+      client.internal = { ...client.internal, authenticatedControlUi: true };
+    }
     const handshake = broad.snapshot;
     if (handshake.sourceIngress === "principal") {
       throw new Error("expected a handshake source");
