@@ -13,7 +13,10 @@ import { readSessionTranscriptAnchorsAsync } from "../../../config/sessions/sess
 import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { resolveSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "../../../config/sessions/session-transcript-read-source.js";
-import type { TranscriptEntryAnchor } from "../../../config/sessions/transcript-entry-anchor.js";
+import {
+  sameTranscriptEntryAnchor,
+  type TranscriptEntryAnchor,
+} from "../../../config/sessions/transcript-entry-anchor.js";
 import { messagesMatchForIdempotentReplay } from "../../../config/sessions/transcript-message-equality.js";
 import { sameSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import {
@@ -106,30 +109,50 @@ function isOutOfTurnTranscriptReport(entry: SessionEntry): boolean {
   );
 }
 
+/** Bounded, log-safe facts only: client-provided text never reaches the error verbatim. */
+const ADMISSION_IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
+
+function formatAdmissionIdentifier(value: unknown): string | undefined {
+  return typeof value === "string" && ADMISSION_IDENTIFIER_PATTERN.test(value) ? value : undefined;
+}
+
+/**
+ * Describe the observed entry by type, role, and server-side run id.
+ * The client-derived idempotency key is deliberately omitted: it is untrusted
+ * free-form text and this message feeds lifecycle presentation and logging.
+ */
 function describeAdmissionEntry(entry: SessionEntry | undefined): string {
   if (!entry) {
     return "no-current-entry";
   }
   if (entry.type === "custom_message") {
     const details = asOptionalRecord(entry.details);
-    const runId = typeof details?.runId === "string" ? ` runId=${details.runId}` : "";
-    return `custom_message:${entry.customType}${runId}`;
+    const customType = formatAdmissionIdentifier(entry.customType) ?? "custom";
+    const runId = formatAdmissionIdentifier(details?.runId);
+    return `custom_message:${customType}${runId ? ` runId=${runId}` : ""}`;
   }
   if (entry.type === "message") {
     const message = entry.message;
     const openclaw = asOptionalRecord(Reflect.get(message, "__openclaw"));
-    const runId = typeof openclaw?.runId === "string" ? ` runId=${openclaw.runId}` : "";
-    const idempotencyKey =
-      "idempotencyKey" in message && typeof message.idempotencyKey === "string"
-        ? ` key=${message.idempotencyKey}`
-        : "";
-    return `message:${message.role}${runId}${idempotencyKey}`;
+    const runId = formatAdmissionIdentifier(openclaw?.runId);
+    const role = formatAdmissionIdentifier(message.role) ?? "unknown";
+    return `message:${role}${runId ? ` runId=${runId}` : ""}`;
   }
   return entry.type;
 }
 
-/** The selected user turn is no longer current; another retry cannot admit it. */
-class PersistedUserTurnSupersededError extends SessionWorkStartChangedError {}
+/**
+ * The selected user turn is no longer current; another retry cannot admit it.
+ * It stays a `SessionReplayAdmissionConflictError` so terminal handling still
+ * delivers the definitive conflict notice, while the subclass only stops the
+ * admission retry loop from repeating a decision that cannot change.
+ */
+class PersistedUserTurnSupersededError extends SessionReplayAdmissionConflictError {
+  constructor(message: string) {
+    super();
+    this.message = message;
+  }
+}
 
 /** A bounded replay failure names the selected turn, the observed entry, and the leaf. */
 function replayAdmissionChangedError(params: {
@@ -449,11 +472,11 @@ export async function preparePersistedCurrentUserTurn(params: {
   const readCurrentTurn = async (
     signal: AbortSignal | undefined,
     consume: (prepared: CurrentTurnReplayWitness | undefined) => void,
-    initial?: Pick<TranscriptEntryAnchor, "entryId" | "generation">,
+    initial?: TranscriptEntryAnchor,
   ) => {
     let selection: { entryId: string; generation: string | null } | undefined = initial;
     let consumed = false;
-    const read = () =>
+    const read = (refresh = false) =>
       withSource(signal, async (target, assertSource) => {
         const matchesUser = (entry: SessionEntry | undefined) =>
           entry?.type === "message" &&
@@ -471,7 +494,8 @@ export async function preparePersistedCurrentUserTurn(params: {
             selection &&
             (!current ||
               current.anchor.entryId !== selection.entryId ||
-              current.anchor.generation !== selection.generation)
+              current.anchor.generation !== selection.generation ||
+              (initial && !sameTranscriptEntryAnchor(initial, current.anchor)))
           ) {
             throw replayAdmissionChangedError({
               sessionManager,
@@ -484,11 +508,13 @@ export async function preparePersistedCurrentUserTurn(params: {
           consumed = true;
           consume(current);
         };
-        if (getOwnedSessionTranscriptReader(target)) {
+        if (refresh || getOwnedSessionTranscriptReader(target)) {
           const allowInitial = Boolean(initialWriter) && !initialWriter?.committedFence;
-          const hint = sessionManager.resolveCurrentTurnEntryId((entry) =>
-            isInterruptedTurnEntry(entry, runId),
-          );
+          const hint =
+            (refresh ? selection?.entryId : undefined) ??
+            sessionManager.resolveCurrentTurnEntryId((entry) =>
+              isInterruptedTurnEntry(entry, runId),
+            );
           await sessionManager[sessionManagerReloadTranscriptCohort](
             {
               sessionKey: scope.sessionKey,
@@ -534,8 +560,9 @@ export async function preparePersistedCurrentUserTurn(params: {
       });
     // A spawn burst can append several out-of-turn rows while admission is being
     // prepared. Retry a bounded number of times with a small jitter-free backoff;
-    // the selected user entry ID and transcript generation stay pinned, so a
-    // newer user turn or a real rewrite still refuses admission immediately.
+    // the retry reuses the fenced hydration-and-anchor refresh with the pinned
+    // selection hint, so a newer user turn or a real rewrite still refuses
+    // admission immediately.
     let lastError: unknown;
     for (let attempt = 0; attempt < REPLAY_ADMISSION_MAX_ATTEMPTS; attempt += 1) {
       if (attempt > 0) {
@@ -545,7 +572,7 @@ export async function preparePersistedCurrentUserTurn(params: {
         );
       }
       try {
-        return await read();
+        return await read(attempt > 0);
       } catch (error) {
         if (
           consumed ||
