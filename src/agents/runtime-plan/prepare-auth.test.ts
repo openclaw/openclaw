@@ -2,7 +2,10 @@ import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
-import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "../auth-profiles/oauth-refresh-marker.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { resolveAgentHarnessPreparedAuthSupport } from "../harness/support.js";
 import { providerConfig } from "../model-auth.fixtures.test-support.js";
@@ -473,7 +476,10 @@ it.each(["cooldown", "missing"] as const)("fails closed for generic %s profiles"
     modelId: "grok-4",
     authProfileStore: store,
     ...(cooldown
-      ? { sessionAuthProfileId: "xai:p1", sessionAuthProfileSource: "auto" as const }
+      ? {
+          ...userPin("xai:p1"),
+          config: { agents: { defaults: { model: { fallbacks: ["other/backup"] } } } },
+        }
       : { config: { auth: { order: { xai: ["xai:missing"] } } } }),
   }).toThrow(
     cooldown
@@ -481,6 +487,68 @@ it.each(["cooldown", "missing"] as const)("fails closed for generic %s profiles"
       : /explicit auth order.*no usable profiles/iu,
   );
 });
+
+it.each(["failed refresh", "expired refresh grant", "missing credential"] as const)(
+  "classifies a locked %s without consulting configured model fallbacks",
+  (failure) => {
+    const profileId = "xai:pinned";
+    const credential = oauth({ provider: "xai" });
+    const params = {
+      provider: "xai",
+      modelId: "grok-4",
+      ...userPin(profileId),
+      profiles: oneProfile(
+        profileId,
+        failure === "failed refresh"
+          ? createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }))
+          : failure === "expired refresh grant"
+            ? { ...credential, expires: 1, refreshExpiresAt: 1 }
+            : { ...credential, access: "", refresh: "" },
+      ),
+    };
+    expectAuthError(params).toThrow(
+      expect.objectContaining({
+        name: "FailoverError",
+        reason: "auth",
+        code: "selected_auth_profile_unavailable",
+      }),
+    );
+  },
+);
+
+it.each(["provider_mismatch", "mode_mismatch", "aws-sdk"] as const)(
+  "preserves the configuration error for a locked %s with a model fallback",
+  (reason) => {
+    const profileId = "xai:pinned";
+    expectAuthError({
+      provider: "xai",
+      requiredAuthProfileId: profileId,
+      profiles: oneProfile(profileId, {
+        ...oauth({
+          provider: reason === "provider_mismatch" ? "other" : "xai",
+          expires: 1,
+          refreshExpiresAt: 1,
+        }),
+        ...(reason === "aws-sdk"
+          ? { setup: { replacement: true, modelRef: "xai/grok-4", configJson: "{}" } }
+          : {}),
+      }),
+      config: {
+        agents: { defaults: { model: { fallbacks: ["other/backup"] } } },
+        auth: {
+          profiles: {
+            [profileId]: { provider: "xai", mode: reason === "aws-sdk" ? "aws-sdk" : "api_key" },
+          },
+        },
+      },
+    }).toThrow(
+      expect.objectContaining({
+        name: "Error",
+        message: `Auth profile "${profileId}" is not configured for xai.`,
+      }),
+    );
+  },
+);
 
 it("keeps a pinned pending OAuth fence ahead of siblings", () => {
   const prepared = prepare({

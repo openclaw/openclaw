@@ -9,6 +9,7 @@ import { findAgentRunTerminalOutcome } from "./agent-run-terminal-error.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
 import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
 import { externalCliDiscoveryForProviders } from "./auth-profiles/external-cli-discovery.js";
+import { AuthProfileNotConfiguredError } from "./auth-profiles/selection-error.js";
 import { isOpenClawAbortableWrapper } from "./embedded-agent-runner/run/abortable.js";
 import {
   FailoverError,
@@ -298,6 +299,14 @@ export async function runFallbackAttempt<T>(
     }
     if (hasModelFallbackStop(candidateError)) {
       throw candidateError;
+    }
+    if (
+      (params.options?.isFinalFallbackAttempt ?? params.attempt === params.total) &&
+      isFailoverError(candidateError) &&
+      candidateError.code === "selected_auth_profile_unavailable" &&
+      candidateError.cause instanceof AuthProfileNotConfiguredError
+    ) {
+      return { error: candidateError.cause };
     }
     return { error: candidateError };
   }
