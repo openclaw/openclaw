@@ -1,5 +1,11 @@
 import SwiftUI
 
+#if os(iOS)
+extension EnvironmentValues {
+    @Entry var openClawActivitySheet: Binding<ChatActivitySheet?>?
+}
+#endif
+
 /// The phone's task progress switch, like the web chat's `chatShowTaskProgress`: kept on this device only. Off hides
 /// the task progress pill; the saved plan and other clients are unchanged.
 public enum OpenClawChatTaskProgress {
@@ -18,7 +24,7 @@ struct ChatActivityDock: View {
     #if os(iOS)
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
-    @State private var sheet: ChatActivitySheet?
+    @Environment(\.openClawActivitySheet) private var activitySheet
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
     private var pullRequestPills = OpenClawPullRequestPillFilter.all
@@ -74,6 +80,7 @@ struct ChatActivityDock: View {
 
     var body: some View {
         #if os(iOS)
+        let sheet = self.activitySheet ?? .constant(nil)
         let signature = self.viewModel.progressCard.map { String(describing: $0) }
         let notDismissed = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
         let showsProgress = self.showsTaskProgress && notDismissed
@@ -109,7 +116,7 @@ struct ChatActivityDock: View {
         if !pills.isEmpty {
             ChatActivityPillRow(
                 pills: pills,
-                sheetIsOpen: self.sheet != nil,
+                sheetIsOpen: sheet.wrappedValue != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
                 visibilityScope: scope,
                 onOpen: { kind in
@@ -122,16 +129,16 @@ struct ChatActivityDock: View {
                             to: nil,
                             from: nil,
                             for: nil)
-                        self.sheet = .subagents
-                    case .goal: self.sheet = .goal
-                    case .progress: self.sheet = .progress
+                        sheet.wrappedValue = .subagents
+                    case .goal: sheet.wrappedValue = .goal
+                    case .progress: sheet.wrappedValue = .progress
                     case let .pullRequest(id):
                         // Settings › Coding can send pull requests to the GitHub app or the browser instead.
                         let url = self.viewModel.linkedPullRequests.first { $0.id == id }
                             .flatMap { URL(string: $0.url) }
                         if let url, ChatPullRequestOpener.openOutside(url) { break }
-                        self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
-                    case let .suggestion(id): self.sheet = .suggestion(id)
+                        sheet.wrappedValue = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
+                    case let .suggestion(id): sheet.wrappedValue = .suggestion(id)
                     case .approvalWaiting: break
                     }
                 })
@@ -147,27 +154,27 @@ struct ChatActivityDock: View {
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
             .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { self.approvalShown = $0 }
             .padding(.bottom, self.approvalShown ? ChatStatusStripMetrics.composerGap : 0)
-            .sheet(item: self.$sheet, onDismiss: self.openSelectedChild) { sheet in
+            .sheet(item: sheet, onDismiss: self.openSelectedChild) { selection in
                 ChatActivitySheetView(
                     viewModel: self.viewModel,
-                    sheet: sheet,
+                    sheet: selection,
                     onOpenChild: { key, name in
                         self.pendingChild = (key, name)
-                        self.sheet = nil
+                        sheet.wrappedValue = nil
                     },
                     onHideProgress: { if let signature { self.dismissedProgressCards.insert(signature) } })
                     .openClawSheetHeaderEdge()
                     // The chat can't present a PR sheet over this one, so links in it open outside the app.
                     .environment(\.openClawChatPullRequestLink, nil)
             }
-            .onChange(of: self.viewModel.sessionKey) { _, _ in self.sheet = nil }
+            .onChange(of: self.viewModel.sessionKey) { _, _ in sheet.wrappedValue = nil }
             .task(id: pills.first { !$0.isPassive && $0.kind.isSuggestion }?.kind) {
                 // Screenshots open the owner's first suggestion without a tap.
                 guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-suggestion-sheet"),
-                      self.sheet == nil,
+                      sheet.wrappedValue == nil,
                       case let .suggestion(id)? = pills.first(where: { !$0.isPassive && $0.kind.isSuggestion })?.kind
                 else { return }
-                self.sheet = .suggestion(id)
+                sheet.wrappedValue = .suggestion(id)
             }
         #else
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
