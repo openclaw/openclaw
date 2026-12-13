@@ -216,10 +216,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui.feature),
-    // A detail only needs detection for its plugin; the list shows every scribe's facts.
-    selected && !selected.plugin
-      ? Promise.resolve({})
-      : detectSources(host, agentId).catch(() => ({})),
+    detectSources(host, agentId, selected).catch(() => ({})),
   ]);
   let snapshots = loaded;
   // An administrator's load brings earlier automations up to date, then reads the result.
