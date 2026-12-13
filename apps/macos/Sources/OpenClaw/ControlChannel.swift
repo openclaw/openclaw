@@ -327,9 +327,9 @@ final class ControlChannel {
         let timeoutMs = (timeout ?? 15) * 1000
         let startGeneration = self.processManager.gatewayStartGeneration
         let payload = try await self.performRequest(ifCurrentServerLease: lease, consumeCurrentFailure: { error in
+            guard let lease, lease.endpointRevision == self.endpointRevision() else { return false }
             // Even the same socket can outlive the activation that dispatched this read.
             guard startGeneration == self.processManager.gatewayStartGeneration else { throw CancellationError() }
-            guard let lease, lease.endpointRevision == self.endpointRevision() else { return false }
             let failure = error as NSError
             let rejected = (error as? GatewayResponseError)?.method == "health"
             let transportFailed = failure.domain == NSURLErrorDomain && failure.code != NSURLErrorCancelled

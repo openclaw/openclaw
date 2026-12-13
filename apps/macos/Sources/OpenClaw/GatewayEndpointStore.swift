@@ -1051,7 +1051,8 @@ extension GatewayEndpointStore {
         case "tailnet":
             tailscaleIP ?? "127.0.0.1"
         case "custom":
-            customBindHost ?? ""
+            // A wildcard listener accepts loopback connections but is not a client destination.
+            customBindHost == "0.0.0.0" ? "127.0.0.1" : (customBindHost ?? "")
         default:
             "127.0.0.1"
         }
