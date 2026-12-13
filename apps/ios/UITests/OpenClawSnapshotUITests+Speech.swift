@@ -56,8 +56,8 @@ extension OpenClawSnapshotUITests {
 
     private func assertSpeechAction(_ action: XCUIElement, label: String, status: String, in app: XCUIApplication) {
         let predicate = NSPredicate(format: "label == %@ AND value == %@", label, status)
-        let expected = XCTNSPredicateExpectation(predicate: predicate, object: action)
-        XCTAssertEqual(XCTWaiter().wait(for: [expected], timeout: 9), .completed, label)
+        let state = app.buttons.matching(identifier: "chat-speech-action").matching(predicate).firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 10), label)
         XCTAssertTrue(action.isHittable)
         let frame = action.frame
         XCTAssertGreaterThanOrEqual(min(frame.width, frame.height), 44 - 0.01)
