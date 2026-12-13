@@ -62,6 +62,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { resolveLauncherPath } from "./launcher.js";
+import { legacyPendingTrialSchema } from "./legacy-trial-record.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
@@ -138,9 +139,10 @@ export async function prepareUpdate(params: {
   let gitCheckout: string | undefined;
   let undoPinChannel = false;
   let fallback: { releaseRoot: string; checkout: string } | undefined;
-  const finishPublication = async (trial: Trial | null, cancelling = false) => {
-    if (fallback || (cancelling && trial?.phase !== "pending")) {
-      const checkout = fallback?.checkout ?? gitCheckout;
+  const deferredTarget = (trial: Trial | null) =>
+    fallback?.releaseRoot ?? legacyPendingTrialSchema.safeParse(trial).data?.previous;
+  const finishPublication = async (trial: Trial | null, checkout = fallback?.checkout) => {
+    if (deferredTarget(trial)) {
       try {
         await attachLauncher({
           prefix,
@@ -210,7 +212,7 @@ export async function prepareUpdate(params: {
       if (deferred) {
         await writeTrial(null, prefix);
       }
-      await finishPublication(deferred, true);
+      await finishPublication(deferred, gitCheckout);
     }
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
@@ -684,8 +686,9 @@ export async function prepareUpdate(params: {
         }
       }
       const warnings: string[] = [];
-      const { launcher, previous } = fallback
-        ? { launcher: resolveLauncherPath(prefix), previous: fallback.releaseRoot }
+      const delayed = deferredTarget(trial);
+      const { launcher, previous } = delayed
+        ? { launcher: resolveLauncherPath(prefix), previous: delayed }
         : await attachLauncher({
             prefix,
             runningRoot,
@@ -761,7 +764,7 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        if ((!firstSwitch && !fallback) || (await readTrial(prefix))?.target !== trialTarget) {
+        if ((!firstSwitch && !delayed) || (await readTrial(prefix))?.target !== trialTarget) {
           throw error;
         }
       }

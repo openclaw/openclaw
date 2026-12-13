@@ -758,25 +758,56 @@ describe("preparing the selected Git release", () => {
     expect(await readTrial()).toBeNull();
   });
 
-  it("cancels a historical deferred Git update on the canonical link", async () => {
-    const { prefix, git, updater, serving, servingSha, slot, checkout } = await selectedRelease();
-    const releaseRoot = path.join(prefix, "releases/deferred/openclaw");
-    await fs.mkdir(path.dirname(releaseRoot));
-    await git("worktree", "move", updater, releaseRoot);
-    await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
-    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-    const result = await prepareUpdate({
-      runId,
-      runningRoot: checkout,
-      runningVersion: targetVersion,
-      channel: "dev",
-      sha: servingSha,
-      node,
-    });
-    expect(result).toMatchObject({ status: "current" });
-    expect(await readTrial()).toBeNull();
-    expect(await fs.realpath(slot)).toBe(serving);
-  });
+  it.each(["cancel", "blocked marker", "failed publication"])(
+    "keeps the historical canonical trial usable until replacement succeeds (%s)",
+    async (scenario) => {
+      const { prefix, git, updater, serving, servingSha, slot, checkout } = await selectedRelease();
+      const releaseRoot = path.join(prefix, "releases/deferred/openclaw");
+      await fs.mkdir(path.dirname(releaseRoot));
+      await git("worktree", "move", updater, releaseRoot);
+      await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
+      const launcher = path.join(prefix, "openclaw-launcher.mjs");
+      const original = await fs.readFile(launcher, "utf8");
+      const deferred = await readTrial();
+      let sha = servingSha;
+      if (scenario !== "cancel") {
+        await git("commit", "--allow-empty", "-m", "replacement");
+        await git("push", "origin", "HEAD:main");
+        sha = (await git("rev-parse", "HEAD")).stdout.trim();
+        if (scenario === "blocked marker") {
+          await fs.mkdir(path.join(checkout, ".git/openclaw-launcher"));
+        } else {
+          vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(
+            new Error("publish failed"),
+          );
+        }
+      }
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      const result = await prepareUpdate({
+        runId,
+        runningRoot: checkout,
+        runningVersion: targetVersion,
+        channel: "dev",
+        sha,
+        node,
+      });
+      expect(await fs.realpath(slot)).toBe(serving);
+      if (scenario === "cancel") {
+        expect(result.status).toBe("current");
+        expect(await readTrial()).toBeNull();
+        return;
+      }
+      assert(result.status === "failed");
+      expect(result.record.steps.find((step) => step.step === "outcome")?.detail).toContain(
+        scenario === "blocked marker" ? "openclaw-launcher" : "publish failed",
+      );
+      expect(await readTrial()).toEqual(deferred);
+      expect((await fs.readFile(launcher, "utf8")) === original).toBe(true);
+      await fs.writeFile(path.join(releaseRoot, "dist/index.js"), "");
+      await exec(node, [launcher, "gateway"], { timeout: 5_000 });
+      expect(await fs.realpath(slot)).toBe(await fs.realpath(releaseRoot));
+    },
+  );
 
   const servingScenarios = [
     "serving",
