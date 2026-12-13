@@ -99,6 +99,8 @@ type CohortRow = {
   payer: string | null;
   target_session_id: string | null;
   target_chain_id: string | null;
+  /** Present only on prior-format R10 stores where revision was stored inline on this table. */
+  target_lifecycle_revision?: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -111,9 +113,7 @@ type CohortTargetRow = {
 
 function decodeCohortRow(row: CohortRow, target?: CohortTargetRow): ContinuationFoldCohort {
   const inlineLifecycleRevision =
-    typeof (row as { target_lifecycle_revision?: unknown }).target_lifecycle_revision === "string"
-      ? (row as { target_lifecycle_revision: string }).target_lifecycle_revision
-      : undefined;
+    typeof row.target_lifecycle_revision === "string" ? row.target_lifecycle_revision : undefined;
   const resolvedLifecycleRevision = target?.target_lifecycle_revision ?? inlineLifecycleRevision;
   return {
     cohortId: row.cohort_id,
