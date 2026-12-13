@@ -18,7 +18,6 @@ import {
 } from "./signal-exit-barrier.js";
 import { runUpdateDoctorProcess } from "./update-cli/update-command-doctor-child.js";
 
-/** The native stdout adapter retains the existing file IPC and child settlement owner. */
 export async function tryRunDoctorResultBridge(argv: string[]): Promise<boolean> {
   if (process.env[UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]?.trim() !== "-") {
     return false;
@@ -90,8 +89,6 @@ export async function tryRunDoctorResultBridge(argv: string[]): Promise<boolean>
       !failureFacts.length &&
       settlement?.exitCode === 0 &&
       settlement.advisory?.kind === "recoverable-maintenance";
-    // A missing classified result must remain missing at the native boundary;
-    // process settlement alone cannot certify that required Doctor work finished.
     if (captured) {
       await writeUpdatePostInstallDoctorResult({ resultPath: "-", result });
     }
