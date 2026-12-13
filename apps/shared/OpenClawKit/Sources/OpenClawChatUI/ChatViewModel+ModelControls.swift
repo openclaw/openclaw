@@ -280,11 +280,11 @@ extension OpenClawChatViewModel {
         else { return nil }
         switch reason {
         #if os(iOS)
-        // The phone's sign-in row sits next to this line and is the action.
+        // The phone says this in the status strip, as one phrase with Sign in beside it.
         case .missingAuth:
-            return String(localized: "This model needs a sign-in.")
+            return String(localized: "This model needs a sign-in")
         case .authFailed:
-            return String(localized: "Sign-in failed for this model.")
+            return String(localized: "Sign-in failed for this model")
         #else
         case .missingAuth:
             return String(localized: "No provider credential is configured for this model. Set it up in Model Setup.")
