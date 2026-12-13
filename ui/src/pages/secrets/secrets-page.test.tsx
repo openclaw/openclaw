@@ -254,18 +254,34 @@ it("changes or clears a protected allowlist without using the value, and retains
   ui.page.unmount();
 });
 
-it.each(["entry", "owner"])("does not silently overwrite a stale %s snapshot", async (changed) => {
-  const latest = { ...protectedEntry, allowedHosts: ["changed.example.test"] };
+it.each(["entry", "owner", "saved", "deleted", "env"])("protects a %s draft", async (changed) => {
+  const gone = changed === "deleted" || changed === "env";
+  const retry = changed === "owner" || changed === "saved";
+  const saved = changed === "saved";
+  const message = saved
+    ? "Secret store entry was saved, but post-write runtime refresh failed. Resolve provider errors and retry secrets.reload."
+    : "The protected secret changed.";
+  const latest = {
+    ...protectedEntry,
+    updatedAtMs: 3,
+    allowedHosts: [saved ? "draft.example.test" : "changed.example.test"],
+  };
   const before = { ownerId: "original", entries: [protectedEntry] };
   const after =
-    changed === "entry" ? { ...before, entries: [latest] } : { ...before, ownerId: "different" };
+    changed === "owner" ? { ...before, ownerId: "different" } : { ...before, entries: [latest] };
   let listCalls = 0;
   const request = createGatewayRequestMock(async (method) => {
     if (method === "secrets.store.list") {
-      return ++listCalls === 1 ? before : after;
+      if (++listCalls === 2 && retry) {
+        throw new Error("Failed to refresh");
+      }
+      if (listCalls > 1 && gone) {
+        return { ...before, entries: changed === "env" ? [entry(protectedEntry.name)] : [] };
+      }
+      return listCalls === 1 ? before : after;
     }
     if (method === "secrets.store.allowedHosts") {
-      throw new Error("Gateway refused a stale edit");
+      throw new Error(message);
     }
     throw new Error(`Unexpected method: ${method}`);
   });
@@ -274,15 +290,28 @@ it.each(["entry", "owner"])("does not silently overwrite a stale %s snapshot", a
   await ui.open();
   ui.enter("draft.example.test");
   ui.submit().click();
-  await ui.waitText("Close this editor and reopen it to review the latest hosts");
-  expect(ui.input().value).toBe("draft.example.test");
+  if (retry) {
+    await ui.waitText("Reload secrets list");
+    ui.enter("revised.example.test");
+    ui.button("Reload secrets list", ui.dialog()).click();
+  }
+  await ui.waitText("Close this editor");
+  const alerts = ui.dialog().querySelectorAll('[role="alert"]');
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]?.textContent).toContain(message);
+  expect(alerts[0]?.textContent).toContain(
+    gone ? "review the current secrets list" : "reopen it to review the latest hosts",
+  );
+  expect(ui.input().value).toBe(retry ? "revised.example.test" : "draft.example.test");
   expect(ui.submit().disabled).toBe(true);
   ui.submit().click();
   expect(request.mock.calls.filter(([method]) => method !== "secrets.store.list")).toHaveLength(1);
   ui.button("Cancel").click();
-  await ui.open();
-  expect(ui.input().value).toBe(after.entries[0]?.allowedHosts.join("\n"));
-  expect(ui.submit().disabled).toBe(false);
+  if (!gone) {
+    await ui.open();
+    expect(ui.input().value).toBe(after.entries[0]?.allowedHosts.join("\n"));
+    expect(ui.submit().disabled).toBe(false);
+  }
   ui.page.unmount();
 });
 
@@ -330,6 +359,8 @@ it("recovers a failed host edit without sending a second write until Save", asyn
   ui.button("Reload secrets list", ui.dialog()).click();
   await waitForSolid(() => expect(ui.submit().disabled).toBe(false));
   expect(ui.input().value).toBe("new.example.test, api.example.test\nnew.example.test");
+  expect(ui.dialog().textContent).toContain("Host update unavailable");
+  expect(ui.dialog().textContent).toContain("Check your draft before choosing Save again");
   expect(saveCalls).toBe(1);
   ui.submit().click();
   await ui.waitText("Saved allowed hosts for PARTNER_TOKEN.");

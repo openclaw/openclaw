@@ -126,15 +126,21 @@ export class SecretsPageState {
     return !this.store.loading && this.store.loaded && Boolean(this.store.ownerId);
   }
 
+  get hostsEditEntry() {
+    const name = this.hostsEdit?.name;
+    const entry = this.store.entries.find((item) => item.name === name);
+    return entry?.kind === "secret" ? entry : undefined;
+  }
+
   get hostsEditCurrent() {
     const target = this.hostsEdit;
     if (!target || !this.hostsInventoryReady || target.expectedOwnerId !== this.store.ownerId) {
       return false;
     }
-    const entry = this.store.entries.find((item) => item.name === target.name);
+    const entry = this.hostsEditEntry;
     const expected = target.expectedEntry;
     return (
-      entry?.kind === "secret" &&
+      entry !== undefined &&
       entry.createdAtMs === expected.createdAtMs &&
       entry.updatedAtMs === expected.updatedAtMs &&
       (entry.allowedHosts?.length ?? 0) === expected.allowedHosts.length &&
@@ -248,7 +254,10 @@ export class SecretsPageState {
       }
     }
     this.draft = { ...this.draft, ...patch };
-    this.formError = null;
+    // Host edits can commit before runtime refresh fails. Keep that outcome until the next save.
+    if (this.dialogMode !== "hosts") {
+      this.formError = null;
+    }
   }
 
   validateValue(value: string, kind: SecretsStoreDraft["kind"]): string | null {

@@ -19,8 +19,11 @@ const enSecretsStore = {
     allowedHostsEditHint:
       "Change which hosts can receive this credential. Leave the list empty to allow no hosts. The stored value won’t change.",
     allowedHostsNeedsInventory: "Reload the secrets list to verify the current allowlist.",
-    allowedHostsStale:
-      "This secret or its allowlist changed. Close this editor and reopen it to review the latest hosts before saving.",
+    allowedHostsStale: "Close this editor and reopen it to review the latest hosts before saving.",
+    allowedHostsUnchanged:
+      "The latest list still shows the original hosts. Check your draft before choosing Save again.",
+    allowedHostsGone:
+      "This entry is no longer protected or has been removed. Close this editor and review the current secrets list.",
     retryInventory: "Reload secrets list",
     savedAllowedHosts: "Saved allowed hosts for {name}.",
     addDialogTitle: "Add secret",

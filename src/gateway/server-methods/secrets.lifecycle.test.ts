@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -58,7 +59,7 @@ async function invoke(
       validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
     }),
   });
-  return responses[0];
+  return expectDefined(responses[0], `${method} response`);
 }
 
 const resolveSecrets = async () => ({ assignments: [], diagnostics: [], inactiveRefPaths: [] });
@@ -263,7 +264,7 @@ describe("secret store mutation lifecycle", () => {
       try {
         const gatewayCall: GatewayQuestionCall = async (method, _options, params) => {
           const response = await invoke(method, params as Record<string, unknown>, client);
-          if (!response?.[0]) {
+          if (!response[0]) {
             throw new Error("synthetic question RPC failed");
           }
           if (method === "question.request") {

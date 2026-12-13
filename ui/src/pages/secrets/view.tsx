@@ -292,6 +292,10 @@ function SecretDialog(props: {
             ? "secretsStore.editDialogTitle"
             : "secretsStore.addDialogTitle",
     );
+  const showHostsRecovery = () =>
+    props.hosts &&
+    !props.view.busy &&
+    (props.view.state.formError || !props.view.state.hostsEditCurrent);
   const close = () => {
     const bulk = props.bulk;
     props.view.state.act((state) => state.closeDialog(bulk));
@@ -318,9 +322,24 @@ function SecretDialog(props: {
         <DialogHeader title={title()} closeDisabled={props.view.busy} onClose={close} />
         <div class="oc-dialog__body">
           {props.children}
-          <Show when={props.view.state.formError}>
+          <Show when={props.view.state.formError || showHostsRecovery()}>
             <InlineAlert tone="danger" role="alert">
               {props.view.state.formError}
+              <Show when={showHostsRecovery()}>
+                {" "}
+                <Show
+                  when={props.view.state.hostsInventoryReady}
+                  fallback={<AllowedHostsReadRecovery state={props.view.state} />}
+                >
+                  {t(
+                    props.view.state.hostsEditCurrent
+                      ? "secretsStore.allowedHostsUnchanged"
+                      : props.view.state.hostsEditEntry
+                        ? "secretsStore.allowedHostsStale"
+                        : "secretsStore.allowedHostsGone",
+                  )}
+                </Show>
+              </Show>
             </InlineAlert>
           </Show>
         </div>
@@ -441,16 +460,6 @@ function AllowedHostsDialog(props: SecretsStoreViewProps) {
             hostsInput = element;
           }}
         />
-        <Show when={!props.busy && !props.state.hostsEditCurrent}>
-          <InlineAlert tone="danger" role="alert">
-            <Show
-              when={props.state.hostsInventoryReady}
-              fallback={<AllowedHostsReadRecovery state={props.state} />}
-            >
-              {t("secretsStore.allowedHostsStale")}
-            </Show>
-          </InlineAlert>
-        </Show>
       </SecretDialog>
     </Show>
   );

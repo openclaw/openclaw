@@ -315,7 +315,7 @@ export function updateSecretStoreAllowedHostsInDatabase(
         ) {
           throw new SecretStoreValidationError(
             "SECRET_STORE_ENTRY_CHANGED",
-            "The protected secret changed. Reopen the editor to review the current allowed hosts.",
+            "The protected secret changed.",
           );
         }
       }
