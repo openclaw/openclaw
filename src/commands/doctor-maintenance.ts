@@ -1,4 +1,5 @@
 import { formatCliCommand } from "../cli/command-format.js";
+import { allListenersOwnedByRuntimePid } from "../cli/daemon-cli/restart-port-ownership.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -263,6 +264,11 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           detail: `The managed Gateway did not become ready after Doctor maintenance: ${renderRestartDiagnostics(health).join(" ")}.`,
         });
       }
+      gatewayRestartVerified =
+        params.interactiveRepair === true &&
+        health.runtime.pid !== undefined &&
+        health.portUsage.status === "busy" &&
+        allListenersOwnedByRuntimePid(health.portUsage.listeners, health.runtime.pid);
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
         cleanupFailure ??= { error };
@@ -292,7 +298,6 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         cause: error,
       });
     }
-    gatewayRestartVerified = true;
     params.runtime.log("Gateway restarted and verified after Doctor maintenance.");
     if (before.stopped && stoppedAtMs !== undefined) {
       const seconds = (Date.now() - stoppedAtMs) / 1000;

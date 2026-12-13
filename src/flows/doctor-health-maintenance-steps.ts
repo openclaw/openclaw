@@ -218,11 +218,13 @@ export async function finishDoctorMaintenanceThenDiagnose(params: {
     params.interactiveRepair &&
     completed &&
     completed.cfg.gateway?.mode !== "remote" &&
-    maintenance.serviceUpdateVerdict?.kind === "owned" &&
-    !maintenance.serviceUpdateVerdict.requiresInstallRootRefresh
+    maintenance.serviceUpdateVerdict?.kind === "owned"
   ) {
-    const { offerToStartDisabledMacGateway } = await import("../commands/doctor-platform-notes.js");
-    await offerToStartDisabledMacGateway(completed.prompter);
+    if (!maintenance.serviceUpdateVerdict.requiresInstallRootRefresh) {
+      const { offerToStartDisabledMacGateway } =
+        await import("../commands/doctor-platform-notes.js");
+      await offerToStartDisabledMacGateway(completed.prompter);
+    }
     if (maintenance.gatewayRestartVerified && !completed.prompter.repairMode.updateInProgress) {
       const { maybeScanExtraGatewayServices } =
         await import("../commands/doctor-gateway-services.js");

@@ -210,6 +210,14 @@ async function runManagedRepair(
       releaseOpenClawAgentDatabaseLease(leaseId, { env });
     }
     const pid = outcome === "ancestor-blocked" ? process.pid : process.pid + 1;
+    if (legacyService) {
+      const wait = mocks.waitForGatewayHealthyRestart.getMockImplementation()!;
+      mocks.waitForGatewayHealthyRestart.mockImplementationOnce(async (params) => {
+        const result = await wait(params);
+        result.portUsage.listeners.push({ pid });
+        return result;
+      });
+    }
     mocks.resident.mockImplementation(() => (running ? { pid } : undefined));
     const packageRoot = process.cwd();
     mocks.packageRoot.mockReturnValue(packageRoot);
