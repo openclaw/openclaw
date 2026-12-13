@@ -142,20 +142,77 @@ describe("security audit sandbox docker config", () => {
   it.runIf(process.platform !== "win32")(
     "reports blocked root binds, not the root-home workspace",
     () => {
-      withEnv({ HOME: "/root", OPENCLAW_HOME: undefined }, () => {
-        const findings = collect(
-          sandboxConfig({
-            binds: ["/root/.openclaw/workspace/data:/data:ro", "/root/.ssh:/ssh:ro"],
-          }),
-        );
-        expect(
-          findings.filter(({ checkId }) => checkId === "sandbox.dangerous_bind_mount"),
-        ).toEqual([
+      const workspace = "/root/.openclaw/workspace";
+      const bind = `${workspace}/data:/data:ro`;
+      const configPath = `${workspace}/private-fixture/config.json`;
+      withEnv(
+        {
+          HOME: "/root",
+          OPENCLAW_HOME: undefined,
+          OPENCLAW_STATE_DIR: undefined,
+          OPENCLAW_CONFIG_PATH: configPath,
+        },
+        () => {
+          const dangerousBinds = (root: string, binds: string[]) =>
+            collect({
+              agents: {
+                defaults: {
+                  workspace: root,
+                  sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds } },
+                },
+              },
+            }).filter(({ checkId }) => checkId === "sandbox.dangerous_bind_mount");
+          expect(
+            dangerousBinds(workspace, [
+              bind,
+              "/root/.ssh:/ssh:ro",
+              `${workspace}/private-fixture:/private:ro`,
+            ]),
+          ).toEqual([
+            finding("dangerous_bind_mount", {
+              severity: "critical",
+              detail: expect.stringContaining("/root/.ssh:/ssh:ro"),
+            }),
+            finding("dangerous_bind_mount", {
+              severity: "critical",
+              detail: expect.stringContaining(`covers blocked path "${configPath}"`),
+            }),
+          ]);
+          expect(dangerousBinds("/root/other-workspace", [bind])).toEqual([
+            finding("dangerous_bind_mount", {
+              severity: "critical",
+              detail: expect.stringContaining(bind),
+            }),
+          ]);
+        },
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "audits inherited root-home binds against active workspaces and protects nested state",
+    () => {
+      const workspace = "/root/active-workspace";
+      const state = `${workspace}/state-fixture`;
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: { sandbox: { mode: "all", docker: { binds: [`${state}:/data:ro`] } } },
+          entries: {
+            active: { workspace },
+            inactive: { workspace: "/root/inactive-workspace", sandbox: { mode: "off" } },
+          },
+        },
+      };
+      withEnv({ HOME: "/root", OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: undefined }, () => {
+        expect(collect(cfg)).not.toContainEqual(finding("dangerous_bind_mount"));
+      });
+      withEnv({ HOME: "/root", OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: state }, () => {
+        expect(collect(cfg)).toContainEqual(
           finding("dangerous_bind_mount", {
             severity: "critical",
-            detail: expect.stringContaining("/root/.ssh:/ssh:ro"),
+            detail: expect.stringContaining(`targets blocked path "${state}"`),
           }),
-        ]);
+        );
       });
     },
   );
