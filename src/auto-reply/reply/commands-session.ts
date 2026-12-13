@@ -33,6 +33,7 @@ import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import { isUsageCostArgument } from "../commands-registry.shared.js";
 import { parseActivationCommand } from "../group-activation.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeFastMode,
@@ -215,17 +216,21 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
     if (isUsageCostArgument(rawArgs)) {
       const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
       const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
+      const text = await formatSessionUsageCostSummary(
+        {
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionEntry,
+          storePath: params.storePath,
+        },
+        params.opts,
+      );
+      const lifecycle = params.opts?.turnAdoptionLifecycle;
       return sessionCommandReply(
-        await formatSessionUsageCostSummary(
-          {
-            cfg: params.cfg,
-            sessionKey: params.sessionKey,
-            agentId: params.agentId,
-            sessionEntry,
-            storePath: params.storePath,
-          },
-          params.opts,
-        ),
+        lifecycle?.releaseInputLane
+          ? setReplyPayloadMetadata({ text }, { onFinalDeliveryQueued: lifecycle.onAdopted })
+          : text,
       );
     }
 

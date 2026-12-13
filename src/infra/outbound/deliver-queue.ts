@@ -1,5 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
-import { readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import type { ChannelMessageDeferredDeliveryAdmissionResult } from "../../channels/message/types.js";
@@ -579,6 +579,12 @@ async function runOutboundDeliveryWithQueue(
           producerClaimId,
           queued?.created === true ? "captured" : "unbound",
         );
+      }
+      if (queued?.created && payloads.length === 1 && payloads[0]) {
+        const adopt = getReplyPayloadMetadata(payloads[0])?.onFinalDeliveryQueued;
+        if (adopt) {
+          await adopt();
+        }
       }
       const outcomes: OutboundPayloadDeliveryOutcome[] = [];
       let finalError: Parameters<NonNullable<typeof claimedDeliveryParams.onError>> | undefined;

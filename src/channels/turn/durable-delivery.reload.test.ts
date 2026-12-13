@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { persistPendingFinalDeliveryMarker } from "../../agents/pending-final-delivery-marker.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { clearPendingFinalDeliveryAfterSuccess } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
 import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pending-final-delivery.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -158,6 +159,10 @@ describe("final delivery after plugin replacement", () => {
   it("keeps the final caller pending until saved rich text is recovered", async () => {
     const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
     request.payload = { text: "**Saved final** with [a link](https://example.com)" };
+    const adopted = vi.fn(async () => {
+      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(1);
+    });
+    setReplyPayloadMetadata(request.payload, { onFinalDeliveryQueued: adopted });
     const retryStarted = createDeferred();
     const retryResult = createDeferred<{ messageId: string }>();
     sendText
@@ -180,6 +185,8 @@ describe("final delivery after plugin replacement", () => {
       expect(await loadPendingDeliveries(state.tmpDir())).toMatchObject([
         { maxRetries: 2, attemptCount: 2 },
       ]);
+      expect(adopted).toHaveBeenCalledTimes(1);
+      expect(adopted).toHaveBeenCalledBefore(sendText);
       expect(settled).toBe(false);
       expect(sendText.mock.calls.map(([ctx]) => ctx.text)).toEqual([
         request.payload.text,

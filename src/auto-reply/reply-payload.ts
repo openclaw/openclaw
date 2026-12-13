@@ -262,6 +262,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   inlineCommandReply?: true;
   contextFreeCommand?: true;
+  onFinalDeliveryQueued?: () => void | Promise<void>;
   onFinalDeliverySuccess?: () => void;
   assistantTranscriptIdempotencyKey?: string;
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
