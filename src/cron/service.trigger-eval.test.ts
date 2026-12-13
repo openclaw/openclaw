@@ -717,6 +717,27 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  it("respects the provider reset after a delivery-only edit during a once run", async () => {
+    const reset = Date.now() + 3_600_000;
+    const h = await createHarness({
+      evaluateCronTrigger: async () => evaluated(true),
+      runIsolatedAgentJob: async ({ job }) => {
+        await h.cron.update(job.id, { delivery: { to: "new-room" } });
+        return { status: "error", error: "429 rate limited", rateLimitResetAt: reset };
+      },
+    });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "fire", once: true },
+        delivery: { mode: "announce", channel: "matrix", to: "old-room" },
+      }),
+    );
+    await runWhenDue(h.cron, job.id);
+    const saved = h.cron.getJob(job.id)!;
+    expect(saved.delivery?.to).toBe("new-room");
+    expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
+  });
+
   it.each([false, true])("retries failed required delivery (once=%s)", async (once) => {
     const sendCronWebhook = vi
       .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()

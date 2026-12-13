@@ -3,6 +3,7 @@ import {
   noteActiveCronJobMessageSourceAuthorityMutation,
   noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
+  noteActiveCronJobWatcherReplacement,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
@@ -148,11 +149,13 @@ export async function persistUpdatedJob(params: {
             name: previousJob.name,
             schedule: previous,
           }) === resolveCronJobRunRevision(previousJob);
-        if (scheduleChanged || !sameWatcher) {
+        if (scheduleChanged || ownerChanged) {
           noteActiveCronJobScheduleMutation(
             nextJob.id,
             sameWatcher ? committedJob.state.runningScheduleChangeId : undefined,
           );
+        } else if (!sameWatcher) {
+          noteActiveCronJobWatcherReplacement(nextJob.id);
         }
       }
       try {

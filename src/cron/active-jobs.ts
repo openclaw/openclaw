@@ -94,6 +94,7 @@ export type CronActiveJobMarker = {
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
   onceIntervalChangeId?: string;
+  onceWatcherReplaced?: true;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
@@ -220,8 +221,17 @@ export function noteActiveCronJobScheduleMutation(
 ): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    marker.onceIntervalChangeId = marker.scheduleMutated ? undefined : onceIntervalChangeId;
+    marker.onceIntervalChangeId =
+      marker.scheduleMutated || marker.onceWatcherReplaced ? undefined : onceIntervalChangeId;
     marker.scheduleMutated = true;
+  }
+}
+
+export function noteActiveCronJobWatcherReplacement(jobId: string): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.onceWatcherReplaced = true;
+    marker.onceIntervalChangeId = undefined;
   }
 }
 
