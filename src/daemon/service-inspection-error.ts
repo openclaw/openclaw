@@ -106,10 +106,6 @@ export class SystemdInspectionTimeout extends ServiceInspectionError {
 }
 
 const SERVICE_OWNERSHIP_REFUSALS = {
-  "systemd-profile-mismatch":
-    "OpenClaw couldn’t confirm that this service belongs to the selected profile. The service was left unchanged. Check the profile and try again.",
-  "systemd-legacy-unit-missing":
-    "OpenClaw couldn’t find the selected service. The service was left unchanged. Try again without specifying a service name.",
   "systemd-account-refused":
     "System systemd Gateway runs as another account; run Doctor as the service's User= account.",
   "systemd-manager-changed":

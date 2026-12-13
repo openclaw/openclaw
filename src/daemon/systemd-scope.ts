@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { getCommandPathWithRootOptions } from "../cli/argv.js";
+import { buildParseArgv } from "../cli/argv.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import {
@@ -13,22 +13,18 @@ import {
   resolveConfigPathCandidate,
   resolveStateDir,
 } from "../config/paths.js";
-import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
-import {
-  runtimeProcessExternalPackageEntrypoints,
-  runtimeProcessGatewayEntrypointNames,
-} from "../infra/runtime-process-manifest.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
   GATEWAY_SERVICE_KIND,
   isGatewayServiceEnv,
   NODE_SERVICE_KIND,
-  resolveGatewaySystemdServiceNameCandidates,
+  resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { resolveDaemonHomeDir } from "./paths.js";
-import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
@@ -37,7 +33,6 @@ import {
 import {
   findServiceOwnershipRefusal,
   findSystemdServiceAccountMismatch,
-  ServiceOwnershipRefusalError,
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
@@ -51,6 +46,7 @@ import type {
 } from "./service-types.js";
 import { execSystemctl, isSystemdUnitActive } from "./systemd-exec.js";
 import {
+  isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
   resolveInstalledSystemdServiceNameCandidates,
   resolveSystemdServiceName,
@@ -215,23 +211,7 @@ export async function assertNoSystemGatewayOwnership(
   if (env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return;
   }
-  const selected = resolveSystemdServiceName(env);
-  const [canonical, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
-  const names = selected === legacy ? [selected, canonical] : [selected];
-  let unverified: Error | undefined;
-  for (const name of names) {
-    try {
-      await assertNoSystemSystemdOwnership(`${name}.service`, timeoutMs);
-    } catch (error) {
-      if (!isSystemSystemdOwnershipError(error) || error.ownership.status !== "unverifiable") {
-        throw error;
-      }
-      unverified ??= error;
-    }
-  }
-  if (unverified) {
-    throw unverified;
-  }
+  await assertNoSystemSystemdOwnership(`${resolveSystemdServiceName(env)}.service`, timeoutMs);
 }
 
 export async function admitUserUnitActivationPastUnverifiableOwnership(
@@ -272,15 +252,8 @@ export async function assertNoSystemGatewayOwnershipForActivation(
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
-  options?: SystemdDiscoveryOptions & Pick<GatewayServiceReadOptions, "onCommandInspection">,
-): Promise<
-  | (GatewayServiceCommandConfig & {
-      environment: GatewayServiceEnv;
-      primary: string | undefined;
-      runtimeScript: string | undefined;
-    })
-  | null
-> {
+  options?: SystemdDiscoveryOptions,
+): Promise<(GatewayServiceCommandConfig & { environment: GatewayServiceEnv }) | null> {
   let command: GatewayServiceCommandConfig | null;
   const { onAccountMismatch, ...readOptions } = options ?? {};
   try {
@@ -326,35 +299,21 @@ async function readSystemdGatewayCommand(
   }
   const executable = command.programArguments[0] ?? "";
   const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
-  const script = runtime ? resolveRuntimeScriptPosition(command.programArguments).position : 0;
-  if (typeof script !== "number") {
-    return null;
-  }
-  const profile = parseCliProfileArgs([
-    "node",
-    command.programArguments[script] ?? executable,
-    ...command.programArguments.slice(script + 1),
-  ]);
+  const profile = parseCliProfileArgs(
+    buildParseArgv(command.programArguments, runtime ? "openclaw" : executable),
+  );
   if (!profile.ok) {
     throw new Error("Systemd Gateway profile could not be inspected. Set OPENCLAW_SYSTEMD_UNIT.");
   }
   if (profile.profile) {
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv, homedir: accountHome });
   }
-  const programArguments = runtime
-    ? [...command.programArguments.slice(0, script + 1), ...profile.argv.slice(2)]
-    : [executable, ...profile.argv.slice(2)];
-  const primary = getCommandPathWithRootOptions(profile.argv, 1)[0];
-  if (primary === "node") {
+  const programArguments = runtime ? profile.argv : [executable, ...profile.argv.slice(2)];
+  const entrypointIndex = resolveServiceEntrypointIndex(programArguments);
+  if (entrypointIndex !== undefined && programArguments[entrypointIndex + 1] === "node") {
     return null;
   }
-  return {
-    ...command,
-    programArguments,
-    environment: serviceEnv,
-    primary,
-    runtimeScript: runtime ? programArguments[script] : undefined,
-  };
+  return { ...command, programArguments, environment: serviceEnv };
 }
 
 async function inspectSystemdGatewayCommandLayout(
@@ -400,58 +359,36 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
   return JSON.stringify([normalizeProfileName(profile), ...paths]);
 }
 
-async function readLegacyGatewayTarget(
+export async function resolveLegacySystemdInstallUnit(
   env: GatewayServiceEnv,
-  installed: SystemdServiceReadTarget,
-  options: SystemdDiscoveryOptions,
-  installEnvironment?: GatewayServiceEnv,
-): Promise<SystemdServiceReadTarget | null> {
-  let absent = false;
-  const command = await readSystemdGatewayCommand(env, installed, {
-    ...options,
-    onCommandInspection: (inspection) => {
-      absent = inspection.kind === "absent";
-    },
-  });
-  if (absent) {
-    if (installEnvironment && isNamedProfile(env)) {
-      throw new ServiceOwnershipRefusalError("systemd-legacy-unit-missing");
-    }
-    return null;
+  environment?: GatewayServiceEnv,
+): Promise<string | undefined> {
+  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  if (!legacy || isNodeSystemdEnvironment(env)) {
+    return undefined;
   }
+  const target = await findSystemdGatewayScope(env, "user");
+  if (!target && `${resolveSystemdServiceName(env)}.service` === legacy) {
+    throw new Error(
+      "The selected service is missing. Try again without specifying a service name.",
+    );
+  }
+  if (target?.unitName !== legacy) {
+    return undefined;
+  }
+  const command = await readSystemdGatewayCommand(env, target);
+  const entry = command ? resolveServiceEntrypointIndex(command.programArguments) : undefined;
   if (
-    command?.primary !== "gateway" ||
+    !command ||
+    entry === undefined ||
+    command.programArguments[entry + 1] !== "gateway" ||
     (await systemdInstallationIdentity(command.environment)) !==
-      (await systemdInstallationIdentity({ ...env, ...installEnvironment }))
+      (await systemdInstallationIdentity({ ...env, ...environment }))
   ) {
-    throw new ServiceOwnershipRefusalError("systemd-profile-mismatch");
-  }
-  if (command.sourcePath && isGatewayServiceEnv(command.environment)) {
-    const wrapper = command.managedDefinition?.environment?.OPENCLAW_WRAPPER;
-    if (
-      wrapper &&
-      path.isAbsolute(wrapper) &&
-      command.programArguments[0] === wrapper &&
-      command.environment.OPENCLAW_WRAPPER === wrapper
-    ) {
-      return installed;
-    }
-    const launcher = command.runtimeScript;
-    if (
-      env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-      launcher &&
-      path.isAbsolute(launcher) &&
-      (launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints.cliLauncher}`) ||
-        runtimeProcessGatewayEntrypointNames.some((name) =>
-          launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints[name]}`),
-        )) &&
-      !(await fs.stat(launcher).catch(ignoreMissingPath))
-    ) {
-      return installed;
-    }
+    throw new Error("The service was left unchanged. Check the selected profile and try again.");
   }
   await inspectSystemdGatewayCommandLayout(command);
-  return installed;
+  return target.unitName;
 }
 
 function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number | null {
@@ -593,15 +530,9 @@ async function findMarkerOwnedSystemSystemdUnit(
 export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
-  options?: SystemdDiscoveryOptions & { installEnvironment?: GatewayServiceEnv },
+  options?: SystemdDiscoveryOptions,
   discoverCustom = true,
 ): Promise<SystemdServiceReadTarget | null> {
-  const { installEnvironment, ...inspection } = options ?? {};
-  const explicit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
-  const legacy =
-    scope === "user"
-      ? resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE)[1]
-      : undefined;
   const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
   const directories = scope === "system" ? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS : [undefined];
@@ -612,32 +543,28 @@ export async function findSystemdGatewayScope(
         dir === undefined
           ? resolveSystemdUnitPathForName(env, name)
           : path.posix.join(dir, unitName);
-      const target = {
-        scope,
-        unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
-        unitPath,
-      };
-      const sharedWithNode = name.startsWith("openclaw-node-");
-      const verifyLegacy =
-        name === legacy && (installEnvironment !== undefined || (explicit && sharedWithNode));
-      if (!explicit || !verifyLegacy) {
-        const exists = await fs.access(unitPath).then(() => true, ignoreMissingPath);
-        if (!exists) {
-          continue;
+      try {
+        await fs.access(unitPath);
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
         }
+        continue;
       }
       if (
-        !explicit &&
-        sharedWithNode &&
+        !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+        name.startsWith("openclaw-node-") &&
         parseSystemdInlineEnvironment(
           await fs.readFile(unitPath, "utf8"),
         ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
       ) {
         continue;
       }
-      return verifyLegacy
-        ? readLegacyGatewayTarget(env, target, inspection, installEnvironment)
-        : target;
+      return {
+        scope,
+        unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
+        unitPath,
+      };
     }
   }
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
@@ -656,7 +583,7 @@ export async function findSystemdGatewayInstallation(
         options?.timeoutMs && options.timeoutMs > 0
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
-      const user = await findSystemdGatewayScope(env, "user", options);
+      const user = await findSystemdGatewayScope(env, "user");
       const system = await findSystemdGatewayScope(env, "system", options, !user);
       if (user) {
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
@@ -677,7 +604,7 @@ export async function findInstalledSystemdGatewayScope(
   options?: SystemdDiscoveryOptions,
 ): Promise<SystemdServiceReadTarget | null> {
   return await withServiceInspectionBudget<Promise<SystemdServiceReadTarget | null>>(async () => {
-    const user = await findSystemdGatewayScope(env, "user", options);
+    const user = await findSystemdGatewayScope(env, "user");
     if (user) {
       return user;
     }

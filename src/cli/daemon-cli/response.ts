@@ -1,4 +1,3 @@
-import { ServiceOwnershipRefusalError } from "../../daemon/service-inspection-error.js";
 import { currentGatewayServiceRebindReceipt } from "../../daemon/service-rebind.js";
 import type { GatewayServiceDefinitionBackupReceipt } from "../../daemon/service-stage.js";
 import type { GatewayService } from "../../daemon/service.js";
@@ -165,10 +164,6 @@ export async function installDaemonServiceAndEmit(params: {
     phase = "install verification";
     installed = await params.service.isLoaded({ env: process.env });
   } catch (err) {
-    if (err instanceof ServiceOwnershipRefusalError) {
-      params.fail(err.message);
-      return;
-    }
     params.fail(
       `${params.serviceNoun} ${phase} failed: ${String(err)}`,
       await buildInstallFailureHints(err),

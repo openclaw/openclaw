@@ -66,6 +66,14 @@ export function resolveGatewaySystemdServiceNameCandidates(profile?: string): st
     : [canonical, legacy];
 }
 
+export function resolveLegacyGatewayProfileUnit(profile?: string): string | undefined {
+  const legacy =
+    normalizeGatewayProfile(profile) && resolveGatewaySystemdServiceNameCandidates(profile)[1];
+  return legacy && !legacy.startsWith(`${NODE_SYSTEMD_SERVICE_NAME}-`)
+    ? `${legacy}.service`
+    : undefined;
+}
+
 export function resolveGatewayWindowsTaskName(profile?: string): string {
   const normalized = normalizeGatewayProfile(profile);
   return normalized ? `${GATEWAY_WINDOWS_TASK_NAME} (${normalized})` : GATEWAY_WINDOWS_TASK_NAME;
@@ -101,9 +109,8 @@ export function resolveGatewayNativeServiceIdentityConflict(
     const normalizedActual = actual?.endsWith(".service") ? actual : actual && `${actual}.service`;
     const expected = `${resolveGatewaySystemdServiceName(profile)}.service`;
     return normalizedActual &&
-      !resolveGatewaySystemdServiceNameCandidates(profile).some(
-        (name) => normalizedActual === `${name}.service`,
-      )
+      normalizedActual !== expected &&
+      normalizedActual !== resolveLegacyGatewayProfileUnit(profile)
       ? { envKey, expected }
       : null;
   }
