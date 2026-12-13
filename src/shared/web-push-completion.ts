@@ -28,10 +28,7 @@ export function readWebPushCompletion(value: unknown): WebPushCompletion | undef
   const fields = ["agentId", "sessionKey", "runId", "messageId"] as const;
   if (
     !record ||
-    !fields.every(
-      (key) =>
-        typeof record[key] === "string" && record[key].length > 0 && record[key].length <= 1024,
-    )
+    !fields.every((key) => typeof record[key] === "string" && record[key].length > 0)
   ) {
     return undefined;
   }

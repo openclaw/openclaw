@@ -157,11 +157,14 @@ it.each(["disposed", "not presented"])(
   },
 );
 
-it("matches full completion identity despite a truncated display tag", async () => {
-  const f = fixture();
-  const runId = "r".repeat(100);
-  const alert = f.add({ runId });
-  alert.tag = `openclaw-agent-finished-${runId.slice(0, 80)}`;
-  f.tracker.viewed({ ...completion, runId }, () => true);
-  await vi.waitFor(() => expect(alert.close).toHaveBeenCalledOnce());
-});
+it.each([100, 1100])(
+  "matches a %i-character identity despite a truncated display tag",
+  async (length) => {
+    const f = fixture();
+    const runId = "r".repeat(length);
+    const alert = f.add({ runId });
+    alert.tag = `openclaw-agent-finished-${runId.slice(0, 80)}`;
+    f.tracker.viewed({ ...completion, runId }, () => true);
+    await vi.waitFor(() => expect(alert.close).toHaveBeenCalledOnce());
+  },
+);

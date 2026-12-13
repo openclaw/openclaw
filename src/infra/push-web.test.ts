@@ -16,6 +16,7 @@ import {
   insertOperatorApproval,
   resolveOperatorApproval,
 } from "../gateway/operator-approval-store.js";
+import { readWebPushCompletion } from "../shared/web-push-completion.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import {
@@ -879,6 +880,25 @@ describe("sending", () => {
       expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
     },
   );
+
+  it("keeps a long completion identity readable when it fits the push byte budget", async () => {
+    const selected = await registerSubscription("https://push.example.com/long-completion");
+    const send = await prepareWebPushNotificationSender(tmpDir);
+    const runId = "r".repeat(1100);
+    const completion = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      runId,
+      messageId: `key:${runId}`,
+    };
+    await send({
+      subscriptions: [selected],
+      payload: { title: "Agent finished", completion: { ...completion, profileId: "alice" } },
+    });
+    const encoded = sendNotification.mock.calls[0]?.[1] as string;
+    expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
+    expect(readWebPushCompletion(JSON.parse(encoded).completion)).toEqual(completion);
+  });
 
   it.each([false, true])(
     "preserves delivery when completion metadata exceeds the byte budget (icon=%s)",

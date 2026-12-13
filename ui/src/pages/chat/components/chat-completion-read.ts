@@ -84,6 +84,7 @@ export function createChatCompletionReadRef(
           completion() === identity,
       );
     },
+    { threshold: Number.EPSILON },
   );
   return elementRef((target: HTMLElement) => {
     setElement(target);
