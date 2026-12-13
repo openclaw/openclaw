@@ -77,8 +77,6 @@ for label in sequence:
                SCHEMA_CROSSING_CHILD_ALLOCATIONS="1", FS_SAFE_NATIVE_MODE="auto",
                NODE_OPTIONS="--require=" + str(tree / "scripts/perf/schema-crossing-child-observer.cjs") +
                " --cpu-prof --cpu-prof-dir=" + str(profiles))
-    # Native safety checks stay enabled; the staging filesystem cannot reflink.
-    # APFS clone preparation is outside timing.
     command = ["/usr/bin/time", "-l", str(args.node), "--import", "./scripts/tsx.mjs",
                "scripts/perf/schema-crossing-measure.ts", "run", str(run), "allocation"]
     print("START", label, time.strftime("%FT%T%z"), flush=True)
@@ -98,7 +96,6 @@ for label in sequence:
                 counts[table] = len(rows)
                 digest.update(json.dumps(rows, sort_keys=True,
                     default=lambda value: hashlib.sha256(value).hexdigest()).encode())
-            # Include committed WAL padding bytes as well as the real session-row update.
             if database.parent.parent.name.startswith("synthetic-"):
                 for row in connection.execute("SELECT substr(payload,1,64) FROM synthetic_payload ORDER BY rowid LIMIT 128"):
                     digest.update(row[0])
@@ -120,8 +117,6 @@ for label in sequence:
         shutil.rmtree(run)
         shutil.rmtree(staging)
         if args.compact_image:
-            # Deleted HFS+ files leave sparse backing bands allocated. Reclaim them
-            # outside timing so later arms have the same real capacity admission.
             subprocess.run(["hdiutil", "detach", str(args.staging)], check=True)
             subprocess.run(["hdiutil", "compact", str(args.compact_image)], check=True)
             subprocess.run(["hdiutil", "attach", str(args.compact_image),
