@@ -477,6 +477,22 @@ describe("openHarnessToolLoopback", () => {
     expect(await loopback.close()).toBe(facts);
   });
 
+  it.each([
+    ["a read-only call", "web_fetch", {}, "completed", true, undefined],
+    ["a blocked call", "exec", { command: "touch a" }, "blocked", true, undefined],
+    ["a shell command", "exec", { command: "touch a" }, "completed", true, true],
+    ["a failed write", "write", { path: "a" }, "failed", true, true],
+    ["a call still running at close", "web_fetch", {}, "completed", false, true],
+  ])(
+    "reports potential side effects after %s",
+    async (_case, toolName, args, outcome, idle, had) => {
+      state.idle = idle;
+      const { loopback, capture } = await open();
+      capture.onToolCallResult({ toolName, args, outcome });
+      expect((await loopback.close()).hadPotentialSideEffects).toBe(had);
+    },
+  );
+
   it("counts a confirmed send on the turn's own route as its final reply", async () => {
     const { loopback, capture } = await open(
       {},

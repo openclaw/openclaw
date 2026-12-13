@@ -5567,13 +5567,9 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.beforeAgentFinalizeRevisionReason).toBe("Cite the command output.");
-    // The rejected draft is retracted from the live stream, under its own item.
-    const assistantEvents = onAgentEvent.mock.calls
-      .map(([event]) => event)
-      .filter((event) => event.stream === "assistant");
-    expect(assistantEvents.map((event) => event.data.text)).toEqual(["Draft answer.", ""]);
-    expect(assistantEvents[1].data.itemId).toBe(assistantEvents[0].data.itemId);
-    expect(onPartialReply.mock.calls.at(-1)).toEqual([{ text: "" }]);
+    // The rejected draft never leaves the harness.
+    expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
+    expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTranscriptOwned).toBeUndefined();
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     expect(agentEnd).not.toHaveBeenCalled();
@@ -5599,6 +5595,28 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(result.finalPresentation).toEqual(finalPresentation);
     expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
     expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("delivers the candidate only after the hook accepts it", async () => {
+    replyStream("Verified answer.");
+    const onPartialReply = vi.fn();
+    const deliveredBeforeVerdict: number[] = [];
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_agent_finalize",
+          handler: () => {
+            deliveredBeforeVerdict.push(onPartialReply.mock.calls.length);
+            return { action: "continue" };
+          },
+        },
+      ]),
+    );
+
+    await runAttempt(makeInput({ onPartialReply }));
+
+    expect(deliveredBeforeVerdict).toEqual([0]);
+    expect(onPartialReply.mock.calls).toEqual([[{ text: "Verified answer." }]]);
   });
 
   it("shows the hook this turn's tool results before it judges the answer", async () => {
@@ -5671,6 +5689,7 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
       facts: { acceptedSessionSpawns: [{ runId: "child-run", childSessionKey: "child" }] },
     },
     { effect: "added an automation", facts: { successfulCronAdds: 1 } },
+    { effect: "ran a host tool that may write", facts: { hadPotentialSideEffects: true } },
   ])("keeps the reply instead of revising after the turn $effect", async ({ facts }) => {
     replyStream("Done.");
     toolsMock.close.mockResolvedValue({ ...noEffects, ...facts });
@@ -5685,6 +5704,47 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
 
   it("still revises after a turn that only read", async () => {
     replyStream("Draft answer.");
+    toolsMock.close.mockResolvedValue(noEffects);
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+  });
+
+  function toolThenReply(tool: { kind?: "edit" | "execute" | "read" | "other"; title: string }) {
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        const call = { type: "tool_call" as const, toolCallId: "call-1", text: tool.title };
+        await params.onOutputEvent({ ...call, ...tool, status: "in_progress" });
+        // Updates may omit the kind and title the first event carried.
+        await params.onOutputEvent({ ...call, status: "completed" });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Done." });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+  }
+
+  it.each([
+    { kind: "edit" as const, title: "Edit note.txt" },
+    { kind: "execute" as const, title: "echo line >> note.txt" },
+    { kind: "other" as const, title: "append_line" },
+    { kind: undefined, title: "append_line" },
+  ])("keeps the reply after a native $kind tool call: $title", async (tool) => {
+    toolThenReply(tool);
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runAttempt(makeInput());
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Done."]);
+  });
+
+  it.each([
+    { kind: "read" as const, title: "File note.txt" },
+    { kind: "other" as const, title: "openclaw_message" },
+  ])("still revises after a $kind tool call titled $title", async (tool) => {
+    toolThenReply(tool);
     toolsMock.close.mockResolvedValue(noEffects);
     installFinalizeHook({ action: "revise", reason: "Revise." });
 
