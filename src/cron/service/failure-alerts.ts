@@ -512,6 +512,7 @@ function maybeEmitFailureAlert(
       }
       params.deferredNotifications.push({
         kind: "auto-disabled",
+        skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
         text: [
           `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
@@ -611,6 +612,7 @@ function maybeEmitFailureAlert(
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
+      skipRepairAfterPost: true,
       job,
       text: alert.payload.text ?? "",
     });
