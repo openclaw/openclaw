@@ -1,6 +1,10 @@
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { MINIMAX_DEFAULT_MODEL_ID, MINIMAX_TEXT_MODEL_CATALOG } from "./provider-models.js";
-import { MINIMAX_M31_MODEL_ID, MINIMAX_M31_PREVIEW_MODEL_ID } from "./thinking.js";
+import {
+  MINIMAX_M4_MODEL_ID,
+  MINIMAX_M31_MODEL_ID,
+  MINIMAX_M31_PREVIEW_MODEL_ID,
+} from "./thinking.js";
 
 export const DEFAULT_MINIMAX_BASE_URL = "https://api.minimax.io/v1";
 export const MINIMAX_API_BASE_URL = "https://api.minimax.io/anthropic";
@@ -35,6 +39,7 @@ type MinimaxTextModelDefinition = Omit<ModelDefinitionConfig, "input"> & {
 };
 
 const MINIMAX_API_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+  [MINIMAX_M4_MODEL_ID, { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0 }],
   [MINIMAX_M31_MODEL_ID, { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
   [MINIMAX_M31_PREVIEW_MODEL_ID, MINIMAX_HOSTED_COST],
 ]);

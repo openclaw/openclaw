@@ -1,10 +1,15 @@
 import { matchesExactOrPrefix } from "openclaw/plugin-sdk/provider-model-shared";
-import { MINIMAX_M31_MODEL_ID, MINIMAX_M31_PREVIEW_MODEL_ID } from "./thinking.js";
+import {
+  MINIMAX_M4_MODEL_ID,
+  MINIMAX_M31_MODEL_ID,
+  MINIMAX_M31_PREVIEW_MODEL_ID,
+} from "./thinking.js";
 
 export const MINIMAX_DEFAULT_MODEL_ID = "MiniMax-M3";
 export const MINIMAX_DEFAULT_MODEL_REF = `minimax/${MINIMAX_DEFAULT_MODEL_ID}`;
 
 export const MINIMAX_TEXT_MODEL_ORDER = [
+  MINIMAX_M4_MODEL_ID,
   "MiniMax-M3",
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_PREVIEW_MODEL_ID,
@@ -18,6 +23,10 @@ const MINIMAX_MULTIMODAL_PROFILE = {
 } as const;
 
 export const MINIMAX_TEXT_MODEL_CATALOG = {
+  [MINIMAX_M4_MODEL_ID]: {
+    name: "MiniMax M4",
+    ...MINIMAX_MULTIMODAL_PROFILE,
+  },
   [MINIMAX_M31_MODEL_ID]: {
     name: "MiniMax M3.1 Flash",
     ...MINIMAX_MULTIMODAL_PROFILE,
@@ -36,7 +45,7 @@ export const MINIMAX_TEXT_MODEL_REFS = MINIMAX_TEXT_MODEL_ORDER.map(
   (modelId) => `minimax/${modelId}`,
 );
 
-const MINIMAX_MODERN_MODEL_MATCHERS = ["minimax-m3"] as const;
+const MINIMAX_MODERN_MODEL_MATCHERS = ["minimax-m3", "minimax-m4"] as const;
 
 export function isMiniMaxModernModelId(modelId: string): boolean {
   return matchesExactOrPrefix(modelId, MINIMAX_MODERN_MODEL_MATCHERS);
