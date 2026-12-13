@@ -794,9 +794,6 @@ it("rejects reviewed-plan Add when an unlisted agent's main session already exis
       code: "INVALID_REQUEST",
       message: "This agent ID already has a main session. Choose an unused agent ID and try again.",
     });
-    expect(error?.message).not.toContain(gateway.state.stateDir);
-    expect(error?.message).not.toContain("original-chat");
-    expect(error?.message).not.toContain(sessionKey);
     expect(resolveSource).not.toHaveBeenCalled();
     expect(await readSessionEntryReadOnlyInWorker(scope)).toEqual(original);
     expect(gateway.config().agents?.entries?.["travel-copilot"]).toBeUndefined();
