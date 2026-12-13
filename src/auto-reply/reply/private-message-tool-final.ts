@@ -17,7 +17,6 @@ type PrivateMessageToolFinalContext = {
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 
-/** A terminal reply is stranded when the configured tool did not deliver it. */
 export function isStrandedPrivateMessageToolFinal(params: PrivateMessageToolFinalContext): boolean {
   return Boolean(
     isRequiredReplyExpectation(params.replyExpectation) &&
@@ -30,10 +29,6 @@ export function isStrandedPrivateMessageToolFinal(params: PrivateMessageToolFina
   );
 }
 
-/**
- * Emit metadata-only operator signal. The body is intentionally omitted:
- * `message_tool_only` keeps normal final text private by design.
- */
 export function warnPrivateMessageToolFinal(params: {
   sessionKey: string | undefined;
   channel: string | undefined;

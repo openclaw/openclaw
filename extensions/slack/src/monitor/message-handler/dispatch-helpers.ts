@@ -76,13 +76,6 @@ export function resolveExplicitSlackProgressTitle(
   return trimmed && trimmed.toLowerCase() !== "auto" ? trimmed : undefined;
 }
 
-/**
- * Task rows per native stream message. `progress.maxLines` caps it only when
- * the account sets the key itself: its default (eight) sizes the draft card's
- * rolling window, and a native message without it holds Slack's 50 rows. A
- * message needs one slot for a row it carries (the quiet card's summary row,
- * a tool still running) and one for new work, so the cap is at least two.
- */
 export function resolveSlackNativeMessageRowLimit(
   entry: Parameters<typeof resolveChannelProgressDraftConfig>[0],
 ): number {
@@ -98,7 +91,6 @@ export function resolveSlackProgressStyle(
   hasReplyThread: boolean,
 ): "card" | "compact" | "none" {
   const progress = entry?.streaming?.progress;
-  // Native task cards only affect threads; every other own setting opts into a preview.
   if (
     !hasReplyThread &&
     !Object.entries(progress ?? {}).some(
@@ -107,18 +99,13 @@ export function resolveSlackProgressStyle(
   ) {
     return "none";
   }
-  // DO NOT REMOVE OR CHANGE THE COMPACT STYLE WITHOUT APPROVAL FROM SJF OR PASHPASHPASH.
   return progress?.style ?? (progress?.toolProgress === false ? "compact" : "card");
 }
 
-// Slack's native agent card is the default progress surface; operators opt out
-// with an explicit `false`, which falls back to the Block Kit progress card.
 export function resolveSlackNativeProgressTaskCards(
   entry: SlackProgressConfigEntry,
   style: ReturnType<typeof resolveSlackProgressStyle>,
 ): boolean {
-  // THIS BEHAVIOR IS INTENTIONAL AND MUST NOT BE CASUALLY ADJUSTED.
-  // DO NOT CHANGE THIS WITHOUT APPROVAL FROM SJF OR PASHPASHPASH.
   if (style !== "card") {
     return false;
   }

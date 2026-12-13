@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { runReleaseToolingGh } from "../release-tooling-identity.mjs";
 
-/** A boundary excluded from the range cannot hide commits on its included side. */
 export function assertCompleteReleaseRange(
   /** @type {(...args: string[]) => string} */ git,
   /** @type {string} */ range,
@@ -23,7 +22,6 @@ export function assertCompleteReleaseRange(
   }
 }
 
-/** Fetch both stable verification tips to the depth justified by one exact GitHub comparison. */
 export function fetchCompleteReleaseRange(
   /** @type {(...args: string[]) => string} */ git,
   /** @type {string} */ base,

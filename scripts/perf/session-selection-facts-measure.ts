@@ -1,31 +1,3 @@
-/**
- * Selection publication owner benchmark; no Gateway/transport latency claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-selection-facts-measure.ts \
- *   --iterations 5000 --sessions 10800 --listeners 20 --mode timing
- * Repeat in a fresh process with --mode allocation. Run baseline/candidate in AB/BA order.
- * --source and --record-source accept pinned session-row-selection.ts and
- * session-row-projection-record.ts copies beside their originals, retaining relative
- * imports. Pin BOTH: selectionRow owns fact preparation, and change consumes it.
- * Construction/warmup is excluded. Each update prepares one owner snapshot and fans it
- * out through the real listener dispatcher. Cases repeat identical publication, change
- * only presentation metadata, and change filter metadata without changing updatedAt.
- * Acceptance: identical result digests and lower CPU/allocation without an adverse
- * metadata-update result. Allocation includes collected objects in a separate pass;
- * GC/timing decisions use only the untraced timing pass.
- * --sidebar-counts --listeners 1 --sessions 15000 measures the real sidebar count
- * filter with updates across 15 live rows. --filter-source <saved-session-list-filters.ts>
- * pins that owner from any path. Compare work counts, selection digest, CPU and allocation
- * in separate timing/allocation passes; static exclusions must skip disclosure reads
- * without changing totals, facets or membership of the returned page.
- * --selection-shapes compares retained paging, Activity people facets and sidebar
- * owner counts at --sessions 15000/60000, with row churn across 15 live sessions.
- * --list-source and --view-cache-source load pinned owner copies from any path.
- * --cache-pressure --sidebar-counts --listeners 1 measures 22 audience slots with
- * three 200-row sidebar views and one count query each. Acceptance: preserve all
- * 66 conditional sidebar baselines at 15k/60k rows; report heap and filter visits.
- * Count acceleration may be retired under the existing byte budget. Run pressure
- * separately from timing/allocation; do not call cache admission wall-time proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

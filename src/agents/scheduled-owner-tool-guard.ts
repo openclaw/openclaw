@@ -1,8 +1,3 @@
-/**
- * Owner-only tools whose eligibility comes from a retained requester or operator.
- * A run's tools are built once, so each call rechecks that authority before
- * the tool runs. A started call finishes; Stop still cancels it.
- */
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
 import { wrapAgentToolExecutionContext } from "./agent-tool-metadata.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
@@ -10,7 +5,6 @@ import type { AnyAgentTool } from "./tools/common.js";
 
 const OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set(GATEWAY_OWNER_ONLY_CORE_TOOLS);
 
-// The automations tool keeps its own self-scoped grant, which non-owners also hold.
 function isGuardedOwnerTool(tool: AnyAgentTool): boolean {
   return OWNER_ONLY_TOOLS.has(tool.name) && !isAutomationsToolName(tool.name);
 }
@@ -31,7 +25,6 @@ export function guardOwnerTool<T extends AnyAgentTool>(tool: T, assertOwnerCurre
   );
 }
 
-/** Rechecks the scheduled requester's owner status before each owner-only tool call. */
 export function guardScheduledOwnerOnlyTools(
   tools: AnyAgentTool[],
   assertOwnerCurrent: (() => void) | undefined,

@@ -65,7 +65,6 @@ it.each(["tunnel", "local_operator"] as const)(
           invite_id: null,
         }),
       );
-      // A forged grant is refused on its signature before any engine probe runs.
       spawnCommand.mockClear();
       expect(
         await service.submitStatement(

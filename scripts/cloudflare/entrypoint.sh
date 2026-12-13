@@ -18,8 +18,8 @@ replica_url_for_db() {
       relative_path=${resolved_path#"$STATE_ROOT/state/"}
       replica_path="replicas/state/$relative_path"
       ;;
-    # case globs match "/" (fnmatch without FNM_PATHNAME), so this accepts the
-    # nested canonical layout agents/<id>/agent/openclaw-agent.sqlite.
+
+
     "$STATE_ROOT"/agents/*.sqlite)
       relative_path=${resolved_path#"$STATE_ROOT/agents/"}
       replica_path="replicas/agents/$relative_path"
@@ -174,8 +174,8 @@ for (const databasePath of [...databasePaths].sort()) {
 NODE
 }
 
-# Directory replication appends each database's relative path to the replica
-# prefix. Restore therefore uses an R2 ListObjectsV2 result as its manifest.
+
+
 if ! find "$STATE_ROOT/state" "$STATE_ROOT/agents" -type f -name '*.sqlite' -print -quit | grep -q .; then
   export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-$LITESTREAM_ACCESS_KEY_ID}"
   export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-$LITESTREAM_SECRET_ACCESS_KEY}"

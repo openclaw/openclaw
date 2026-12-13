@@ -1,10 +1,3 @@
-/**
- * Sandbox startup preparation after a lockfile advance.
- * Reuses lane 2416 synthetic seed/cleanup, with real clocks and the Linux spawn broker.
- * Run interleaved A/A and A/B arms; --baseline-dir freezes the changed owners.
- * Every arm waits 120s after the advance, measuring all background CPU/allocation
- * and loop p99. See the PR for the pinned acceptance rule; no Team state is used.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
@@ -49,8 +42,6 @@ async function vmActiveCpuMs() {
     .split(/\s+/)
     .slice(1)
     .map(Number);
-  // User/nice include guest time already. Exclude idle and I/O wait; include the
-  // broker, Git, Docker daemon, containers and all other work in this isolated VM.
   return ([0, 1, 2, 5, 6, 7].reduce((sum, index) => sum + counters[index]!, 0) * 1000) / clockTicks;
 }
 assert(values.fixture && values.output && values.image, "--fixture, --output and --image required");
@@ -90,7 +81,6 @@ const sealBefore = readSqliteCleanCloseSeal(
   await fs.stat(agentSeedBefore.databasePath, { bigint: true }),
 );
 assert(sealBefore, "Warm morning replay requires the preceding owner's genuine clean-close seal");
-// Borrow only immutable synthetic objects. Every ref and checkout below is task-owned.
 command(output, "clone", "--quiet", "--bare", path.resolve(values.fixture), origin);
 command(origin, "update-ref", "refs/heads/main", "refs/tags/fixture-base");
 command(origin, "symbolic-ref", "HEAD", "refs/heads/main");
@@ -154,8 +144,6 @@ function settleCost() {
   const usage = used(previous);
   const now = performance.now();
   if (recording) {
-    // Interval observations are not causal samples. Concurrent roots remain
-    // ambiguous; the CPU profile supplies execution attribution.
     const shared = new Set([...active].map((entry) => entry.root)).size > 1;
     const owner = ["installer", "template", "clone", "prewarm", "session", "other-prewarm"]
       .map((kind) => [...active].find((entry) => entry.kind === kind))
@@ -238,10 +226,12 @@ const hooks = registerHooks({
         "utf8",
       );
       for (const [fn, kind] of measured ?? []) {
-        const declaration = `export async function ${fn}(`;
+        const signature = `async function ${fn}(`;
+        const visibility = source.includes(`export ${signature}`) ? "export " : "";
+        const declaration = `${visibility}${signature}`;
         assert(source.includes(declaration), `Instrumentation must bind ${fn}`);
         source = source.replace(declaration, `async function measured_${fn}(`);
-        source += `\nexport async function ${fn}(...args: Parameters<typeof measured_${fn}>) { return await globalThis[Symbol.for("openclaw.perf.sandbox-template-prewarm")]("${kind}", args[0].record?.sourceCommit ?? args[0].baseCommit, () => measured_${fn}(...args)); }\n`;
+        source += `\n${visibility}async function ${fn}(...args: Parameters<typeof measured_${fn}>) { return await globalThis[Symbol.for("openclaw.perf.sandbox-template-prewarm")]("${kind}", args[0].record?.sourceCommit ?? args[0].baseCommit, () => measured_${fn}(...args)); }\n`;
       }
       if (handlers) {
         const inventory = "const items = gatewayPrewarmItems(params.getConfig);";
@@ -473,8 +463,6 @@ const runCampaign = async () => {
   const profileTiming: Array<{ event: string; beforeMs: number; afterMs: number }> = [];
   try {
     await request("seed", commits[0]!);
-    // A base advance on a running Gateway follows its one-time handler prewarm.
-    // Observe the actual inventory settlement, rather than sleeping or cancelling it.
     await handlerPrewarmReady.promise;
     admittedVerificationAt = readSqliteDatabaseIntegrityVerification(
       agentSeedBefore.databasePath,
@@ -528,7 +516,6 @@ const runCampaign = async () => {
     for (const verify of verifications) {
       await verify();
     }
-    // Inspect retention before stop can cancel pending maintenance.
     templates = await listTemplatesAsync(process.env);
   } finally {
     recording = false;

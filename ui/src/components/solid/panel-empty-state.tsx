@@ -7,7 +7,6 @@ export function PanelEmptyState(props: {
   description: string;
   details?: JSX.Element;
   action?: JSX.Element;
-  /** Explicit session presentation; omitted keeps existing consumers unchanged. */
   presentation?: "desktop" | "mobile";
 }) {
   return (

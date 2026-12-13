@@ -20,8 +20,6 @@ it("returns a completed run's payloads only to a caller that can read the sessio
     const catalog = await prepareUserProfileCatalog();
     using _ = { [Symbol.dispose]: catalog.release };
     const owner = roleClient("none", "payloads-owner");
-    // A writer of others' sessions passes agent.wait's run check, but cannot read a draft session
-    // someone else created.
     const other = roleClient("write", "payloads-other");
     const session = {
       sessionKey: "agent:main:payloads-draft",
@@ -77,7 +75,6 @@ it("returns a completed run's payloads only to a caller that can read the sessio
     expect(otherResult).toMatchObject({ status: "ok" });
     expect(otherResult.payloads).toBeUndefined();
 
-    // A readable session that replaces the draft at the same key does not open the draft's reply.
     await upsertSessionEntryCore(
       { agentId: session.agentId, sessionKey: session.sessionKey },
       { sessionId: "payloads-replacement-session", updatedAt: Date.now(), visibility: "shared" },

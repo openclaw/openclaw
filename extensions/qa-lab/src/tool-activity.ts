@@ -41,7 +41,6 @@ function readHistoryActivity(
   ) {
     return undefined;
   }
-  // Public history strips private details after publishing these correlated blocks.
   return {
     ...result,
     input: call.arguments,
@@ -49,7 +48,6 @@ function readHistoryActivity(
   };
 }
 
-/** Read a terminal receipt or its canonical public-history projection. */
 export function readQaNestedToolActivity(message: Record<string, unknown>) {
   if (
     message.role !== "custom" ||
@@ -108,7 +106,6 @@ export function readQaNestedToolActivity(message: Record<string, unknown>) {
   };
 }
 
-/** QA-only call/result view; never writes synthetic turns into the transcript. */
 export function projectQaToolMessages(messages: readonly unknown[]): Record<string, unknown>[] {
   return messages.flatMap((message) => {
     if (!isRecord(message)) {
@@ -119,7 +116,6 @@ export function projectQaToolMessages(messages: readonly unknown[]): Record<stri
     }
     const nested = readQaNestedToolActivity(message);
     if (!nested) {
-      // Custom display blocks alone are not correlated execution evidence.
       return [];
     }
     const { input, result, ...activity } = nested;
@@ -150,7 +146,6 @@ type QaToolActivity = {
   hasPendingCodeModeWait?: boolean;
   nativeWait?: "matched" | "unconfirmed";
   callIndex: number;
-  /** Last transcript entry present when this operation was dispatched. */
   startAfterIndex?: number;
   resultIndex?: number;
   startedAt?: number;
@@ -192,7 +187,6 @@ function nativeCodeModeHeader(result: Record<string, unknown>) {
   }
   let text = content;
   if (text.startsWith("[")) {
-    // The Codex transcript adapter preserves response arrays as JSON text.
     const output = safeParseQaJson(text);
     const header = Array.isArray(output) ? output[0] : undefined;
     const headerText = isRecord(header) && header.type === "input_text" ? header.text : undefined;
@@ -201,13 +195,11 @@ function nativeCodeModeHeader(result: Record<string, unknown>) {
     }
     text = headerText;
   }
-  // Runtime fixture adapters trim the newline after an empty Output section.
   return /^Script (?:running with cell ID (?<cell>\S+)|(?<completed>completed))\r?\nWall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\r?\nOutput:(?:\r?\n|$)/u.exec(
     text,
   )?.groups;
 }
 
-/** Correlated logical operations; dispatcher rows remain visible as control activity. */
 export function projectQaToolActivity(
   messages: readonly unknown[],
   options?: { traceNativeWait?: boolean },
@@ -274,7 +266,6 @@ export function projectQaToolActivity(
           ))) &&
       (call.startedAt === undefined || timestamp === undefined || timestamp >= call.startedAt);
     if (call.completed) {
-      // Identical receipt replays settle once; contradictory outcomes cannot prove success.
       if (completed && (call.successful !== successful || call.isError !== isError)) {
         conflictingIds.add(id);
       }
@@ -392,7 +383,6 @@ export function projectQaToolActivity(
             source.nativeWait = matched ? "matched" : "unconfirmed";
           }
         }
-        // A native poll can return while the checkpoint cell is still running.
         source.hasPendingCodeModeWait =
           Boolean(call.toolCallId && !conflictingIds.has(call.toolCallId)) &&
           (!call.result ||
@@ -450,8 +440,6 @@ export function projectQaToolActivity(
       (left, right) => right.order - left.order || right.call.callIndex - left.call.callIndex,
     );
   }
-  // Equal-millisecond nested receipts may arrive in completion order. Reorder only
-  // their own scope's slots, preserving timestamp chronology and other scopes.
   return ordered.map((call) => {
     const key = scopeKey(call);
     return (key ? scopes.get(key)?.pop()?.call : undefined) ?? call;

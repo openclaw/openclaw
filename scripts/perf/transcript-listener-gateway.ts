@@ -1,18 +1,3 @@
-/**
- * Synthetic real-Gateway lifecycle soak. No credentials or operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-listener-gateway.ts
- *   --output .local/listener-candidate --runs 200 [--cleanup-fail-every 5]
- * Baseline: --baseline-dir <directory containing exact baseline source files>.
- * Sampling is opt-in; compare instrumented allocations separately from timing.
- * --scenario all includes Code Mode, aborts, compaction, cron, yield and rejected steering.
- * --scenario restart separately proves managed restart/resume across process boundaries.
- * Use --settle-ms 17000 to outlive the diagnostic event owner before counting classes.
- * --scenario surge --active 68 --clients 30 --duration-seconds 60 holds real provider
- * streams concurrently while publishing row changes. --reuse-state-fixture reuses
- * one owned synthetic fixture serially; never point it at operator state.
- * Use --sse-padding-bytes 850 --chunk-ms 10 for ~1 KiB events and
- * --outbound-metrics --surge-stall-controls for controlled stall attribution.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -328,7 +313,6 @@ if (fixture) {
   if (values["reuse-state-fixture"]) {
     assert.equal(stateDir, fixture);
   } else if (process.platform === "darwin") {
-    // Node can fall back to a full copy here; native cp preserves APFS clones.
     execFileSync("/bin/cp", ["-cR", fixture, stateDir], { stdio: "pipe" });
   } else {
     cpSync(fixture, stateDir, {
@@ -711,7 +695,6 @@ async function measureSurge(
       ? true
       : undefined;
   });
-  // Retain streams through warmup and every measured row publication.
   await delay(5000);
   const beforeChunks = providerChunks;
   const samples: unknown[] = [];
@@ -725,7 +708,6 @@ async function measureSurge(
     const roundStarted = performance.now();
     minimumStreams = Math.min(minimumStreams, streams.size);
     assert.equal(streams.size, activeCount, "A provider stream ended during measurement");
-    // Real metadata commits exercise the session-row publisher at a fixed offered rate.
     await Promise.all(
       keys.map((key, index) =>
         rpc("sessions.patch", { key, label: `Synthetic surge ${index}/${rounds}` }),
@@ -938,7 +920,6 @@ try {
           providerProgress.requests > beforeRequests ? true : undefined,
         );
         if (mode === "queue") {
-          // A changed tool policy must reject injection and park this steer as a new turn.
           await patchToolDeny(["read"]);
           const logOffset = readFileSync(config.logging!.file!, "utf8").length;
           followupId = randomUUID();
@@ -1159,7 +1140,6 @@ try {
         "ContextEngineFactoryResources did not return to baseline",
       );
     }
-    // Mixed paths lazily load different subsystems; their cold-to-warm heap is not a slope.
     if (scenario === "lifecycle") {
       const firstActive = captures[1]!;
       assert(

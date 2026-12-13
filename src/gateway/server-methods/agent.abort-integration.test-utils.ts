@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
@@ -326,7 +325,6 @@ describe("gateway agent handler chat.abort integration", () => {
 
   it("preserves stop-command reason when /stop lands during the accepted ack yield", async () => {
     prime();
-    // Keep the ACK yield pending while Stop reads durable retry state.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.agentCommand.mockResolvedValueOnce({
       payloads: [{ text: "unexpected dispatch" }],
@@ -1637,10 +1635,6 @@ describe("gateway agent handler chat.abort integration", () => {
 
       const entry = rpcSourceTesting.get(runId);
       const abortEntry = requireValue(entry, "chat abort entry missing");
-      // 48h configured timeout must not be silently truncated to the 24h
-      // chat.send default cap baked into resolveChatRunExpiresAtMs. Assert
-      // at least 25h to leave headroom above the 24h cap; the expected
-      // value is ~48h.
       const TWENTY_FIVE_HOURS_MS = 25 * 60 * 60 * 1_000;
       expect(sourceExpiry(abortEntry) - before).toBeGreaterThan(TWENTY_FIVE_HOURS_MS);
     } finally {

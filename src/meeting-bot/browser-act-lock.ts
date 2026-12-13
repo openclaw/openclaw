@@ -7,10 +7,7 @@ const browserActLock = new KeyedAsyncQueue();
 const BROWSER_ACT_TIMEOUT_MESSAGE =
   "Meeting browser operation timed out waiting for browser tab control.";
 
-// Browser evaluate calls can await page APIs and interleave in one tab. Keep
-// ownership, audio, caption, transcript, and leave mutations process-serialized.
 export async function runMeetingBrowserAct<T>(params: {
-  /** Absolute deadline in the performance.now() clock domain. */
   deadline: number;
   operation: (remainingMs: number) => Promise<T>;
   targetId: string;
@@ -28,8 +25,6 @@ export async function runMeetingBrowserAct<T>(params: {
     markAcquired();
     return await params.operation(remainingMs);
   });
-  // The acquisition race may return before this queued no-op reaches the lock.
-  // Keep its eventual deadline rejection observed without masking caller errors.
   void queued.catch(() => undefined);
   await raceWithTimeout(acquisition, waitMs, () => {
     throw new Error(BROWSER_ACT_TIMEOUT_MESSAGE);

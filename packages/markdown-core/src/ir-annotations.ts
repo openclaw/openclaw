@@ -19,7 +19,6 @@ function rangesOverlap(
   return left.start < right.end && left.end > right.start;
 }
 
-/** Re-evaluate the first visible line after a transport creates a new message boundary. */
 export function annotateAssistantTranscriptRoleMessageBoundary(ir: MarkdownIR): MarkdownIR {
   const firstLineEnd = ir.text.indexOf("\n");
   const boundaryText = firstLineEnd === -1 ? ir.text : ir.text.slice(0, firstLineEnd);
@@ -38,13 +37,9 @@ export function annotateAssistantTranscriptRoleMessageBoundary(ir: MarkdownIR): 
   };
   const annotated: MarkdownIR = {
     ...ir,
-    // A role-looking link must not remain clickable after its label becomes a
-    // message-leading transcript header.
     links: ir.links.filter((link) => !rangesOverlap(link, annotation)),
     annotations: mergeAnnotationSpans([...(ir.annotations ?? []), annotation]),
   };
-  // The spread above drops non-enumerable parser metadata; render-time quote
-  // prefixes still need the block spans, and the text coordinates are unchanged.
   const metadataIR: MarkdownIRWithMetadata = ir;
   if (metadataIR.blocks) {
     attachBlockMetadata(annotated, metadataIR.blocks);
@@ -73,9 +68,7 @@ export function appendAssistantTranscriptRoleText(
 
 type ImageToken = { type: string; content?: string; markup?: string; children?: ImageToken[] };
 
-/** Image labels keep only their plain text: emphasis and link markup drops, code and HTML stay literal. */
 function imageAlternativeText(token: ImageToken): string {
-  // token.content is the raw label source, so `**bold**` would leak its delimiters.
   if (!token.children) {
     return token.content ?? "";
   }
@@ -95,7 +88,6 @@ function imageAlternativeText(token: ImageToken): string {
   return text;
 }
 
-/** Image alternatives are plain text, including labels projected for annotations. */
 export function appendImageAlternative(
   target: AnnotationTarget,
   annotated: AssistantTranscriptRoleImageMeta["assistantTranscriptRoleImage"] | undefined,
