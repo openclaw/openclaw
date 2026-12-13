@@ -8,11 +8,13 @@ import { resolveFilesystemPath } from "../infra/home-dir.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { digestTemplateBytes } from "./digest.js";
+import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import {
   TEMPLATE_PROJECT_RESULT_SCHEMA_VERSION,
   TemplateProjectError,
   validateTemplateProject,
 } from "./project.js";
+import { separatePublicTemplateScripts } from "./public-scripts.js";
 import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 
 export const TEMPLATE_BUILD_RESULT_SCHEMA_VERSION = "openclaw.templateBuild.v1" as const;
@@ -71,7 +73,11 @@ export async function extractBuiltTemplateArtifact(
   }
 }
 
-export async function buildTemplateProject(projectPath: string, outputPath: string) {
+export async function buildTemplateProject(
+  projectPath: string,
+  outputPath: string,
+  destination: "local" | "clawhub" = "local",
+) {
   const project = await validateTemplateProject(projectPath);
   if (!project.ok) {
     throw new TemplateProjectError(
@@ -151,13 +157,24 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       }
     }
 
-    const fileNames = [...files.keys()].toSorted((left, right) =>
+    let fileNames = [...files.keys()].toSorted((left, right) =>
       Buffer.compare(Buffer.from(left), Buffer.from(right)),
     );
     for (const fileName of fileNames) {
       await mkdir(join(stagingRoot, dirname(fileName)), { recursive: true, mode: 0o755 });
       const file = files.get(fileName)!;
       await staging.create(fileName, file.bytes, { mode: file.mode ?? 0o644 });
+    }
+    if (destination === "clawhub") {
+      const { scripts, removed } = await separatePublicTemplateScripts(
+        stagingRoot,
+        project.template,
+      );
+
+      for (const script of scripts) {
+        fileNames.push(TEMPLATE_SCRIPTS + "/" + script.path);
+      }
+      fileNames = fileNames.filter((path) => !removed.has(path));
     }
     const tarInputNames = fileNames.map((fileName) =>
       fileName.startsWith("@") ? `./${fileName}` : fileName,

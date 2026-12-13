@@ -211,9 +211,15 @@ export async function runTemplatesAddCommand(
         coordinate: { packageName: sourcePath },
         mode: request.mode,
         acknowledgeClawHubRisk: opts.acknowledgeClawhubRisk,
-        run: async (source, trust) => {
+        run: async (source, trust, persistSource) => {
           sourceRunStarted = true;
-          await runTemplatesAddFromSource(source, opts, config, request, trust);
+          await runTemplatesAddFromSource(
+            request.mode === "apply" && source.source.scripts ? await persistSource() : source,
+            opts,
+            config,
+            request,
+            trust,
+          );
           sourceRunFinished = true;
         },
       });

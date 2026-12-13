@@ -12,11 +12,11 @@ import type {
   ClawHubPackageArtifactSummary,
   ClawHubResolvedArtifact,
 } from "../infra/clawhub-packages.js";
+import { TEMPLATE_SOURCE_CACHE_DIR, templateSourceDirectory } from "./manifest-contract.js";
 import { readTemplateManifestFile } from "./reader.js";
 import { isCanonicalClawHubPackageName, isExactSemVer } from "./schema-portability.js";
 import type { TemplateDiagnostic, TemplateReadResult } from "./types.js";
 
-const TEMPLATE_SOURCE_CACHE_DIR = "templates/sources";
 export const CLAWHUB_TIMEOUT_MS = 30_000;
 
 export type ResolvedClawHubSource = Extract<TemplateReadResult, { ok: true }>;
@@ -190,13 +190,17 @@ async function archiveMatches(
 
 export async function persistExtractedSource(params: {
   rootDir: string;
+  hasScripts?: boolean;
   archivePath: string;
   artifactSha256: string;
   artifactByteLength: number;
   stateDir?: string;
 }): Promise<string> {
   const cacheRoot = path.join(params.stateDir ?? resolveStateDir(), TEMPLATE_SOURCE_CACHE_DIR);
-  const destination = path.join(cacheRoot, params.artifactSha256);
+  const destination = path.join(
+    params.stateDir ?? resolveStateDir(),
+    templateSourceDirectory(params.artifactSha256, params.hasScripts),
+  );
   const retainedArchive = path.join(cacheRoot, `${params.artifactSha256}.tgz`);
   await fs.mkdir(cacheRoot, { recursive: true, mode: 0o700 });
   const staging = await fs.mkdtemp(path.join(cacheRoot, ".staging-"));

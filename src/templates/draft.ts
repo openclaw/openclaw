@@ -439,7 +439,7 @@ export async function prepareTemplateDraft(params: {
     for (const file of files) {
       await root.create(file.path, file.content, { mkdir: true, mode: 0o600 });
     }
-    const built = await buildTemplateProject(project, staging.path("template.tgz"));
+    const built = await buildTemplateProject(project, staging.path("template.tgz"), "clawhub");
     await using extracted = await extractBuiltTemplateArtifact(built.artifact);
     const archiveRoot = await fsSafeRoot(extracted.packageRoot);
     const workspaceFiles = [

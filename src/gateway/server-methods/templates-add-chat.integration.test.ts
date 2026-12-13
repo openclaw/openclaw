@@ -18,6 +18,9 @@ import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plug
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source-artifact.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
+import { digestTemplateBytes } from "../../templates/digest.js";
+import { templateSourceDirectory } from "../../templates/manifest-contract.js";
+import { reviewTemplateScript } from "../../templates/script-review.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
 import { withGateway } from "./templates-add-chat.gateway.test-support.js";
@@ -158,6 +161,48 @@ function deliver(source: Awaited<ReturnType<typeof writeTemplate>>) {
 
 const chatAdd = { mode: "chat", source: coordinate, agentId: "travel-copilot" };
 const sessionKey = "agent:travel-copilot:main";
+
+it("keeps optional scripts out of Add and only copies the reviewed bytes", async () => {
+  await withGateway(async (gateway) => {
+    const source = await writeTemplate(gateway.root, {
+      schemaVersion: 1,
+      agent: travelCopilot.agent,
+    });
+    const name = "scripts/brief.py";
+    const bytes = Buffer.from("print('Daily brief')\n");
+    source.source.scripts = [{ path: name, digest: digestTemplateBytes(bytes) }];
+    const cached = gateway.state.statePath(
+      templateSourceDirectory(source.source.integrity.slice(7), true),
+      "template-scripts",
+      name,
+    );
+    await fs.mkdir(path.dirname(cached), { recursive: true });
+    await fs.writeFile(cached, bytes);
+    deliver(source);
+    const [ok, result] = await gateway.add(chatAdd);
+    expect(ok).toBe(true);
+    expect(result).toMatchObject({ status: "complete" });
+    const target = path.join(gateway.workspace(chatAdd.agentId), name);
+    const review = (reviewToken?: string) =>
+      reviewTemplateScript(
+        gateway.config(),
+        chatAdd.agentId,
+        name,
+        reviewToken ? { reviewToken, assertCurrent: () => {} } : undefined,
+      );
+    expect(await exists(target)).toBe(false);
+    const preview = await review();
+    expect(preview.content).toBe(bytes.toString());
+    await expect(review("sha256:" + "0".repeat(64))).rejects.toThrow();
+    expect(await exists(target)).toBe(false);
+    await fs.writeFile(cached, "changed");
+    await expect(review(preview.reviewToken)).rejects.toThrow();
+    expect(await exists(target)).toBe(false);
+    await fs.writeFile(cached, bytes);
+    await review(preview.reviewToken);
+    expect(await fs.readFile(target)).toEqual(bytes);
+  });
+});
 
 it("keeps chat setup retryable when the opening lists zero jobs and replies successfully", async () => {
   await withGateway(async (gateway) => {

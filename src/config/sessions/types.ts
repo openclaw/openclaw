@@ -240,6 +240,11 @@ type SessionEntryCore = SessionEntryProvenance &
       };
       configured?: { planDigest: string; sourceIntegrity: string };
     };
+    templateScripts?: {
+      workspace: string;
+      integrity: string;
+      files: Array<{ path: string; digest: string }>;
+    };
     templateSetup?: import("../../templates/conversation.js").TemplateSetupOpening & {
       source: { packageName: string; version?: string };
       requiredAutomationIds?: string[];

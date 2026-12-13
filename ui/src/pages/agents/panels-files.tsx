@@ -31,6 +31,7 @@ import { formatBytes } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
@@ -99,6 +100,113 @@ function renderPreviewFact(text: string, secondary = false) {
     <span class="md-preview-dialog__chip" data-priority={secondary ? "secondary" : "essential"}>
       {text}
     </span>
+  );
+}
+
+type ScriptReview = { content: string; enabled: boolean; reviewToken?: string };
+function TemplateScript(props: { agentId: string; path: string }) {
+  const app = useApplication();
+  const [review, setReview] = createSignal<ScriptReview>();
+  const [error, setError] = createSignal<string>();
+  const [busy, setBusy] = createSignal(false);
+  const request = async (reviewToken?: string) => {
+    const client = app.gateway.snapshot.client;
+    const target = { agentId: props.agentId, path: props.path };
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (!client) {
+        throw new Error();
+      }
+      if (reviewToken) {
+        await client.request("templates.scripts.enable", { ...target, reviewToken });
+        if (app.gateway.snapshot.client === client) {
+          setReview((current) => current && { content: current.content, enabled: true });
+        }
+      } else {
+        const result = await client.request<ScriptReview>("templates.scripts.review", target);
+        if (app.gateway.snapshot.client === client) {
+          setReview(result);
+        }
+      }
+    } catch {
+      setReview(undefined);
+      setError(t(reviewToken ? "agents.files.scriptEnableFailed" : "agents.files.scriptFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="agents-panel-body">
+      <div class="row" style={{ "flex-wrap": "wrap", "justify-content": "space-between" }}>
+        <code style={{ "overflow-wrap": "anywhere" }}>{props.path}</code>
+        <Show when={!review()}>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={busy()}
+            onClick={() => void request()}
+          >
+            {t("agents.files.scriptReview")}
+          </button>
+        </Show>
+        <Show when={review()?.enabled}>
+          <span class="chip chip-ok" role="status">
+            {t("agents.files.scriptEnabled")}
+          </span>
+        </Show>
+      </div>
+      <Show when={review()}>
+        {(value) => (
+          <>
+            <pre
+              dir="ltr"
+              style={{
+                "white-space": "pre-wrap",
+                "overflow-wrap": "anywhere",
+                "max-height": "40vh",
+                overflow: "auto",
+                margin: "0",
+                padding: "var(--space-3)",
+                background: "var(--bg)",
+                "border-radius": "var(--radius-md)",
+              }}
+            >
+              <code>{value().content}</code>
+            </pre>
+            <Show when={value().reviewToken}>
+              {(token) => (
+                <div class="agent-file-actions" style={{ "justify-content": "flex-end" }}>
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    disabled={busy()}
+                    onClick={() => setReview(undefined)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn--sm primary"
+                    disabled={busy()}
+                    onClick={() => void request(token())}
+                  >
+                    {t("agents.files.scriptEnable")}
+                  </button>
+                </div>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={error()}>
+        {(message) => (
+          <InlineAlert tone="danger" role="alert">
+            {message()}
+          </InlineAlert>
+        )}
+      </Show>
+    </div>
   );
 }
 
@@ -243,6 +351,18 @@ export function AgentFiles(
               </button>
             </div>
           </InlineAlert>
+        )}
+      </Show>
+      <Show when={params.canWrite && Boolean(list()?.templateScripts?.length) && list()} keyed>
+        {(agentFiles) => (
+          <SettingsSection
+            title={t("agents.files.scriptsTitle")}
+            description={t("agents.files.scriptsHint")}
+          >
+            <For each={agentFiles.templateScripts}>
+              {(path) => <TemplateScript agentId={agentFiles.agentId} path={path} />}
+            </For>
+          </SettingsSection>
         )}
       </Show>
       <SettingsSection

@@ -4,6 +4,8 @@ import {
   validateTemplatesCatalogDetailParams,
   validateTemplatesCatalogPreviewParams,
   validateTemplatesCatalogSearchParams,
+  validateTemplatesScriptsReviewParams,
+  validateTemplatesScriptsEnableParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { ClawHubRequestError } from "../../infra/clawhub-client.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -16,6 +18,9 @@ import {
   readClawHubTemplatesOverview,
   searchClawHubTemplates,
 } from "../../templates/clawhub-source.js";
+import { reviewTemplateScript } from "../../templates/script-review.js";
+import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -40,6 +45,49 @@ function mapClawHubError(error: unknown) {
 }
 
 export const templatesHandlers: GatewayRequestHandlers = {
+  "templates.scripts.review": defineValidatedGatewayHandler(
+    "templates.scripts.review",
+    validateTemplatesScriptsReviewParams,
+    async ({ params, context, client, respond }) => {
+      const config = context.getRuntimeConfig();
+      assertTemplatesEnabled(config);
+      const agentId = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (agentId) {
+        respond(true, await reviewTemplateScript(config, agentId, params.path));
+      }
+    },
+    () => errorShape(ErrorCodes.UNAVAILABLE, "Couldn’t open this script. Refresh and try again."),
+  ),
+  "templates.scripts.enable": defineValidatedGatewayHandler(
+    "templates.scripts.enable",
+    validateTemplatesScriptsEnableParams,
+    async (request) => {
+      const { params, context, client, respond } = request;
+      const config = context.getRuntimeConfig();
+      assertTemplatesEnabled(config);
+      const agentId = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (agentId) {
+        respond(
+          true,
+          await reviewTemplateScript(config, agentId, params.path, {
+            reviewToken: params.reviewToken,
+            assertCurrent: readGatewayRequestMutationAuthority(request).assertCurrent,
+          }),
+        );
+      }
+    },
+    () => errorShape(ErrorCodes.UNAVAILABLE, "Couldn’t turn on this script. Review it again."),
+  ),
   "templates.catalog.search": defineValidatedGatewayHandler(
     "templates.catalog.search",
     validateTemplatesCatalogSearchParams,

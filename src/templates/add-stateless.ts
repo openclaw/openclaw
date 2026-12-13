@@ -54,6 +54,7 @@ import {
   installTemplatePackages,
   rollbackStatelessTemplatePackages,
 } from "./packages.js";
+import { rememberTemplateScripts } from "./script-review.js";
 import { measureTemplateAddStage } from "./timings.js";
 import { TEMPLATE_OUTPUT_STABILITY, type TemplateAddPlan } from "./types.js";
 import { createTemplateWorkspaceFiles, type PersistedTemplateWorkspaceFile } from "./workspace.js";
@@ -586,6 +587,15 @@ export async function applyTemplateAddPlanStateless(
           agentId: plan.agent.finalId,
         }),
       });
+      if (plan.template.scripts) {
+        await rememberTemplateScripts(
+          options.getCurrentConfig?.() ?? options.config ?? {},
+          plan.agent.finalId,
+          plan.agent.workspace,
+          plan.template,
+          () => assertForwardCurrent("after-agent-commit"),
+        );
+      }
       assertForwardCurrent("after-agent-commit");
     }
     if (plan.actions.some((action) => action.kind === "package")) {

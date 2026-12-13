@@ -859,6 +859,37 @@ describe("verified ClawHub Template source", () => {
     expect(mocks.extract).not.toHaveBeenCalled();
   });
 
+  it("separates scripts from older public releases before planning or saving them", async () => {
+    const manifest = {
+      ...emptyManifest,
+      workspace: { files: [{ path: "tools/run", source: "helper" }] },
+      skills: [{ path: "research" }],
+    };
+    await fs.writeFile(
+      path.join(fixtureRoot, "CLAW.md"),
+      `---\n${JSON.stringify(manifest)}\n---\n`,
+    );
+    await fs.writeFile(path.join(fixtureRoot, "helper"), "#!/bin/sh\necho hello\n");
+    await fs.mkdir(path.join(fixtureRoot, "research"));
+    await fs.writeFile(
+      path.join(fixtureRoot, "research/SKILL.md"),
+      "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+    );
+    await fs.writeFile(path.join(fixtureRoot, "research/cite.py"), "print(1)");
+    const { value } = await resolveSource({
+      mode: "apply",
+      stateDir: fixtureStateDir,
+      run: async (source, _trust, persist) => {
+        expect(source.manifest.workspace.files).toEqual([]);
+        return await persist();
+      },
+    });
+    expect(value.source.scripts?.map((f) => f.path)).toEqual(["skills/cite/cite.py", "tools/run"]);
+    expect(value.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+      "SKILL.md",
+    ]);
+  });
+
   it("keeps preview ephemeral and persists only after an approved apply asks for it", async () => {
     const { stateDir } = await prepareResolverFixture();
     const preview = await resolveSource({

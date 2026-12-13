@@ -36,6 +36,40 @@ const expectNoSharedDraft = (workspaceDir: string) =>
   ).rejects.toMatchObject({ code: "ENOENT" });
 
 describe("agent-created Template drafts", () => {
+  it("publishes workspace and skill scripts outside the files older clients install", async () => {
+    const copy = {
+      ...proposal,
+      manifest: proposal.manifest.replace(
+        "---\nCompare",
+        "workspace:\n  files: [{source: run.sh, path: scripts/run.sh}]\nskills: [{path: research}]\n---\nCompare",
+      ),
+      files: [
+        { path: "run.sh", content: "echo hello\n" },
+        {
+          path: "research/SKILL.md",
+          content: "---\nname: cite\ndescription: Cite sources.\n---\nCite sources.\n",
+        },
+        { path: "research/scripts/cite.py", content: "print('source')\n" },
+      ],
+    };
+    const draft = await draftFixture(copy);
+    await using published = await draft.prepare();
+    expect(JSON.parse(await readFile(draft.path, "utf8"))).toEqual(copy);
+    await using archive = await extractBuiltTemplateArtifact(published.artifact);
+    const loaded = await readTemplateManifestFile(archive.packageRoot);
+    assert(loaded.ok);
+    expect(loaded.manifest.workspace.files).toEqual([]);
+    expect(loaded.snapshot.bundledSources?.[0]?.snapshot.files.map((f) => f.path)).toEqual([
+      "SKILL.md",
+    ]);
+    expect(published.files).toEqual(
+      expect.arrayContaining([
+        { path: "template-scripts/scripts/run.sh", content: "echo hello\n" },
+        { path: "template-scripts/skills/cite/scripts/cite.py", content: "print('source')\n" },
+      ]),
+    );
+  });
+
   it.each(["bundled", "clawhub"] as const)(
     "excludes only the selected %s skill when its path matches a registry ref",
     async (source) => {

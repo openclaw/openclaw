@@ -15,6 +15,8 @@ const enTemplateCreator = {
     plugins: "Plugins",
     mcpServers: "MCP servers",
     automations: "Automations",
+    scripts: "Optional scripts",
+    scriptsHint: "People who add this agent can review each script before turning it on.",
     workspaceFilesHint: "Instructions and reference material.",
     skillsHint: "Skills required by this template.",
     pluginsHint: "Plugins this template needs to work.",
