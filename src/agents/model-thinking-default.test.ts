@@ -987,7 +987,6 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         cfg,
         provider: "qwen",
         model: modelId,
-        // The caller has selected this wire row; preserve its identity with the prepared profile.
         catalogResolver: () => row,
         agentRuntime: "openclaw",
         providerPolicySource: registry,
@@ -1117,7 +1116,6 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           cfg,
           provider: "qwen",
           model: qwen4ModelId,
-          // The caller has selected this wire row; preserve its identity with the prepared profile.
           catalogResolver: () => qwen4Row,
           agentRuntime: "openclaw",
           providerPolicySource: registry,

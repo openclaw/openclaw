@@ -1,8 +1,3 @@
-/**
- * Plans root and plugin-owned model catalog writes. Setup and doctor flows use
- * this module to merge implicit provider discovery, explicit config, and
- * preserved secrets before touching models.json.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -95,7 +90,6 @@ async function normalizeProviders(params: {
     if (normalizedKey !== key) {
       mutated = true;
     }
-    // Only authored fields inherit loader facts; plugin-discovered inputs keep their own syntax.
     const sourceProvider = sourceProviders.get(normalizeProviderId(normalizedKey));
     const source =
       sourceProvider && params.sourceConfigForSecrets
@@ -130,10 +124,6 @@ async function normalizeProviders(params: {
       secretRefManagedProviders: params.secretRefManagedProviders,
     });
 
-    // Reverse-lookup: if apiKey looks like a resolved secret value (not an env
-    // var name), check whether it matches the canonical env var for this provider.
-    // This prevents resolveConfigEnvVars()-resolved secrets from being persisted
-    // to models.json as plaintext.
     normalizedProvider = normalizeResolvedEnvApiKey({
       providerKey: normalizedKey,
       provider: normalizedProvider,
@@ -176,8 +166,6 @@ async function normalizeProviders(params: {
 
     const existing = next[normalizedKey];
     if (existing) {
-      // Keep deterministic behavior if users accidentally define duplicate
-      // provider keys that only differ by surrounding whitespace.
       mutated = true;
       next[normalizedKey] = {
         ...existing,
@@ -214,26 +202,19 @@ export type PreparedModelsConfigContext = Readonly<{
   onProviderCatalogOutcome?: (outcome: ProviderCatalogOutcome) => void;
 }>;
 
-/**
- * Planned models.json result. When present, pluginCatalogWrites is the complete
- * replacement set; omission means the plan is non-authoritative for plugin catalogs.
- */
 type ModelsJsonPlan =
   | {
       action: "skip" | "noop";
       pluginCatalogWrites?: Record<string, string>;
-      /** Registry rejection reasons for providers omitted from this plan. */
       skippedProviders?: string[];
     }
   | {
       action: "write";
       contents: string;
       pluginCatalogWrites?: Record<string, string>;
-      /** Registry rejection reasons for providers omitted from this plan. */
       skippedProviders?: string[];
     };
 
-/** Resolves providers for models.json. */
 async function resolveProvidersForModelsJson(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
@@ -251,9 +232,6 @@ async function resolveProvidersForModelsJson(params: {
     ? { ...context.cfg, models: { ...context.cfg.models, providers: explicitProviders } }
     : context.cfg;
   const sourceModelFields = buildSourceModelFields(explicitProviders);
-  // When models.mode is "replace" the user opts out of provider discovery, so
-  // skip the (potentially slow) implicit-provider resolver entirely and return
-  // only the explicit providers.
   if (cfg.models?.mode === "replace") {
     return mergeProviders({ implicit: {}, explicit: explicitProviders });
   }
@@ -320,7 +298,6 @@ function resolveProvidersForMode(params: {
   });
 }
 
-/** Plans root and plugin-owned model catalog writes for the current runtime. */
 export async function planOpenClawModelsJson(params: {
   context: PreparedModelsConfigContext;
   authStore?: AuthProfileStore;
@@ -366,13 +343,10 @@ export async function planOpenClawModelsJson(params: {
         ? { manifestRegistry: providerPolicyManifestRegistry }
         : {}),
     });
-  // Configless auth-marker readers share the captured process metadata as well as policy hooks.
-  // A scoped inventory cannot supply their complete provider namespace.
   const normalizedProviders =
     (await (context.pluginMetadataSnapshot && providerPolicyManifestRegistry
       ? withPluginMetadataSnapshotScope(context.pluginMetadataSnapshot, normalize)
       : normalize())) ?? providers;
-  /** Recovers only generated providers; manual root declarations never enter this source. */
   const existingPluginCatalogs = params.pluginCatalogs ?? [];
   const generatedCatalogProviders: Record<string, unknown> = {};
   for (const { pluginId, contents } of existingPluginCatalogs) {
@@ -412,7 +386,6 @@ export async function planOpenClawModelsJson(params: {
     Object.keys(cfg.models?.providers ?? {}).map((providerId) => normalizeProviderId(providerId)),
   );
   const providersByOwner = finalizeProviders(mergedProviders);
-  // The model registry rejects a whole models.json for one invalid provider, so omit those.
   const skippedProviders = new Set<string>();
   const skippedRootProviderIds: string[] = [];
   const partitionMetadataSnapshot = context.pluginMetadataSnapshot;
@@ -420,8 +393,6 @@ export async function planOpenClawModelsJson(params: {
   const pluginProviders: Record<string, Record<string, ProviderConfig>> = {};
   for (const [providerId, provider] of Object.entries(providersByOwner)) {
     const normalizedId = normalizeProviderId(providerId);
-    // Discovery output belongs to the plugin that produced it even when the owner lookup fails
-    // (a scoped snapshot, or a hook alias no manifest claims); only config reaches the root file.
     const pluginId =
       resolvePluginModelCatalogOwnerPluginId({
         providerId,
@@ -430,7 +401,6 @@ export async function planOpenClawModelsJson(params: {
       (explicitProviderIds.has(normalizedId)
         ? undefined
         : (discoveredProviderPluginIds.get(normalizedId) ??
-          // A generated CLI backend catalog stays with its plugin even when discovery skipped it.
           resolvePluginModelCatalogOwnerPluginId({
             providerId,
             pluginMetadataSnapshot: partitionMetadataSnapshot,
@@ -457,15 +427,12 @@ export async function planOpenClawModelsJson(params: {
       `${JSON.stringify({ generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers: catalogProviders }, null, 2)}\n`,
     ]),
   );
-  // Root models.json is author-owned even when a plugin also owns that provider id.
   const rootProviders = resolveProvidersForMode({
     mode,
     existingParsed: params.existingParsed,
     providers: splitRootProviders,
     secretRefManagedProviders,
   });
-  // A skipped root entry replaces its stale file row, as a valid entry would. Entries only in
-  // the existing file are the user's data: a rewrite keeps them.
   for (const providerId of skippedRootProviderIds) {
     delete rootProviders[providerId];
   }
