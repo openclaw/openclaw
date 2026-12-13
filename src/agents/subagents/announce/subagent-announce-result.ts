@@ -76,15 +76,16 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
-  const continuationEnabled =
-    deps.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
-  const isLegacyResultWithoutTerminalReply = !terminalReply && Boolean(capturedResult);
+  const isLegacyResultWithoutTerminalReply =
+    !terminalReply &&
+    (typeof child.completion?.resultText === "string" ||
+      typeof child.completion?.fallbackResultText === "string");
   const inspectRawReply =
     child.execution.outcome?.status === "ok" &&
     ((terminalReply?.disposition === "visible" && Boolean(capturedResult)) ||
       isLegacyResultWithoutTerminalReply ||
-      (continuationEnabled &&
-        (terminalReply?.disposition === "empty" || terminalReply?.disposition === "silent")));
+      terminalReply?.disposition === "empty" ||
+      terminalReply?.disposition === "silent");
   if (!inspectRawReply) {
     return { text: capturedResult, isCurrent };
   }

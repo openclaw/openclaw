@@ -71,7 +71,6 @@ import {
   createSubagentAnnounceEntryReaders,
   formatSubagentAnnounceOwnerFailure,
 } from "./subagent-announce-owner-coordination.js";
-import { SubagentAnnouncePreparationConflictError } from "./subagent-announce-result.js";
 import type { PreparedAnnounceResult } from "./subagent-announce-result.js";
 import {
   callSubagentLifecycleGateway,
@@ -327,9 +326,18 @@ async function runSubagentAnnounceFlowBound(
       (await prepareChildSessionEffects()) &&
       childSessionEffectsAllowed()
     ) {
-      const prepared = await readChildCompletionFindings(childCompletionRows);
-      childCompletionFindings = prepared.text;
-      isChildResultsCurrent = prepared.isCurrent;
+      try {
+        const prepared = await readChildCompletionFindings(childCompletionRows);
+        childCompletionFindings = prepared.text;
+        isChildResultsCurrent = prepared.isCurrent;
+      } catch (err) {
+        if (bracketCheckNeeded() || params.wakeOnDescendantSettle === true) {
+          shouldDeleteChildSession = false;
+          await params.onContinuationElectionUnresolved?.();
+          return "election_unresolved";
+        }
+        throw err;
+      }
     }
 
     const announceId = buildAnnounceIdFromChildRun({
@@ -528,11 +536,18 @@ async function runSubagentAnnounceFlowBound(
       return "election_unresolved";
     }
     if (!preWakeContinuation) {
+      const ownRawHasDelegateBracket = (
+        ownResult?.continuationParts ?? (childResultText ? [childResultText] : [])
+      ).some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
       if (continuation.bracketElectionResolved) {
         continuationCoordinated = true;
         params.onContinuationElectionResolved?.();
-      } else if (params.hasPendingContinuationElection) {
+      } else if (
+        params.hasPendingContinuationElection ||
+        (ownRawHasDelegateBracket && !continuation.continuationEnabled)
+      ) {
         shouldDeleteChildSession = false;
+        await params.onContinuationElectionUnresolved?.();
         return "election_unresolved";
       }
     }
@@ -864,16 +879,17 @@ async function prepareChildAnnounceReply(
     fallbackReply && !isSilentReplyText(fallbackReply) ? fallbackReply : undefined;
 
   const childRun = subagentRuns.get(params.childRunId);
-  const continuationEnabled = getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
   const hasLegacyResultText =
-    !params.terminalReply && Boolean(reply?.trim() || childRun?.completion?.resultText?.trim());
+    !params.terminalReply &&
+    (Boolean(reply?.trim()) ||
+      typeof childRun?.completion?.resultText === "string" ||
+      typeof childRun?.completion?.fallbackResultText === "string");
   const requiresAuthoritativeReply =
     outcome.status === "ok" &&
     (params.terminalReply?.disposition === "visible" ||
       hasLegacyResultText ||
-      (continuationEnabled &&
-        (params.terminalReply?.disposition === "empty" ||
-          params.terminalReply?.disposition === "silent")));
+      params.terminalReply?.disposition === "empty" ||
+      params.terminalReply?.disposition === "silent");
   if (
     childRun?.childSessionKey === params.childSessionKey &&
     (completionDeliveryAllowed() ||
@@ -884,9 +900,6 @@ async function prepareChildAnnounceReply(
       ownResult = await readSubagentRunAnnounceResult(childRun);
       reply = ownResult.text;
     } catch (err) {
-      if (err instanceof SubagentAnnouncePreparationConflictError) {
-        throw err;
-      }
       if (requiresAuthoritativeReply || params.hasPendingContinuationElection) {
         ownResult = {
           text: reply,
