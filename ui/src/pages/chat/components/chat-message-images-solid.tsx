@@ -28,7 +28,11 @@ import {
   readCachedManagedImageUrl,
   resolveManagedImageResource,
 } from "./chat-message-image-loading.ts";
-import { openMessageImage, withMessageImageGallery } from "./chat-message-image-open.ts";
+import {
+  openMessageImage,
+  openPendingMessageImage,
+  withMessageImageGallery,
+} from "./chat-message-image-open.ts";
 import {
   buildAssistantAttachmentUrl,
   isCanonicalInboundMediaSource,
@@ -501,7 +505,7 @@ function createMessageImagePresentation(props: MessageImageProps) {
           state: view.reason === undefined ? "loading" : "unavailable",
           actions: {
             onRetry:
-              managed && currentOptions?.mediaReadAllowed !== false
+              view.reason !== undefined && managed && currentOptions?.mediaReadAllowed !== false
                 ? () => {
                     renderManagedImage(image, subscribedOptions(currentOptions), image.url, true);
                     refreshImage();
@@ -737,7 +741,12 @@ export function MessageImageAction(
             onFocus: state === "unavailable" ? undefined : presentation.admit,
             onOpen: previewUrl
               ? () => openMessageImage(props.image, previewUrl, props.options)
-              : undefined,
+              : state === "loading" && props.options.mediaReadAllowed !== false
+                ? () => {
+                    presentation.admit();
+                    openPendingMessageImage(props.image, props.options);
+                  }
+                : undefined,
           };
         });
         return props.render(action);

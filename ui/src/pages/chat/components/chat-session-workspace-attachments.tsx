@@ -168,6 +168,13 @@ export function TranscriptAttachmentRow(props: {
     const mobile = () => props.presentation === "mobile";
     const grid = () => !mobile() && props.view === "grid";
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
+    // Status and recovery stack under their row or tile instead of squeezing it.
+    const noteClass = () =>
+      mobile()
+        ? "chat-workspace-mobile__note"
+        : grid()
+          ? "workspace-desktop__tile-note"
+          : undefined;
     // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
     const captioned = () =>
       props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
@@ -316,11 +323,16 @@ export function TranscriptAttachmentRow(props: {
           </button>
         </Show>
         <Show when={childProps.action().reason}>
-          {(reason) => <span role="status">{reason()}</span>}
+          {(reason) => (
+            <span role="status" class={noteClass()}>
+              {reason()}
+            </span>
+          )}
         </Show>
         <Show when={childProps.action().onFindWorkspaceFile}>
           <button
             type="button"
+            class={noteClass()}
             aria-label={t("chat.attachments.findInFilesFor", { name: name() })}
             onClick={() => childProps.action().onFindWorkspaceFile?.()}
           >
@@ -328,13 +340,14 @@ export function TranscriptAttachmentRow(props: {
           </button>
         </Show>
         <Show when={childProps.action().onAllow}>
-          <button type="button" onClick={() => childProps.action().onAllow?.()}>
+          <button type="button" class={noteClass()} onClick={() => childProps.action().onAllow?.()}>
             {t("chat.attachments.allowImage")}
           </button>
         </Show>
         <Show when={childProps.action().onRetry}>
           <button
             type="button"
+            class={noteClass()}
             aria-label={t("chat.attachments.retryFor", { action: t("common.retry"), name: name() })}
             onClick={() => childProps.action().onRetry?.()}
           >
