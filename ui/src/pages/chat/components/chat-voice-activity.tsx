@@ -73,6 +73,19 @@ export function MicrophoneActivity(props: {
             let pendingPeak: number | undefined;
             let disposed = false;
             const initialLevel = initialSource?.value ?? 0;
+            const startMeter = async () => {
+              const { createMicrophoneMeter } = await import("../talk/microphone-meter.ts");
+              if (disposed) {
+                return;
+              }
+              renderer = createMicrophoneMeter(currentHost, surface, initialStatus, reducedMotion);
+              renderer.setLevel(initialLevel);
+              const latest = initialSource?.value ?? 0;
+              if (pendingPeak !== undefined && pendingPeak > latest) {
+                renderer.setLevel(pendingPeak);
+              }
+              renderer.setLevel(latest);
+            };
             const setLevel = (level: number) => {
               const value = String(level);
               if (currentHost.dataset.level !== value) {
@@ -84,25 +97,7 @@ export function MicrophoneActivity(props: {
                 pendingPeak = Math.max(pendingPeak, level);
               } else if (initialStatus === "thinking" || level > 0) {
                 pendingPeak = level;
-                void import("../talk/microphone-meter.ts")
-                  .then(({ createMicrophoneMeter }) => {
-                    if (disposed) {
-                      return;
-                    }
-                    renderer = createMicrophoneMeter(
-                      currentHost,
-                      surface,
-                      initialStatus,
-                      reducedMotion,
-                    );
-                    renderer.setLevel(initialLevel);
-                    const latest = initialSource?.value ?? 0;
-                    if (pendingPeak !== undefined && pendingPeak > latest) {
-                      renderer.setLevel(pendingPeak);
-                    }
-                    renderer.setLevel(latest);
-                  })
-                  .catch(() => undefined);
+                void startMeter().catch(() => undefined);
               }
             };
             // The owner's subscription immediately supplies its current level.
