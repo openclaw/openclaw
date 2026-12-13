@@ -1,6 +1,3 @@
-/**
- * Owner-only access to native Codex threads stored in the user's Codex home.
- */
 import { isDeepStrictEqual } from "node:util";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AnyAgentTool, PluginRuntime } from "openclaw/plugin-sdk/core";
@@ -155,7 +152,6 @@ function redactNativeThreadResponse(value: unknown): unknown {
   return redacted;
 }
 
-/** Declares native-home access consistently; execution requires current owner authority. */
 export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAgentTool | null {
   const configured = readCodexPluginConfig(options.getPluginConfig());
   if (configured.appServer?.homeScope !== "user" && configured.supervision?.enabled !== true) {
@@ -385,15 +381,11 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
           const { identity, session: admittedSession } = archiveAdmission;
           const archivedBinding = binding;
           if (archivedBinding?.threadId === threadId) {
-            // Clearing the binding detaches the harness-owned Codex thread. The session lock keeps
-            // both that thread and App Server-selected model routing fixed.
             if (isModelSelectionLocked(admittedSession.entry)) {
               throw new ModelSelectionLockedError();
             }
             assertCodexBindingMayBeReplaced(archivedBinding, "archiving its bound native thread");
           }
-          // App Server status is process-local, and archive is a separate RPC. This read blocks
-          // known active/invalid state; `confirm` owns the remaining cross-client race.
           const assertArchiveThreadIdle = async (targetThreadId: string) => {
             const current = await scopedRequest(CODEX_CONTROL_METHODS.readThread, {
               threadId: targetThreadId,
@@ -452,8 +444,6 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
         const { closeCodexStartupClientBestEffort } = await loadAttemptClientCleanup();
         if (attach) {
           assertCodexBindingMayBeReplaced(binding, "attaching a different native fork");
-          // Codex can snapshot an active source as interrupted. Attached forks require a known-safe
-          // local status and the exact source identity before App Server may create that snapshot.
           const current = await request(
             admissionPlugin,
             CODEX_CONTROL_METHODS.readThread,
@@ -514,7 +504,6 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
                         typeof value.modelProvider === "string" ? value.modelProvider : undefined,
                       historyCoveredThrough: new Date().toISOString(),
                     };
-                    // The calling turn keeps its claim; only the next-turn binding moves to this fork.
                     attached = await options.bindingStore.mutate(
                       identity,
                       { kind: "set", binding: nextBinding },
@@ -548,8 +537,6 @@ export function createCodexThreadsTool(options: CodexThreadsToolOptions): AnyAge
         if (params.confirm !== true) {
           throw new Error("confirm=true is required to archive a native Codex thread");
         }
-        // The binding store reserves archive ownership synchronously. Do not let
-        // cold execution imports yield before later mutations are fenced out.
         return options.bindingStore.withThreadArchiveFence(() => run(threadId));
       }
       return run();

@@ -59,7 +59,6 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
     path.join(tempDir, "sessions.json"),
     "session-computer-use",
   );
-  // Protocol events drive these cases; cold startup must not spend the execution budget.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const run = runCodexAppServerAttempt(params, {
     pluginConfig: {
@@ -70,7 +69,6 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
       },
     },
   });
-  // The keyed router only accepts turn-scoped requests once the turn is bound.
   await run.waitForTurnAccepted();
   const result = await elicitation.handleServerRequest({
     id: "request-elicitation-1",
@@ -99,7 +97,6 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
 it.each([false, true])(
   "gates Computer Use readiness on the native tool surface (sandboxed: %s)",
   async (sandboxed) => {
-    // Computer Use is enabled but not installed, so a readiness check fails startup.
     const harness = createStartedThreadHarness(async (method) =>
       method === "plugin/list" || method === "plugin/installed"
         ? { marketplaces: [], marketplaceLoadErrors: [] }
@@ -135,7 +132,6 @@ it.each([false, true])(
       expect(harness.requests.some(({ method }) => method === "thread/start")).toBe(false);
       return;
     }
-    // An OpenClaw sandbox disables the native tool surface, so Computer Use cannot gate the turn.
     await run.waitForTurnAccepted();
     expect(computerUseMethods()).toEqual([]);
     abortController.abort("user_cancelled");

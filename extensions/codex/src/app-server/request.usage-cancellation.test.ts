@@ -13,7 +13,6 @@ vi.mock("./shared-client.js", async (importOriginal) => ({
   retireSharedCodexAppServerClientIfCurrent: vi.fn(),
 }));
 
-// Prepare the deferred runtime dependency before testing controlled cancellation.
 await import("./sandbox-guard.js");
 const { CodexAppServerScopedRequestRejectedError, readCodexAppServerUsage } =
   await import("./request.js");

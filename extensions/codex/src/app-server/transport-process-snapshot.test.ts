@@ -60,7 +60,6 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
   "bounds inspection during filesystem worker starvation and recovers after release",
   async () => {
-    // Bun's async filesystem does not share Node's libuv worker pool.
     const node = resolveNodeRuntimeExecutable();
     if (!node) {
       throw new Error("The libuv starvation probe requires Node");
@@ -229,10 +228,6 @@ describe("Codex procfs command inspector", () => {
       vi.restoreAllMocks();
     });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    // Synthetic reads and their deadline timer share one clock despite host scheduling.
-    // The inspection deadline runs on the monotonic clock (performance.now), so a
-    // wall-clock rewind cannot stretch it; advance the monotonic clock to the deadline
-    // to exercise the deadline-exceeded path.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     let monotonicNowMs = 0;
     vi.spyOn(performance, "now").mockImplementation(() => monotonicNowMs);
@@ -403,7 +398,6 @@ describe("Codex procfs process inspector", () => {
           return bootId;
         }
         if (file === `/proc/${process.pid}/stat`) {
-          // Fields 3..22 follow the final ')', even when comm contains ')' and spaces.
           return `${process.pid} (codex ) worker) S ${process.ppid} ${process.pid}${" 0".repeat(14)} 1 0 12345${" 0".repeat(30)}\n`;
         }
         if (file === `/proc/${neighborPid}/stat`) {
@@ -459,7 +453,6 @@ describe("Codex procfs process inspector", () => {
           return `00000000-0000-0000-0000-00000000000${enumerated && mode === "changed boot" ? 2 : 1}`;
         }
         if (file === `/proc/${neighbor}/stat`) {
-          // The neighbor may become uninspectable while the root stop is pending.
           throw Object.assign(new Error("neighbor unavailable"), {
             code: stops === 1 ? "EACCES" : "ENOENT",
           });
