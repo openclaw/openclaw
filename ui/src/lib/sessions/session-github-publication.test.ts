@@ -522,12 +522,19 @@ it("keeps a newer My GitHub outcome ahead of the session's older shared receipt"
   expect((await settled()).result).toEqual(personal);
   binding.detach();
 
-  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
-  onTestFinished(() => returned.detach());
-  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
-  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
-  await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
-  expect(returned.view()?.result).toEqual(personal);
+  const reopen = async (reads: number) => {
+    const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+    onTestFinished(() => returned.detach());
+    returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+    await vi.waitFor(() => expect(calls("options")).toHaveLength(reads));
+    await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
+    expect(returned.view()?.result).toEqual(personal);
+    return returned;
+  };
+  // Redisplaying the retained outcome keeps the shared receipt it superseded, so a second
+  // reopen still ranks it ahead of that older receipt.
+  (await reopen(2)).detach();
+  await reopen(3);
 });
 
 it("leaves a pending My GitHub receipt to the Gateway after the last pane closes", async () => {

@@ -182,10 +182,12 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       next = { error: formatUiError(error), failed };
     }
     // Recorded even when the pane closed meanwhile, so reopening the session still shows it. A
-    // pending one is not: the Gateway returns it as pendingPersonal.
+    // pending one is not: the Gateway returns it as pendingPersonal. Redisplaying the retained
+    // outcome is a projection, so it keeps the baseline recorded when it settled.
     if (
       next.result?.publisher?.source === "personal" &&
-      (next.result.status === "published" || next.result.status === "failed")
+      (next.result.status === "published" || next.result.status === "failed") &&
+      next.result.requestId !== kept()?.result.requestId
     ) {
       keep({ result: next.result, over: state.options?.latestShared?.result.requestId ?? null });
     }

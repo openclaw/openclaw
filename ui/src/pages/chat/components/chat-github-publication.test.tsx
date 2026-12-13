@@ -345,3 +345,25 @@ it("explains a disabled confirmation without dropping its checkpoint", () => {
   expect(view.status()?.textContent).toContain("@alice-tools · 1234567 · 3333333");
   expect(view.status()?.textContent).toContain("Wait for work to finish");
 });
+
+it("offers a read-only Retry while account discovery is temporarily unavailable", () => {
+  const refresh = vi.fn();
+  const publish = vi.fn();
+  const view = render(
+    publication({
+      refresh,
+      publish,
+      options: {
+        shared: null,
+        sharedUnavailableReason: "rate_limited",
+        personal: null,
+        pendingPersonal: null,
+        latestShared: null,
+      },
+    }),
+  );
+  expect(view.button()?.textContent).toBe("Retry");
+  view.button()!.click();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(publish).not.toHaveBeenCalled();
+});

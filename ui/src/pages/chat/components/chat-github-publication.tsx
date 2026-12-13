@@ -56,6 +56,12 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   if (result?.status === "published") {
     return { label: t("chat.pullRequests.openPublishedPr"), href: result.url };
   }
+  // Account discovery that may clear on its own (rate limit, unverified) offers a read-only
+  // Retry; it never writes.
+  const reason = view.options?.sharedUnavailableReason;
+  if (!shared && !personal && (reason === "rate_limited" || reason === "unverified")) {
+    return { label: t("common.retry"), run: view.refresh };
+  }
   if (!source || (source === "personal" && !view.personalReady)) {
     return shared || personal ? { label: publishLabel ?? t("chat.pullRequests.publishPr") } : null;
   }
