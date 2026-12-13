@@ -308,13 +308,14 @@ it("shares storage across events and applies interleaved writes and revocations 
         }
         return [
           row,
-          ...["revoked-browser", "stable-browser"].map((id) => ({
-            ...row,
-            endpoint: `https://push.example.test/${id}`,
-            subscriptionId: id,
-            deviceId: id,
-            userProfileId: null,
-          })),
+          ...["revoked-browser", "stable-browser"].map((id) =>
+            Object.assign({}, row, {
+              endpoint: `https://push.example.test/${id}`,
+              subscriptionId: id,
+              deviceId: id,
+              userProfileId: null,
+            }),
+          ),
         ];
       },
     },

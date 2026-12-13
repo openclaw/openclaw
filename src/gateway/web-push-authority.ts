@@ -161,7 +161,7 @@ export async function withCurrentWebPushAuthority<T>(
     authority: WebPushAuthority & { preferencesCurrent: () => boolean },
   ) => { start: () => T | Promise<T> } | undefined,
 ): Promise<T | undefined> {
-  const { eventBindings, limitPreparation = (prepare) => prepare() } = params;
+  const { eventBindings, limitPreparation = (operation) => operation() } = params;
   const [devicePeer, principal] = await limitPreparation(() =>
     Promise.all([prepareDeviceTokenBindingLookup(), prepareOpenClawIdTunnelPrincipalLookup()]),
   );

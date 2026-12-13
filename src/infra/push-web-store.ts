@@ -25,10 +25,10 @@ import {
   useWebPushStoreSnapshot,
   type WebPushSnapshotAction,
 } from "./push-web-store.scope.js";
-export type { WebPushEventBindings } from "./push-web-store.scope.js";
 import type { WebPushWorkerOperations } from "./push-web-store.worker-contract.js";
 import { peekSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
+export type { WebPushEventBindings } from "./push-web-store.scope.js";
 export {
   WebPushSubscriptionBindingError,
   hashWebPushEndpoint,
@@ -270,19 +270,19 @@ export async function upsertWebPushSubscription(
     input,
     input.endpoint,
     () => executeWorkerWebPushMutation("webPush.upsertWebPushSubscription", input, captured, guard),
-    (previous, result, complete) => {
-      const { binding } = input;
-      if (result.bindingError !== undefined) {
+    (previous, stored, complete) => {
+      const owner = input.binding;
+      if (stored.bindingError !== undefined) {
         return previous;
       }
-      if (!binding || !result.subscription || (!previous && !complete)) {
+      if (!owner || !stored.subscription || (!previous && !complete)) {
         return undefined;
       }
       const sameOwner =
-        binding.deviceId === previous?.deviceId && binding.userProfileId === previous.userProfileId;
+        owner.deviceId === previous?.deviceId && owner.userProfileId === previous.userProfileId;
       return {
-        ...result.subscription,
-        ...binding,
+        ...stored.subscription,
+        ...owner,
         devicePreferences: sameOwner
           ? previous.devicePreferences
           : normalizeWebPushDevicePreferences(undefined),

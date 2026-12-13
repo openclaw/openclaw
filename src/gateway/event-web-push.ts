@@ -111,7 +111,7 @@ export function createWebPushNotificationDestination(
             webPushDeviceCategoryMayNotify(
               preferences,
               intent.category,
-              !!subscription.userProfileId,
+              Boolean(subscription.userProfileId),
             ) &&
             !isWebPushQuietHours(preferences) &&
             (intent.accountWide || webPushAgentAllowed(preferences, agentId))
