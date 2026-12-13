@@ -1721,13 +1721,12 @@ merge_outcome_matches_acquired_head() {
 }
 
 merge_outcome_default_fork_proof() {
-  local pr="$1" head="$2" expected="${3:-null}" mode="${4:-retention}" remote
-  remote=$(merge_rest "$mode" "$pr" "$head") &&
+  local pr="$1" head="$2" expected="${3:-null}" remote
+  remote=$(merge_rest retention "$pr" "$head") &&
     merge_outcome_matches_acquired_head "$remote" &&
-    jq -ce --argjson expected "$expected" --arg mode "$mode" '
-      if $mode == "retained-fork" then select(. == ($expected | del(.protection)))
-      else select((.protection.kind | IN("auto-delete-disabled","classic","ruleset")) and
-        ($expected == null or . == $expected)) end
+    jq -ce --argjson expected "$expected" '
+      select((.protection.kind | IN("auto-delete-disabled","classic","ruleset")) and
+        ($expected == null or . == $expected))
     ' <<< "$remote" || {
       merge_outcome_stop "cannot verify the original contributor fork and its pinned retention proof; writer-specific proof is only eligible for explicit --retain-resources on immediate squash" >&2
       return 1

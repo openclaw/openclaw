@@ -1575,14 +1575,17 @@ merge_run() {
 
   # Only this uninterrupted completion path owns cleanup. The exact-head lease
   # protects advanced/different-head recreations, but cannot detect same-SHA recreation.
-  local cleanup_head cleanup_ref cleanup_complete=true
+  local cleanup_head cleanup_ref cleanup_ownership cleanup_complete=true
   cleanup_head=$(merge_outcome_receipt_head) || return 1
   if [ -n "$default_fork_proof" ]; then
-    if merge_outcome_default_fork_proof "$pr" "$cleanup_head" "$default_fork_proof" retained-fork >/dev/null; then
-      echo "Contributor fork branch retained; no remote deletion attempted."
+    if cleanup_ownership=$(merge_rest head-ownership "$pr" "$cleanup_head") &&
+      jq -e --argjson admitted "$default_fork_proof" '
+        .ownership == "fork" and del(.ownership) == ($admitted | del(.protection))
+      ' <<< "$cleanup_ownership" >/dev/null; then
+      echo "Contributor fork ownership verified; no remote deletion attempted."
     else
       cleanup_complete=false
-      echo "Warning: remote cleanup pending; unable to verify the original contributor fork branch at the merged head. No remote deletion attempted."
+      echo "Warning: unable to verify the original contributor fork ownership. Completion pending; no remote deletion attempted."
     fi
   elif ! cleanup_ref=$(merge_outcome_same_repository_ref "$pr" "$cleanup_head"); then
     cleanup_complete=false

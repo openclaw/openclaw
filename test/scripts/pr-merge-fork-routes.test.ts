@@ -5,6 +5,20 @@ import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-suppor
 
 const { describePosix, fixture, outcomeRef } = createMergeOutcomeFixtureHarness();
 const sourceRef = "refs/heads/topic";
+const bindingRef = "refs/openclaw/pr-workflow-bindings/123";
+
+function expectLocalRetirement(f: ReturnType<typeof fixture>) {
+  expect(existsSync(f.worktree)).toBe(false);
+  expect(
+    f.git([
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/heads/pr-123",
+      "refs/heads/pr-123-prep",
+      bindingRef,
+    ]),
+  ).toBe("");
+}
 
 function forkFixture(metadata: Record<string, unknown>) {
   const f = fixture();
@@ -14,7 +28,9 @@ function forkFixture(metadata: Record<string, unknown>) {
   });
   f.traceGit();
   const assertNoDeletion = (forkHead = f.head) => {
-    expect(f.git(["--git-dir=" + fork, "rev-parse", sourceRef])).toBe(forkHead);
+    expect(f.git(["--git-dir=" + fork, "for-each-ref", "--format=%(objectname)", sourceRef])).toBe(
+      forkHead,
+    );
     expect(f.git(["--git-dir=" + f.remote, "rev-parse", sourceRef])).toBe(f.head);
     const commands = f.trace().filter(({ event, argv }) => event === "start" && argv);
     expect(commands.length).toBeGreaterThan(0);
@@ -22,11 +38,26 @@ function forkFixture(metadata: Record<string, unknown>) {
       commands.filter(
         ({ argv }) =>
           argv?.includes("push") &&
-          argv.some((arg) => arg === "--delete" || arg === "-d" || /^:[^:]/u.test(arg)),
+          argv.some(
+            (arg) =>
+              arg === "--delete" ||
+              arg === "-d" ||
+              /^:[^:]/u.test(arg) ||
+              arg.includes("github.com/fork/repo") ||
+              arg.includes(fork),
+          ),
       ),
     ).toEqual([]);
     expect(
-      f.state().calls.filter((args) => args.includes("--delete-branch") || args.includes("DELETE")),
+      f
+        .state()
+        .calls.filter(
+          (args) =>
+            args.includes("--delete-branch") ||
+            args.includes("DELETE") ||
+            (args.some((arg) => arg.startsWith("repos/fork/repo/git/ref")) &&
+              args.some((arg) => ["POST", "PATCH"].includes(arg))),
+        ),
     ).toEqual([]);
   };
   return { f, fork, assertNoDeletion };
@@ -75,17 +106,92 @@ describePosix("default fork landing", () => {
     expect(
       state.calls.some((call) => call.includes("repos/fork/repo/branches/topic/protection")),
     ).toBe(true);
-    expect(existsSync(f.worktree)).toBe(false);
-    expect(
-      f.git([
-        "for-each-ref",
-        "--format=%(refname)",
-        "refs/heads/pr-123",
-        "refs/heads/pr-123-prep",
-        "refs/openclaw/pr-workflow-bindings/123",
-      ]),
-    ).toBe("");
+    expectLocalRetirement(f);
     assertNoDeletion();
+  });
+
+  it.each(["advanced", "absent"])(
+    "completes inline when the contributor branch becomes %s after merge",
+    (cleanup) => {
+      const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+      f.bindWorkflow();
+      configureMerge(f, { cleanup });
+      const result = expectExit(f.run());
+      const state = f.state();
+      const landed = f.git(["--git-dir=" + f.remote, "rev-parse", "refs/heads/main"]);
+      expect(state).toMatchObject({
+        mutations: 1,
+        posts: 1,
+        pr: { state: "MERGED", mergeCommit: { oid: landed } },
+      });
+      if (cleanup === "advanced") {
+        expect(f.git(["--git-dir=" + fork, "rev-parse", state.cleanupHead + "^"])).toBe(f.head);
+      }
+      assertNoDeletion(cleanup === "advanced" ? state.cleanupHead : "");
+      expect(f.record(), result.output).toMatchObject({
+        version: 1,
+        phase: "complete",
+        head: f.head,
+        landed,
+      });
+      expectLocalRetirement(f);
+      const comment = state.calls.findIndex((args) =>
+        args.some((arg) => arg.startsWith("body=") && arg.includes("<!-- openclaw-merge:")),
+      );
+      expect(comment).toBeGreaterThan(-1);
+      const forkBranch = "repos/fork/repo/branches/topic";
+      expect(state.calls.slice(0, comment).flat()).toContain(forkBranch);
+      expect(state.calls.slice(comment + 1).flat()).not.toContain(forkBranch);
+    },
+  );
+
+  it.each(["repository", "ref"])(
+    "leaves completion pending if the admitted fork %s changes after merge",
+    (changed) => {
+      const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+      f.bindWorkflow();
+      if (changed === "repository") {
+        const replacement = {
+          ...f.state().retentionForkRepository,
+          id: 333,
+          node_id: "R_replacedFork",
+        };
+        configureMerge(f, {
+          retentionSourceAfterComment: replacement,
+          retentionForkAfterComment: replacement,
+        });
+      } else {
+        f.git(["--git-dir=" + fork, "update-ref", "refs/heads/other-topic", f.head]);
+        configureMerge(f, { headRefNameAfterComment: "other-topic" });
+      }
+      const result = expectExit(f.run());
+      expect(f.record(), result.output).toMatchObject({
+        version: 1,
+        phase: "commented",
+        head: f.head,
+      });
+      expect(f.git(["for-each-ref", "--format=%(refname)", bindingRef])).toBe(bindingRef);
+      expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+      assertNoDeletion();
+    },
+  );
+
+  it("keeps explicit v2 retention pending without restoring a moved fork branch", () => {
+    const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: false });
+    f.bindWorkflow();
+    configureMerge(f, { cleanup: "advanced" });
+    expectExit(f.retain(), 1);
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "commented",
+      retention: { remote: { ref: sourceRef, head: f.head } },
+    });
+    expectExit(f.run(), 1);
+    expect(existsSync(f.worktree)).toBe(true);
+    const state = f.state();
+    expect(state).toMatchObject({ mutations: 1, posts: 1 });
+    expect(f.git(["--git-dir=" + fork, "rev-parse", state.cleanupHead + "^"])).toBe(f.head);
+    assertNoDeletion(state.cleanupHead);
   });
 
   it("refuses a stale fork branch SHA even when the same-name base branch matches", () => {
@@ -126,16 +232,7 @@ describePosix("default fork landing", () => {
       expect(f.git(["rev-parse", landed + "^"])).toBe(f.base);
       expect(f.record()).toMatchObject({ version: 1, phase: "complete", head: f.head, landed });
       expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
-      expect(existsSync(f.worktree)).toBe(false);
-      expect(
-        f.git([
-          "for-each-ref",
-          "--format=%(refname)",
-          "refs/heads/pr-123",
-          "refs/heads/pr-123-prep",
-          "refs/openclaw/pr-workflow-bindings/123",
-        ]),
-      ).toBe("");
+      expectLocalRetirement(f);
       assertNoDeletion();
     },
   );

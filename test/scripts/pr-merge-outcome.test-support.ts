@@ -343,6 +343,7 @@ export function createMergeOutcomeFixtureHarness() {
       ready: true,
       retentionBaseRepository: null as Record<string, unknown> | null,
       retentionSourceAfterComment: null as Record<string, unknown> | null,
+      retentionForkAfterComment: null as Record<string, unknown> | null,
       headRefNameAfterComment: "",
       retentionSourceRepository: null as Record<string, unknown> | null,
       retentionForkRepository: {
@@ -440,11 +441,16 @@ const quota=()=>{
 const postComment=(body)=>{
   s.posts++;
   if(s.retentionSourceAfterComment) s.retentionSourceRepository=s.retentionSourceAfterComment;
+  if(s.retentionForkAfterComment) s.retentionForkRepository=s.retentionForkAfterComment;
   if(s.headRefNameAfterComment) s.pr.headRefName=s.headRefNameAfterComment;
-  if(s.cleanup==="absent") git(["push","-q","origin",":refs/heads/topic"]);
-  if(s.cleanup==="advanced") {
-    s.cleanupHead=git(["commit-tree",git(["rev-parse",s.pr.headRefOid+"^{tree}"]),"-p",s.pr.headRefOid],"Branch advance\\n");
-    git(["push","-q","origin",s.cleanupHead+":refs/heads/topic"]);
+  if(s.cleanup==="absent"||s.cleanup==="advanced") {
+    const remote="--git-dir="+(fs.existsSync(process.env.FIXTURE_FORK_REMOTE)?process.env.FIXTURE_FORK_REMOTE:process.env.FIXTURE_REMOTE);
+    const ref="refs/heads/topic", head=s.pr.headRefOid;
+    if(s.cleanup==="absent") git([remote,"update-ref","-d",ref]);
+    else {
+      s.cleanupHead=git([remote,"commit-tree",git([remote,"rev-parse",head+"^{tree}"]),"-p",head],"Branch advance\\n");
+      git([remote,"update-ref",ref,s.cleanupHead]);
+    }
   }
   const url=s.pr.url+"#issuecomment-1";
   if(s.comment!=="rejected") s.comments.push({body,html_url:url});
