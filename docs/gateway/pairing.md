@@ -133,14 +133,17 @@ administrator-approved enrollment.
 
 <Warning>
 Older Gateways and direct state writers do not enforce or preserve personal-node
-ownership. Remove personal node roles before using a version without this
-feature. Existing shared-node pairings are unchanged by this feature.
+ownership. Remove personal node roles before any older Gateway or direct writer
+operates on this state, whether through a planned downgrade or a rollback. An
+[automatic update rollback](/install/updating/rollback-and-recovery#protected-release-rollback)
+can start the previous release without an operator step. Existing shared-node
+pairings are unchanged by this feature.
 </Warning>
 
-An older Gateway that rotates a personal device's node token drops its owner.
-After you upgrade again, that device acts as a shared node. To restore it, an
-administrator removes its node role, and the owner enrolls the device again
-from the app.
+An older Gateway that rotates or reissues a personal device's node token drops
+its owner. Upgrading again does not restore the owner: the device stays a
+shared node. To restore it, an administrator removes its node role, and the
+owner enrolls the device again from the app.
 
 ### Who a personal device is protected from
 
