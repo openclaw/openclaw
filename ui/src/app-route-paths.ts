@@ -381,12 +381,13 @@ export function pathForMemoryTab(tab: MemoryRouteTab, basePath = ""): string {
 
 function memoryTabSegment(pathname: string, basePath: string) {
   const segment = routePathSuffix(pathname, "memory", basePath);
-  return segment === "" || segment === "memories" || segment === "settings" ? segment : null;
+  return segment === "memories" || segment === "settings" ? segment : null;
 }
 
 export function memoryTabFromPath(pathname: string, basePath = ""): MemoryRouteTab | null {
-  const segment = memoryTabSegment(pathname, basePath);
-  return segment === "" ? "overview" : segment;
+  return normalizePath(pathname) === pathForRoute("memory", basePath)
+    ? "overview"
+    : memoryTabSegment(pathname, basePath);
 }
 
 function isLegacyPluginsDiscoveryPath(pathname: string, basePath = ""): boolean {
