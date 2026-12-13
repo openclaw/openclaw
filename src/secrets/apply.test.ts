@@ -327,6 +327,54 @@ describe("secrets apply", () => {
     }
   });
 
+  it("migrates Control UI, edge header, and storage credentials through configure and apply", async () => {
+    const value = "synthetic-credential";
+    fixture.env[OPENAI_API_KEY_ENV_REF.id] = value;
+    const configFor = (credential: string | typeof OPENAI_API_KEY_ENV_REF) => ({
+      gateway: {
+        controlUi: { github: { token: credential } },
+        remote: {
+          url: "wss://gateway.example.test",
+          edgeAuth: { "CF-Access-Client-Secret": credential, "X-Access.Token": credential },
+        },
+      },
+      storage: {
+        locations: {
+          backup: {
+            provider: "filesystem",
+            settings: { path: fixture.rootDir },
+            encryption: { passphrase: credential },
+          },
+        },
+      },
+    });
+    const config = configFor(value);
+    await writeConfig(config);
+    const candidates = buildConfigureCandidatesForScope({ config }).filter(
+      (candidate) => !candidate.isDerived,
+    );
+    expect(candidates.map(({ path: targetPath }) => targetPath).toSorted()).toEqual([
+      "gateway.controlUi.github.token",
+      "gateway.remote.edgeAuth.CF-Access-Client-Secret",
+      'gateway.remote.edgeAuth["X-Access.Token"]',
+      "storage.locations.backup.encryption.passphrase",
+    ]);
+    const plan = buildSecretsConfigurePlan({
+      selectedTargets: new Map(
+        candidates.map((candidate) => [
+          candidate.path,
+          { ...candidate, ref: OPENAI_API_KEY_ENV_REF },
+        ]),
+      ),
+      providerChanges: { upserts: {}, deletes: [] },
+    });
+
+    expect(await apply(plan, false)).toMatchObject({ mode: "dry-run", changed: true });
+    expect(await readJsonFile(fixture.configPath)).toEqual(config);
+    expect(await apply(plan)).toMatchObject({ mode: "write", changed: true });
+    expect(await readJsonFile(fixture.configPath)).toMatchObject(configFor(OPENAI_API_KEY_ENV_REF));
+  });
+
   it("preflights and applies one-way scrub without plaintext backups", async () => {
     await fs.appendFile(
       fixture.envPath,
