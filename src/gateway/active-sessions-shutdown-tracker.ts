@@ -1,9 +1,5 @@
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 
-// Session lifecycle hooks track unmatched session_start events here. Reset,
-// replace, delete, and compaction forget finalized sessions before shutdown,
-// preventing the drain from emitting a second session_end.
-
 type ActiveSessionForShutdown = {
   sessionKey: string;
   sessionId: string;
@@ -32,7 +28,5 @@ export function forgetActiveSessionForShutdown(sessionId: string | undefined): v
 }
 
 export function listActiveSessionsForShutdown(): ActiveSessionForShutdown[] {
-  // Return a snapshot, not the backing map, so shutdown drains can iterate while
-  // lifecycle hooks concurrently forget finalized sessions.
   return Array.from(trackedSessions.values());
 }

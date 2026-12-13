@@ -1,4 +1,3 @@
-/** Parses explicit `clawhub:<name>[@version]` package specs for ClawHub installs. */
 export function parseClawHubPluginSpec(raw: string): {
   name: string;
   version?: string;

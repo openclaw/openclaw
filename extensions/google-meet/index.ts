@@ -255,13 +255,9 @@ export default definePluginEntry({
           try {
             const { normalizeAgentId, parseAgentSessionKey } =
               await import("openclaw/plugin-sdk/routing");
-            // Agent ownership comes from trusted tool context, never model-supplied params.
-            // Some harnesses omit agentId but still provide its canonical session key.
             const contextAgentId =
               toolContext.agentId ?? parseAgentSessionKey(requesterSessionKey)?.agentId;
             const agentId = contextAgentId ? normalizeAgentId(contextAgentId) : undefined;
-            // Main-agent sessions belong to the persistent Gateway runtime. Only
-            // non-default identities need trusted in-process routing metadata.
             const needsTrustedAgentRouting = Boolean(agentId && agentId !== "main");
             const useTrustedRuntime = needsTrustedAgentRouting
               ? await api.runtime.gateway.isAvailable()
@@ -321,7 +317,6 @@ export default definePluginEntry({
                 return json(await queryActions[raw.action](raw));
               case "export": {
                 const helpers = await loadGoogleMeetPluginHelpers();
-                // The model chooses outputDir, so a workspace-only run writes under its root, as the file tools do.
                 const { fsPolicy } = toolContext;
                 const rootDir = fsPolicy?.workspaceOnly
                   ? (fsPolicy.root ?? toolContext.workspaceDir)

@@ -40,7 +40,6 @@ export function registerNativePluginPolicyCases(options: NativePluginSpawnTestOp
     { allowlist: ["read"], unavailable: "sessions_spawn", reader: "absent" },
     { allowlist: ["sessions_spawn"], unavailable: "agents_wait", reader: "absent" },
     { allowlist: ["sessions_spawn", "agents_wait"], unavailable: "agents_wait", reader: "gated" },
-    // Listed and refused this turn: the facade reads the allowance, not the listing.
     {
       allowlist: ["sessions_spawn", "agents_wait"],
       unavailable: "sessions_spawn",
@@ -70,7 +69,6 @@ export function registerNativePluginPolicyCases(options: NativePluginSpawnTestOp
                 const surface = await original(...args);
                 const index = surface.findIndex((tool) => tool.name === unavailable);
                 const denied = expectDefined(surface[index], "native " + unavailable);
-                // A same-named definition without the native reader binding shadows it.
                 const replacement =
                   reader === "gated"
                     ? gateAgentToolExecution(denied, "denied requester")

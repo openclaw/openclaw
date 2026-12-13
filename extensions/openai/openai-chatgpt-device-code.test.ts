@@ -14,7 +14,6 @@ function startLogin(
   fetchFn: typeof fetch,
   options: Partial<Parameters<typeof loginOpenAICodexDeviceCode>[0]> = {},
 ) {
-  // A mocked global fetch keeps every auth.openai.com request, including /oauth/token, off DNS.
   vi.stubGlobal("fetch", fetchFn);
   return loginOpenAICodexDeviceCode({ onVerification: async () => {}, ...options }).then(
     (credentials) => {
@@ -283,7 +282,6 @@ it("requests a device code, polls for authorization, and exchanges OAuth tokens"
       body,
     );
   }
-  // Device code exchanges through the same /oauth/token owner as browser sign-in.
   const oauthTokenRequest = fetchCall(fetchMock, 3);
   expect(oauthTokenRequest[0]).toBe("https://auth.openai.com/oauth/token");
   expect(oauthTokenRequest[1]?.headers).toEqual({
@@ -460,7 +458,6 @@ it("names a certificate failure on the first request as a host network block", a
 
   const error = await startLogin(fetchMock).catch((caught: unknown) => caught);
   expect(error).toMatchObject({ reason: "host_network_blocked" });
-  // The Homebrew repair steps belong to Doctor (CLI only), never to this sign-in message.
   expect((error as Error).message).not.toMatch(/brew|openclaw /u);
 });
 
@@ -535,7 +532,6 @@ it.each([
 ])(
   "keeps the 15-minute boundary after a $clockStepMs ms clock step with $response",
   async ({ clockStepMs, response }) => {
-    // setSystemTime changes Date, independently of the fake monotonic clock and timers.
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const controller = new AbortController();

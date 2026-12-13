@@ -49,8 +49,6 @@ export function createMatrixQaE2eeObservedEventRecorder(params: {
         replacedEvent: target,
       });
       if (rehydrated !== replacement) {
-        // Waiters scan append-only history from a cursor, so relation enrichment
-        // must be observable as a new record rather than an in-place mutation.
         append(rehydrated);
       }
     }

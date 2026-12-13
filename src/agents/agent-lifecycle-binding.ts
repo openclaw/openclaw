@@ -28,7 +28,6 @@ type LifecycleStore = {
   agents: Map<string, LifecycleFacts>;
 };
 
-// This projection has complete writer coverage through provenance and journal receipts.
 const lifecycleStores = resolveGlobalSingleton(
   Symbol.for("openclaw.agentLifecycleStores"),
   () => {
@@ -109,7 +108,6 @@ async function readLifecycleFactsInWorker(
   );
   context.admission.assertCurrent();
   const observed = store.agents.get(agentId);
-  // A committed receipt supersedes an in-flight read, including an unknown outcome.
   if (observed === pending) {
     const facts = reply?.facts ?? { deletionBlocked: false, provenance: null };
     store.agents.set(agentId, facts);
@@ -129,7 +127,6 @@ function admitsLifecycleBinding(
   );
 }
 
-/** Prepare an incarnation comparison; final consumers still recheck current authority. */
 export async function captureAgentLifecycleBinding(
   getConfig: () => OpenClawConfig,
   agentId: string,
@@ -150,7 +147,6 @@ export async function captureAgentLifecycleBinding(
   return Object.freeze({ agentId: id, provenance: structuredClone(facts.provenance) });
 }
 
-/** Preparatory checks may yield; the final effect guard below remains synchronous. */
 export async function matchesAgentLifecycleBindingAsync(
   getConfig: () => OpenClawConfig,
   binding: AgentLifecycleBinding,
@@ -173,7 +169,6 @@ export async function matchesAgentLifecycleBindingAsync(
   );
 }
 
-/** The final effect check consumes prepared owner facts and never queries SQLite. */
 export function matchesAgentLifecycleBinding(
   config: OpenClawConfig,
   binding: AgentLifecycleBinding,

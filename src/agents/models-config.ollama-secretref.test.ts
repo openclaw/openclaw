@@ -125,14 +125,12 @@ it.for([
     });
     vi.stubGlobal("fetch", withFetchPreconnect(fetchMock));
     const { plan, catalog } = await catalogPlan(cfg, agentDir, authStore, discoveryAuthConfig);
-    // The source-derived marker is not secret material, even with equal bytes.
     if (runtimeKey !== NON_ENV_SECRETREF_MARKER) {
       expect(JSON.stringify(plan)).not.toContain(runtimeKey);
     }
     expect(JSON.stringify(plan)).not.toContain("discoveryApiKey");
     expect(catalog.models.map(({ id }) => id)).toEqual([model.id]);
     expect(catalog.api).toBe("ollama");
-    // Explicit local catalogs select synthetic auth before profiles, but do not transmit it.
     const syntheticLocalAuth =
       owner === "profile" && explicitModels && baseUrl.startsWith("http://127.0.0.1");
     expect(catalog.apiKey).toBe(syntheticLocalAuth ? "ollama-local" : NON_ENV_SECRETREF_MARKER);
@@ -147,7 +145,6 @@ it("lists chat models pulled after setup, keeps setup model settings, and keeps 
 }) => {
   const setupModel = {
     ...modelFor("qwen2.5:0.5b"),
-    // Documented workaround for local models that fail on tool schemas.
     compat: { supportsTools: false },
   };
   const cfg = providerConfig("ollama", {

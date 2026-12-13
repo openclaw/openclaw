@@ -1,4 +1,3 @@
-// Registered agent RPC proof for parent-visible session follow-up activity.
 import path from "node:path";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";

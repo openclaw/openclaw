@@ -1,10 +1,3 @@
-/**
- * Run under Node on a disposable Linux host with a delegated cgroup v2 mount.
- * node scripts/perf/host-memory-pressure-measure.mjs <base host-memory.ts> <head host-memory.ts>
- * Supply both source files with their normal package resolution. No files are changed here.
- * Acceptance: matching results, no warm mountinfo read, lower CPU and allocations than
- * the A/A spread, with five interleaved timing and allocation samples per arm.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

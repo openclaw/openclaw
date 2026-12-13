@@ -8,7 +8,6 @@ import type {
 } from "./audio-worker-protocol.js";
 import { DiscordAudioWorker } from "./audio-worker.js";
 
-/** Existing policy tests replace the thread, not its media owner or SDK contract. */
 export class InProcessDiscordAudioWorker extends EventEmitter {
   readonly media: DiscordAudioWorker;
   private exited = false;

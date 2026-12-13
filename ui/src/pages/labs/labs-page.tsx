@@ -64,7 +64,6 @@ export function LabsPage() {
   const currentPending = () => presentation().expected();
   const savingFeatureId = () => {
     const expected = currentPending();
-    // The receipt publishes synchronous admission before the optimistic action starts.
     receipt();
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
@@ -91,7 +90,6 @@ export function LabsPage() {
     return (
       state.connected &&
       !state.configLoading &&
-      // A validation refusal leaves the accepted preference unchanged.
       (!state.lastError || state.configAutoSaveStatus === "rejected") &&
       state.configSnapshot?.valid !== false &&
       currentConfigObject(state) !== null &&
@@ -116,7 +114,6 @@ export function LabsPage() {
       view.setExpected(expected);
       view.setSaving(true);
     }
-    // The configuration owner finishes admitted writes even after this page retires.
     yield Promise.race([work, retired]);
   });
   function updateSetting(featureId: string, value: boolean | string, raw: Record<string, unknown>) {
@@ -149,7 +146,6 @@ export function LabsPage() {
         }
       }
     })();
-    // Publish the owner's synchronous changes before entering its presentation action.
     const completion = Promise.resolve().then(() =>
       presentSave(
         view,
@@ -164,7 +160,6 @@ export function LabsPage() {
       ),
     );
     setReceipt({ completion });
-    // SaveOutcome consumes this failure through the inline error boundary.
     void completion.catch(() => {});
   }
   function setFeatureEnabled(feature: LabFeature, enabled: boolean) {

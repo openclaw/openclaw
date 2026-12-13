@@ -17,7 +17,6 @@ import {
 } from "./gateway-caller-context.js";
 import { callGatewayTool } from "./gateway.js";
 
-/** Each cron request carries its current creator or management grants. */
 export function createCronToolGatewayCaller({
   managementAuthority,
   requesterAuthority,
@@ -94,7 +93,6 @@ export function createCronToolGatewayCaller({
   };
 }
 
-/** True when an older Gateway rejects a newer optional request param as unknown. */
 export function isOlderGatewayRejectingParam(
   error: unknown,
   method: string,

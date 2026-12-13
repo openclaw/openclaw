@@ -36,7 +36,6 @@ export function makeFakeSupervisor(
       await spawnGate.promise;
       const runId = `run-${runs.length + 1}`;
       const deferred = createDeferred<Exit>();
-      // Ownership may be lost before wait(); keep controlled rejection handled.
       deferred.promise.catch(() => {});
       runs.push({ scopeKey: input.scopeKey, runId, deferred });
       return {

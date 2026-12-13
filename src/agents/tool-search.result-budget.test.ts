@@ -85,13 +85,11 @@ it("bounds an over-budget network page to a framed prefix and spills the complet
   expect(inline).toContain(lines[0]);
   expect(inline).toContain("do not follow a continuation cursor");
   expect(inline).toContain(`Full output: ${path}`);
-  // The file holds the complete page, so the agent reads it instead of calling again.
   const file = await fs.readFile(expectDefined(path, "spill path"), "utf8");
   const page = JSON.parse(file.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL")[0]!);
   expect(page.text.split("\n")).toEqual(lines);
   expect(page.next_start_line).toBeNull();
 
-  // A reader that cannot open Gateway files keeps the prefix and the cursor warning, no path.
   const sizeOnly = text(await boundToolResult(raw, CONTEXT_WINDOW, false));
   expect(sizeOnly).toContain(lines[0]);
   expect(sizeOnly).toContain("do not follow a continuation cursor");
@@ -109,8 +107,6 @@ function dispatchControl(target: AnyAgentTool) {
   );
 }
 
-// A JSON page sized to fill a direct call's budget grew past it once dispatch escaped it into
-// an envelope, so every full page lost its middle.
 it("delivers a page that fits a direct call through dispatch_action uncut", async () => {
   const budget = expectDefined(resolveToolResultBudget(CONTEXT_WINDOW), "budget");
   let rows = 0;
@@ -138,7 +134,6 @@ it("delivers a page that fits a direct call through dispatch_action uncut", asyn
     raw,
   );
 
-  // The bound leaves it alone, and the model sees exactly the direct call's text.
   expect(bounded).toBe(raw);
   expect(text(bounded)).toBe(full);
 });
@@ -170,8 +165,6 @@ it("reuses the target's own spill file for a dispatched result", async () => {
   expect(text(bounded)).toContain(`Full output: ${producerFile}`);
 });
 
-// Code Mode guests read a catalog tool's details, never the dispatch_action model text, so
-// the dispatch text format can change without changing any guest value.
 it("gives Code Mode the target's details whatever the dispatch text says", async () => {
   const details = { rows: [1, 2, 3], spill: { path: "/tmp/producer-owned.log", chars: 9 } };
   const target: AnyAgentTool = {

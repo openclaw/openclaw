@@ -23,7 +23,6 @@ const requestDefaults = {
   errorLabel: "Search",
   extraHeaders: { authorization: "Bearer synthetic-stale-key" },
 };
-// Only routing is injected; the guarded owner consumes the real HTTP response.
 async function requestSearch(
   [status, body, phrase = ""]: [status: number, body: string, phrase?: string],
   params: Partial<Parameters<typeof postJson>[0]> = {},
@@ -36,7 +35,7 @@ async function requestSearch(
       authorization = request.headers.authorization;
       response.writeHead(status, phrase).write(body);
       if (!received) {
-        response.end(); // Cancellation is tested with the body still open.
+        response.end();
       }
     },
     async (baseUrl) => {
@@ -137,7 +136,6 @@ it("honors the reader TTL while preserving the shipped one-argument reader", asy
 
 describe("pinned trusted-host web provider endpoints", () => {
   beforeEach(() => {
-    // The loopback server must be reached directly, not through an env proxy.
     for (const key of PROXY_ENV_KEYS) {
       vi.stubEnv(key, "");
     }
@@ -148,8 +146,6 @@ describe("pinned trusted-host web provider endpoints", () => {
   });
 
   it("honors an operator-configured loopback endpoint that the trusted helper refuses", async () => {
-    // The operator typed the loopback address; the pinned helper delivers the same
-    // request shape the trusted helper sends to the hosted API.
     const requests: Array<{ method?: string; headers: IncomingHttpHeaders; body: string }> = [];
     await withServer(
       (request, response) => {

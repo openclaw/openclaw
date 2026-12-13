@@ -25,7 +25,6 @@ import type { SessionChildLink } from "./session-utils-core.js";
 import { projectGatewaySessionRunState } from "./session-utils-display.js";
 import { reuseSessionRowChildLinks } from "./session-utils-projection.js";
 
-/** Materialization reads current physical relations from the projection's existing indexes. */
 export function createSessionRowRelationReads(owner: {
   env: NodeJS.ProcessEnv;
   inOwnerContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
@@ -168,7 +167,6 @@ export function createSessionRowRelationReads(owner: {
       );
     },
     readChildLinks(this: void, row: records.Row, residentOnly = false) {
-      // For resident reads, resolve each indexed parent once for all its children.
       const children = records.dependents(
         row,
         owner.byParent,
@@ -198,14 +196,12 @@ export function createSessionRowRelationReads(owner: {
           });
         }
       }
-      // Keyed child refreshes reorder the parent index; presentation must stay stable.
       links.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
       return reuseSessionRowChildLinks(links, row.materialized?.source.childLinks);
     },
   };
 }
 
-/** Follow the projection's physical lineage and aggregate owners without a roster scan. */
 function readSessionRowAncestors<T extends records.Row>(
   record: records.Row,
   owner: {
@@ -221,7 +217,6 @@ function readSessionRowAncestors<T extends records.Row>(
   for (const child of pending) {
     const parents = new Set(child.parents);
     for (const run of owner.context.subagentRunsByChildSessionKey.get(child.key) ?? []) {
-      // Requester rollups and collector summaries can belong to different controllers.
       for (const key of [run.requesterSessionKey, run.swarmRequesterSessionKey]) {
         if (key) {
           const agentId = run.requesterAgentId ?? child.agentId;
@@ -239,14 +234,12 @@ function readSessionRowAncestors<T extends records.Row>(
     }
     for (const ref of parents) {
       const parent = owner.referenced(ref);
-      // A missing intermediary can still have registry-owned ancestors and rollups.
       if (!parent) {
         return undefined;
       }
       if (seen.has(records.identity(parent))) {
         continue;
       }
-      // Omission makes clients refresh rather than accepting a partial tree.
       if (ancestors.length === 64) {
         return undefined;
       }
@@ -262,7 +255,6 @@ function readSessionRowAncestors<T extends records.Row>(
   return ancestors;
 }
 
-/** Exact event frames prepare the same bounded lineage later projected for each recipient. */
 export function createSessionRowAncestorReads(owner: {
   state: () => {
     cfg: records.Inputs["cfg"];
@@ -346,10 +338,7 @@ export function createSessionRowAncestorReads(owner: {
             }
           : queries;
       const archivedRows = options?.metadataOnly ? undefined : owner.retainArchiveRows();
-      // Reserve priority before topology can release both this request and a bulk drain.
       const releaseExactPreparation = owner.retainExactPreparation();
-      // Await each preparation once, then serve what is published; later writes reach the
-      // next request.
       let membershipPrepared = false;
       const preparedRows = new Map<string, number>();
       const preparedPending = new Set<string>();
@@ -412,7 +401,6 @@ export function createSessionRowAncestorReads(owner: {
               JSON.stringify([query.agentId, query.storePath, query.key]),
             );
             if (pending.some((key) => preparedPending.has(key))) {
-              // These rows were prepared once and still have no published facts.
               throw sessionProjectionNotReady();
             }
             pending.forEach((key) => preparedPending.add(key));

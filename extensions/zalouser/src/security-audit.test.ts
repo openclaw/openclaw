@@ -1,4 +1,3 @@
-// Zalouser tests cover security audit plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   collectZalouserSecurityAuditFindings,
