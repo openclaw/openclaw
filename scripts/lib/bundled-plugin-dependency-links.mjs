@@ -64,8 +64,14 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
     try {
       source = fs.realpathSync(path.join(sourceModules, name));
     } catch (error) {
-      // Skip stale links the plugin no longer declares; keep declared gaps fatal.
-      if (error?.code === "ENOENT" && !declared.has(name) && !optional.has(name)) {
+      // Skip stale links the plugin no longer declares; keep declared gaps and the
+      // private launcher directory fatal, since both are packaging gaps.
+      if (
+        error?.code === "ENOENT" &&
+        name !== ".bin" &&
+        !declared.has(name) &&
+        !optional.has(name)
+      ) {
         console.warn(
           `[bundled-plugin-dependency-links] ${path.basename(pluginDir)}: skipping stale link ${name}; the plugin does not declare it`,
         );

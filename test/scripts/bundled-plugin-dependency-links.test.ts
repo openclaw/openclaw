@@ -143,6 +143,18 @@ describe("linkSourcePluginDependencies", () => {
     ).toThrow(/ENOENT/);
   });
 
+  it("still fails when the private launcher directory cannot be resolved", () => {
+    const root = fs.realpathSync(createTempDir("openclaw-launcher-link-"));
+    const plugin = path.join(root, "extensions/x");
+    const modules = path.join(plugin, "node_modules");
+    fs.mkdirSync(modules, { recursive: true });
+    fs.writeFileSync(path.join(plugin, "package.json"), "{}");
+    fs.symlinkSync(path.join(root, "absent-launchers"), path.join(modules, ".bin"), "junction");
+    expect(() =>
+      linkSourcePluginDependencies(plugin, path.join(root, "dist/extensions/x/node_modules")),
+    ).toThrow(/ENOENT/);
+  });
+
   it("does not hide unknown filesystem corruption for optional dependencies", () => {
     const root = fs.realpathSync(createTempDir("openclaw-invalid-dependency-link-"));
     const plugin = path.join(root, "extensions/x");
