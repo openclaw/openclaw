@@ -6,7 +6,8 @@ import type { GatewayClient } from "./types.js";
 
 const forwarded = vi.hoisted(() => [] as { method: string; params: Record<string, unknown> }[]);
 
-vi.mock("../server-methods.js", () => ({
+vi.mock("../server-methods.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server-methods.js")>()),
   handleGatewayRequest: vi.fn(
     async ({
       req,
