@@ -131,6 +131,7 @@ async function readSystemdManagerCommand(
   const systemScope = target?.scope === "system";
   const unavailable = () => new Error("Effective systemd service command could not be inspected.");
   const inspection = opts?.requireLoaded ? opts.loadForInspection : undefined;
+  opts?.checkDeadline?.();
   const { query, binding, destination, close } = await createSystemdCommandQuery(
     env,
     unitName,
@@ -365,6 +366,7 @@ async function readSystemdManagerCommand(
       workingDirectory: workingDirectory.replace(/^!/, ""),
       inlineEnvironment,
       environmentFileSpecs: fileSpecs,
+      checkDeadline: opts?.checkDeadline,
       unsetEnvironment: unset,
       failOnUnavailable: opts?.requireEffective,
     });
@@ -510,6 +512,7 @@ async function readSystemdServiceCommand(
       options?.systemdReadTarget ??
       (await (await import("./systemd-scope.js")).findInstalledSystemdGatewayScope(env, options));
     const opts = target ? { ...options, systemdReadTarget: target } : options;
+    opts?.checkDeadline?.();
     const unitPath = target?.unitPath ?? resolveSystemdUnitPath(env);
     const content = locationOnly
       ? null
@@ -581,6 +584,7 @@ async function readSystemdServiceCommand(
           workingDirectory,
           inlineEnvironment,
           environmentFileSpecs,
+          checkDeadline: opts?.checkDeadline,
           unsetEnvironment,
         });
     const localDefinition = content === null ? null : managedDefinition;

@@ -312,11 +312,12 @@ async function readSystemdGatewayCommand(
 
 async function inspectSystemdGatewayCommandLayout(
   command: GatewayServiceCommandConfig,
+  checkDeadline?: () => void,
 ): Promise<string> {
   const executable = command.programArguments[0] ?? "";
   const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
   const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
-  const layout = await summarizeGatewayServiceLayout(command);
+  const layout = await summarizeGatewayServiceLayout(command, checkDeadline);
   if (!layout?.packageRoot || (!runtime && entrypointIndex !== 0)) {
     throw new Error("Systemd Gateway launcher identity is unknown. Set OPENCLAW_SYSTEMD_UNIT.");
   }
@@ -434,8 +435,11 @@ async function findMarkerOwnedSystemSystemdUnit(
   const custom = new Map<string, SystemdServiceReadTarget>();
 
   const { findSystemGatewayServices } = await import("./inspect.js");
+  const services = await findSystemGatewayServices(
+    allowCustom ? undefined : matchesIdentity,
+    options?.checkDeadline,
+  );
   options?.checkDeadline?.();
-  const services = await findSystemGatewayServices(allowCustom ? undefined : matchesIdentity);
   for (const svc of services) {
     if (
       svc.platform !== "linux" ||
@@ -479,7 +483,8 @@ async function findMarkerOwnedSystemSystemdUnit(
     ) {
       continue;
     }
-    const sourcePath = await inspectSystemdGatewayCommandLayout(command);
+    options?.checkDeadline?.();
+    const sourcePath = await inspectSystemdGatewayCommandLayout(command, options?.checkDeadline);
     if (found) {
       throw new Error(
         "Multiple systemd Gateway units use this installation. Set OPENCLAW_SYSTEMD_UNIT.",
