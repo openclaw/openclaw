@@ -34,7 +34,6 @@ export function canStartWorkboardCard(card: WorkboardCard): boolean {
 
 function assertCurrentCard(state: WorkboardUiState, card: WorkboardCard): void {
   const current = state.cards.find((candidate) => candidate.id === card.id);
-  // Page hiding closes admission; an existing action still owns this revision.
   if (!current || current.updatedAt !== card.updatedAt) {
     throw new Error(t("workboard.cardChanged"));
   }
@@ -183,7 +182,6 @@ export async function stopWorkboardCard(
         });
         assertCurrent();
         sessionAborted = workboardRunWasAborted(targetedAbort);
-        // A stale card run id aborts nothing; retry session-wide before giving up.
         if (!sessionAborted && runId) {
           sessionAborted = workboardRunWasAborted(await client.request("chat.abort", session));
         }

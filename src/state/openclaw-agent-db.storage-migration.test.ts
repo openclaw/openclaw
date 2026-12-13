@@ -8,6 +8,7 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { decodeUsageCostRollup } from "../infra/session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "../infra/session-cost-usage-rollup.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
+import { normalizeSqlWhitespace } from "../infra/sqlite-schema-sql.js";
 import { resolveZstdCodec } from "../infra/zstd-codec.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
@@ -468,8 +469,8 @@ const archiveUndoFixture = migrationFixture({
   scope: ["schema_meta", "session_nodes"],
   seed(db) {
     const predecessor = getOpenClawAgentMigrationSchema(44);
-    expect(sha256Hex(predecessor)).toBe(
-      "8b4399730f3a96d1450de6aa72b44698a4acef4d9a04d1199556ffec719e3007",
+    expect(sha256Hex(normalizeSqlWhitespace(predecessor))).toBe(
+      "ef335598af2f4b45f9c48d5545663d449e515da1d873d64823cc7ee189d2fce4",
     );
     db.exec(predecessor);
     seedVersion(db, 44);
@@ -673,8 +674,8 @@ it("refuses the exact divergent preview v44 without changing its marker or paylo
     scope: ["schema_meta", "session_nodes"],
     seed(db) {
       const ddl = withoutAgentMemberAccess(getOpenClawAgentMigrationSchema(45));
-      expect(sha256Hex(ddl)).toBe(
-        "2a1ba60f141406d06be88e3ff45961501bade65c05b943d803c3eb935fe3e6e5",
+      expect(sha256Hex(normalizeSqlWhitespace(ddl))).toBe(
+        "af09ade2b82a92d0bd0373d5e50ae040307ab02ae9c7b548467d54df5bc9aff9",
       );
       db.exec(ddl);
       seedVersion(db, 44);

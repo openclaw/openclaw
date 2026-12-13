@@ -109,8 +109,6 @@ it("persists Off and drains its autosave before re-enabling memory", async () =>
   await waitForSolid(() => expect(activeEngine(element)).toBe("memory-lancedb"));
 
   selectEngine(element, "");
-  // Disabling the plugin would leave the slot pinned; only the explicit
-  // sentinel makes Off outlive a reload.
   expect(patchForm).toHaveBeenCalledWith(["plugins", "slots", "memory"], "none");
   expect(setEnabled).not.toHaveBeenCalled();
 
@@ -517,7 +515,6 @@ it("retires callbacks and pending RPCs when Config admits a same-agent Memory ro
   const first = settingsViews.at(-1)!;
   const pending = first.context.request("settings.test");
   element.routeData = memoryRoute("/settings/memory?agent=main&filter=second");
-  // Raw route input is not admitted until Config's existing route effect applies it.
   expect(first.context.signal.aborted).toBe(false);
   flush();
   expect(first.context.signal.aborted).toBe(true);
@@ -555,7 +552,6 @@ it.each([
         client: () => fixture.replaceClient(),
       };
       invalidate[change]();
-      // No flush: authority retires synchronously.
       expect(old.signal.aborted).toBe(true);
       expect(() => old.navigate("settings")).toThrow();
       const dispatches = request.mock.calls.length;
