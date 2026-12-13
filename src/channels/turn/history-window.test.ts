@@ -7,14 +7,23 @@ describe("createChannelHistoryWindow", () => {
     const historyMap = new Map<string, HistoryEntry[]>();
     const history = createChannelHistoryWindow({ historyMap });
 
+    const source = { scope: "group", senderId: "alice" };
+    const edit = { ...source, historyKey: "room-1", messageId: "m1", body: "corrected" };
     history.record({
       historyKey: "room-1",
       limit: 3,
       entry: {
         sender: "Alice",
-        body: "first",
+        body: "first\nsecond",
+        editSource: {
+          ...source,
+          parts: [
+            { messageId: "m1", body: "first" },
+            { messageId: "m1b", body: "second" },
+          ],
+        },
         timestamp: 1,
-        messageId: "m1",
+        messageId: "m1b",
       },
     });
     await history.recordWithMedia({
@@ -33,6 +42,11 @@ describe("createChannelHistoryWindow", () => {
       ],
     });
 
+    history.edit(edit);
+    history.edit({ ...edit, historyKey: "room-2", body: "another room" });
+    history.edit({ ...edit, scope: "other", body: "another scope" });
+    history.edit({ ...edit, senderId: "bob", body: "another sender" });
+    history.edit({ ...edit, messageId: "unknown", body: "not pending" });
     expect(
       history.buildPendingContext({
         historyKey: "room-1",
@@ -40,13 +54,13 @@ describe("createChannelHistoryWindow", () => {
         currentMessage: "now",
         formatEntry: (entry) => `${entry.sender}: ${entry.body}`,
       }),
-    ).toContain("Alice: first\nBob: <media:image>");
+    ).toContain("Alice: corrected\nsecond\nBob: <media:image>");
     expect(history.buildInboundHistory({ historyKey: "room-1", limit: 3 })).toEqual([
       {
         sender: "Alice",
-        body: "first",
+        body: "corrected\nsecond",
         timestamp: 1,
-        messageId: "m1",
+        messageId: "m1b",
       },
       {
         sender: "Bob",
@@ -60,6 +74,7 @@ describe("createChannelHistoryWindow", () => {
     ]);
 
     history.clear({ historyKey: "room-1", limit: 3 });
+    history.edit(edit);
     expect(history.buildInboundHistory({ historyKey: "room-1", limit: 3 })).toEqual([]);
   });
 });

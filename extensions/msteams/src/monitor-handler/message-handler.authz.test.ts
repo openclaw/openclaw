@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
 import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
+import { createMSTeamsActivityHandler } from "../monitor-handler.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 
 // oxfmt-ignore
@@ -796,6 +797,40 @@ describe("msteams message authorization and supplemental context", () => {
           }),
         );
     }
+
+    it.each(["groupChat", "channel"])(
+      "uses the latest pending %s edit without waking the bot",
+      async (conversationType) => {
+        const { deps, enqueueSystemEvent } = createMessageHandlerDeps({
+          channels: { msteams: { groupAllowFrom: ["alice-aad"] } },
+        });
+        const handle = createMSTeamsActivityHandler(deps);
+        const conversation = {
+          id: conversationType === "channel" ? `${channelId};messageid=root` : "19:chat@thread.v2",
+          conversationType,
+        };
+        await handle(activity({ conversation, text: "Tuesday" }));
+        enqueueSystemEvent.mockClear();
+        const entities = buildChannelActivity().entities;
+        const edit = {
+          conversation,
+          type: "messageUpdate",
+          channelData: { eventType: "editMessage" },
+          entities,
+          text: "Wednesday",
+          timestamp: "2026-01-01T12:00:00Z",
+        };
+        await handle(activity(edit));
+        await handle(
+          activity({ ...edit, text: "<at>Bot</at> Thursday", timestamp: "2026-01-01T12:01:00Z" }),
+        );
+        await handle(activity(edit));
+        expect(enqueueSystemEvent).not.toHaveBeenCalled();
+        expect(dispatch).not.toHaveBeenCalled();
+        await handle(activity({ conversation, entities, id: "question", text: "When?" }));
+        expect(context().InboundHistory).toEqual([expect.objectContaining({ body: "Thursday" })]);
+      },
+    );
 
     it("isolates pending history and cleanup per channel thread", async () => {
       const send = historyHandler();

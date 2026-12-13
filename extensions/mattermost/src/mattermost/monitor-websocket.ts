@@ -10,6 +10,7 @@ import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { type RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { z } from "zod";
 import { MattermostPostSchema, type MattermostPost } from "./client.js";
+import type { MattermostIngressPost } from "./monitor-ingress.js";
 import type { ChannelAccountSnapshot, RuntimeEnv } from "./runtime-api.js";
 
 export type MattermostEventPayload = z.infer<typeof MattermostEventPayloadSchema>;
@@ -64,6 +65,7 @@ type CreateMattermostConnectOnceOpts = {
   runtime: RuntimeEnv;
   nextSeq: () => number;
   onPosted: (rawEvent: string) => Promise<void>;
+  onPostEdited?: (post: MattermostIngressPost, payload: MattermostEventPayload) => Promise<void>;
   onReaction: (payload: MattermostEventPayload) => Promise<void>;
   getBotUpdateAt: () => Promise<number>;
 };
@@ -255,6 +257,18 @@ export function createMattermostConnectOnce(
             return;
           }
 
+          if (payload.event === "post_edited") {
+            const post = parseMattermostPost(payload.data?.post);
+            const senderId = post?.user_id?.trim();
+            if (post && senderId) {
+              try {
+                await opts.onPostEdited?.({ ...post, user_id: senderId }, payload);
+              } catch (err) {
+                opts.runtime.error?.(`mattermost edit handler failed: ${String(err)}`);
+              }
+            }
+            return;
+          }
           if (payload.event !== "posted") {
             return;
           }

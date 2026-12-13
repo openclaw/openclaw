@@ -80,12 +80,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     msteamsCfg?.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
   const conversationHistories = new Map<string, HistoryEntry[]>();
+  const channelHistory = createChannelHistoryWindow({ historyMap: conversationHistories });
   const readFullConfig = createRuntimeConfigReader(accountPolicyCfg);
   const readConfig = deps.readConfig ?? createMSTeamsHandlerConfigReader(deps);
   const resolveDebounceMs = () =>
     core.channel.debounce.resolveInboundDebounceMs({ cfg: readConfig(), channel: "msteams" });
 
-  const handleTeamsMessageNow = async (params: MSTeamsDebounceEntry) => {
+  const handleTeamsMessageNow = async (
+    params: MSTeamsDebounceEntry & { batch?: MSTeamsDebounceEntry[] },
+  ) => {
     const facts = assembleMSTeamsInboundFacts(params);
     const {
       context,
@@ -115,7 +118,12 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     let currentCfg = readConfig();
     let isBotOwnedThread = false;
-    if (isChannel && facts.threadId && activity.recipient?.id) {
+    if (
+      activity.type !== "messageUpdate" &&
+      isChannel &&
+      facts.threadId &&
+      activity.recipient?.id
+    ) {
       const channelConfig = currentCfg.channels?.msteams;
       const routeConfig = resolveMSTeamsRouteConfig({
         cfg: channelConfig,
@@ -145,6 +153,37 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       currentMSTeamsCfg?.enabled === false ||
       (currentMSTeamsCfg?.appId && currentMSTeamsCfg.appId !== appId)
     ) {
+      return;
+    }
+
+    const timestamp = parseMSTeamsActivityTimestamp(activity.timestamp);
+    const editScope = () => JSON.stringify([conversationRef.tenantId, conversationType]);
+    if (activity.type === "messageUpdate") {
+      const messageId = activity.id;
+      if (
+        !messageId ||
+        !conversationId ||
+        !historyBody ||
+        (!isChannel && conversationType.toLowerCase() !== "groupchat")
+      ) {
+        return;
+      }
+      const { senderId, senderAccess, channelGate } = await resolveMSTeamsSenderAccess({
+        cfg: currentCfg,
+        accountId,
+        activity,
+      });
+      if (!senderAccess.allowed || (channelGate.allowlistConfigured && !channelGate.allowed)) {
+        return;
+      }
+      channelHistory.edit({
+        historyKey: facts.historyKey,
+        scope: editScope(),
+        senderId,
+        messageId,
+        body: historyBody,
+        editedAt: timestamp?.getTime(),
+      });
       return;
     }
 
@@ -270,7 +309,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       implicitMentionKinds: params.implicitMentionKinds,
     });
     const { replyStyle } = replyPolicy;
-    const timestamp = parseMSTeamsActivityTimestamp(activity.timestamp);
     const mentionDecision = resolveInboundMentionDecision({
       facts: {
         canDetectMention: true,
@@ -297,11 +335,19 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         });
         if (historyBody) {
           enqueuePrimaryMessageSystemEvent();
-          createChannelHistoryWindow({ historyMap: conversationHistories }).record({
+          channelHistory.record({
             historyKey: facts.historyKey,
             limit: historyLimit,
             entry: {
               sender: senderName,
+              editSource: {
+                senderId,
+                scope: editScope(),
+                parts: params.batch?.map((item) => ({
+                  messageId: item.context.activity.id,
+                  body: item.text,
+                })),
+              },
               body: historyBody,
               timestamp: timestamp?.getTime(),
               messageId: activity.id,
@@ -375,7 +421,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const isRoomish = !isDirectMessage;
     const historyKey = isRoomish ? facts.historyKey : undefined;
     if (isRoomish && historyKey) {
-      const channelHistory = createChannelHistoryWindow({ historyMap: conversationHistories });
       combinedBody = channelHistory.buildPendingContext({
         historyKey,
         limit: historyLimit,
@@ -393,7 +438,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const inboundHistory =
       isRoomish && historyKey && historyLimit > 0
-        ? createChannelHistoryWindow({ historyMap: conversationHistories }).buildInboundHistory({
+        ? channelHistory.buildInboundHistory({
             historyKey,
             limit: historyLimit,
           })
@@ -655,6 +700,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
                 const implicitMentionKinds = entries.flatMap((entry) => entry.implicitMentionKinds);
                 await handleTeamsMessageNow({
                   context: last.context,
+                  batch: entries,
                   rawText: combinedRawText,
                   text: combinedText,
                   commandSource: combinedCommandSource,
@@ -687,6 +733,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       accountId,
       turnAdoptionLifecycle,
     });
+    if (context.activity.type === "messageUpdate") {
+      return handleTeamsMessageNow(entry);
+    }
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {
       return { kind: "deferred" } as const;

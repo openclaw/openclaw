@@ -64,6 +64,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
   const channelHistories = new Map<string, HistoryEntry[]>();
+  const history = createChannelHistoryWindow({ historyMap: channelHistories });
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
@@ -75,7 +76,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
-    messageIds?: string[],
+    batch?: MattermostIngressPost[],
   ) => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
@@ -86,7 +87,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       monitor.logVerboseMessage("mattermost: drop post (missing message id)");
       return;
     }
-    const allMessageIds = messageIds?.length ? messageIds : [post.id];
+    const allMessageIds = batch?.map((entry) => entry.id) ?? [post.id];
     const senderId = post.user_id;
     if (senderId === botUserId) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
@@ -124,12 +125,29 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       monitor.logVerboseMessage(`mattermost: drop bot post (allowBots=false sender=${senderId})`);
       return;
     }
+    const rawPostText = post.message ?? "";
+    const rawText = normalizeOptionalString(rawPostText) ?? "";
+    const fileIds = uniqueStrings(normalizeTrimmedStringList(post.file_ids ?? []));
+    const nativeMedia = fileIds.map(() => ({}));
+    const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
+    if (payload.event === "post_edited") {
+      if (kind === "direct" || !pendingBody || post.delete_at) {
+        return;
+      }
+      history.edit({
+        historyKey: thread.sessionKey,
+        senderId,
+        scope: channelId,
+        messageId: post.id,
+        body: pendingBody,
+        editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+      });
+      return;
+    }
     const senderName =
       normalizeOptionalString(payload.data?.sender_name) ??
       normalizeOptionalString((await resolveUserInfo(senderId))?.username) ??
       senderId;
-    const rawPostText = post.message ?? "";
-    const rawText = normalizeOptionalString(rawPostText) ?? "";
     const commandBody = normalizeMention(rawText, botUsername).trim();
     const { effectiveReplyToId, sessionKey } = thread;
     const { envelopeOptions, previousTimestamp } = await resolveInboundSessionEnvelopeContextAsync({
@@ -138,18 +156,25 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       sessionKey,
     });
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
-    const fileIds = uniqueStrings(normalizeTrimmedStringList(post.file_ids ?? []));
-    const nativeMedia = fileIds.map(() => ({}));
-    const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
     const recordPendingHistory = () => {
       const trimmed = pendingBody.trim();
-      createChannelHistoryWindow({ historyMap: channelHistories }).record({
+      history.record({
         limit: historyLimit,
         historyKey: historyKey ?? "",
         entry:
           historyKey && trimmed
             ? {
                 sender: senderName,
+                editSource: {
+                  senderId,
+                  scope: channelId,
+                  parts: batch?.map((item) => ({
+                    messageId: item.id,
+                    body: item.message?.trim() ?? "",
+                    editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
+                  })),
+                },
+                editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
                 body: trimmed,
                 timestamp: post.create_at ?? undefined,
                 messageId: post.id,

@@ -798,6 +798,12 @@ describe("mattermost inbound user posts", () => {
           expect(mockState.createReplyDispatcherWithTyping).not.toHaveBeenCalled();
         }
 
+        const edited = mattermostPostEvent({
+          id: "loopback-denied-1",
+          message: "corrected second",
+          senderId: "denied-user",
+        });
+        socket.send(JSON.stringify({ event: "post_edited", data: { post: edited.data.post } }));
         sendPost({
           id: "loopback-allowed",
           message: "summarize the conversation",
@@ -812,18 +818,19 @@ describe("mattermost inbound user posts", () => {
         expect(ctx?.SenderId).toBe("allowed-user");
         expect(ctx?.BodyForAgent).toBe("summarize the conversation");
         expect(ctx?.InboundHistory?.map((entry: { body: string }) => entry.body) ?? []).toEqual(
-          expectedHistory ? ["denied second", "denied third"] : [],
+          expectedHistory ? ["corrected second", "denied third"] : [],
         );
         expect(isControlCommandMessage).toHaveBeenCalledWith("/reset", config);
         expect(ctx?.CommandSource).toBeUndefined();
         expect(ctx?.Body).not.toContain("/reset");
+        expect(ctx?.Body).not.toContain("denied second");
         expect(ctx?.Body).toContain("Thu 2024-04-25 07:06:40");
         if (expectedHistory) {
           expect(ctx?.Body).toContain("Thu 2024-04-25 06:06:40");
-          expect(ctx?.Body).toContain("denied second");
+          expect(ctx?.Body).toContain("corrected second");
           expect(ctx?.Body).toContain("denied third");
         } else {
-          expect(ctx?.Body).not.toContain("denied second");
+          expect(ctx?.Body).not.toContain("corrected second");
           expect(ctx?.Body).not.toContain("denied third");
         }
         expect(requests.length).toBeGreaterThanOrEqual(4);
