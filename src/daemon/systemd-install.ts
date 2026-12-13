@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
@@ -49,9 +50,10 @@ import {
   isSystemdUserScopeUnavailable,
   readSystemctlDetail,
   reloadSystemdUserManager,
+  systemdInspectionError,
 } from "./systemd-exec.js";
-import { removeSystemdUserUnitFiles, uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
-import { assertNoSystemGatewayOwnership, findSystemdUserUnitForRemoval } from "./systemd-scope.js";
+import { uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -628,19 +630,48 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  const installed = await findSystemdUserUnitForRemoval(env);
+  const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
-  const unitPath = installed?.unitPath ?? resolveSystemdUnitPath(env);
+  const fragment = await execSystemctlUser(
+    env,
+    ["show", "--property=FragmentPath", "--value", unitName],
+    5000,
+  );
+  if (
+    fragment.code !== 0 &&
+    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
+  ) {
+    throw systemdInspectionError(
+      fragment,
+      "The systemd service file could not be inspected.",
+      "user",
+    );
+  }
+  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  const unitPath =
+    path.posix.basename(fragmentPath) === unitName
+      ? fragmentPath
+      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
-  const result = await removeSystemdUserUnitFiles({ env, stdout }, unitPath);
+  let removed = false;
+  try {
+    await fs.unlink(unitPath);
+    removed = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+    // Unit file was already absent; still clean generated node env state below.
+  }
+  await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
-  if (result === "removed") {
+  if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     // The manager keeps a deleted unit loaded until it reloads. A retry after a
     // failed reload finds no unit file and skips this; accepted, rare.
     await reloadSystemdUserManager(env);
-  } else if (result === "missing") {
+  } else {
     stdout.write(`Systemd service not found at ${unitPath}\n`);
   }
   if (
