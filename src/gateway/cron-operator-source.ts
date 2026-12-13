@@ -42,7 +42,6 @@ type CronOperatorSourceRestoreParams = {
   sourceGuard?: () => void;
 };
 
-/** Re-admit a job's captured parent-conversation source, never a session owner or ambient scheduler. */
 export async function restoreCronOperatorSource(params: CronOperatorSourceRestoreParams) {
   return restoreCronOperatorSourceForOperation(params, "run");
 }
