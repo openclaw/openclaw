@@ -262,6 +262,16 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     );
     expect(captureRuntimeAuthority).not.toHaveBeenCalled();
     const expectedPaused = (await loadCronStore(storePath)).jobs;
+    for (const patch of [{ enabled: true }, { schedule }] as const) {
+      const control = await callCron(
+        context,
+        "cron.update",
+        { id: job.id, patch },
+        { client: author.client, hasCurrentClientAuthority: () => true },
+      );
+      expect(control.mock.calls[0]?.[0]).toBe(false);
+      expect((await loadCronStore(storePath)).jobs).toEqual(expectedPaused);
+    }
     const resume = await update({ enabled: true });
     expect.soft(resume[0]).toBe(false);
     expect.soft(resume[2]?.details).toMatchObject({ code: "automation-edit-sign-in" });

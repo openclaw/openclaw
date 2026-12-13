@@ -205,7 +205,10 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       ["schedule", "enabled", "description", "displayName"].includes(key),
     );
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
+  const staleControl =
+    controlOnly && previous.executionRevision !== resolveCronOperatorExecutionRevision(params.job);
   if (
+    !staleControl &&
     !participantControl &&
     previous.source.kind !== "gateway" &&
     (!fresh || !previous.source.snapshot.openclawIdPrincipal)
@@ -213,7 +216,9 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     return params.capture;
   }
   const sameRequester =
-    !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
+    !staleControl &&
+    !participantControl &&
+    previous.source.snapshot.profileId === fresh?.snapshot.profileId;
   // Devices share their account's profile, so only the exact device listing that holds the
   // grant may refresh it; another device or a reapproval of the same one keeps the original.
   const sameDevice = isSameOpenClawIdTunnelPrincipal(
