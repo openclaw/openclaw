@@ -18,7 +18,15 @@ struct ChatCodeBlockView: View {
         if self.block.language == "mermaid", self.block.isComplete {
             ChatMermaidBlockView(source: self.block.code, bodyScale: self.bodyScale)
         } else {
+            #if os(iOS)
+            if self.block.isComplete, self.block.language?.lowercased() == "json" {
+                ChatJSONBlock(block: self.block, bodyScale: self.bodyScale)
+            } else {
+                self.codeBlock
+            }
+            #else
             self.codeBlock
+            #endif
         }
         #else
         self.codeBlock
