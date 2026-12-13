@@ -89,6 +89,7 @@ export async function sendMessageTelegram(
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
     let captionPending = false;
+    let acceptedFiles = 0;
     let mediaProgress: { accepted: number; attempted: number } | undefined;
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
@@ -310,7 +311,10 @@ export async function sendMessageTelegram(
       const { media, mediaPlan, mediaSender, documentSender } = first;
       const batchReplyMarkup = first.index === 0 ? replyMarkup : undefined;
       const attempted = first.index + batch.length;
-      mediaProgress = { accepted: first.index, attempted };
+      mediaProgress =
+        acceptedFiles === 0 || acceptedFiles === first.index
+          ? { accepted: acceptedFiles, attempted }
+          : undefined;
       finalMediaBatch = attempted === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
       captionPending ||= Boolean(followUpText);
@@ -373,16 +377,20 @@ export async function sendMessageTelegram(
           logVerbose(
             "telegram sendVoice forbidden by recipient privacy settings; falling back to text",
           );
+          mediaProgress = undefined;
           const textResult = await sendChunkedText(text, "voice fallback text send", {
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
           });
+          captionPending = false;
           recordActivity();
           return textResult;
         }
         opts.promptContextProjectionPlan?.cursor.invalidate();
         throw error;
       }
-      mediaProgress = { accepted: attempted, attempted };
+      acceptedFiles += mediaParts.length;
+      mediaProgress =
+        acceptedFiles === attempted ? { accepted: acceptedFiles, attempted } : undefined;
       const lastMedia = mediaParts.reduce((_previous, part) => part);
       let mediaDeliveryResult: TelegramSendResult | undefined;
       const recordedMedia = new Set<Message>();

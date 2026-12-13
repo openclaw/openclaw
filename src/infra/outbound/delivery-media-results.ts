@@ -42,7 +42,9 @@ export function resolveMediaReceipt(params: {
     (priorMedia && (priorMedia.length !== 1 || attempted !== 1 || !pages.length)) ||
     !Number.isSafeInteger(accepted) ||
     !Number.isSafeInteger(attempted) ||
-    accepted <= 0 ||
+    accepted < 0 ||
+    (accepted === 0 &&
+      (attempted === 0 || !pages.length || pages.length !== receipt.parts.length)) ||
     accepted > attempted ||
     attempted > params.fileCount ||
     !receipt.parts.every((part) => isConcreteDeliveryMessageId(part.platformMessageId))
