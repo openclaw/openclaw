@@ -162,6 +162,31 @@ struct SessionListGroupingTests {
         #expect(Self.layout(sections) == ["project existing: device-chat"])
     }
 
+    @Test func `same-path linked folders group within each device and stay separate across devices`() throws {
+        let linked: (String, String) throws -> OpenClawChatSessionEntry = { key, deviceID in
+            try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data("""
+            {"key":"\(key)","deviceFolder":{"deviceId":"\(deviceID)","path":"/srv/existing"}}
+            """.utf8))
+        }
+        var recent = try linked("second-a", "device-a")
+        recent.updatedAt = 2
+        var local = Self.session("ordinary-checkout", at: 1)
+        local.spawnedWorkspaceDir = "/srv/existing"
+
+        let sections = try SessionListGrouping.sections(
+            [linked("first-a", "device-a"), linked("first-b", "device-b"), recent, local],
+            knownCategories: [],
+            needsApproval: { _ in false },
+            groupByProject: true)
+
+        #expect(Self.layout(sections) == [
+            "project /srv/existing: ordinary-checkout",
+            "project /srv/existing · device-a: second-a,first-a",
+            "project /srv/existing · device-b: first-b",
+        ])
+        #expect(Set(sections.map(\.id)).count == 3)
+    }
+
     private static func approval(_ preview: String) -> OpenClawChatAttentionRequest {
         OpenClawChatAttentionRequest(
             id: "a",

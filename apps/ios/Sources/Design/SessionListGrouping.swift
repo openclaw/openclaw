@@ -170,8 +170,19 @@ enum SessionListGrouping {
                 project.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).suffix(2).joined(separator: "/")
             }
             for (candidate, matchingPaths) in candidates {
+                let projectsByPath = Dictionary(grouping: matchingPaths, by: \.path)
                 for project in matchingPaths {
-                    titles[.project(project)] = matchingPaths.count == 1 ? candidate : project.path
+                    var title = matchingPaths.count == 1 ? candidate : project.path
+                    let samePath = projectsByPath[project.path, default: []]
+                    if let deviceID = project.deviceID, samePath.count > 1 {
+                        let prefix = String(deviceID.prefix(8))
+                        let sharesPrefix = samePath.contains {
+                            $0.deviceID != deviceID && $0.deviceID?.hasPrefix(prefix) == true
+                        }
+                        let qualifier = sharesPrefix || prefix == deviceID ? deviceID : "\(prefix)…"
+                        title += " · \(qualifier)"
+                    }
+                    titles[.project(project)] = title
                 }
             }
         }
