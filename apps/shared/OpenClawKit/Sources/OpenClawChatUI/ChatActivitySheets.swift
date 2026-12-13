@@ -358,7 +358,22 @@ private struct ChatActivityGoalPage: View {
     {
         let resumeBusy = goal.status != .active && (self.viewModel.hasBlockingRunActivity || self.viewModel.isSending)
         let showsControls = self.controls.update || self.controls.clear
+        let footer = self.editing || showsControls ? self.footer(goal: goal, retry: retry, resumeBusy: resumeBusy) : nil
         return VStack(alignment: .leading, spacing: 0) {
+            // The sentence that explains the state sits on top of the action it describes.
+            if let footer {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    Text(verbatim: footer)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(OpenClawChatTypography.settingsFootnote)
+                .padding(.horizontal, 4)
+                .padding(.top, 20)
+            }
             if showsControls {
                 HStack {
                     if self.controls.clear, !retry {
@@ -414,18 +429,7 @@ private struct ChatActivityGoalPage: View {
                 }
                 .disabled(self.disabled || self.editing)
                 .opacity(self.editing ? 0.5 : 1)
-                .padding(.top, 20)
-            }
-            if self.editing || showsControls, let footer = self.footer(
-                goal: goal,
-                retry: retry,
-                resumeBusy: resumeBusy)
-            {
-                Text(verbatim: footer)
-                    .font(OpenClawChatTypography.settingsFootnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 10)
+                .padding(.top, footer == nil ? 20 : 12)
             }
         }
     }
