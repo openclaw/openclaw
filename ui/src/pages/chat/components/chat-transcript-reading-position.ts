@@ -43,8 +43,8 @@ type Anchor = {
   pinned: false | "control" | "message";
 };
 
-const LATE_CONTENT_TAGS = new Set(["img", "picture", "video", "iframe", "canvas"]);
-const LATE_CONTENT_CLASSES = ["markdown-mermaid", "chat-tool-card__preview", "chat-html-preview"];
+const LATE_CONTENT =
+  "img, picture, video, iframe, canvas, .markdown-mermaid, .chat-tool-card__preview, .chat-html-preview";
 
 const inFlow = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.dataset.preparedRow !== "true";
@@ -52,57 +52,41 @@ const inFlow = (row: Element | null | undefined): row is HTMLElement =>
 const painted = (row: Element | null | undefined): row is HTMLElement =>
   row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
 
-function isLateContent(element: Element): boolean {
-  return (
-    LATE_CONTENT_TAGS.has(element.localName) ||
-    LATE_CONTENT_CLASSES.some((name) => element.classList.contains(name))
-  );
-}
-
-function hasLateContent(element: Element, cache: Map<Element, boolean>): boolean {
-  const cached = cache.get(element);
-  if (cached !== undefined) {
-    return cached;
-  }
+function hasLateContent(element: Element): boolean {
   for (const child of element.children) {
-    if (isLateContent(child) || hasLateContent(child, cache)) {
-      cache.set(element, true);
+    if (child.matches(LATE_CONTENT) || hasLateContent(child)) {
       return true;
     }
   }
-  cache.set(element, false);
   return false;
 }
 
-function readingContent(
-  container: Element,
-  edge: number,
-  lateCache = new Map<Element, boolean>(),
-): Element | null {
+function readingContent(container: Element, edge: number): Element | null {
   for (const child of container.children) {
     const rect = child.getBoundingClientRect();
+    const style = getComputedStyle(child);
     if (!rect.height) {
       const inner =
-        child.firstElementChild && getComputedStyle(child).display === "contents"
-          ? readingContent(child, edge, lateCache)
+        child.firstElementChild && style.display === "contents"
+          ? readingContent(child, edge)
           : null;
       if (inner) {
         return inner;
       }
       continue;
     }
-    if (rect.bottom <= edge + 0.5 || isLateContent(child)) {
+    if (
+      rect.bottom <= edge + 0.5 ||
+      (style.position !== "static" && style.position !== "relative") ||
+      child.matches(LATE_CONTENT)
+    ) {
       continue;
     }
-    const style = getComputedStyle(child);
-    if (style.position !== "static" && style.position !== "relative") {
-      continue;
-    }
-    const late = hasLateContent(child, lateCache);
+    const late = hasLateContent(child);
     if (rect.top >= edge - 0.5 && !late) {
       return child;
     }
-    const inner = readingContent(child, edge, lateCache);
+    const inner = readingContent(child, edge);
     if (inner || !late) {
       return inner ?? child;
     }
@@ -177,6 +161,10 @@ export class TranscriptReadingPosition {
       }
     }
     return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
+  }
+
+  private get followingEnd(): boolean {
+    return this.host.followsEnd || this.host.offsetState.scrollCommand?.target === "end";
   }
 
   get ownsReader(): boolean {
@@ -437,7 +425,11 @@ export class TranscriptReadingPosition {
     }
     if (!this.ownsReader) {
       if (!this.anchor?.pinned) {
-        this.anchor = null;
+        if (this.followingEnd) {
+          this.anchor = null;
+        } else {
+          this.capture();
+        }
       }
       return;
     }
@@ -554,7 +546,7 @@ export class TranscriptReadingPosition {
   onScroll(): void {
     const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
     this.writtenOffset = null;
-    if (!this.ownsReader) {
+    if (this.followingEnd) {
       if (!this.anchor?.pinned) {
         this.anchor = null;
       }

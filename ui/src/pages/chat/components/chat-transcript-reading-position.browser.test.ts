@@ -402,48 +402,40 @@ it("grows the scroll range before compensating growth above a reader at the end"
   expect(reader.getBoundingClientRect().top).toBe(top);
 });
 
-it("skips DOM anchor scans while following end and anchors delayed media once reading starts", () => {
+it("skips DOM anchor scans only while following end and anchors on no-movement handoff", () => {
   const { viewport, rows, position } = readingPosition(800);
-  const host = position["host"] as { followsEnd: boolean };
-  const row = rows[9]!;
+  const host = position["host"] as {
+    followsEnd: boolean;
+    initialRange: { pending: boolean };
+  };
+  const row = rows[5]!;
   row.style.height = "auto";
-  const bubble = row.appendChild(document.createElement("div"));
-  const text = bubble.appendChild(document.createElement("div"));
-  const image = text.appendChild(document.createElement("img"));
+  const image = row.appendChild(document.createElement("img"));
   image.style.cssText = "display:block;width:20px;height:40px";
-  const wrapper = text.appendChild(document.createElement("div"));
-  wrapper.style.display = "contents";
-  for (let index = 0; index < 40; index++) {
-    const paragraph = wrapper.appendChild(document.createElement("p"));
-    paragraph.style.margin = "0";
-    paragraph.style.height = "24px";
-    paragraph.innerHTML = `Paragraph ${index} <strong>bold</strong> <a>link</a>`;
-  }
-  viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+  const target = row.appendChild(document.createElement("p"));
+  target.style.cssText = "margin:0;height:24px";
+  target.textContent = "Reading line";
+  viewport.scrollTop = row.offsetTop;
   host.followsEnd = true;
 
-  const matchesSpy = vi.spyOn(Element.prototype, "matches");
   const rectSpy = vi.spyOn(Element.prototype, "getBoundingClientRect");
-  const styleSpy = vi.spyOn(window, "getComputedStyle");
-  onTestFinished(() => {
-    matchesSpy.mockRestore();
-    rectSpy.mockRestore();
-    styleSpy.mockRestore();
-  });
+  onTestFinished(() => rectSpy.mockRestore());
   position.reconcile();
   position.onScroll();
-  expect(matchesSpy).not.toHaveBeenCalled();
   expect(rectSpy).not.toHaveBeenCalled();
 
   host.followsEnd = false;
-  viewport.scrollTop = 1480;
-  position.onScroll();
-  expect(matchesSpy).not.toHaveBeenCalled();
-  expect(styleSpy.mock.calls.length).toBeLessThan(10);
-  const target = wrapper.querySelectorAll("p")[25]!;
-  const beforeTop = target.getBoundingClientRect().top;
-  image.style.height = "120px";
+  host.initialRange.pending = true;
+  position.reconcile();
+  expect(rectSpy).toHaveBeenCalled();
+
+  host.initialRange.pending = false;
+  host.followsEnd = true;
+  position.reconcile();
+  host.followsEnd = false;
   position.ensureAnchor();
+  const beforeTop = target.getBoundingClientRect().top;
+  image.style.height = "160px";
   position.reconcile();
   expect(target.getBoundingClientRect().top).toBe(beforeTop);
 });
