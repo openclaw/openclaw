@@ -66,7 +66,6 @@ function selectCompletedFallbackModel(
     : undefined;
 }
 
-/** Present prepared terminal facts without opening storage. */
 export function readSessionFallbackModel(
   params: SessionFallbackParams & { terminalModel: SessionTerminalModel | null },
 ): SessionTerminalModel | undefined {
@@ -76,7 +75,6 @@ export function readSessionFallbackModel(
     : undefined;
 }
 
-/** Read terminal facts through the retained asynchronous history owner. */
 export async function readSessionFallbackModelAsync(
   params: SessionFallbackParams,
 ): Promise<SessionTerminalModel | undefined> {
@@ -104,7 +102,6 @@ export async function readSessionFallbackModelAsync(
   return selectCompletedFallbackModel(params, completed.entry, terminalModel);
 }
 
-/** Durable and memory readers apply the same terminal-run selection to a bounded tail. */
 export function selectSessionTerminalFallbackModel(
   entry: InternalSessionEntry,
   event: unknown,

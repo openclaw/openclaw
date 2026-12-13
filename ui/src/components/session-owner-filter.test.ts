@@ -168,19 +168,16 @@ describe("sidebar owner filter", () => {
     const returning = page("scope-ada");
     expect(returning.filter.awaitingProfile).toBe(false);
     expectOwner(returning.host, "profile-ada");
-    // A transport drop before users.self answers keeps the remembered profile.
     returning.update({ phase: "reconnecting" });
     expectOwner(returning.host, "profile-ada");
     returning.update({ phase: "connected" });
     returning.filter.set(null);
     expectOwner(returning.host, null);
     expect(saved()).toEqual(choice("profile-ada"));
-    // A different resolved person replaces the remembered profile and its rows.
     returning.update({ selfUser: { id: "profile-bo" } });
     expectOwner(returning.host, "profile-bo");
     returning.disconnect();
 
-    // A profileless answer outlives a later reconnect hello; the stale profile does not return.
     const profileless = page("scope-ada");
     expectOwner(profileless.host, "profile-ada");
     profileless.update({ selfUser: null });
@@ -191,7 +188,6 @@ describe("sidebar owner filter", () => {
     profileless.disconnect();
     rememberProfile("profile-ada");
 
-    // Another account, or one last identified as profileless, has nothing to remember.
     const otherAccount = page("scope-cy");
     expect(otherAccount.filter.awaitingProfile).toBe(true);
     expectOwner(otherAccount.host, null);
@@ -314,7 +310,6 @@ describe("sidebar owner filter", () => {
     it("keeps a saved choice when a delivered hello has no auth projection", () => {
       storeSidebarSessionOwnerFilter(gatewayUrl, "profile-ada", choice("owner-bob"));
       const { filter, host, update } = fixture({
-        // Shipped hellos without auth remain review-only; absence grants no viewer authority.
         hello: { type: "hello-ok", protocol: 4 } as NonNullable<
           ApplicationGatewaySnapshot["hello"]
         >,

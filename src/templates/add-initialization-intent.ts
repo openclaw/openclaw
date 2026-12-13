@@ -10,7 +10,6 @@ export type TemplateInitializationIntent = NonNullable<
   NonNullable<SessionEntry["templateInitialization"]>["preparing"]
 >;
 
-/** The canonical pending session owns intended additions before any file/config effect. */
 export async function prepareTemplateInitializationIntent(
   plan: TemplateAddPlan,
 ): Promise<TemplateInitializationIntent> {

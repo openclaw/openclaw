@@ -57,16 +57,12 @@ export function buildOpenAiCompatibleAuthHeaders(
   params: Pick<AudioTranscriptionRequest, "apiKey" | "auth">,
 ) {
   const apiKey = params.auth?.kind === "api-key" ? params.auth.apiKey : params.apiKey;
-  // Explicit no-auth suppresses legacy markers; configured headers still override these defaults.
   return params.auth?.kind === "none" || !apiKey
     ? undefined
     : { authorization: `Bearer ${apiKey}` };
 }
 
-/** Resolves the multipart upload filename, mapping AAC inputs to provider-friendly `.m4a`. */
 export function resolveAudioTranscriptionUploadFileName(fileName?: string, mime?: string): string {
-  // Some providers reject raw `.aac` names even when the bytes are AAC; `.m4a`
-  // preserves intent while matching their accepted upload extensions.
   const trimmed = fileName?.trim();
   const baseName = trimmed ? path.basename(trimmed) : "audio";
   const lowerMime = mime?.trim().toLowerCase();
@@ -80,7 +76,6 @@ export function resolveAudioTranscriptionUploadFileName(fileName?: string, mime?
   return baseName;
 }
 
-/** Places options before the audio file so streaming multipart parsers can apply them. */
 export function buildAudioTranscriptionFormData(params: {
   buffer: Buffer;
   fileName?: string;
@@ -101,7 +96,6 @@ export function buildAudioTranscriptionFormData(params: {
   return form;
 }
 
-/** Serializable epoch deadline; the owner anchors local enforcement to monotonic time. */
 export type ProviderOperationDeadline = {
   deadlineAtMs?: number;
   label: string;
@@ -119,7 +113,6 @@ function resolveProviderOperationClocks() {
   ));
 }
 
-/** Static or per-call timeout resolver used by provider HTTP helpers. */
 export type ProviderOperationTimeoutMs = number | (() => number);
 
 type GuardedProviderRequestParams = {
@@ -130,15 +123,9 @@ type GuardedProviderRequestParams = {
   ssrfPolicy?: SsrFPolicy;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   auditContext?: string;
-  /**
-   * Override the guarded-fetch mode. Defaults to an auto-upgrade to
-   * `TRUSTED_ENV_PROXY` when `HTTP_PROXY`/`HTTPS_PROXY` is configured in the
-   * environment; pass `"strict"` to force pinned-DNS even inside a proxy.
-   */
   mode?: GuardedFetchMode;
 };
 
-/** Creates a timer-safe absolute deadline, resolving a lazy total timeout exactly once. */
 export function createProviderOperationDeadline(params: {
   timeoutMs?: ProviderOperationTimeoutMs;
   label: string;
@@ -162,7 +149,6 @@ export function createProviderOperationDeadline(params: {
   return deadline;
 }
 
-/** Resolves a per-request timeout without exceeding the remaining operation deadline. */
 export function resolveProviderOperationTimeoutMs(params: {
   deadline: ProviderOperationDeadline;
   defaultTimeoutMs: number;
@@ -187,14 +173,12 @@ export function resolveProviderOperationTimeoutMs(params: {
   return resolveTimerTimeoutMs(Math.min(defaultTimeoutMs, remainingMs), 1);
 }
 
-/** Builds the canonical error for an exhausted provider operation deadline. */
 export function createProviderOperationTimeoutError(deadline: ProviderOperationDeadline): Error {
   const timeoutLabel =
     typeof deadline.timeoutMs === "number" ? ` after ${deadline.timeoutMs}ms` : "";
   return new Error(`${deadline.label} timed out${timeoutLabel}`);
 }
 
-/** Resolves a static or lazy request timeout with a validated fallback. */
 function resolveProviderRequestTimeoutMs(
   timeoutMs: ProviderOperationTimeoutMs | undefined,
 ): number {
@@ -205,14 +189,12 @@ function resolveProviderRequestTimeoutMs(
   return resolveTimerTimeoutMs(resolved, DEFAULT_GUARDED_HTTP_TIMEOUT_MS);
 }
 
-/** Returns a lazy timeout resolver for code paths that retry or poll multiple HTTP calls. */
 export function createProviderOperationTimeoutResolver(
   params: Parameters<typeof resolveProviderOperationTimeoutMs>[0],
 ): () => number {
   return () => resolveProviderOperationTimeoutMs(params);
 }
 
-/** Waits for the next poll interval while respecting the total provider operation deadline. */
 export async function waitProviderOperationPollInterval(params: {
   deadline: ProviderOperationDeadline;
   pollIntervalMs: number;
@@ -227,7 +209,6 @@ export async function waitProviderOperationPollInterval(params: {
   );
 }
 
-/** Poll a provider-owned request without changing its transport or response contract. */
 export async function pollProviderOperation<TPayload>(params: {
   read: () => Promise<TPayload>;
   isComplete: (payload: TPayload) => boolean;
@@ -308,7 +289,6 @@ export async function pollProviderOperationJson<TPayload>(
   });
 }
 
-/** Shipped Response-only export: the guarded request is released when its body ends. */
 export async function fetchProviderOperationResponse(
   params: Omit<Parameters<typeof fetchProviderOperation>[0], "guardedOptions">,
 ): Promise<Response> {
@@ -316,11 +296,6 @@ export async function fetchProviderOperationResponse(
   return responseWithRelease(response, release);
 }
 
-/**
- * Fetches a URL named in a provider response. Target admission is strict and never
- * inherits provider trust; callers choose only the transport. A provider whose results
- * live on a private host passes its own guarded `fetchResponse` to the asset reader.
- */
 export async function fetchProviderDownload(params: {
   url: string;
   init?: RequestInit;
@@ -343,10 +318,6 @@ export async function fetchProviderDownload(params: {
   });
 }
 
-/**
- * Fetches generated-asset response headers and bounded error details under an absolute deadline.
- * Successful-body readers must reuse the same deadline so header time cannot reset the budget.
- */
 export async function fetchProviderDownloadResponse(
   params: Omit<
     Parameters<typeof fetchProviderOperationResponse>[0],
@@ -358,8 +329,6 @@ export async function fetchProviderDownloadResponse(
     requestFailedMessage: string;
   },
 ): Promise<Response> {
-  // timeoutMs is a shipped Plugin SDK contract. Normalize it at this boundary;
-  // new callers pass the deadline through to their successful-body reader.
   const deadline =
     params.deadline ??
     createProviderOperationDeadline({
@@ -505,9 +474,6 @@ export async function fetchWithTimeoutGuarded(
     mode?: GuardedFetchMode;
   },
 ): Promise<GuardedFetchResult> {
-  // Proxy-only networks cannot resolve targets locally. Preserve explicit transport
-  // policy; the proxy owner excludes ALL_PROXY-only and NO_PROXY direct routes so
-  // those requests retain DNS pinning.
   const resolvedMode =
     options?.mode ??
     (!options?.dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url)
@@ -608,10 +574,6 @@ async function fetchProviderOperation(params: {
 }
 
 type GuardedPostRequestRetryOptions = {
-  /**
-   * POST requests default to no retry because many provider endpoints create
-   * billable jobs. Pass "read" only for read/analysis POST endpoints.
-   */
   retryStage?: ProviderOperationRetryStage;
   retry?: TransientProviderRetryConfig;
 };
@@ -677,10 +639,8 @@ export async function postMultipartRequest(params: GuardedPostRequestParams<Body
   return await postGuardedRequest(params);
 }
 
-// Keep the shipped transcription name on the canonical multipart transport.
 export { postMultipartRequest as postTranscriptionRequest };
 
-/** Empty strings represent silence; missing or non-string transcripts are malformed. */
 export function requireTranscriptionText(value: unknown, missingMessage: string): string {
   if (typeof value !== "string") {
     throw new Error(missingMessage);

@@ -196,7 +196,6 @@ describe("cron view run history", () => {
     expect(entryText(split, "facts")).toContain("500ms");
     expect(entryText(zero, "facts")).toContain("0ms");
     expect(entryText(invalid, "facts")).toContain("n/a");
-    // A run without a recorded duration omits it rather than printing a placeholder.
     expect(entryText(unknown, "facts")).not.toContain("n/a");
   });
 

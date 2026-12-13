@@ -46,7 +46,6 @@ export function prepareClawRouterXaiSearch(offer: ClawRouterCapabilityOffer, que
 
 export function readClawRouterXaiSearch(payload: unknown, query: string, tookMs: number) {
   const data = asOptionalRecord(payload);
-  // Partial work may be billable, but cannot be presented as a completed answer.
   if (data?.status === "failed" || data?.status === "incomplete") {
     throw new Error(`ClawRouter xAI web search returned ${data.status}`);
   }
@@ -59,8 +58,6 @@ export function readClawRouterXaiSearch(payload: unknown, query: string, tookMs:
   ) {
     throw new Error("ClawRouter xAI web search returned a malformed or nonterminal response");
   }
-  // Native offsets have no qualified mapping after sanitization/truncation. Usage
-  // and post/profile counts remain Worker settlement observations, never citations.
   const answer = requireResponsesSearchTextAndCitations(data, "ClawRouter xAI web search", 20_000);
   return buildResponsesSearchPayload({
     query,

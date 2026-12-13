@@ -38,7 +38,6 @@ suite.define(() => {
       const pane = () => page.locator(".chat-pane-cache__pane--active");
       await pane().getByText("Earlier progress note").first().waitFor();
 
-      // Every history read takes 400 ms while the run appends a message every 150 ms.
       await gateway.setMethodDelay("chat.startup", 400);
       await gateway.setMethodDelay("chat.history", 400);
       let seq = 10;

@@ -38,7 +38,6 @@ export type SessionChangedResult = Omit<
   "reconciled" | "eventTs" | "ownershipChanged" | "disposition"
 > & { result: SessionsListResult | null; admittedRows?: GatewaySessionRow[] };
 
-/** Retain result identity when a membership-preserving projection leaves every row unchanged. */
 export function projectSessionResultRows(
   result: SessionsListResult | null,
   sessions: GatewaySessionRow[],
@@ -68,7 +67,6 @@ function replaceSessionResultRow(
   return { ...result, count: sessions.length, sessions };
 }
 
-/** Merge canonical and filtered pages with the same cursor/deduplication contract. */
 export function appendSessionResults(
   previous: SessionsListResult,
   page: SessionsListResult,
@@ -154,7 +152,6 @@ function reconcileSessionChangedSnapshot(
   const { row, admittedRow, reconciled, eventTs, ownershipChanged, disposition, ...eventResult } =
     reconcileParsedSessionChangedRow(existing, parsed, options, project);
   if (disposition === "outside-scope") {
-    // A foreign row cannot advance this query's clock or invalidate its owner facet.
     return { ...eventResult, row: existing, result };
   }
   if (eventResult.deletedKey) {
@@ -165,7 +162,6 @@ function reconcileSessionChangedSnapshot(
     return { ...eventResult, result: { ...result, count: sessions.length, sessions } };
   }
   if (!reconciled) {
-    // With no roster, ordinary event fields never establish list admission.
     return !result && eventResult.applied ? { applied: false, result } : { ...eventResult, result };
   }
   if (!result || !existing) {
@@ -173,7 +169,6 @@ function reconcileSessionChangedSnapshot(
   }
   const next = row === existing ? result : replaceSessionResultRow(result, existing.key, row);
   const timestamped = eventTs !== undefined && eventTs > next.ts ? { ...next, ts: eventTs } : next;
-  // Facets describe the whole query, so the list adapter owns their invalidation.
   const published = ownershipChanged ? { ...timestamped, owners: undefined } : timestamped;
   return { ...eventResult, row, admittedRow, result: published };
 }
@@ -229,7 +224,6 @@ export function reconcileSessionHistory(
     if (!isPersistedSessionRow(row) && !defaults) {
       return null;
     }
-    // An excluded first row never enters a list or its observation callbacks.
     const reduced =
       isPersistedSessionRow(row) &&
       sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active")
