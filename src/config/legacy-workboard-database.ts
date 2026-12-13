@@ -12,7 +12,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 
 const log = createSubsystemLogger("config");
 
-/** Pin engine siblings before include reconstruction; connection references stay included. */
 export function projectLegacyWorkboardWrite(
   snapshot: Pick<ConfigFileSnapshot, "authoredConfig" | "sourceConfig" | "parsed">,
   next: OpenClawConfig,
@@ -55,8 +54,6 @@ export function normalizeLegacyWorkboardDatabaseConfig(
   if (!fs.existsSync(statePath) || !fs.existsSync(workboardPath)) {
     return raw;
   }
-  // Version stamps cannot disambiguate the release branch from main. Only the
-  // released physical layout qualifies; real PostgreSQL state keeps its default.
   if (
     !runSqliteReadOnlyWorkerSync(statePath, undefined, "state-sqlite-populated") ||
     readBackupEngine(workboardPath).engine !== "postgres"
