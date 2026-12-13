@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
 import { withSessionCompactionEntryUsage } from "../../agents/sessions/session-compaction-persistence.js";
@@ -7,6 +7,7 @@ import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
+import { readSessionCostUsageRollupRowsInDatabase } from "../../infra/session-cost-usage-cache.kernel.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../sessions/compaction-attempt-receipt.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -19,6 +20,7 @@ import * as usageResultCache from "./usage-result-cache.js";
 import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
 
 type Totals = { totalTokens: number; totalCost: number; messages: number };
+type Daily = Record<string, { tokens: number; cost: number }>;
 
 async function withCompactedSession(
   label: string,
@@ -28,6 +30,7 @@ async function withCompactedSession(
     scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
     at: number;
     report: () => Promise<Totals>;
+    daily: () => Promise<Daily>;
     recount: () => Promise<void>;
   }) => Promise<void>,
   receipt: "before-reply" | "after-compaction" = "after-compaction",
@@ -51,7 +54,7 @@ async function withCompactedSession(
     const at = Date.now() - 3_600_000;
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: at });
     ensureSessionUsageTables(openOpenClawAgentDatabase({ agentId: "main" }).db);
-    const report = async (): Promise<Totals> => {
+    const usage = async (): Promise<SessionsUsageResult> => {
       const config = getRuntimeConfig();
       const projection = await sessionRows.ready();
       const [ok, payload, error] = usageReply(
@@ -68,7 +71,16 @@ async function withCompactedSession(
         ),
       );
       expect(ok, JSON.stringify(error)).toBe(true);
-      const { totals, aggregates } = payload as SessionsUsageResult;
+      return payload as SessionsUsageResult;
+    };
+    const daily = async (): Promise<Daily> =>
+      Object.fromEntries(
+        (await usage()).aggregates.daily
+          .filter((day) => day.tokens !== 0)
+          .map((day) => [day.date, { tokens: day.tokens, cost: Number(day.cost.toFixed(6)) }]),
+      );
+    const report = async (): Promise<Totals> => {
+      const { totals, aggregates } = await usage();
       return {
         totalTokens: totals.totalTokens,
         totalCost: Number(totals.totalCost.toFixed(6)),
@@ -77,36 +89,54 @@ async function withCompactedSession(
     };
     const recount = async () => {
       const { db } = openOpenClawAgentDatabase({ agentId: "main" });
-      const sources = "SELECT source_id FROM session_usage_sources WHERE session_id = ?";
+      const keys = new Set(
+        (
+          db
+            .prepare("SELECT rollup_key AS key FROM session_usage_sources WHERE session_id = ?")
+            .all(sessionId) as Array<{ key: string }>
+        ).map(({ key }) => key),
+      );
+      expect(keys.size).toBeGreaterThan(0);
+      const rebuildRows = readSessionCostUsageRollupRowsInDatabase(db).filter(({ key }) =>
+        keys.has(key),
+      );
+      if (vi.isFakeTimers()) {
+        vi.setSystemTime(Date.now() + 1_000);
+      }
       db.prepare("UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?").run(
         sessionId,
       );
-      db.prepare(
-        `UPDATE session_usage_quarters SET total_tokens = -1, total_cost = -1 WHERE source_id IN (${sources})`,
-      ).run(sessionId);
-      await refreshCostUsageCacheForAgent({
-        config: getRuntimeConfig(),
-        agentId: "main",
-        waitForRefresh: true,
-      });
+      expect(
+        await refreshCostUsageCacheForAgent({
+          config: getRuntimeConfig(),
+          agentId: "main",
+          rebuildRows,
+          waitForRefresh: true,
+        }),
+      ).toBe("refreshed");
+      const rescanned = new Map(
+        readSessionCostUsageRollupRowsInDatabase(db).map((row) => [row.key, row.updatedAt]),
+      );
+      const prior = new Map(rebuildRows.map((row) => [row.key, row.updatedAt]));
+      for (const key of keys) {
+        expect(rescanned.get(key)).toBeGreaterThan(prior.get(key) ?? Number.NEGATIVE_INFINITY);
+      }
       const rebuilt = db
         .prepare(
           `SELECT s.applied_seq AS appliedSeq, COUNT(q.source_id) AS quarters,
-            SUM(q.total_tokens < 0) AS poisoned, SUM(q.total_tokens) AS totalTokens
+            SUM(q.total_tokens) AS totalTokens
           FROM session_usage_sources s LEFT JOIN session_usage_quarters q USING (source_id)
           WHERE s.session_id = ? GROUP BY s.source_id`,
         )
         .all(sessionId) as Array<{
         appliedSeq: number | null;
         quarters: number;
-        poisoned: number | null;
         totalTokens: number | null;
       }>;
       expect(rebuilt.length).toBeGreaterThan(0);
       for (const source of rebuilt) {
         expect(source.appliedSeq).not.toBeNull();
         expect(source.quarters).toBeGreaterThan(0);
-        expect(source.poisoned).toBe(0);
       }
       expect(rebuilt.reduce((sum, source) => sum + (source.totalTokens ?? 0), 0)).toBe(
         (await report()).totalTokens,
@@ -139,7 +169,7 @@ async function withCompactedSession(
     }
     await manager.appendMessageAsync(makeUserMessage("second", at + 3_000));
     await manager.appendMessageAsync(usageMessage(10, at + 4_000));
-    await run({ manager, replyId, scope, at, report, recount });
+    await run({ manager, replyId, scope, at, report, daily, recount });
   });
 }
 
@@ -216,6 +246,59 @@ it("bills a rewritten receipt copy once, live, after a recount and after a repea
         reply = manager
           .getBranch()
           .find((entry) => entry.type === "message" && entry.message.role === "assistant")!.id;
+      }
+    },
+  );
+});
+
+it("bills rewritten summary charges on their original day across midnight", async () => {
+  const day = 86_400_000;
+  const charged = Date.UTC(2026, 11, 10, 23, 30);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(charged);
+  onTestFinished(() => vi.useRealTimers());
+  await withCompactedSession(
+    "compaction-summary-midnight",
+    async ({ manager, scope, daily, recount }) => {
+      const expected = { "2026-12-10": { tokens: 1_160, cost: 0.57 } };
+      expect(await daily()).toEqual(expected);
+      let current = manager;
+      for (let round = 1; round <= 2; round++) {
+        const rewrittenAt = charged + round * day + 40 * 60_000;
+        vi.setSystemTime(rewrittenAt);
+        const reply = current
+          .getBranch()
+          .find((entry) => entry.type === "message" && entry.message.role === "assistant");
+        assert(reply?.type === "message");
+        const result = await rewriteTranscriptEntriesInSessionManager({
+          sessionManager: current,
+          replacements: [
+            {
+              entryId: reply.id,
+              message: {
+                ...reply.message,
+                content: [{ type: "text", text: `Rewritten ${round}` }],
+              },
+            },
+          ],
+        });
+        expect(result.changed).toBe(true);
+        const copies = current
+          .getBranch()
+          .filter(
+            (entry) =>
+              entry.type === "compaction" ||
+              (entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE),
+          );
+        expect(copies.map((entry) => [entry.type, Date.parse(entry.timestamp)])).toEqual([
+          ["compaction", rewrittenAt],
+          ["custom", rewrittenAt],
+        ]);
+        expect(await daily()).toEqual(expected);
+        await recount();
+        expect(await daily()).toEqual(expected);
+        current = await SessionManager.openAsync(scope);
+        expect(await daily()).toEqual(expected);
       }
     },
   );

@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sha256Base64Url } from "./crypto-digest.js";
 import {
+  markCompactionCharge,
   selectBilledUsageEntries,
   projectUsageScanFields,
 } from "./session-cost-usage-inherited.js";
@@ -183,6 +184,7 @@ export async function scanMemoryUsageCostRollup(params: {
     if (isRecord(event)) {
       record.usageEntry = parseUsageCostTranscriptRecord(event);
       projectUsageScanFields(event, record);
+      markCompactionCharge(event, record);
     }
     return record;
   });

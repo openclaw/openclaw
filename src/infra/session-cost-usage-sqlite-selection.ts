@@ -8,6 +8,7 @@ import {
   isSessionTranscriptLeafControl,
   scanSessionTranscriptNavigation,
 } from "../config/sessions/transcript-tree.js";
+import { carriesCompactionSummaryUsage } from "../sessions/compaction-attempt-receipt.js";
 import {
   billedDisplacedLeafId,
   claimUsageBillingPaths,
@@ -18,7 +19,16 @@ import type { ParsedTranscriptEntry, UsageRollupTiming } from "./session-cost-us
 
 type RecordFields = Record<string, unknown> & { seq: number };
 type UsageRow = { usage: string; ts: number | null; prior_user?: number | null };
-type StagedRecord = [number, string, string | null, number | null, number, number, string | null];
+type StagedRecord = [
+  number,
+  string,
+  string | null,
+  number | null,
+  number,
+  number,
+  string | null,
+  number,
+];
 
 // SQLite TEXT does not round-trip embedded NULs or lone UTF-16 surrogates as JS strings.
 function key(id: string | null): string | null {
@@ -30,7 +40,9 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
   // sqlite-allow-raw: disposable schema and prepared primitives for the bulk navigation scan.
   database.exec(`
     CREATE TABLE records (seq INTEGER PRIMARY KEY, fields TEXT NOT NULL, usage TEXT,
-      ts INTEGER, is_user INTEGER NOT NULL, canonical INTEGER NOT NULL, supersedes TEXT);
+      ts INTEGER, is_user INTEGER NOT NULL, canonical INTEGER NOT NULL, supersedes TEXT,
+      charge INTEGER NOT NULL);
+    CREATE TABLE charge_time (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL);
     CREATE TABLE nodes (id TEXT PRIMARY KEY NOT NULL, parent TEXT, seq INTEGER NOT NULL, control INTEGER NOT NULL);
     CREATE TABLE displaced (seq INTEGER PRIMARY KEY, seed TEXT NOT NULL);
     CREATE TABLE membership (kind INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY(kind, id));
@@ -38,7 +50,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       last_user INTEGER, first_seed INTEGER, inherited INTEGER NOT NULL DEFAULT 0);
   `);
   const prepare = (sql: string) => database.prepare(sql); // sqlite-allow-raw: private bulk replay.
-  const insert = prepare("INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const insert = prepare("INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   let staged: StagedRecord[] = [];
   let stagedBytes = 0;
   const flush = () => {
@@ -60,8 +72,10 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         ? parseUsageCostTranscriptRecord(event)
         : projectedUsage;
     let canonical = false;
+    let charge = false;
     if (isRecord(event)) {
       projectUsageScanFields(event, fields);
+      charge = carriesCompactionSummaryUsage(event);
       canonical = isCanonicalSessionTranscriptEntry(fields);
       // An ill-typed property may matter by presence, but its contents do not.
       for (const name of ["id", "parentId", "targetId", "appendParentId", "appendMode"] as const) {
@@ -91,6 +105,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       Number(usage?.role === "user"),
       Number(canonical),
       key(readNonBlankString(fields.supersedesEntryId) ?? null),
+      Number(charge),
     ]);
     stagedBytes += facts.length + (values?.length ?? 0);
     if (staged.length === 1024 || stagedBytes >= 1024 * 1024) {
@@ -313,6 +328,30 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
           },
         }),
       );
+      // A rewrite copy of a summary charge bills when its root-most existing charge ancestor
+      // did. Chains stop at a missing or non-charge entry; a cycle keeps the copy's own time.
+      // sqlite-allow-raw: bounded walk over the private scratch's charge records only.
+      database.exec(`
+        WITH RECURSIVE bound(n) AS (SELECT count(*) FROM records WHERE charge = 1),
+        chain(start, seq, ts, depth) AS (
+          SELECT seq, seq, NULL, 0 FROM records WHERE charge = 1 AND supersedes IS NOT NULL
+          UNION ALL
+          SELECT c.start, o.seq, o.ts, c.depth + 1
+          FROM chain c JOIN records r ON r.seq = c.seq JOIN nodes n ON n.id = r.supersedes
+          JOIN records o ON o.seq = n.seq, bound
+          WHERE o.charge = 1 AND c.depth < bound.n
+        ),
+        resolved AS (
+          SELECT start, ts, ROW_NUMBER() OVER (PARTITION BY start ORDER BY depth DESC) AS pick
+          FROM chain WHERE depth > 0 AND ts IS NOT NULL
+        )
+        INSERT INTO charge_time (seq, ts)
+        SELECT start, ts FROM resolved
+        WHERE pick = 1 AND start NOT IN (
+          SELECT c.start FROM chain c, bound WHERE c.depth >= bound.n
+        );
+      `);
+      checkProgress?.();
       let timing: UsageRollupTiming | undefined;
       if (nav.hasLeafControl) {
         const row = prepare(
@@ -329,11 +368,13 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         entries: usageEntries(
           flat
             ? `
-          SELECT r.usage, r.ts FROM records r LEFT JOIN reachable f USING (seq)
+          SELECT r.usage, coalesce(c.ts, r.ts) AS ts FROM records r LEFT JOIN reachable f USING (seq)
+          LEFT JOIN charge_time c USING (seq)
           WHERE r.usage IS NOT NULL AND coalesce(f.inherited, 0) = 0 ORDER BY r.seq
         `
             : `
-          SELECT r.usage, r.ts, f.prior_user FROM reachable f JOIN nodes n USING (seq) JOIN records r USING (seq)
+          SELECT r.usage, coalesce(c.ts, r.ts) AS ts, f.prior_user FROM reachable f
+          JOIN nodes n USING (seq) JOIN records r USING (seq) LEFT JOIN charge_time c USING (seq)
           WHERE ${eligible} AND f.inherited = 0 AND r.usage IS NOT NULL
           ORDER BY f.first_seed, f.depth
         `,

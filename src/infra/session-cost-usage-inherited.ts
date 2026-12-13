@@ -8,6 +8,7 @@ import {
   type SessionTranscriptTree,
   type SessionTranscriptTreeNode,
 } from "../config/sessions/transcript-tree.js";
+import { carriesCompactionSummaryUsage } from "../sessions/compaction-attempt-receipt.js";
 import type { ParsedTranscriptEntry, UsageRollupTiming } from "./session-cost-usage.types.js";
 
 /** Navigation fields plus the header's inherited-history marker, for usage scans. */
@@ -48,6 +49,7 @@ export function projectUsageScanFields(
  */
 type BilledTranscriptPaths<T> = {
   billed: T[];
+  chargeTimes: ReadonlyMap<T, number>;
   userTurnOf?: ReadonlyMap<T, T>;
   activeUserTurn?: T;
   visibleLeafId: string | undefined;
@@ -85,6 +87,59 @@ export function claimUsageBillingPaths<T>(params: {
     params.markInherited(id);
   }
   return { active, flat };
+}
+
+/** Marks a scan record whose event charges compaction summary requests. */
+export function markCompactionCharge(
+  event: Record<string, unknown>,
+  record: Record<string, unknown>,
+): void {
+  if (carriesCompactionSummaryUsage(event)) {
+    record.compactionCharge = true;
+  }
+}
+
+function isCompactionCharge(record: Record<string, unknown>): boolean {
+  return record.compactionCharge === true || carriesCompactionSummaryUsage(record);
+}
+
+function recordTime(record: Record<string, unknown>): number | undefined {
+  const usageEntry = record.usageEntry as ParsedTranscriptEntry | null | undefined;
+  const parsed = usageEntry?.timestamp?.getTime();
+  if (parsed !== undefined) {
+    return parsed;
+  }
+  const raw = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+  return Number.isNaN(raw) ? undefined : raw;
+}
+
+/**
+ * A rewrite copy of a summary charge bills when its root-most existing charge ancestor did.
+ * The chain stops at a missing or non-charge entry; a cycle keeps the copy's own time.
+ */
+function resolveCompactionChargeTime<T extends Record<string, unknown>>(
+  record: T,
+  byId: ReadonlyMap<string, { entry: T }>,
+): number | undefined {
+  if (!isCompactionCharge(record)) {
+    return undefined;
+  }
+  const seen = new Set<T>([record]);
+  let current = record;
+  let time: number | undefined;
+  for (;;) {
+    const id = readNonBlankString(current.supersedesEntryId);
+    const next = id ? byId.get(id)?.entry : undefined;
+    if (!next || !isCompactionCharge(next)) {
+      return time;
+    }
+    if (seen.has(next)) {
+      return undefined;
+    }
+    seen.add(next);
+    time = recordTime(next) ?? time;
+    current = next;
+  }
 }
 
 function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
@@ -146,9 +201,19 @@ function selectBilledTranscriptPaths<T extends Record<string, unknown>>(
   });
   // Some legacy appenders emitted no IDs. With no reachable path or controls,
   // fall back to file order rather than dropping the transcript's usage.
-  const billed = flat ? [...records] : selected;
+  const flatOrSelected = flat ? [...records] : selected;
+  const billed =
+    inherited.size > 0 ? flatOrSelected.filter((record) => !inherited.has(record)) : flatOrSelected;
+  const chargeTimes = new Map<T, number>();
+  for (const record of billed) {
+    const time = resolveCompactionChargeTime(record, tree.byId);
+    if (time !== undefined) {
+      chargeTimes.set(record, time);
+    }
+  }
   return {
-    billed: inherited.size > 0 ? billed.filter((record) => !inherited.has(record)) : billed,
+    billed,
+    chargeTimes,
     userTurnOf,
     activeUserTurn,
     visibleLeafId: tree.leafId ?? undefined,
@@ -162,6 +227,14 @@ export function selectBilledTranscriptEvents<T extends Record<string, unknown>>(
   return selectBilledTranscriptPaths(records, () => false).billed;
 }
 
+/** Billed rows with the original charge time of each rewritten summary charge. */
+export function selectBilledTranscriptCharges<T extends Record<string, unknown>>(
+  records: readonly T[],
+): { billed: T[]; chargeTimes: ReadonlyMap<T, number> } {
+  const { billed, chargeTimes } = selectBilledTranscriptPaths(records, () => false);
+  return { billed, chargeTimes };
+}
+
 /** The billed usage rows of one full scan, with the canonical timing they need. */
 export function selectBilledUsageEntries(
   records: readonly (Record<string, unknown> & { usageEntry: ParsedTranscriptEntry | null })[],
@@ -170,20 +243,29 @@ export function selectBilledUsageEntries(
   timing?: UsageRollupTiming;
   visibleLeafId: string | undefined;
 } {
-  const { billed, userTurnOf, activeUserTurn, visibleLeafId } = selectBilledTranscriptPaths(
-    records,
-    (record) => record.usageEntry?.role === "user",
-  );
-  const entries = billed.flatMap((record) => (record.usageEntry ? [record.usageEntry] : []));
+  const { billed, chargeTimes, userTurnOf, activeUserTurn, visibleLeafId } =
+    selectBilledTranscriptPaths(records, (record) => record.usageEntry?.role === "user");
+  const emitted = billed.flatMap((record) => {
+    if (!record.usageEntry) {
+      return [];
+    }
+    const chargedAt = chargeTimes.get(record);
+    const entry =
+      chargedAt === undefined
+        ? record.usageEntry
+        : { ...record.usageEntry, timestamp: new Date(chargedAt) };
+    return [{ record, entry }];
+  });
+  const entries = emitted.map(({ entry }) => entry);
   if (!userTurnOf) {
     return { entries, visibleLeafId };
   }
   // Timing lookup must not keep processed usage entries alive during aggregation.
   const userTimestamps = new WeakMap<ParsedTranscriptEntry, number>();
-  for (const record of billed) {
+  for (const { record, entry } of emitted) {
     const userTurn = userTurnOf.get(record)?.usageEntry?.timestamp?.getTime();
-    if (record.usageEntry && userTurn !== undefined) {
-      userTimestamps.set(record.usageEntry, userTurn);
+    if (userTurn !== undefined) {
+      userTimestamps.set(entry, userTurn);
     }
   }
   const activeUserTimestamp = activeUserTurn?.usageEntry?.timestamp?.getTime();

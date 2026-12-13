@@ -39,7 +39,7 @@ import {
   foldSessionUsageTimeSeries,
   type UsageTimeFilter,
 } from "./session-cost-usage-details.js";
-import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
+import { selectBilledTranscriptCharges } from "./session-cost-usage-inherited.js";
 import {
   createUsageCostResolver,
   parseUsageCostTranscriptEntryAsync,
@@ -243,11 +243,12 @@ export async function loadSessionUsageTimeSeries(
     const prepareCost = () =>
       (pricing ??= createUsageCostResolver({ config: scoped.config, agentDir }));
     const points: Array<Omit<SessionUsageTimePoint, "cumulativeTokens" | "cumulativeCost">> = [];
-    for (const record of selectBilledTranscriptEvents(
+    const { billed, chargeTimes } = selectBilledTranscriptCharges(
       await readMemoryUsageEvents(sessionFile, memory),
-    )) {
+    );
+    for (const record of billed) {
       const entry = await parseUsageCostTranscriptEntryAsync(record, prepareCost);
-      const timestamp = entry?.timestamp?.getTime();
+      const timestamp = chargeTimes.get(record) ?? entry?.timestamp?.getTime();
       if (entry?.usage && timestamp && matchesTimestamp(timestamp)) {
         points.push({
           timestamp,
