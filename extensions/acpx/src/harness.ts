@@ -14,6 +14,11 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 const LOCAL_TOOL_REQUIREMENTS = ["ls", "read", "write", "edit", "exec"] as const;
 // Native settings can enable these tools outside OpenClaw's control. Admission
 // must cover the reachable tool set, including provider-conditional tools.
+// Antigravity CLI drops the end of a prompt whose text passes about 192 KB (reports: 191,694 and 192,601 bytes).
+const NATIVE_PROMPT_TEXT_LIMIT_BYTES: Readonly<Record<string, number>> = {
+  antigravity: 160 * 1024,
+};
+
 const NATIVE_TOOL_REQUIREMENTS = {
   // Audited xai-org/grok-build@2bdd1d6a: crates/codegen/xai-grok-agent/src/{config,builder}.rs.
   // Include alternate presets and conditional tools, not only the default model's tools.
@@ -440,6 +445,9 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
+          ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }
+          : {}),
         ...(config
           ? {
               containment: {

@@ -9,7 +9,13 @@ import {
   consumeAcpTurnStream,
   createLazyAcpElicitationHandler,
 } from "openclaw/plugin-sdk/acp-runtime";
-import { estimateTokens, IMAGE_BLOCK_TOKENS, shouldCompact } from "openclaw/plugin-sdk/agent-core";
+import {
+  convertToLlm,
+  estimateTokens,
+  IMAGE_BLOCK_TOKENS,
+  serializeConversation,
+  shouldCompact,
+} from "openclaw/plugin-sdk/agent-core";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -45,6 +51,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import {
@@ -84,6 +91,41 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 
+const PART_SEPARATOR = "\n\n";
+const CONTEXT_HEADER = "Conversation context before this turn:\n";
+const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
+
+function isSummaryMessage(message: AgentMessage) {
+  return message.role === "compactionSummary" || message.role === "branchSummary";
+}
+
+/** Readable replay within maxBytes: summaries first, then the newest turns that fit. */
+function boundReplayContext(
+  messages: readonly AgentMessage[],
+  maxBytes: number,
+): string | undefined {
+  const serialize = (selected: AgentMessage[]) =>
+    selected.length ? serializeConversation(convertToLlm(selected)).trim() : "";
+  const summary = serialize(messages.filter(isSummaryMessage));
+  const turns = serialize(messages.filter((message) => !isSummaryMessage(message)));
+  const full = [summary, turns].filter(Boolean).join(PART_SEPARATOR);
+  if (!full) {
+    return undefined;
+  }
+  if (Buffer.byteLength(full) <= maxBytes) {
+    return full;
+  }
+  const separator = Buffer.byteLength(PART_SEPARATOR);
+  const room = maxBytes - Buffer.byteLength(HISTORY_OMITTED);
+  if (room < 0) {
+    return undefined;
+  }
+  const head = summary ? truncateUtf8Prefix(summary, Math.max(0, room - separator)) : "";
+  const tailRoom = room - (head ? Buffer.byteLength(head) + separator : 0) - separator;
+  const tail = turns && tailRoom > 0 ? truncateUtf8Suffix(turns, tailRoom) : "";
+  return [head, HISTORY_OMITTED, tail].filter(Boolean).join(PART_SEPARATOR);
+}
+
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
   const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
   const first = replay[0];
@@ -114,6 +156,8 @@ export async function runAcpHarnessAttempt(params: {
     agentProcessEnvBlock?: readonly string[];
   };
   logger?: { warn: (message: string) => void };
+  /** The agent's own limit on prompt text; replayed context yields to it. */
+  promptTextLimitBytes?: number;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
@@ -469,15 +513,6 @@ export async function runAcpHarnessAttempt(params: {
     // A provider attempt can lose authority before committing its assistant row.
     // Correlate its admitted user without replaying that possibly cancelled request.
     const previousIndex = previousAssistantIndex >= 0 ? previousAssistantIndex : previousUserIndex;
-    const previous = (
-      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
-        ? await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
-        : buildReplayMessages(entries, previousIndex, admission?.entryId)
-    ).filter(
-      (message) =>
-        !admission?.idempotencyKey ||
-        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
-    );
     const bootstrap = !lastRequestId
       ? await resolveBootstrapContextForRun({
           workspaceDir: input.workspaceDir,
@@ -546,46 +581,86 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
-    const promptParts = [
-      built.developerInstructions
-        ? `Conversation instructions:\n${built.developerInstructions}`
-        : undefined,
-      previous.length
-        ? `Conversation context before this turn:\n${JSON.stringify(previous)}`
-        : undefined,
-      `Current turn:\n${built.prompt}`,
-    ].filter((part) => part !== undefined);
+    const instructions = built.developerInstructions
+      ? `Conversation instructions:\n${built.developerInstructions}`
+      : undefined;
+    const currentTurn = `Current turn:\n${built.prompt}`;
     const images = [...(input.images ?? [])];
+    const contextBytes =
+      (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4;
+    const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
+    const historyRoom = Math.max(
+      0,
+      Math.min(
+        contextBytes - images.length * IMAGE_BLOCK_TOKENS * 4,
+        params.promptTextLimitBytes ?? Number.POSITIVE_INFINITY,
+      ) -
+        Buffer.byteLength([instructions, currentTurn].filter(Boolean).join(PART_SEPARATOR)) -
+        separatorBytes -
+        Buffer.byteLength(CONTEXT_HEADER),
+    );
+    const previous = (
+      !lastRequestId && input.hostCapabilities.prepareBoundedSeed
+        ? await input.hostCapabilities.prepareBoundedSeed({
+            assertCurrent: assertActive,
+            signal,
+            tokenBudget: Math.max(1, Math.floor(historyRoom / 4)),
+          })
+        : buildReplayMessages(entries, previousIndex, admission?.entryId)
+    ).filter(
+      (message) =>
+        !admission?.idempotencyKey ||
+        Reflect.get(message, "idempotencyKey") !== admission.idempotencyKey,
+    );
+    const replay = previous.length ? boundReplayContext(previous, historyRoom) : undefined;
+    const promptParts = [
+      instructions,
+      replay === undefined ? undefined : `${CONTEXT_HEADER}${replay}`,
+      currentTurn,
+    ].filter((part) => part !== undefined);
     if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
       const omitted = "[Earlier attachment contents omitted to fit the model context]";
+      const mediaHeader = "Earlier attachment context:\n";
       const historyIndex = promptParts.length - 1;
       let remaining = Math.max(
         0,
-        (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) * 4 -
-          Buffer.byteLength(promptParts.join("\n\n")) -
+        contextBytes -
+          Buffer.byteLength(promptParts.join(PART_SEPARATOR)) -
           images.length * IMAGE_BLOCK_TOKENS * 4 -
           omitted.length -
-          2,
+          separatorBytes,
+      );
+      let textRoom = Math.max(
+        0,
+        historyRoom - (replay ? Buffer.byteLength(replay) : 0) - omitted.length - separatorBytes,
       );
       let mediaOmitted = false;
       for (const message of previous.toReversed()) {
         const media = await input.hostCapabilities.prepareContextMedia({
           message,
-          maxChars: Math.max(1, remaining - "Earlier attachment context:\n".length - 2),
+          maxChars: Math.max(
+            1,
+            Math.min(remaining, textRoom) - mediaHeader.length - separatorBytes,
+          ),
         });
-        const mediaText = media.text ? `Earlier attachment context:\n${media.text}` : undefined;
-        const size =
-          (mediaText ? Buffer.byteLength(mediaText) + 2 : 0) +
-          media.images.reduce(
-            (sum, image) =>
-              sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
-            0,
-          );
-        if (size > remaining) {
+        let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
+        let textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
+        if (textSize > textRoom) {
+          mediaText = undefined;
+          textSize = 0;
+          mediaOmitted = true;
+        }
+        const imageSize = media.images.reduce(
+          (sum, image) =>
+            sum + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+          0,
+        );
+        if (textSize + imageSize > remaining) {
           mediaOmitted = true;
           continue;
         }
-        remaining -= size;
+        remaining -= textSize + imageSize;
+        textRoom -= textSize;
         promptParts.splice(historyIndex, 0, ...(mediaText ? [mediaText] : []));
         images.unshift(...media.images);
       }
@@ -594,7 +669,7 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
-    const promptText = promptParts.join("\n\n");
+    const promptText = promptParts.join(PART_SEPARATOR);
     const previousAssistant = entries[previousAssistantIndex];
     const measured =
       previousAssistant?.type === "message" && previousAssistant.message.role === "assistant"

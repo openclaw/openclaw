@@ -200,6 +200,7 @@ async function runAttempt(
   runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
   agent = "fixture",
+  promptTextLimitBytes?: number,
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
@@ -210,6 +211,7 @@ async function runAttempt(
       label: "Fixture ACP",
       command,
       generationSignal: new AbortController().signal,
+      ...(promptTextLimitBytes ? { promptTextLimitBytes } : {}),
     }),
   );
 }
@@ -2137,4 +2139,169 @@ it("shows native tool calls live and records each call and result before the rep
     }),
     expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
   ]);
+});
+
+describe("runAcpHarnessAttempt replayed history budget", () => {
+  const omitted = "[Earlier conversation omitted to fit the prompt limit]";
+  const brokenText =
+    /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+  const usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const missed = (messages: Array<Record<string, unknown>>) => {
+    const entries = [
+      {
+        type: "message",
+        id: "synced-user",
+        message: { role: "user", content: "first turn", timestamp: 1 },
+      },
+      ...messages.map((message, index) =>
+        message.type === "compaction"
+          ? { ...message, parentId: index ? `missed-${index - 1}` : "synced-user" }
+          : {
+              type: "message",
+              id: `missed-${index}`,
+              parentId: index ? `missed-${index - 1}` : "synced-user",
+              message,
+            },
+      ),
+      {
+        type: "message",
+        id: "user-entry-1",
+        parentId: `missed-${messages.length - 1}`,
+        message: { role: "user", content: "Live 🎉 prompt", timestamp: 999 },
+      },
+    ];
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => entries,
+      buildSessionContext: () => ({ messages: snapshotMessages }),
+    });
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    return Object.assign(makeRuntime(), {
+      getStatus: vi.fn(async () => ({
+        lastRequestId: "synced-user:acp:prev",
+        availableCommands: [],
+      })),
+    });
+  };
+  const sent = () => {
+    const text = streamMock.consume.mock.calls[0]?.[0]?.turn.text;
+    assert(typeof text === "string", "The prompt must reach the ACP boundary");
+    return text;
+  };
+  const largeMissedHistory = [
+    { role: "user", content: `OLDEST-TURN ${"O".repeat(40_000)}`, timestamp: 10 },
+    {
+      role: "toolResult",
+      toolCallId: "call-big",
+      toolName: "read",
+      isError: false,
+      content: [{ type: "text", text: "T".repeat(250_000) }],
+      timestamp: 11,
+    },
+    {
+      role: "assistant",
+      api: "openai-completions",
+      provider: "acp-fixture",
+      model: "test-model",
+      usage,
+      stopReason: "stop",
+      content: [
+        { type: "thinking", thinking: "H".repeat(80_000), thinkingSignature: "sig-secret-123" },
+        { type: "text", text: "Recent assistant reply" },
+      ],
+      timestamp: 12,
+    },
+    { role: "user", content: `${"日本語🎉é".repeat(4_000)} NEWEST-TURN`, timestamp: 13 },
+  ];
+
+  it("fits large missed history to the model context with the current turn and instructions intact", async () => {
+    const runtime = missed(largeMissedHistory);
+    const input = makeInput({
+      contextTokenBudget: 16_000,
+      prompt: "Live 🎉 prompt",
+      extraSystemPrompt: "KEEP-THIS-GUIDANCE",
+    });
+    await runAttempt(input, runtime);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16_000 * 4);
+    expect(text).toMatch(/^Conversation instructions:\n[\s\S]*KEEP-THIS-GUIDANCE/u);
+    expect(text.endsWith("Current turn:\nLive 🎉 prompt")).toBe(true);
+    expect(text).toContain(`Conversation context before this turn:\n${omitted}`);
+    expect(text).toContain("NEWEST-TURN");
+    expect(text).not.toContain("OLDEST-TURN");
+    expect(text).not.toContain("HHHH");
+    expect(text).not.toContain("sig-secret-123");
+    expect(text).not.toMatch(brokenText);
+  });
+
+  it("keeps the compaction summary ahead of the newest turns", async () => {
+    const runtime = missed([
+      {
+        type: "compaction",
+        id: "missed-0",
+        firstKeptEntryId: "missed-1",
+        summary: "SUMMARY-OF-EARLIER-WORK",
+        tokensBefore: 100,
+        timestamp: new Date(2).toISOString(),
+      },
+      { role: "user", content: `LATER ${"x".repeat(120_000)} LATEST-WORDS`, timestamp: 3 },
+    ]);
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16_000 * 4);
+    expect(text).toMatch(
+      /SUMMARY-OF-EARLIER-WORK[\s\S]*\[Earlier conversation omitted[\s\S]*LATEST-WORDS/u,
+    );
+  });
+
+  it("holds replayed history under an agent's prompt text limit", async () => {
+    const runtime = missed(largeMissedHistory);
+    await runAttempt(
+      makeInput({ contextTokenBudget: 1_000_000, prompt: "Live 🎉 prompt" }),
+      runtime,
+      ["fixture"],
+      "fixture",
+      40_000,
+    );
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
+    expect(text).toContain("NEWEST-TURN");
+    expect(text.endsWith("Current turn:\nLive 🎉 prompt")).toBe(true);
+  });
+
+  it("sends an oversized current turn whole and drops only the replay", async () => {
+    const runtime = missed(largeMissedHistory);
+    const prompt = `${"Q".repeat(50_000)}END-OF-PROMPT`;
+    await runAttempt(makeInput({ prompt }), runtime, ["fixture"], "fixture", 40_000);
+    const text = sent();
+    expect(text.endsWith(`Current turn:\n${prompt}`)).toBe(true);
+    expect(text).not.toContain("NEWEST-TURN");
+  });
+
+  it.each([
+    ["the model allowance", undefined, 120_000, 128_000],
+    ["the agent's prompt text limit", 40_000, 1, 10_000],
+  ])("asks the host to fit a fresh seed to %s", async (_case, limit, atLeast, atMost) => {
+    const tokenBudgets: Array<number | undefined> = [];
+    const input = makeInput({ contextTokenBudget: 128_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async ({ tokenBudget }) => {
+        tokenBudgets.push(tokenBudget);
+        return [{ role: "user", content: "Seeded history", timestamp: 1 }];
+      },
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);
+    expect(tokenBudgets).toHaveLength(1);
+    expect(tokenBudgets[0]).toBeGreaterThanOrEqual(atLeast);
+    expect(tokenBudgets[0]).toBeLessThanOrEqual(atMost);
+    expect(sent()).toContain("Seeded history");
+  });
 });
