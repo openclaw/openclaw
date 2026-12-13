@@ -1,16 +1,7 @@
-/** Shared SecretRef grammar and validation helpers for config, schema, SDK, and gateway parity. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type SecretRefSource = "env" | "file" | "exec" | "store"; // pragma: allowlist secret
 
-/**
- * Stable identifier for a secret in a configured source.
- * Examples:
- * - env source: provider "default", id "OPENAI_API_KEY"
- * - file source: provider "mounted-json", id "/providers/openai/apiKey"
- * - exec source: provider "vault", id "openai/api-key"
- * - store source: provider "default", id "OPENAI_API_KEY"
- */
 export type SecretRef = {
   source: SecretRefSource;
   provider: string;
@@ -19,7 +10,6 @@ export type SecretRef = {
 
 export type SecretInput = string | SecretRef;
 
-/** Provider alias used when a SecretRef omits a source-specific provider. */
 export const DEFAULT_SECRET_PROVIDER_ALIAS = "default"; // pragma: allowlist secret
 export const ENV_SECRET_REF_ID_RE = /^[A-Z][A-Z0-9_]{0,127}$/;
 
@@ -46,29 +36,20 @@ export function isSecretRef(value: unknown): value is SecretRef {
   );
 }
 
-/**
- * Runtime secret-reference grammar shared by config parsing, plugin SDK schemas,
- * gateway parity checks, and resolver planning.
- */
-
 const FILE_SECRET_REF_SEGMENT_PATTERN = /^(?:[^~]|~0|~1)*$/;
-/** Shared alias grammar for env/file/exec/store secret provider names. */
 export const SECRET_PROVIDER_ALIAS_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const EXEC_SECRET_REF_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$/;
 
-/** Canonical id for file secret providers that expose exactly one value. */
 export const SINGLE_VALUE_FILE_REF_ID = "value";
 
 type SecretRefDefaultsCarrier = {
   secrets?: {
-    /** Explicit per-source provider aliases selected by the operator. */
     defaults?: {
       env?: string;
       file?: string;
       exec?: string;
       store?: string;
     };
-    /** Provider declarations used only when callers ask to prefer the first matching source. */
     providers?: Record<string, { source?: string }>;
   };
 };
@@ -90,8 +71,6 @@ export function resolveDefaultSecretProviderAlias(
   if (options?.preferFirstProviderForSource) {
     const providers = config.secrets?.providers;
     if (providers) {
-      // Preserve config insertion order: interactive setup uses this as a
-      // deterministic fallback only when no explicit source default exists.
       for (const [providerName, provider] of Object.entries(providers)) {
         if (provider?.source === source) {
           return providerName;
@@ -116,7 +95,6 @@ export function createGatewayEnvSecretRef(
   };
 }
 
-/** Whether a source-specific built-in provider owns this selected default alias. */
 export function isBuiltInDefaultSecretProviderRef(
   config: SecretRefDefaultsCarrier,
   ref: SecretRef,
@@ -129,7 +107,6 @@ export function isBuiltInDefaultSecretProviderRef(
   );
 }
 
-/** Returns the configured provider source when a SecretRef selects an impossible pairing. */
 export function resolveSecretRefProviderSourceMismatch(
   config: SecretRefDefaultsCarrier,
   ref: SecretRef,
@@ -145,7 +122,6 @@ export function resolveSecretRefProviderSourceMismatch(
   return configuredSource;
 }
 
-/** Validates file secret ref ids against the shared JSON-pointer-style contract. */
 export function isValidFileSecretRefId(value: string): boolean {
   if (value === SINGLE_VALUE_FILE_REF_ID) {
     return true;
@@ -153,8 +129,6 @@ export function isValidFileSecretRefId(value: string): boolean {
   if (!value.startsWith("/")) {
     return false;
   }
-  // File refs mirror JSON Pointer segment escaping; keep this in parity with gateway/schema
-  // patterns so config, plugin SDK, and remote gateway validation accept the same ids.
   return value
     .slice(1)
     .split("/")
@@ -169,8 +143,6 @@ export function isValidExecSecretRefId(value: string): boolean {
   if (!EXEC_SECRET_REF_ID_PATTERN.test(value)) {
     return false;
   }
-  // The JSON schema uses a negative lookahead for traversal. Runtime validation keeps the same
-  // rule explicit so config, plugin SDK, and Gateway validation accept the same ids.
   for (const segment of value.split("/")) {
     if (segment === "." || segment === "..") {
       return false;
@@ -245,8 +217,6 @@ export function normalizeAndGroupSecretRefs(refs: SecretRef[]): ProviderRefGroup
 
   const grouped = new Map<string, ProviderRefGroup>();
   for (const ref of uniqueRefs.values()) {
-    // Provider calls are batched by source/provider so exec providers receive one request for
-    // many ids and file providers parse once per payload.
     const key = `${ref.source}:${ref.provider}`;
     const existing = grouped.get(key);
     if (existing) {
