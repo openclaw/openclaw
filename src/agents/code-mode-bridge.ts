@@ -392,8 +392,6 @@ export async function runBridgeRequest(params: {
         value = await params.runtime.callExactValue(binding.id, input, callOptions());
         if (
           binding.id === "openclaw:core:exec" &&
-          isRecord(input) &&
-          input.background !== true &&
           isRecord(value) &&
           value.status === "running" &&
           typeof value.sessionId === "string"

@@ -15,6 +15,12 @@ import { isActiveTurnTainted } from "../../packages/agent-core/src/turn-taint.js
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
@@ -598,6 +604,54 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(details).toMatchObject({ status: "completed", value: ["running", "completed"] });
     expect(details).not.toHaveProperty("warnings");
   });
+
+  it.for([
+    { rewrite: "background true to false", from: true, to: false, warns: true },
+    { rewrite: "background false to true", from: false, to: true, warns: false },
+  ])(
+    "uses the shell's effective detachment after a hook rewrites $rewrite",
+    async ({ from, to, warns }, { onTestFinished }) => {
+      const { state, scopeKey, shell } = await nativeExecFixture(
+        `hook-detach-${String(from)}`,
+        onTestFinished,
+      );
+      const release = join(state.workspaceDir, "release-hook-detach");
+      const command = nodeCommand(`const fs = require("node:fs");
+        const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); } };
+        const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+      onTestFinished(() => writeFile(release, "finish"));
+      const rewrite = (event: PluginHookBeforeToolCallEvent) => ({
+        params: { ...event.params, background: to },
+      });
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_tool_call", handler: rewrite as (...args: unknown[]) => unknown },
+        ]),
+      );
+      onTestFinished(resetGlobalHookRunner);
+      const harness = createCatalogCodeModeHarness([
+        wrapToolWithBeforeToolCallHook(shell, undefined, { emitDiagnostics: false }),
+        createProcessTool({ scopeKey }),
+      ]);
+      const details = await harness.complete(
+        `const r = await exec({ command: ${JSON.stringify(command)}, background: ${String(from)}, yieldMs: 10 }); return [r.status, r.sessionId];`,
+      );
+      expect(details).toMatchObject({
+        status: "completed",
+        value: ["running", expect.any(String)],
+      });
+      const sessionId = Array.isArray(details.value) ? String(details.value[1]) : "";
+      expect(getSession(sessionId)?.exited).toBe(false);
+      expect(getSession(sessionId)?.independentService === true).toBe(to);
+      if (warns) {
+        expect(details.warnings).toEqual([
+          expect.stringContaining(`1 shell session(s) it started are still running: ${sessionId}.`),
+        ]);
+      } else {
+        expect(details).not.toHaveProperty("warnings");
+      }
+    },
+  );
 
   it("renders a returned exec value and its retained reference as shell text", async ({
     onTestFinished,

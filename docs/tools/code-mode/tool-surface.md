@@ -134,8 +134,10 @@ return their process handle so the guest can resume inline.
 
 `exec` returns `completed` only when the guest VM has no pending work and the
 final value is JSON-compatible after OpenClaw's output adapter runs.
-If nested shell `exec` calls without `background: true` backgrounded during the
-cell and their processes are still running when the cell completes, the completed
+If nested shell `exec` calls backgrounded during the cell without running as a
+detached `background: true` service (judged by the launch the shell actually
+made, after any `before_tool_call` rewrite) and their processes are still
+running when the cell completes, the completed
 result adds one `warnings` entry with the count of those shell sessions and the
 first three `sessionId` values, so a completion with empty output is not mistaken
 for a finished command. The warning always says not to rerun those commands.

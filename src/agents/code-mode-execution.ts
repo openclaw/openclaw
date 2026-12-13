@@ -399,9 +399,10 @@ function runningShellSessionWarning(
   bridgeDispatch: CodeModeBridgeDispatchState,
   ctx: ToolSearchToolContext,
 ) {
-  const running = [...(bridgeDispatch.yieldedShellSessionIds ?? [])].filter(
-    (sessionId) => getSession(sessionId)?.exited === false,
-  );
+  const running = [...(bridgeDispatch.yieldedShellSessionIds ?? [])].filter((sessionId) => {
+    const session = getSession(sessionId);
+    return session?.exited === false && session.independentService !== true;
+  });
   if (running.length === 0) {
     return undefined;
   }
