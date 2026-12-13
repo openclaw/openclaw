@@ -77,9 +77,7 @@ import {
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
 import { prepareModelPickerRuntimeChoices } from "./models-list-runtime-choices.js";
 
-type StatedRuntimeModelChoice = ModelChoice & {
-  agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
-};
+type RuntimeChoice = ModelChoice & { agentRuntime: NonNullable<ModelChoice["agentRuntime"]> };
 
 type PreparedModelsListResult = {
   read: () => ModelsListResult;
@@ -235,7 +233,7 @@ export async function prepareModelsListResult({
       ...decisionOwner(),
       agentDir: sourceOwner?.agentDir,
       workspaceDir,
-      snapshot: {
+      snapshot: copyPreparedModelFullCatalogAuth(snapshot, {
         ...snapshot,
         entries: preparedCatalog.catalog,
         get pendingProviders() {
@@ -247,7 +245,7 @@ export async function prepareModelsListResult({
         get refreshFailures() {
           return snapshot.refreshFailures;
         },
-      },
+      }),
       // A complete catalog and its synthetic-auth probes cross the worker boundary together.
       preparedSyntheticAuthComplete: publishedOwner
         ? isPreparedModelCatalogFull(publishedOwner.modelCatalog)
@@ -260,7 +258,6 @@ export async function prepareModelsListResult({
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
-    copyPreparedModelFullCatalogAuth(snapshot, projectorParams.snapshot);
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
@@ -401,7 +398,7 @@ export async function prepareModelsListResult({
       });
       const catalogResolver = createThinkingCatalogResolver(catalog);
       // Route rows retain identity across reads; keep display/thinking work outside the hot overlay.
-      const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
+      const prepared = new WeakMap<ModelCatalogEntry, Map<string, RuntimeChoice>>();
       return (
         entry: ModelCatalogEntry,
         evaluation: ModelAuthAvailabilityEvaluation,
@@ -480,7 +477,7 @@ export async function prepareModelsListResult({
               : {}),
             ...(view === "provider-config" && entry.input?.length ? { input: entry.input } : {}),
           };
-          const entries = prepared.get(entry) ?? new Map<string, StatedRuntimeModelChoice>();
+          const entries = prepared.get(entry) ?? new Map<string, RuntimeChoice>();
           entries.set(runtimeKey, preparedEntry);
           prepared.set(entry, entries);
         }

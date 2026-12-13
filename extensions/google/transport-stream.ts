@@ -708,10 +708,7 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           const perUserQuota = model.provider === "google" && bearer !== undefined;
           const source = provider.streamSimple(model, context, {
             ...options,
-            apiKey:
-              model.provider === "google" && bearer
-                ? bearer.slice("Bearer ".length)
-                : requestApiKey,
+            apiKey: perUserQuota ? bearer.slice("Bearer ".length) : requestApiKey,
             ...(perUserQuota
               ? { perUserQuota }
               : bearer

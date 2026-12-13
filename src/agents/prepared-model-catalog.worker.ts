@@ -22,7 +22,6 @@ import {
 } from "../plugins/plugin-native-reference.js";
 import { withPluginSourceCaptureDirectory } from "../plugins/plugin-package-metadata-capture.js";
 import { planRuntimePluginDiscovery } from "../plugins/provider-discovery.js";
-import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { getLiveCatalogRetainedData } from "../plugins/provider-live-catalog-cache.js";
 import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import { manifestPluginResolvesRuntimeModelCatalogAugment } from "../plugins/providers.js";
@@ -64,6 +63,7 @@ import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
 import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
+import { listCatalogOAuthRefreshProviders } from "./prepared-model-catalog-oauth-refresh.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {
@@ -525,42 +525,20 @@ async function runCatalogRequest(
       pluginCatalogs: source.pluginCatalogs,
       configuredRuntimeModels: facts.configuredRuntimeModels,
       credentials: catalogCredentials,
-      oauthRefreshProviders: withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
-        [
-          ...new Set(
-            pluginGenerationScope.pluginRegistry.providers.flatMap(({ provider }) =>
-              provider.refreshOAuth ? [normalizeProviderId(provider.id)] : [],
-            ),
-          ),
-        ]
-          .toSorted()
-          .filter((provider) => {
-            try {
-              const owner = resolveLoadedProviderRuntimePlugin({
-                provider,
-                config: value.input.config,
-                workspaceDir: value.input.workspaceDir,
-              });
-              return typeof owner?.refreshOAuth === "function" && !owner.isOAuthRefreshConfigured;
-            } catch {
-              return false;
-            }
-          }),
-      ),
-      providerAuthLabels:
-        authLabelProviders.length === 0
-          ? new Map()
-          : withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
-              prepareModelCatalogAuthLabels({
-                config: value.input.config,
-                agentDir: value.input.agentDir,
-                authStorePath: displayPath,
-                workspaceDir: value.input.workspaceDir,
-                env: value.input.env,
-                store: authStore,
-                providers: authLabelProviders,
-              }),
-            ),
+      oauthRefreshProviders: listCatalogOAuthRefreshProviders(pluginGenerationScope, value.input),
+      providerAuthLabels: authLabelProviders.length
+        ? withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
+            prepareModelCatalogAuthLabels({
+              config: value.input.config,
+              agentDir: value.input.agentDir,
+              authStorePath: displayPath,
+              workspaceDir: value.input.workspaceDir,
+              env: value.input.env,
+              store: authStore,
+              providers: authLabelProviders,
+            }),
+          )
+        : new Map(),
       authStore,
       authModes: resolveUsableAgentCredentialModes(catalogCredentials),
     };

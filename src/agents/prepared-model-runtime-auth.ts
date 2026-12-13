@@ -225,11 +225,12 @@ export function getPreparedModelFullCatalogAuth(snapshot: object) {
   return authStore === binding.auth.authStore ? binding.auth : { ...binding.auth, authStore };
 }
 
-export function copyPreparedModelFullCatalogAuth(source: object, target: object): void {
+export function copyPreparedModelFullCatalogAuth<T extends object>(source: object, target: T): T {
   const binding = authByFullCatalog.get(source);
   if (binding) {
     authByFullCatalog.set(target, binding);
   }
+  return target;
 }
 
 export async function loadPreparedModelRuntimeAuth(
