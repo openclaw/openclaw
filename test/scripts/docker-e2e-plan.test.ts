@@ -311,12 +311,14 @@ describe("scripts/lib/docker-e2e-plan", () => {
   },
 ];`;
 
-  it("omits only the first-hop sources a target's own inventory does not record", () => {
+  it.each(["current", "historical"])("filters the first-hop inventory for %s catalogs", (shape) => {
     const targetRoot = tempDirs.make("openclaw-partial-first-hop-target-");
     mkdirSync(join(targetRoot, "scripts/lib"), { recursive: true });
     writeFileSync(
       join(targetRoot, "scripts/runtime-postbuild.mts"),
-      readFileSync("scripts/runtime-postbuild.mts", "utf8"),
+      shape === "current"
+        ? readFileSync("scripts/runtime-postbuild.mts", "utf8")
+        : literalFirstHopPostbuild,
     );
     const [oldest, ...newer] = firstHopSourceVersions;
     writeFileSync(
@@ -380,6 +382,7 @@ describe("scripts/lib/docker-e2e-plan", () => {
   it.each([
     ["unrelated", ""],
     ["absent", ""],
+    ["modified", "dist/shared-Y6bNiw2w.js"],
   ])(
     "does not infer first-hop support from %s with missing or unrelated outputs %s",
     (shape, missing) => {
