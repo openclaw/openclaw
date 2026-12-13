@@ -55,7 +55,9 @@ const mocks = vi.hoisted(() => {
     TestSlackStreamMessageTooLongError,
     appendSlackStream: vi.fn(async (_input?: unknown) => {}),
     startSlackStream: vi.fn(async (_input?: unknown): Promise<Record<string, unknown>> => ({})),
-    stopSlackStream: vi.fn(async (_params?: unknown) => ({}) as { messageId?: string }),
+    stopSlackStream: vi.fn(
+      async (_params?: unknown): Promise<{ messageId?: string; rejected?: string }> => ({}),
+    ),
     deliverReplies: vi.fn(async (_params: unknown): Promise<unknown> => undefined),
     statusReactionController: {
       setQueued: vi.fn(async () => {}),
