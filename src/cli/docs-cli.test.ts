@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
 import { JSDOM } from "jsdom";
 import { marked } from "marked";
@@ -5,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { isRich } from "../../packages/terminal-core/src/theme.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerDocsCli } from "./docs-cli.js";
+import { withCliTty } from "./run-main.bare-root.test-support.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -18,24 +20,9 @@ vi.mock("../runtime.js", async (importOriginal) => ({
   defaultRuntime: runtime,
 }));
 
-vi.mock("../../packages/terminal-core/src/theme.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../packages/terminal-core/src/theme.js")>();
-  return {
-    ...actual,
-    isRich: vi.fn(() => false),
-    theme: {
-      ...actual.theme,
-      heading: (s: string) => s,
-      info: (s: string) => s,
-      muted: (s: string) => s,
-      command: (s: string) => s,
-    },
-  };
-});
-
-vi.mock("../../packages/terminal-core/src/links.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../packages/terminal-core/src/links.js")>()),
-  formatDocsLink: (path: string, label: string) => `${label}${path}`,
+vi.mock("../../packages/terminal-core/src/theme.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../packages/terminal-core/src/theme.js")>()),
+  isRich: vi.fn(() => false),
 }));
 
 async function search(query: string[], options: { json?: boolean; limit?: number } = {}) {
@@ -133,15 +120,19 @@ it.each([
 
 it.each([false, true])("renders literal search text with rich=%s", async (rich) => {
   const literal = "Use <options> &copy; **bold** `PATH` [a]";
+  const url = "https://docs.openclaw.ai/cli/docs";
   vi.mocked(isRich).mockReturnValue(rich);
-  respond([{ title: literal, link: "https://docs.openclaw.ai/cli/docs", snippet: literal }]);
-  await search([literal]);
+  respond([{ title: literal, link: url, snippet: literal }]);
+  await withCliTty(rich, () => search([literal]));
   expect(runtime.error).not.toHaveBeenCalled();
   expect(runtime.exit).not.toHaveBeenCalled();
   if (rich) {
-    expect(runtime.log.mock.calls).toEqual([
+    expect(runtime.log.mock.calls[1]?.[0]).toContain(
+      `\u001B]8;;${url}\u0007docs.openclaw.ai/cli/docs\u001B]8;;\u0007`,
+    );
+    expect(runtime.log.mock.calls.map((args) => args.map(stripVTControlCharacters))).toEqual([
       [`Docs search: ${literal}`],
-      [`- ${literal} (docs.openclaw.ai/cli/docshttps://docs.openclaw.ai/cli/docs)`],
+      [`- ${literal} (docs.openclaw.ai/cli/docs)`],
       [`  ${literal}`],
     ]);
     return;
@@ -153,7 +144,7 @@ it.each([false, true])("renders literal search text with rich=%s", async (rich) 
     document.querySelector("a")?.textContent,
     document.querySelector("li")?.textContent,
   ]).toEqual([`Docs search: ${literal}`, literal, `${literal} - ${literal}`]);
-  expect(document.querySelector("a")?.href).toBe("https://docs.openclaw.ai/cli/docs");
+  expect(document.querySelector("a")?.href).toBe(url);
 });
 
 it("rejects oversized docs search responses", async () => {
