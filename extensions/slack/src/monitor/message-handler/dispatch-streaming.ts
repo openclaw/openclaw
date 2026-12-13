@@ -444,6 +444,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
 
   const deliverNormally = async (params: {
     payload: ReplyPayload;
+    supersedesProgress?: boolean;
     kind: ReplyDispatchKind;
     forcedThreadTs?: string;
   }): Promise<LivePreviewDeliveryResult> => {
@@ -473,7 +474,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       return { visibleReplySent: false };
     }
     const session = state.streamSession;
-    const discardProgress = params.kind === "final" && state.pendingTextIsProgress;
+    const discardProgress = params.supersedesProgress && state.pendingTextIsProgress;
     const sent = await deliverPreparedReply(preparedReply, deliveryReplyThreadTs);
     if (!sent?.receipt.platformMessageIds.length) {
       return { visibleReplySent: false };

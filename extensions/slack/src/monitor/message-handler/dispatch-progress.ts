@@ -670,6 +670,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       payload,
       kind,
       forcedThreadTs: finalThreadTs,
+      supersedesProgress: true,
     });
     await appendNativeProgressCompletion();
     return result;
