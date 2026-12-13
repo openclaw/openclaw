@@ -13,7 +13,6 @@ import mobileCss from "../../../styles/layout.mobile.css?inline";
 
 let stylesheet: HTMLStyleElement;
 
-// Match the app's default font before measuring the disclosure's inline baseline.
 beforeEach(async () => {
   stylesheet = document.createElement("style");
   stylesheet.textContent = [
@@ -132,7 +131,6 @@ it.each([
     const lineHeight = Number.parseFloat(
       getComputedStyle(content!.querySelector(".chat-text")!).lineHeight,
     );
-    // The participant preview: five lines, the last one partly cut under the fade.
     const previewLines = content!.getBoundingClientRect().height / lineHeight;
     expect(previewLines).toBeGreaterThan(4.6);
     expect(previewLines).toBeLessThan(5);
@@ -267,7 +265,6 @@ it.each([1440, 390])(
   async (width) => {
     await page.viewport(width, 900);
     document.documentElement.dataset.themeMode = "dark";
-    // Both bubbles share one column width, so only the disclosure owner can differ.
     const prose = "Verify the managed checkout and keep the evidence in place before reporting. ";
     const userText = prose.repeat(20);
     host = document.createElement("div");

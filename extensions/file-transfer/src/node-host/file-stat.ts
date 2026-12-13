@@ -44,8 +44,6 @@ export async function handleFileStat(params: FileStatParams) {
   }
 
   try {
-    // The initial stat selects an allowed type; returned metadata and identity
-    // come from the same descriptor opened and checked by fs-safe.
     const candidate = await fs.promises.lstat(canonicalPath);
     if (!candidate.isFile() && !candidate.isDirectory()) {
       return {

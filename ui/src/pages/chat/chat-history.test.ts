@@ -688,7 +688,6 @@ describe("full tail after a long live turn", () => {
         if (cursor === "older:tail") {
           return older();
         }
-        // Stop persists an aborted reply, so the delta cursor resets to a bounded tail.
         if (cursor === "before-stop" && cursorReset) {
           return { kind: "reset" };
         }
@@ -701,7 +700,6 @@ describe("full tail after a long live turn", () => {
         return page;
       });
     await loadChatHistory(state);
-    // Live rows carry assistant turns only; tool results arrive as activity.
     const scope = {
       sessionKey: state.sessionKey,
       sessionId: "session",

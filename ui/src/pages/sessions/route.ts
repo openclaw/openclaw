@@ -12,8 +12,6 @@ export type SessionsRouteData = {
 function routeOptions(location: RouteLocation) {
   const search = new URLSearchParams(location.search);
   const linkedSessionKey = search.get("session")?.trim() || null;
-  // The retired internal `showArchived` param is deliberately not read; Sessions
-  // URLs are not a shipped contract and stale links fall back to the Active view.
   const requestedStatus = search.get("status");
   const statusFilter: SessionArchivedFilter =
     requestedStatus === "archived" ? "archived" : requestedStatus === "all" ? "all" : "active";
@@ -30,8 +28,6 @@ export const page = defineSolidPage<"sessions", ApplicationContext, SessionsRout
     },
     loader: (context: ApplicationContext, { location, cause }): SessionsRouteData => {
       const options = routeOptions(location);
-      // Entering navigation fills the managed window while the view imports.
-      // Same-route search and filter changes stay with the mounted page.
       if (
         cause === "preload" ||
         (cause === "navigation" && context.router.getState().matches[0]?.routeId !== "sessions")

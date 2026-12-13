@@ -1,5 +1,4 @@
 import { prefIntentMatches, pendingUiPrefKeys } from "./server-prefs-intent.ts";
-// Write-only algorithms load with the existing async preference drain, not the boot mirror.
 import { extractServerUiPrefs } from "./server-prefs-reconcile.ts";
 import {
   isProfilePref,
@@ -9,7 +8,6 @@ import {
   type ServerUiPrefs,
 } from "./server-prefs-state.ts";
 
-/** Rebase only authored membership/order changes, preserving unseen remote pins and removals. */
 export function rebaseSidebarEntries(
   base: readonly string[],
   desired: readonly string[],
@@ -18,8 +16,6 @@ export function rebaseSidebarEntries(
 ): string[] {
   const wanted = new Set(desired);
   const original = new Set(base);
-  // Composed ordering also observes pins added by an earlier unacknowledged edit.
-  // Their absence from the membership base must not freeze their old remote slots.
   const ordered = reordered ? wanted : original;
   const remoteSet = new Set(remote);
   const removed = new Set(base.filter((entry) => !wanted.has(entry)));
@@ -27,7 +23,6 @@ export function rebaseSidebarEntries(
   const survivors = desired.filter((entry) => ordered.has(entry) && remoteSet.has(entry));
   const previousOrder = base.filter((entry) => wanted.has(entry) && remoteSet.has(entry));
   if (reordered || !prefValuesEqual(survivors, previousOrder)) {
-    // Reorder only the entries this action actually observed. Remote-only slots stay put.
     let index = 0;
     result = result.map((entry) => (ordered.has(entry) ? (survivors[index++] ?? entry) : entry));
   }
