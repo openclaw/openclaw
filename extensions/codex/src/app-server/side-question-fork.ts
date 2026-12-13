@@ -148,8 +148,6 @@ export async function acquireCodexSideQuestionClient(
   parentClientId: string | undefined,
   clientOptions: CodexAppServerClientOptions,
 ) {
-  // A fresh acquisition can select another physical client (auth/profile/runtime key differs).
-  // Cache-parity state and private inference context belong to the parent's recorded owner.
   const parentLease = denyToolCalls
     ? await retainSharedCodexAppServerClientByInstanceId(parentClientId, {
         signal: clientOptions.abandonSignal,
@@ -164,7 +162,6 @@ export async function acquireCodexSideQuestionClient(
   return { client, parentLease };
 }
 
-/** Replays parent settings and owns the child inference and native model-source custody. */
 export class CodexSideQuestionFork {
   private readonly settings;
   private inferenceContext: { generation: string; release: () => void } | undefined;
@@ -178,7 +175,6 @@ export class CodexSideQuestionFork {
   }
 
   threadParams(nativeHookRelayConfig: JsonObject | undefined): CodexThreadForkParams {
-    // Hosted search executes upstream of PreToolUse, so the native relay cannot deny it.
     const config = {
       ...mergeCodexThreadConfigs(this.settings.thread.config ?? undefined, nativeHookRelayConfig),
       web_search: "disabled",
@@ -223,8 +219,6 @@ export class CodexSideQuestionFork {
         assertCurrent,
       });
     }
-    // The prefix generation is not model authority. Admit this distinct
-    // root thread under the side run before its first native request.
     const modelSource = hostCapabilities.retainSourceAuthority?.();
     try {
       const configurationQualification = getCodexInferenceThreadQualification(

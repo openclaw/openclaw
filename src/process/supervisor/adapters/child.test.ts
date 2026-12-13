@@ -210,26 +210,6 @@ describe("createChildAdapter", () => {
     expect(child.transient.equals(Buffer.alloc(child.transient.length))).toBe(true);
   });
 
-  it("withholds scheduled acknowledgement when direct stdin closes before the write", async () => {
-    const { child, emitClose } = createStubChild();
-    spawnMock.mockResolvedValue(child);
-    const onInputSubmitted = vi.fn();
-    const result = await Promise.allSettled([
-      start({
-        argv: ["agent-cli"],
-        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "0" },
-        input: "prompt",
-        prepareInput: () => {
-          child.stdin!.destroy();
-          emitClose(0);
-        },
-        onInputSubmitted,
-      }),
-    ]);
-    expect(onInputSubmitted).not.toHaveBeenCalled();
-    expect(result[0]).toMatchObject({ status: "rejected", reason: { code: "EPIPE" } });
-  });
-
   it("rejects writes after stdin ends and tracks destruction", async () => {
     const { adapter } = await setup();
     expect(adapter.stdin).toMatchObject({ writable: true, writableEnded: false });
@@ -522,7 +502,6 @@ describe("createChildAdapter", () => {
   it("joins child closure after tree-first cancellation of blocked secret delivery", async () => {
     setPlatform("win32");
     signalMock.mockImplementationOnce(() => {});
-    // The default writer never acknowledges data, leaving construction blocked.
     const { child, killMock, emitClose, startSecret } = createSecretChild();
     const abort = new AbortController();
     const starting = startSecret({

@@ -56,9 +56,7 @@ async function createFixture(signal: AbortSignal) {
         if (stillRunning(identity)) {
           try {
             signalProcess(identity.pid, "SIGKILL");
-          } catch {
-            // The exact fixture instance exited after the identity check.
-          }
+          } catch {}
         }
       }
       await Promise.all(identities.map((identity) => waitForFixtureExit(identity, signal)));
@@ -143,7 +141,6 @@ it.skipIf(process.platform !== "linux")(
     });
     try {
       expect(readInstance(host.pid!)?.starttime).toBeDefined();
-      // Host cancellation starts only after the leaf's first tick and IPC acknowledgement.
       expect(await withinTest(exit, signal)).toBe(0);
       expect(statSync(leafTicksPath).size).toBeGreaterThan(0);
       const leaf = readIdentity(leafIdentityPath)!;

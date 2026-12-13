@@ -26,7 +26,6 @@ const goalStatusIcons = {
   complete: "check",
 } as const;
 
-// Keep the shared clock local to its span; it must not invalidate the composer.
 function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
   const now = () => (props.goal.status === "active" ? readVisibleTime(1_000) : 0);
   return <span class={props.class}>{formatGoalElapsed(goalElapsedMs(props.goal, now()))}</span>;
@@ -58,7 +57,6 @@ type GoalPresentationProps = Pick<
   "sessionId" | "canAct" | "resumeBusy" | "resuming" | "connected" | "onGoalAction" | "onGoalEdit"
 > & { goal: SessionGoal };
 
-/** Shared eligibility and callbacks; the parent supplies native write availability. */
 export function ChatGoalActions(props: GoalPresentationProps) {
   const visibleAction = (action: (typeof goalActions)[number]) =>
     !props.resuming &&

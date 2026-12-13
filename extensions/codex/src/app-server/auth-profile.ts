@@ -1,4 +1,3 @@
-/** Worker-backed auth-profile selection and native provider identity. */
 import {
   embeddedAgentLog,
   resolveDefaultAgentDir,
@@ -48,7 +47,6 @@ export type CodexAppServerAuthRuntimeContext = CodexAppServerAuthProfileLookup &
   onAuthRefreshFailure?: () => void;
 };
 
-/** Returns true when an auth profile uses native Codex/OpenAI app-server auth. */
 export async function isCodexAppServerNativeAuthProfile(
   lookup: CodexAppServerAuthProfileLookup,
 ): Promise<boolean> {
@@ -93,7 +91,6 @@ export async function isCodexAppServerNativeAuthProfile(
   }
 }
 
-/** Hides redundant OpenAI provider attribution for native Codex auth bindings. */
 export async function normalizeCodexAppServerBindingModelProvider(
   params: CodexAppServerAuthProfileLookup & { modelProvider?: string },
 ): Promise<string | undefined> {

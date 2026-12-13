@@ -62,7 +62,6 @@ function request() {
 }
 beforeEach(() => {
   vi.resetAllMocks();
-  // Adapter fixtures own deadline progression, not hosted-runner scheduling.
   vi.spyOn(performance, "now").mockReturnValue(1_000);
   getImageMetadata.mockResolvedValue({ width: 320, height: 320 });
   respond(wire());

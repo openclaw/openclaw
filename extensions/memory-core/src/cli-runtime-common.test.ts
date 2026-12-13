@@ -6,7 +6,6 @@ describe("formatExtraPaths", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it("prints evergreen policy with and without a glob pattern", () => {
-    // Keep the display root outside the explicitly selected home on every OS.
     vi.stubEnv("OPENCLAW_HOME", path.resolve("openclaw-home-fixture"));
     const workspaceDir = path.resolve("openclaw-format-fixture");
     expect(

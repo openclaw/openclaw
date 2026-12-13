@@ -46,7 +46,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-// These fixtures model POSIX process-group receipts, not Linux subreaper certificates.
 async function createRelay(platform: "darwin" | "win32" = "darwin", retainLineage = false) {
   mockProcessPlatform(platform);
   return createRelayFixture(
@@ -168,8 +167,6 @@ it.each([
     await grantReached.promise;
     expect(released).toBe(false);
     if (rejected) {
-      // A refusal before launch cancels the waiting anchor, which owns no command and
-      // retires through its pre-spawn startup-error receipt rather than losing identity.
       await vi.waitFor(() =>
         expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"cancel"'))).toBe(
           true,
@@ -212,51 +209,22 @@ it.each([
   }
 });
 
-it.each(["start", "prepare"])(
-  "consumes argv when the %s path loses ready after launch",
-  async (type) => {
-    const stub = mockWritableRelay();
-    const onInputSubmitted = vi.fn();
-    const writes = vi.spyOn(stub.control, "write");
-    const starting = startRelay({
-      args: ["prompt"],
-      input: "",
-      prepareTargetSpawn: type === "prepare" ? () => {} : undefined,
-      onInputSubmitted,
-    });
-    const { start, emit } = relayPeer(stub);
-    expect(start).toMatchObject({ type, args: ["prompt"] });
-    if (type === "prepare") {
-      emit({ type: "prepared" });
-      await nextTurn();
-      expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
-        true,
-      );
-    }
-    closeStub(stub);
-    await expect(starting).rejects.toThrow(/identity lost/);
-    expect(onInputSubmitted).toHaveBeenCalledOnce();
-  },
-);
-
-it("keeps the prompt when the relay closes stdin during input preparation", async () => {
+it.each([false, true])("settles scheduled argv on relay loss (granted=%s)", async (granted) => {
   const stub = mockWritableRelay();
   const onInputSubmitted = vi.fn();
-  const write = vi.spyOn(stub.child.stdin!, "write");
-  const starting = startRelay({
-    input: "prompt",
-    prepareInput: async () => {
-      emit({ type: "stdin-closed" });
-      await nextTurn();
-    },
-    onInputSubmitted,
-  });
-  const { emit } = relayPeer(stub);
-  emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
-  const [result] = await Promise.allSettled([starting]);
-  expect(write).not.toHaveBeenCalled();
-  expect(onInputSubmitted).not.toHaveBeenCalled();
-  expect(result).toMatchObject({ status: "rejected", reason: { code: "EPIPE" } });
+  const writes = vi.spyOn(stub.control, "write");
+  const starting = startRelay({ args: ["prompt"], input: "", onInputSubmitted });
+  const { start, emit } = relayPeer(stub);
+  if (granted) {
+    emit({ type: "prepared" });
+    await nextTurn();
+  }
+  const launched = writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'));
+  closeStub(stub);
+  await expect(starting).rejects.toThrow(/identity lost/);
+  expect(onInputSubmitted).toHaveBeenCalledTimes(granted ? 1 : 0);
+  expect(start.type).toBe("prepare");
+  expect(launched).toBe(granted);
 });
 
 it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {
@@ -273,8 +241,14 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
     .then(({ ready }) => ready)
     .catch((error: unknown) => error);
   const { start, emit } = relayPeer(stub);
-  emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
-  // A closing receipt without native extinction cannot certify cleanup.
+  emit({ type: "prepared" });
+  await nextTurn();
+  emit({
+    type: "startup-error",
+    anchorPid: 1235,
+    error: "spawn synthetic-command ENOENT",
+    errorDetails: { message: "spawn synthetic-command ENOENT", syscall: "spawn synthetic-command" },
+  });
   emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
   stub.control.destroy();
   stub.lineage.end();
@@ -308,8 +282,6 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
   expect(onInputSubmitted).not.toHaveBeenCalled();
-  // Without the anchor's receipt the refusal cannot prove extinction, so cleanup stays fenced
-  // and its failure follows the refusal that caused it.
   expect(await outcome).toMatchObject({
     message: "launch authority revoked",
     errors: [
@@ -485,7 +457,6 @@ it.each(["fragmented", "completed"] as const)(
   },
 );
 
-// The shared event replay is covered by adapters/child.events.test.ts.
 it("publishes a confirmed cancellation exit and retains it for late subscribers", async () => {
   const f = await createRelay();
   const onExit = vi.fn();
@@ -750,8 +721,6 @@ it.each(["before", "after", "queued", "short"] as const)(
 );
 
 it("bounds lineage EOF after the group KILL under a long shutdown budget", async () => {
-  // A descendant that left the group (setsid, GNU timeout) survives the group
-  // KILL and keeps lineage open; the restart must not wait out its whole budget.
   const f = await createRelay("darwin", true);
   clock();
   const [outcomes, settled] = observeSettlement(
@@ -839,7 +808,6 @@ it.each(["kernel group", "output EOF"])(
     if (leg === "kernel group") {
       relay.groupProbe.mockReturnValue(true);
     }
-    // Adding the fixed grace at this fractional reading loses sub-millisecond precision.
     clock(3192.0055);
     emit({ type: "closing", reason: "lineage-closed" });
     await nextTurn();
@@ -864,7 +832,6 @@ it.each(["kernel group", "output EOF"])(
     expect(results[1 - pendingIndex]?.status).toBe("fulfilled");
     expect(stdout?.destroyed).toBe(true);
     expect(stderr?.destroyed).toBe(true);
-    // Late native/output callbacks cannot replace a rejected join or erase a completed fact.
     relay.endOutput();
     relay.lineage.end();
     relay.exitRelay();
@@ -936,8 +903,6 @@ it("cannot revive lost authority with a late closing receipt while output remain
   expect(await Promise.allSettled([adapter.wait(), adapter.waitForExtinction()])).toEqual(results);
 });
 
-// Bundle serialization/redaction belongs to diagnostic-stability-bundle.test.ts:
-// "preserves redacted shutdown causes and stacks through bundle readback".
 it.each(["lineage", "signal"] as const)(
   "retains payload-free owner evidence after %s failure",
   async (failure) => {

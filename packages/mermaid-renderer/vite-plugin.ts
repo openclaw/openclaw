@@ -49,8 +49,6 @@ export function peleClassicBundlePlugin(): Plugin {
     enforce: "pre",
     configResolved(config) {
       command = config.command;
-      // Native builds copy this same canonical notice into their offline document.
-      // Worker/lib builds emit only the classic script, not another notice copy.
       appBuild = command === "build" && !config.isWorker && !config.build.lib;
     },
     configureServer(server) {

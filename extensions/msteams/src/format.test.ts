@@ -26,7 +26,6 @@ describe("formatMSTeamsMarkdown", () => {
     "preserves rendered inline-code whitespace in %j",
     (markdown, html) => {
       const parser = new MarkdownIt();
-      // Code-span padding is syntax; compare parsed content without trimming literal spaces.
       expect(parser.renderInline(markdown)).toBe(html);
       expect(parser.renderInline(formatMSTeamsMarkdown(markdown, "off"))).toBe(html);
     },

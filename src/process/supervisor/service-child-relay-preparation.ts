@@ -1,7 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { runtimeNeedsTypeScriptLoader } from "../../infra/runtime-worker-url.js";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
 import { ServiceChildLaunchNotInitiatedError } from "../spawn-broker/relay-integration.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
@@ -46,9 +48,9 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   stdoutConsumption?: "awaited";
   terminateOnHostLoss?: true;
   oomScoreWrapperSelected: boolean;
+  allowProcessGroupFallback?: true;
   onWorkerMessage?: (message: unknown) => void;
   windowsShellCommand?: string;
-  /** Hand off descendants after root exit; ignored where custody cannot be handed off. */
   releaseOnRootExit?: true;
   retainNativeCustody?: true;
 } & (
@@ -64,14 +66,12 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
 export type ServiceChildRelayAdapter = SpawnProcessAdapter<NodeJS.Signals | null> & {
   treeOwnership?: "linux-subreaper";
   waitForExtinction: () => Promise<ProcessRelease | void>;
-  /** Present when the owner can hand off a running root; resolves undefined if cancellation won. */
   release?: () => Promise<ReleasedProcess[] | undefined>;
   confirmExtinction: () => boolean;
   openStartGate?: () => Promise<void>;
   closeStartGate?: () => void;
 } & Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
 
-/** Transport and target launches share the caller's current synchronous policy. */
 export function assertServiceChildSpawn(
   params: ServiceChildRelayParams,
   onAbort?: () => void,
@@ -84,7 +84,6 @@ export function assertServiceChildSpawn(
   params.beforeSpawn?.();
 }
 
-/** Join startup and private input without replacing admission failure with pipe errors. */
 export function startServiceChildRelayInput(options: {
   params: ServiceChildRelayParams;
   preparation: ReturnType<typeof prepareServiceChildRelay>;
@@ -106,7 +105,7 @@ export function startServiceChildRelayInput(options: {
   const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
   let unconfirmedLaunch = false;
   if (onArgvSubmitted) {
-    params.onPendingArgv?.(() => unconfirmedLaunch);
+    params.onPendingLaunch?.(() => unconfirmedLaunch);
   }
   const initiateLaunch: SpawnInitiation = (launch, settlement) => {
     const send = () => {
@@ -131,7 +130,6 @@ export function startServiceChildRelayInput(options: {
     using delivery = options.preparation.transferSecretInput();
     try {
       assertServiceChildSpawn(params, options.onConstructionAbort);
-      unconfirmedLaunch = options.start.type === "start" && child.connected;
       await Promise.race([
         sendServiceChildMessage(child, options.start),
         options.constructionAbort,
@@ -163,7 +161,7 @@ export function startServiceChildRelayInput(options: {
       params.assertCurrent?.();
       if (params.input !== undefined) {
         if (params.input && params.onInputSubmitted) {
-          submitChildInput(stdin, child.stdin, params.input, params.onInputSubmitted);
+          submitChildInput(child.stdin, params.input, params.onInputSubmitted);
         } else {
           stdin?.write(params.input);
         }
@@ -172,10 +170,11 @@ export function startServiceChildRelayInput(options: {
         stdin?.end();
       }
     } catch (error) {
-      options.retire();
       if (unconfirmedLaunch) {
+        unconfirmedLaunch = false;
         onArgvSubmitted?.();
       }
+      options.retire();
       throw (await prepareChildRuntimeFailure({ error, started: options.hasCommand() })) ?? error;
     } finally {
       params.abortSignal?.removeEventListener("abort", options.onConstructionAbort);
@@ -191,16 +190,21 @@ export function startServiceChildRelayInput(options: {
   };
 }
 
-/** Prepare transport facts; the host revalidates authority immediately before spawning. */
 export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
+  const inheritedNativeProcessOwner = getInheritedNativeProcessOwner();
   const nativeProcessOwner =
-    getInheritedNativeProcessOwner() ??
+    inheritedNativeProcessOwner ??
     ((process.platform === "linux" || process.platform === "darwin") &&
     (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD)
       ? resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor").href
       : undefined);
   const useNativeProcessOwner =
     nativeProcessOwner !== undefined &&
+    !(
+      params.allowProcessGroupFallback &&
+      !inheritedNativeProcessOwner &&
+      runtimeNeedsTypeScriptLoader(fileURLToPath(nativeProcessOwner))
+    ) &&
     (!params.ownedWorker || params.nativeProcessOwnerSupported === true);
   const useLinuxSubreaper = process.platform === "linux" && useNativeProcessOwner;
   const retainNativeCustody = useLinuxSubreaper && params.retainNativeCustody === true;
@@ -242,7 +246,6 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
     reserveStdioEntry(stdio, "ipc");
     return {
-      // Enclosing worker lineage would stay held by survivors; keep strict cleanup there.
       releaseOnRootExit:
         params.releaseOnRootExit === true &&
         !params.ownedWorker &&
@@ -288,7 +291,6 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
   }
 }
 
-/** Build the anchor's first frame; prepare frames wait for a separate launch grant. */
 export function createServiceChildStart(
   params: ServiceChildRelayParams,
   preparation: Pick<
@@ -304,7 +306,10 @@ export function createServiceChildStart(
   acknowledgeClosing: boolean,
 ): ServiceChildStart {
   return {
-    type: params.initiateSpawn || params.prepareTargetSpawn ? "prepare" : "start",
+    type:
+      params.initiateSpawn || params.prepareTargetSpawn || params.onInputSubmitted
+        ? "prepare"
+        : "start",
     executionIntent: params.executionIntent,
     executionScopeKey: params.executionScopeKey,
     generation,
@@ -327,7 +332,6 @@ export function createServiceChildStart(
   };
 }
 
-/** Grant a prepared anchor its launch frame after final caller policy checks. */
 export function grantServiceChildLaunch(options: {
   params: ServiceChildRelayParams;
   initiateLaunch?: SpawnInitiation;

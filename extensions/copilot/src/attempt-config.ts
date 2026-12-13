@@ -131,8 +131,6 @@ export function createResult(
     messagingToolSentTexts: [],
     replayMetadata,
     sessionFileUsed: readNonEmptyString(params.sessionFile),
-    // Core adopts this identity before its next transcript write; SDK session
-    // identity belongs only in sdkSessionId and must not replace the host id.
     sessionIdUsed: params.sessionId,
     toolMetas,
     yieldDetected: state.yieldDetected === true,

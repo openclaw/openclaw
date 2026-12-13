@@ -1,13 +1,3 @@
-/**
- * Measure warm catalog reuse for 40 synthetic plugins with eight tools each.
- * Before editing, save src/agents/tool-search-catalog.ts beside itself as
- * .tool-search-catalog-baseline.ts, then run both owners in AB/BA order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-search-allowlist-measure.ts
- *   --owner src/agents/.tool-search-catalog-baseline.ts [--allocations]
- * Omit --owner for the candidate. Remove the saved baseline after measurement.
- * Timing and sampled allocation use separate processes; --iterations defaults
- * to 3000. This measures catalog preparation, not whole-Gateway performance.
- */
 import assert from "node:assert/strict";
 import inspector from "node:inspector/promises";
 import { loadavg } from "node:os";

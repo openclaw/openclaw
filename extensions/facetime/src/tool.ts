@@ -41,7 +41,6 @@ export function resolveFaceTimeToolApproval(input: unknown) {
       title: "Place FaceTime call",
       description: `Place a ${mode} FaceTime call to ${handle}.`,
       severity: "warning" as const,
-      // A phone call is never safe to approve durably. Bind consent to this invocation.
       allowedDecisions,
       timeoutMs: 120_000,
     },

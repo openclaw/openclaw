@@ -205,7 +205,6 @@ it.each([
       await Promise.resolve();
     }
     expect(actions()).toEqual([...pending, "start"]);
-    // Unacknowledged PCM must not seed the fresh capture's stereo remainder.
     feed(socket, [255, 127, 0]);
     expectPlayback(ctx, "starting", 0);
     feed(socket, "started", [0, 128, 255, 127, 0, 64, 0, 192]);

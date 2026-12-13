@@ -198,8 +198,6 @@ export function requestEvidenceDigest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Inputs are supplied only by the fresh trusted finalizer after it verifies
-// artifact/run ownership and hashes the downloaded ZIP, not candidate metadata.
 export function createRequestReceipt(
   identity: RequestIdentity,
   execution: RequestExecution,

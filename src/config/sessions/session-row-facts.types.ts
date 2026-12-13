@@ -4,16 +4,13 @@ import type { SessionAccessScope, SessionEntrySummary } from "./session-accessor
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type { SessionTranscriptWatermark } from "./session-history-read.types.js";
 
-/** Exact database facts shared by durable row readers and the incognito actor. */
 export type SessionRowDatabaseFacts = SessionEntrySummary & {
   hasBoard: boolean;
   activitySummaryWatermark?: SessionTranscriptWatermark;
   transcriptHasMessages?: boolean;
-  /** Undefined is unread; null is a completed, empty bounded projection. */
   transcriptPreview?: string | null;
   transcriptAssistantMessage: SessionRowAssistantMessageFact;
   transcriptTerminalModel?: SessionTranscriptTerminalModel | null;
-  /** First-message title for a settled failed naming attempt; null when it has none. */
   fallbackTitle?: string | null;
 };
 
@@ -23,7 +20,6 @@ export type SessionRowFactsWorkerInput = {
   env: NodeJS.ProcessEnv;
   sessionKeys: readonly string[];
   continuation?: CanonicalSessionReaderContinuation;
-  /** Display rows derive missing transcript facts; roster selection reads only the cache. */
   transcript?: true;
 };
 

@@ -46,7 +46,6 @@ export type UserProfileRoleAuthority = Pick<
 
 export type CachedGitHubIdentity = { profileId: string; updatedAt: number };
 
-/** A sign-in binding verified earlier: Access email + immutable account ID, or a GitHub login alias. */
 export type CachedGitHubIdentityBinding = { accountId: number; email: string } | { login: string };
 
 export type StoredGitHubIdentity = { accountId: number; login: string };
@@ -134,7 +133,6 @@ export type UserProfileEmailBinding = {
 
 export type UserProfileAccessFacts = Readonly<{
   profileId: string;
-  /** Provider identity only; never proof of current membership or role. */
   hasOpenClawIdIdentity?: boolean;
   openclawIdAccountIds?: readonly string[];
   emails: readonly string[];
@@ -149,7 +147,6 @@ export type UserProfileIdentity = Omit<UserProfileAuthority, "aliases" | "displa
 };
 
 export type PreparedUserProfileIdentity = {
-  /** Opaque access-fact revision, after checking the bound owner and email lifetimes; excludes aliases. */
   readCurrentRevision(this: void, requiredEmailBindingIds?: readonly string[]): object;
   readCurrentProfile(
     this: void,
@@ -208,14 +205,11 @@ export type ProfileDisplayRow = Pick<
 > & {
   has_avatar: SqlBool;
   hasOpenClawIdIdentity?: boolean;
-  /** An unlinked profile the Gateway created for a pending invitation. */
   invitePlaceholder?: boolean;
   openclawIdAccountIds?: readonly string[];
   githubAccountIds?: readonly number[];
-  /** The canonical Enterprise reader's proof-validated host/account pairs; aliases alone never set them. */
   enterpriseGitHubAccounts?: ReadonlyArray<Readonly<{ host: string; accountId: number }>>;
   githubLogin?: string | null;
   githubIdentity?: UserProfileListItem["githubIdentity"];
-  /** Present only for the canonical row with its exact local-owner identity binding. */
   gatewayOwnerCreatedAt?: number;
 };

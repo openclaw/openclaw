@@ -54,9 +54,9 @@ const tlonCommonConfigFields = {
   responsePrefix: z.string().optional(),
   requireMentionInBotThreads: z.boolean().optional(),
   implicitMentions: ChannelImplicitMentionsSchema.optional(),
-  autoAcceptDmInvites: z.boolean().optional(), // Auto-accept DMs from ships in dmAllowlist
+  autoAcceptDmInvites: z.boolean().optional(),
   autoAcceptGroupInvites: z.boolean().optional(),
-  ownerShip: ShipSchema.optional(), // Ship that receives approval requests and can approve/deny
+  ownerShip: ShipSchema.optional(),
 } satisfies z.ZodRawShape;
 
 const TlonAccountSchema = z.object({

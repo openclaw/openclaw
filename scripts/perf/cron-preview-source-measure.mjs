@@ -1,22 +1,3 @@
-/**
- * Full cron preview owner with real isolated session storage and source-generation guards.
- * Freeze delivery-preview.ts, isolated-agent/delivery-target.ts, and
- * config/sessions/session-delivery-generation.ts as base-{preview,target,generation}.ts.
- * Candidate sources default to this checkout; --candidate-dir reads candidate-*.ts.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-preview-source-measure.mjs \
- *   --base-dir .local/cron-preview --sources 55 --delay-ms 5 --pairs 5 --operations 5 \
- *   --output .local/cron-preview/source-timing.json
- *
- * 200 jobs/page; --sources jobs bind distinct internal conversations, others opt out.
- * The shared sharing-reader boundary adds a serialized 5 ms admission delay, including
- * the real read and synchronous consume callback in that queue. This models a busy
- * singleton projection worker, not measured network latency or Gateway throughput.
- * --delay-ms 0 measures the real owner without the added queue. --mode allocation
- * collects allocation separately; timing is untraced. Serial pairs alternate AB/BA.
- * Accept identical previews, fewer sharing reads, and improved wall/CPU time. Memory
- * and low-count tails are context: both revisions share one process and database.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

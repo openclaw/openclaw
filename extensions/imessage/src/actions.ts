@@ -141,7 +141,6 @@ function createIMessageTargetAliases(resourceAliases: string[] = []) {
   };
 }
 
-/** An omitted action reference targets the most recent inbound in the same chat. */
 function readMessageIdWithChatFallback(
   params: Record<string, unknown>,
   chatContext: IMessageChatContext & { accountId: string },
@@ -160,7 +159,6 @@ function readMessageIdWithChatFallback(
 function formatUnresolvedTarget(
   target: Extract<IMessageTarget, { kind: "chat_id" | "chat_identifier" }>,
 ): string {
-  // Tool errors must not expose conversation handles.
   return target.kind === "chat_id" ? "chat_id:<redacted>" : "chat_identifier:<redacted>";
 }
 
@@ -190,7 +188,6 @@ function decodeBase64Buffer(params: Record<string, unknown>, action: string): Ui
   return Buffer.from(canonical, "base64");
 }
 
-// Hydration must admit raw paths before this adapter receives attachment bytes.
 const REPLY_ATTACHMENT_PATH_PARAM_NAMES: readonly string[] = [
   "filePath",
   "path",
@@ -284,8 +281,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
     gatewayClientScopes,
     conversationReadOrigin,
   }) => {
-    // Group administration mutates the host's Messages identity, so model-driven
-    // actions need owner provenance or an admin-scoped Gateway caller.
     if (
       GROUP_MANAGEMENT_ACTIONS.has(action) &&
       senderIsOwner !== true &&
@@ -314,11 +309,9 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
     };
     const assertPrivateApiEnabled = async () => {
       if (privateApiStatus?.available !== true) {
-        // The first action may precede any status probe after imsg launch.
         await probePrivateApiStatus();
       }
       if (!privateApiStatus?.available) {
-        // Keep bridge rejection visible even if the model omits the tool error.
         const reason = privateApiStatus?.statusMessage
           ? ` imsg reports: ${privateApiStatus.statusMessage}`
           : "";
@@ -350,8 +343,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       if (target.kind === "chat_guid") {
         return target.chatGuid;
       }
-      // Messages identifies direct chats by service and handle; resolve all other
-      // target shapes through the same account-scoped chat lookup.
       const synthesizedIdentifier =
         target.kind === "handle"
           ? `${target.service === "sms" ? "SMS" : "iMessage"};-;${target.to}`
@@ -373,7 +364,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
           `iMessage ${action} failed: chatGuid not found for ${formatUnresolvedTarget(target)}.`,
         );
       }
-      // Sends may create a DM; mutations require a registered chat and message.
       if (action === "react" || action === "edit" || action === "unsend") {
         throw new Error(
           `iMessage ${action} requires a known chat. ` +
@@ -444,7 +434,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       });
       const reaction = mapTapbackReaction(emoji);
       const TAPBACK_KINDS = ["love", "like", "dislike", "laugh", "emphasize", "question"] as const;
-      // Unknown removal fans out: the bridge no-ops tapback kinds that are absent.
       if (!remove && (isEmpty || !reaction)) {
         throw new Error(
           "iMessage react supports love, like, dislike, laugh, emphasize, and question tapbacks.",
@@ -527,7 +516,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
         }
       }
       if (attachment) {
-        // Older local imsg builds cannot attach files to send-rich; never drop the file.
         if (
           !opts.remoteHost &&
           privateApiStatus?.cliCapabilities?.sendRichSupportsAttachment !== true
@@ -675,14 +663,11 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
           "iMessage poll-vote requires an imsg bridge that advertises the pollVoteMessage selector. Update imsg, run imsg launch to re-inject the bridge, then run openclaw channels status --probe to refresh capability detection.",
         );
       }
-      // A previously injected helper can be newer than cliPath. The selector
-      // proves native construction; rpc_methods proves this binary has vote.
       if (!imessageRpcSupportsMethod(privateApiStatus, "poll.vote")) {
         throw new Error(
           "iMessage poll-vote requires an imsg build that advertises the poll.vote capability. Update imsg, then run openclaw channels status --probe to refresh capability detection.",
         );
       }
-      // An omitted reference means the current inbound poll, as for reactions.
       const pollRef =
         readStringParam(params, "pollId") ??
         readStringParam(params, "pollGuid") ??
@@ -691,7 +676,6 @@ export const imessageMessageActions: ChannelMessageActionAdapter = {
       if (!pollRef) {
         throw new Error("iMessage poll-vote requires the poll message id (pollId or messageId).");
       }
-      // Require one selector so conflicting choices cannot silently win by precedence.
       const optionIndex = readPositiveIntegerParam(params, "pollOptionIndex");
       const optionId = readStringParam(params, "pollOptionId");
       const optionText = readStringParam(params, "pollOptionText");

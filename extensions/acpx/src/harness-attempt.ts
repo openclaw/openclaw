@@ -37,7 +37,6 @@ import {
   type SessionEntry,
   SessionManager,
 } from "openclaw/plugin-sdk/agent-sessions";
-import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
@@ -51,11 +50,17 @@ import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "..
 import {
   assertAgyDefaultMode,
   buildAgyContainedToolGuidance,
+  isNativeAgyLaunch,
   prepareAgyContainedLaunch,
 } from "./agy-contained.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
+import {
+  denyPermissionOnce,
+  hostCapabilityApprovals,
+  resolveAcpPermissionRequest,
+} from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 type ToolLoopback = NonNullable<
@@ -301,7 +306,9 @@ export async function runAcpHarnessAttempt(params: {
     });
     let handle = await runtime.ensureSession(target());
     assertActive();
-    const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
+    const supportsToolAttachment =
+      (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
+      (await runtime.advertisesHttpMcp({ handle }));
     if (
       (!supportsToolAttachment && mcpServers) ||
       (expected && supportsToolAttachment !== expected.supportsToolAttachment)
@@ -459,8 +466,6 @@ export async function runAcpHarnessAttempt(params: {
       admission?.entryId ??
       entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
       input.runId;
-    // A provider attempt can lose authority before committing its assistant row.
-    // Correlate its admitted user without replaying that possibly cancelled request.
     const previousIndex = previousAssistantIndex >= 0 ? previousAssistantIndex : previousUserIndex;
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
@@ -492,7 +497,9 @@ export async function runAcpHarnessAttempt(params: {
         loopback?.toolNames.length
           ? buildHarnessVisibleReplyGuidance({
               sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-              messageToolAvailable: loopback.toolNames.includes("message"),
+              messageToolAvailable: (loopback.targetToolNames ?? loopback.toolNames).includes(
+                "message",
+              ),
               currentConversation: {
                 agentSessionKey: sessionKey,
                 currentChannelProvider: input.messageChannel ?? input.messageProvider,
@@ -528,7 +535,12 @@ export async function runAcpHarnessAttempt(params: {
       : undefined;
     if (
       promptToolsAllowed &&
-      !(contained && (loopback?.toolNames ?? []).every((name) => promptToolsAllowed(name)))
+      !(
+        contained &&
+        (loopback?.targetToolNames ?? loopback?.toolNames ?? []).every((name) =>
+          promptToolsAllowed(name),
+        )
+      )
     ) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
@@ -629,37 +641,21 @@ export async function runAcpHarnessAttempt(params: {
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
-        const approvalSignal = AbortSignal.any([signal, context.signal]);
-        const detail = JSON.stringify(request.raw.toolCall);
-        // ACPX falls back from allow_once to allow_always; never widen the user's grant.
-        const supportsAllowOnce = request.raw.options.some(
-          (option) => option.kind === "allow_once",
-        );
-        const requestResult = await input.hostCapabilities.requestApproval({
-          title: `${params.label} permission request`,
-          description: request.raw.toolCall.title ?? "Native tool action",
-          detail,
-          signal: approvalSignal,
-          severity: "warning",
-          toolName: request.inferredKind ?? "other",
-          toolCallId: request.raw.toolCall.toolCallId,
-          allowedDecisions: supportsAllowOnce ? ["allow-once", "deny"] : ["deny"],
-          timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-          transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+        const decision = await resolveAcpPermissionRequest({
+          approvals: hostCapabilityApprovals(input.hostCapabilities),
+          label: params.label,
+          request,
+          signal: AbortSignal.any([signal, context.signal]),
+          onUnresolved: "deny",
         });
-        const result = requestResult?.id
-          ? await input.hostCapabilities.waitForApproval({
-              approvalId: requestResult.id,
-              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-              transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
-              signal: approvalSignal,
-            })
-          : undefined;
         assertActive();
-        approvalSignal.throwIfAborted();
-        const allowed = supportsAllowOnce && result?.decision === "allow-once";
+        const allowed =
+          decision?.outcome === "selected" &&
+          request.raw.options.some(
+            (option) => option.optionId === decision.optionId && option.kind === "allow_once",
+          );
         denied ||= !allowed;
-        return { outcome: allowed ? "allow_once" : "reject_once" };
+        return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
           approvalFailure = toErrorObject(error, "Native approval request failed");
@@ -680,7 +676,7 @@ export async function runAcpHarnessAttempt(params: {
       }
       if (contained) {
         denied = true;
-        return { outcome: "reject_once" };
+        return denyPermissionOnce(request);
       }
       return fullAccess
         ? { outcome: "allow_once" }
@@ -738,7 +734,6 @@ export async function runAcpHarnessAttempt(params: {
     } else {
       delivered?.addEventListener("abort", finishDeliveredPrompt, { once: true });
     }
-    // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
       handle: prepared.handle,
@@ -802,8 +797,6 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            // Explicit message identity survives interleaved tool updates. Without it,
-            // a tool batch separates assistant segments, not arbitrary text chunks.
             if (
               segmentText &&
               (event.messageId && segmentMessageId
@@ -886,7 +879,6 @@ export async function runAcpHarnessAttempt(params: {
         },
       );
     }
-    // Mixed turns keep their raw text, including literal control-token examples.
     if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
       text = SILENT_REPLY_TOKEN;
     } else {
@@ -904,7 +896,10 @@ export async function runAcpHarnessAttempt(params: {
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
-      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
+      (!text.trim() ||
+        (text === SILENT_REPLY_TOKEN &&
+          (input.trigger === "cron" || cancelled) &&
+          toolFacts?.didSendViaMessagingTool)) &&
       toolMetas.some((tool) => tool.isError) &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool
     ) {
@@ -1100,7 +1095,6 @@ export async function runAcpHarnessAttempt(params: {
       activeCount: 0,
     },
   };
-  // Every terminal outcome of an admitted turn owes plugins one agent_end event.
   const terminal = result.terminal;
   const agentEnd = {
     event: {

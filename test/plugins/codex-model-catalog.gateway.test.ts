@@ -44,7 +44,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
         OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
       },
       async () => {
-        // macOS Unix sockets have a short path limit; keep them outside the state fixture.
         const socketDir = await mkdtemp(
           path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "oc-catalog-"),
         );
@@ -132,7 +131,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
         const codexRoot = fileURLToPath(new URL("../../extensions/codex/", import.meta.url));
         const bundledModulePath = path.join(codexRoot, "index.ts");
         const actualModuleLoader = pluginModuleLoader.getCachedPluginModuleLoader;
-        // Keep real bundled modules in the host graph; the Gateway still owns registration.
         vi.spyOn(pluginModuleLoader, "getCachedPluginModuleLoader").mockImplementation((params) => {
           const load = actualModuleLoader(params);
           return (target) => {
@@ -169,8 +167,6 @@ it("models.list selects a native user-home API-key catalog through the prepared 
               },
               { timeoutMs: null, signal: ctx.signal },
             );
-          // Cold catalog preparation and native discovery are host-dependent; wake on owner
-          // publications instead of timing the first demanded read.
           const nativeCatalogSettled = (
             available: boolean,
             start?: () => Promise<ModelsListResult>,

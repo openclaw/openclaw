@@ -25,7 +25,6 @@ function createFakeRfb() {
     readonly disconnect = vi.fn();
     readonly sendKey = vi.fn();
 
-    // Match noVNC's EventTargetMixin, which accepts no listener options.
     override addEventListener(type: string, callback: EventListenerOrEventListenerObject | null) {
       super.addEventListener(type, callback);
     }
@@ -185,7 +184,6 @@ describe("DesktopClient", () => {
         );
         input.value += "p";
         input.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", data: "p" }));
-        // noVNC turns the Unidentified text keydown into a balanced wire press.
         expect(events).toEqual([
           "keydown:Shift",
           "keyup:Shift",
@@ -359,7 +357,6 @@ describe("DesktopClient", () => {
   ])(
     "gates Match at the authenticated controller boundary ($canResize/$viewOnly)",
     async ({ canResize, viewOnly, resizes }) => {
-      // JSDOM has no layout; this case covers the RFB resize permission boundary.
       vi.stubGlobal(
         "ResizeObserver",
         class {

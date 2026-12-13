@@ -366,7 +366,6 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
 
     const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
     const statements = trackReads(database);
-    // Calibrate the host SQL observer through the synchronous compatibility reader.
     loadTranscriptEventsSync(scopeFor(targets[0]!));
     expect(statements.counts["transcript-full-hydration"]).toBe(1);
     statements.counts["transcript-full-hydration"] = 0;
@@ -410,7 +409,6 @@ test("sessions.patchMany archives 30 human sessions without transcript hydration
         "whole-store-projection": 0,
         "transcript-full-hydration": 0,
       });
-      // One admitted worker transaction owns the batch; the caller never waits in SQLite.
       expect(hostTransactions).toEqual([]);
       expect(workerGrants).toEqual(["transaction", "commit"]);
     } finally {
