@@ -80,7 +80,10 @@
 - Throttling is bot-token scoped. All Telegram API clients for the same token
   share one limiter owned by `account-throttler.ts`. The limiter mirrors
   grammY `apiThrottler()` defaults (upstream does not expose its Bottleneck
-  instances for disposal). Retirement runs in the Gateway process: the
+  instances for disposal). Its group scheduler owns separate per-chat rolling
+  60-second windows of 20 new messages and 20 other calls, counted from when
+  each call settles. Telegram 429 backoff still applies to the whole bot token.
+  Retirement runs in the Gateway process: the
   account lifecycle hooks (config change, removal, `stopAccount`) release the
   throttler once its token is no longer configured, settling queued group
   sends and chat actions that have not started transport I/O — including
