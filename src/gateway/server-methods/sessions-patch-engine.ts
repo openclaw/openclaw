@@ -15,7 +15,9 @@ import { isSessionPermissionSelectionTarget } from "../../config/sessions/permis
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
@@ -29,6 +31,7 @@ import {
 } from "../session-utils.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import * as audienceStop from "./session-audience-stop.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
@@ -302,6 +305,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 ]);
                 const archiveTransitions = new Map<number, ArchiveTransition>();
                 const afterLifecycleCommit: Array<() => void> = [];
+                const audienceBefore = new Map<string, SessionEntry>();
                 const originalGuards = group.map(({ index }) =>
                   expectDefined(originalCommitGuards[index], "original patch guard"),
                 );
@@ -320,6 +324,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 ): Promise<GroupMutationOperation> => {
                   releaseRuntimeSelections();
                   afterLifecycleCommit.length = 0;
+                  audienceBefore.clear();
                   const workingStore = Object.fromEntries(
                     entries.flatMap(({ entry, sessionKey }) =>
                       isInternalSessionEffectsKey(sessionKey) ? [] : [[sessionKey, entry] as const],
@@ -357,6 +362,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         store: workingStore,
                         ...(target.requestedAgentId ? { agentId: target.requestedAgentId } : {}),
                       });
+                      // Capture the writer's selected preimage before projection can change it.
+                      const beforeAccessPatch =
+                        existingEntry && target.fullPatch.access !== undefined
+                          ? structuredClone(existingEntry)
+                          : undefined;
                       const submittedModel =
                         target.fullPatch.model !== undefined
                           ? resolveSessionSubmittedModelRef(existingEntry)
@@ -610,6 +620,9 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         assertCurrent: assertCommitAllowed,
                       });
                       if (replacement.replacement) {
+                        if (beforeAccessPatch && replacement.replacement.accessMutation) {
+                          audienceBefore.set(primaryKey, beforeAccessPatch);
+                        }
                         bindArchiveUndoToReplacement(
                           archiveReceipts,
                           archive,
@@ -650,6 +663,63 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
                   onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onCommittedEntries: (entries: ReadonlyMap<string, SessionEntry>) => {
+                    for (const [sessionKey, before] of audienceBefore) {
+                      const after = entries.get(sessionKey);
+                      if (
+                        !after ||
+                        !before.sessionId ||
+                        before.sessionId !== after.sessionId ||
+                        before.lifecycleRevision !== after.lifecycleRevision
+                      ) {
+                        continue;
+                      }
+                      try {
+                        const currentConfig =
+                          params.context.getCommittedRuntimeConfig?.() ?? getCurrentConfig();
+                        const change: audienceStop.CommittedAudienceChange = {
+                          context: params.context,
+                          cfg: currentConfig,
+                          session: {
+                            ...chatRef({
+                              agentId: first.targetAgentId,
+                              storePath: first.storePath,
+                              sessionKey,
+                            }),
+                            sessionId: before.sessionId,
+                            ...(before.lifecycleRevision !== undefined
+                              ? { lifecycleRevision: before.lifecycleRevision }
+                              : {}),
+                          },
+                          before,
+                          after,
+                        };
+                        if (audienceStop.hasNamedAudienceReduction(change)) {
+                          // Start while the committed owner is still current. Stop itself
+                          // owns asynchronous settlement and worker incarnation fencing.
+                          const pending = runWithRetainedGatewayRootWork(() =>
+                            audienceStop.requestStopForCommittedSessionAudience(change),
+                          ).catch((error: unknown) => {
+                            params.context.logGateway?.warn(
+                              `sessions.patch: audience Stop failed: ${String(error)}`,
+                            );
+                          });
+                          void params.context
+                            .trackExecution(() => pending)
+                            .catch((error: unknown) =>
+                              params.context.logGateway?.warn(
+                                `sessions.patch: audience Stop tracking failed: ${String(error)}`,
+                              ),
+                            );
+                        }
+                      } catch (error) {
+                        // A Stop dispatch failure must not turn a committed write into rollback.
+                        params.context.logGateway?.warn(
+                          `sessions.patch: audience Stop could not start: ${String(error)}`,
+                        );
+                      }
+                    }
+                  },
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,

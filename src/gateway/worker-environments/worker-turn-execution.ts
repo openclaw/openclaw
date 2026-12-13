@@ -230,6 +230,7 @@ export async function executeWorkerTurn(
     // declaration identifies the process supervisor actually parsing this plan.
     const {
       requesterProcessStop: supervisorSupportsRequesterProcessStop,
+      requesterProcessStopLifecycle: supervisorSupportsRequesterProcessStopLifecycle,
       toolNames: launchToolNames,
       localMcp,
     } = await tunnel.readLaunchCapabilities();
@@ -692,9 +693,11 @@ export async function executeWorkerTurn(
                 operator: readAdmittedRunOperatorAuthority(admittedRunContext),
                 protocolFeatures,
                 supervisorSupportsRequesterProcessStop,
+                supervisorSupportsRequesterProcessStopLifecycle,
                 permissionMode: turn.permissionMode,
                 workspaceDir: placement.remoteWorkspaceDir,
                 session: placement,
+                sessionLifecycleRevision: transcriptTarget.expectedLifecycleRevision,
               }),
               agentId: placement.agentId,
               operationalRunInstance,

@@ -86,6 +86,9 @@ export const WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE = "worker-native-proce
 export const WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE = "worker-native-process-owner-v2";
 export const NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE = "node-worker-idle-retention-v1";
 export const WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE = "worker-requester-process-stop-v1";
+/** Worker retains each requester's incarnation and checks it when cancelling processes. */
+export const WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE =
+  "worker-requester-process-stop-lifecycle-v1";
 export const NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE = "node-worker-process-changes-v1";
 // v1 launch parsers reject the optional per-tool question grant.
 export const WORKER_LOCAL_MCP_PROTOCOL_FEATURE = "worker-local-mcp-v2";
@@ -113,6 +116,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
   WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
   WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,

@@ -290,6 +290,7 @@ export type WorkerTurnTunnelHandle = Omit<
     toolNames: readonly string[];
     localMcp: boolean;
     requesterProcessStop: boolean;
+    requesterProcessStopLifecycle?: boolean;
   }>;
   launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
 };

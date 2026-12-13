@@ -71,9 +71,11 @@ export async function stopWorkStartedBy(
     stopReason: AccessLossStopReason;
     lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
+    sessionLifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void };
   },
 ): Promise<GatewayAccessGrantTerminationResult> {
   const { session: selectedSession } = params;
+  params.sessionLifecycleFence?.assertCurrent();
   const startedBy = (
     identity: { sessionKey?: string; agentId?: string; sessionId?: string; storePath?: string },
     initiator?: AdmittedRunOperatorAuthority,
@@ -109,21 +111,35 @@ export async function stopWorkStartedBy(
     (identity) => startedBy(identity, identity.initiatingPersonalOperator),
     { includeIndependentServices: true },
   );
+  // The owners above are now fixed; never select replacement work after this check.
+  params.sessionLifecycleFence?.assertCurrent();
   commands.cancel();
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
     [
       ...runs.map(([runId, active]) => ({ runId, active, rpc: true })),
       ...direct.map((active) => ({ runId: active.input.instance.id, active, rpc: false })),
-    ].map(({ runId, active, rpc }) =>
-      stopRun(context, runId, active, params.stopReason, rpc).catch((error: unknown) => {
-        settlementFailures.push(error);
-        context.logGateway.warn(
-          `Could not stop run ${runId} after access loss: ${formatErrorMessage(error)}`,
-        );
-        return undefined;
-      }),
-    ),
+    ].map(({ runId, active, rpc }) => {
+      const fence = params.sessionLifecycleFence;
+      const exactFence = fence && {
+        lifecycleRevision: fence.lifecycleRevision,
+        assertCurrent: () => {
+          fence.assertCurrent();
+          if (!startedBy(getRpcSourceIdentity(active), active.adapter.initiatingPersonalOperator)) {
+            throw new Error("Audience Stop requester authority changed");
+          }
+        },
+      };
+      return stopRun(context, runId, active, params.stopReason, rpc, exactFence).catch(
+        (error: unknown) => {
+          settlementFailures.push(error);
+          context.logGateway.warn(
+            `Could not stop run ${runId} after access loss: ${formatErrorMessage(error)}`,
+          );
+          return undefined;
+        },
+      );
+    }),
   );
   await commands.settle().catch((error: unknown) => {
     settlementFailures.push(error);
@@ -272,13 +288,16 @@ async function stopRun(
   active: RpcSourceRef,
   stopReason: AccessLossStopReason,
   rpc: boolean,
+  lifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void },
 ) {
   const { sessionKey, agentId, sessionId, storePath } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
   // Reset joins this source before rotating its incarnation. Cancel before transcript I/O.
   const snapshot = prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
   trackSessionControllerSourceWork(active.input, snapshot);
-  const directStop = rpc ? undefined : await stopDirectSource(context, active, stopReason);
+  const directStop = rpc
+    ? undefined
+    : await stopDirectSource(context, active, stopReason, lifecycleFence);
   const { aborted, descendants, failure } =
     directStop ??
     (await stopExactClientRun({
@@ -288,6 +307,8 @@ async function stopRun(
       active,
       stopReason,
       diagnosticReason: "authority-revoked",
+      lifecycleRevision: lifecycleFence?.lifecycleRevision,
+      assertCurrent: lifecycleFence?.assertCurrent,
       hookContext: {},
       stoppedSession: { agentId, sessionKey },
     }));
@@ -308,6 +329,8 @@ async function stopRun(
     stoppedIn?.entry &&
     sessionId !== undefined &&
     captureSessionEntryView({ sessionId }, ["sessionId"]).matches(stoppedIn?.entry) &&
+    (!lifecycleFence ||
+      (stoppedIn.entry.lifecycleRevision ?? null) === (lifecycleFence.lifecycleRevision ?? null)) &&
     sameSessionTranscriptStorePath(storePath, stoppedStorePath)
       ? {
           chat: chatRef({
@@ -338,6 +361,7 @@ async function stopDirectSource(
   context: GatewayRequestContext,
   active: RpcSourceRef,
   stopReason: AccessLossStopReason,
+  lifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void },
 ) {
   const operation = active.input.claim?.operation;
   const runIds = operation ? [...(getOperationBackendRunIds(operation) ?? [])] : [];
@@ -345,6 +369,7 @@ async function stopDirectSource(
   let aborted = false;
   const result = await stopSession({
     source: "mutation",
+    assertCurrent: lifecycleFence?.assertCurrent,
     mutation: { cancelQueued: false, stopChildren: true },
     cause: "authority-revoked",
     reason: createChatAbortSignalReason(stopReason, "authority-revoked"),
@@ -368,6 +393,8 @@ async function stopDirectSource(
             sessionId,
             agentId,
             requesterTurnRunId,
+            lifecycleRevision: lifecycleFence?.lifecycleRevision,
+            assertCurrent: lifecycleFence?.assertCurrent,
             beforeKill: applyParentStop,
             parentStopAccepted: () => aborted,
           }),

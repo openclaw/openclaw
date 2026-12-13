@@ -401,6 +401,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           toolNames: resolveNodeWorkerLaunchToolNames(node?.workerHost),
           localMcp: node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands),
           requesterProcessStop: node?.workerHost.requesterProcessStop === 1,
+          ...(node?.workerHost.requesterProcessStopLifecycle === 1
+            ? { requesterProcessStopLifecycle: true }
+            : {}),
         };
       },
       launchTurn: async (request) => {

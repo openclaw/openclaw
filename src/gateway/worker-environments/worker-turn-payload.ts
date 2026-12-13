@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
   type WorkerTranscriptMessage,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
@@ -660,9 +661,11 @@ export function prepareWorkerExecutionAssignment(params: {
   operator: ReturnType<typeof readAdmittedRunOperatorAuthority>;
   protocolFeatures: readonly string[];
   supervisorSupportsRequesterProcessStop: boolean;
+  supervisorSupportsRequesterProcessStopLifecycle?: boolean;
   permissionMode: WorkerLaunchPlan["assignment"]["permissionMode"];
   workspaceDir: string;
   session: { agentId: string; sessionKey: string; sessionId: string };
+  sessionLifecycleRevision?: string;
 }) {
   const { operator, protocolFeatures, permissionMode, workspaceDir } = params;
   const retainRequester =
@@ -675,6 +678,11 @@ export function prepareWorkerExecutionAssignment(params: {
       ? {
           requester: {
             profileId: operator.profileId,
+            ...(params.sessionLifecycleRevision &&
+            params.supervisorSupportsRequesterProcessStopLifecycle &&
+            protocolFeatures.includes(WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE)
+              ? { sessionLifecycleRevision: params.sessionLifecycleRevision }
+              : {}),
             sessionWrite: {
               scopes: [...operator.scopes],
               ...(sessions

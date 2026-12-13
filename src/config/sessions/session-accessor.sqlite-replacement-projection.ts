@@ -157,6 +157,7 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
         sessionKey: replacement.sessionKey,
         expected: prepared.get(replacement.sessionKey),
         entry: replacement.entry,
+        accessMutation: replacement.accessMutation,
         label:
           params.labelClaim?.sessionKey === replacement.sessionKey
             ? params.labelClaim.label
@@ -211,7 +212,17 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
               preservation?.capture();
             },
           },
-          { committed: () => params.onLifecycleCommitted?.(false) },
+          {
+            committed: ({ changes }) => {
+              const current = new Map(
+                changes.flatMap(({ sessionKey, after }) =>
+                  after?.entry ? [[sessionKey, after.entry] as const] : [],
+                ),
+              );
+              params.onCommittedEntries?.(current);
+              params.onLifecycleCommitted?.(false);
+            },
+          },
         ),
       );
       if (params.afterCommitted) {

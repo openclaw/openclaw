@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES as MAX_BYTES,
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES as MAX_MESSAGES,
@@ -434,4 +437,52 @@ it("omits only requester facts for an older supervisor or bundle", () => {
     permissionMode: "read-only",
     workerContainmentRoot: "/tmp/workspace",
   });
+});
+
+it("retains the request incarnation only when the worker supports fenced Stop", () => {
+  const params = {
+    operator: createTestOperatorAuthority({ profileId: "person", scopes: ["operator.write"] }),
+    supervisorSupportsRequesterProcessStop: true,
+    permissionMode: undefined,
+    workspaceDir: "/tmp/workspace",
+    session: { agentId: "main", sessionKey: "agent:main:proof", sessionId: "session" },
+    sessionLifecycleRevision: "incarnation-a",
+    supervisorSupportsRequesterProcessStopLifecycle: true,
+  };
+  const legacy = prepareWorkerExecutionAssignment({
+    ...params,
+    protocolFeatures: [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+  });
+  const current = prepareWorkerExecutionAssignment({
+    ...params,
+    protocolFeatures: [
+      WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+      WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
+    ],
+  });
+  expect(legacy.requester).not.toHaveProperty("sessionLifecycleRevision");
+  expect(
+    prepareWorkerExecutionAssignment({
+      ...params,
+      supervisorSupportsRequesterProcessStopLifecycle: false,
+      protocolFeatures: [
+        WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+        WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
+      ],
+    }).requester,
+  ).not.toHaveProperty("sessionLifecycleRevision");
+  expect(current.requester).toMatchObject({
+    profileId: "person",
+    sessionLifecycleRevision: "incarnation-a",
+  });
+  expect(
+    prepareWorkerExecutionAssignment({
+      ...params,
+      sessionLifecycleRevision: undefined,
+      protocolFeatures: [
+        WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+        WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
+      ],
+    }).requester,
+  ).not.toHaveProperty("sessionLifecycleRevision");
 });
