@@ -103,26 +103,26 @@ it("disables a retained one-shot after success and does not replay it when re-en
   expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
 });
 
+function retryDelivery(now: () => number, failure: { error: string; rateLimitResetAt?: number }) {
+  return vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", ...failure })
+    .mockImplementation(async ({ job }) => {
+      const deliveryError = resolveStaleCronDeliveryError({
+        job,
+        runStartedAt: now(),
+        cfgWithAgentDefaults: {},
+      });
+      return { status: "ok", delivered: !deliveryError, deliveryError };
+    });
+}
+
 it.each([120_000, 4 * 60 * 60_000])(
   "measures automatic retry delivery from its deadline across restart (delay %s)",
   async (delayMs) => {
     let now = atMs;
     const retryAt = atMs + 4 * 60 * 60_000;
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({
-        status: "error",
-        error: "429 rate limited",
-        rateLimitResetAt: retryAt,
-      })
-      .mockImplementation(async ({ job }) => {
-        const deliveryError = resolveStaleCronDeliveryError({
-          job,
-          runStartedAt: now,
-          cfgWithAgentDefaults: {},
-        });
-        return { status: "ok", delivered: !deliveryError, deliveryError };
-      });
+    const run = retryDelivery(() => now, { error: "429 rate limited", rateLimitResetAt: retryAt });
     await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
     const { job } = await f.run(isolatedJob({ deleteAfterRun: false }));
     expect(f.cron.getJob(job.id)?.state.nextRunAtMs).toBe(retryAt);
@@ -146,17 +146,7 @@ it.each([120_000, 4 * 60 * 60_000])(
   "measures re-enabled one-shot delivery from enable across restart (delay %s)",
   async (delayMs) => {
     let now = atMs;
-    const run = vi
-      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
-      .mockResolvedValueOnce({ status: "error", error: "command failed" })
-      .mockImplementation(async ({ job }) => {
-        const deliveryError = resolveStaleCronDeliveryError({
-          job,
-          runStartedAt: now,
-          cfgWithAgentDefaults: {},
-        });
-        return { status: "ok", delivered: !deliveryError, deliveryError };
-      });
+    const run = retryDelivery(() => now, { error: "command failed" });
     await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
     const { job } = await f.run(isolatedJob({ deleteAfterRun: false }));
     now += 4 * 60 * 60_000;

@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveStaleCronDeliveryError } from "./isolated-agent/delivery-dispatch-policy.js";
-import { cronTestJob } from "./service.fixture-builders.test-support.js";
+import { cronTestDeps, cronTestJob } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import {
   createCronServiceWithStateForTest,
@@ -20,13 +19,8 @@ const { logger, makeStorePath } = setupCronServiceSuite({
 const time = (value: string) => Date.parse(value);
 type RestartDeps = Awaited<ReturnType<typeof fixture>>["deps"];
 
-function expectNoSessionWork(deps: RestartDeps) {
-  expect(deps.runSessionEvent).not.toHaveBeenCalled();
-  expect(deps.requestHeartbeat).not.toHaveBeenCalled();
-}
-
 function expectInterrupted(deps: RestartDeps, runningAtMs: number) {
-  expectNoSessionWork(deps);
+  expect(deps.runSessionEvent).not.toHaveBeenCalled();
   expect(deps.onEvent).toHaveBeenCalledWith(
     expect.objectContaining({
       jobId: "restart-job",
@@ -55,22 +49,14 @@ function job(overrides: Partial<CronJob>): CronJob {
 async function fixture(jobs: CronJob[], overrides: Partial<CronServiceDeps> = {}) {
   const store = await makeStorePath();
   await saveCronStore(store.storePath, { version: 1, jobs });
-  const deps = {
-    scheduler: createTestGatewayScheduler(),
-    nowMs: () => Date.now(),
+  const deps = cronTestDeps({
     storePath: store.storePath,
-    cronEnabled: true,
     log: logger,
-    enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
-    runSessionEvent: vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
-      status: "ok",
-    })),
+    enqueueSessionEvent: undefined,
     onEvent: vi.fn(),
     runCommandJob: vi.fn(async () => ({ status: "ok" as const })),
-    runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     ...overrides,
-  };
+  });
   return { store, deps };
 }
 
@@ -326,7 +312,7 @@ describe("CronService restart catch-up", () => {
     });
     const { cron, deps } = h;
     expect(deps.runIsolatedAgentJob).not.toHaveBeenCalled();
-    expectNoSessionWork(deps);
+    expect(deps.runSessionEvent).not.toHaveBeenCalled();
     expect(cron.getJob("restart-job")?.state).toMatchObject({
       lastRunStatus: "skipped",
       nextRunAtMs: time("2025-12-14T09:10:00Z"),
@@ -353,7 +339,6 @@ describe("CronService restart catch-up", () => {
         job: expect.objectContaining({ sessionTarget: "main" }),
       }),
     );
-    expect(deps.requestHeartbeat).not.toHaveBeenCalled();
   });
 
   it("keeps a rate-limit retry preserved by a manual run until its scheduled time", async () => {
@@ -523,7 +508,7 @@ describe("CronService restart catch-up", () => {
       },
     });
     const { cron, deps, state } = h;
-    expectNoSessionWork(deps);
+    expect(deps.runSessionEvent).not.toHaveBeenCalled();
     expect(cron.getJob("restart-job")?.state.nextRunAtMs).toBe(time("2025-12-13T04:02:00Z"));
     cron.stop();
     vi.setSystemTime(time("2025-12-13T04:02:00Z"));
@@ -550,7 +535,7 @@ describe("CronService restart catch-up", () => {
       },
     });
     const { cron, deps } = h;
-    expectNoSessionWork(deps);
+    expect(deps.runSessionEvent).not.toHaveBeenCalled();
     expect(cron.getJob("restart-job")?.state.nextRunAtMs).toBe(time("2025-12-13T04:02:00Z"));
     expect(cron.getJob("restart-job")?.state.lastRunStatus).toBe("error");
     expect(cron.getJob("restart-job")?.state.lastStatus).toBeUndefined();
