@@ -4752,6 +4752,189 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "refuses two-session outer agent-DB COMMIT when cleanup commits between session 1 flush and COMMIT, retains custody across death-between-commits + restart, and keeps cleanup incomplete when post-commit sweep fails",
+    { timeout: 45_000 },
+    async () => {
+      const { openOpenClawAgentDatabase, runOpenClawAgentWriteTransaction } =
+        await import("../state/openclaw-agent-db.js");
+      const { resolveSqliteTranscriptScope } =
+        await import("../config/sessions/session-accessor.sqlite-scope.js");
+
+      // Round 29 (5a): Two-session outer agent-DB transaction (no commit hook):
+      // Session 1 flushes a raw delegate bracket while run1 is NOT yet cleaned up;
+      // before outer agent.db COMMIT (while session 2 writes), a second state.db connection
+      // commits parentCompletion.cleanupCompletedAt for run1 -> outer withCommit fence MUST
+      // refuse and roll back the entire agent.db transaction so 0 bracket rows survive reopen.
+      const s1Run = await spawnRun();
+      const s2Run = await spawnRun();
+      const r29EndedAt = await markRunEnd();
+      const r29StorePath = resolveSessionStorePathCore(undefined, {
+        agentId: s1Run.childAgentId,
+      });
+      const s1SessionId = `session-${s1Run.runId}`;
+      const s2SessionId = `session-${s2Run.runId}`;
+      await upsertSessionEntryCore(
+        {
+          agentId: s1Run.childAgentId,
+          sessionKey: s1Run.childSessionKey,
+          storePath: r29StorePath,
+        },
+        { sessionId: s1SessionId, updatedAt: r29EndedAt },
+      );
+      await upsertSessionEntryCore(
+        {
+          agentId: s2Run.childAgentId,
+          sessionKey: s2Run.childSessionKey,
+          storePath: r29StorePath,
+        },
+        { sessionId: s2SessionId, updatedAt: r29EndedAt },
+      );
+      const s1Scope = resolveSqliteTranscriptScope({
+        agentId: s1Run.childAgentId,
+        sessionKey: s1Run.childSessionKey,
+        sessionId: s1SessionId,
+        storePath: r29StorePath,
+      });
+      const s2Scope = resolveSqliteTranscriptScope({
+        agentId: s2Run.childAgentId,
+        sessionKey: s2Run.childSessionKey,
+        sessionId: s2SessionId,
+        storePath: r29StorePath,
+      });
+      expect(() =>
+        runOpenClawAgentWriteTransaction(
+          (database) => {
+            // Session 1: flushes bracket while run1 is still pre-cleanup.
+            appendTranscriptEventsInTransaction(database, s1Scope, [
+              {
+                type: "message",
+                id: "r29-two-session-s1",
+                timestamp: new Date(r29EndedAt).toISOString(),
+                message: {
+                  role: "assistant",
+                  content: [
+                    { type: "text", text: "S1 [[CONTINUE_DELEGATE: QR-R29-BEFORE-COMMIT]]" },
+                  ],
+                  api: "messages",
+                  provider: "anthropic",
+                  model: "claude-test",
+                  stopReason: "stop",
+                  timestamp: r29EndedAt,
+                  __openclaw: { runId: s1Run.runId, runTerminal: true },
+                },
+              } as never,
+            ]);
+            // Competing second state.db connection commits cleanup BEFORE outer agent COMMIT!
+            const competingStateDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+            const row = competingStateDb
+              .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+              .get(s1Run.runId) as { payload_json: string } | undefined;
+            const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
+            parsed.cleanupHandled = true;
+            parsed.cleanupCompletedAt = r29EndedAt + 1;
+            competingStateDb
+              .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+              .run(JSON.stringify(parsed), s1Run.runId);
+            competingStateDb.close();
+            // Session 2: ordinary write in the same outer agent.db transaction.
+            appendTranscriptEventsInTransaction(database, s2Scope, [
+              {
+                type: "message",
+                id: "r29-two-session-s2",
+                timestamp: new Date(r29EndedAt + 2).toISOString(),
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Ordinary session 2 message" }],
+                  api: "messages",
+                  provider: "anthropic",
+                  model: "claude-test",
+                  stopReason: "stop",
+                  timestamp: r29EndedAt + 2,
+                  __openclaw: { runId: s2Run.runId, runTerminal: true },
+                },
+              } as never,
+            ]);
+          },
+          { agentId: s1Run.childAgentId, storePath: r29StorePath },
+        ),
+      ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
+      // Reopen fresh and verify ZERO rows survived rollback.
+      await closeOpenClawAgentDatabasesForTestAsync();
+      const verifyAgentDb = openOpenClawAgentDatabase({
+        agentId: s1Run.childAgentId,
+        storePath: r29StorePath,
+      });
+      const s1Count = verifyAgentDb.db
+        .prepare("SELECT count(*) AS cnt FROM transcript_events WHERE session_id = ?")
+        .get(s1SessionId) as { cnt: number };
+      expect(s1Count.cnt).toBe(0);
+      await closeOpenClawAgentDatabasesForTestAsync();
+
+      // Round 29 (5b): Death between agent.db bracket commit and post-commit sweep + restart ->
+      // restart scan retains custody and reopens continuationElectionPending=true.
+      const deathRun = await spawnRun();
+      const deathEndedAt = await markRunEnd();
+      await writeRealRunTranscript(deathRun, deathEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-R29-DEATH-BETWEEN-COMMITS]]",
+      ]);
+      await closeOpenClawStateDatabaseAsync();
+      const dDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const dRow = dDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(deathRun.runId) as { payload_json: string } | undefined;
+      const dParsed = JSON.parse(dRow!.payload_json) as Record<string, unknown>;
+      dParsed.execution = {
+        ...(dParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: deathEndedAt,
+        outcome: { status: "ok" },
+      };
+      dParsed.cleanupHandled = true;
+      dParsed.cleanupCompletedAt = deathEndedAt + 1;
+      delete dParsed.continuationBracketResolvedAt;
+      delete dParsed.continuationElectionPending;
+      dDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(dParsed), deathRun.runId);
+      dDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      await initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(deathRun.runId) !== undefined, 5_000);
+      const reopenedAfterDeath = await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        deathEndedAt + 1_000,
+      );
+      expect(reopenedAfterDeath.some((r) => r.runId === deathRun.runId)).toBe(true);
+      expect(getSubagentRunByRunId(deathRun.runId)?.continuationElectionPending).toBe(true);
+      expect(getSubagentRunByRunId(deathRun.runId)?.cleanupCompletedAt).toBeUndefined();
+
+      // Round 29 (5c): Failed/unavailable sweep keeps cleanup incomplete (never silently complete).
+      const failedSweepRun = await spawnRun();
+      const failedSweepEndedAt = await markRunEnd();
+      // Deliberately write NO transcript events so the real SQLite read sees authoritativeSourceUnavailable=true.
+      emitAgentEvent({
+        runId: failedSweepRun.runId,
+        stream: "lifecycle",
+        data: {
+          phase: "end",
+          startedAt: failedSweepRun.startedAt,
+          endedAt: failedSweepEndedAt,
+          terminalReply: {
+            disposition: "visible",
+            text: "Plain preview without readable transcript",
+          },
+        },
+      });
+      await waitFor(
+        () => getSubagentRunByRunId(failedSweepRun.runId)?.continuationElectionPending === true,
+        10_000,
+      );
+      expect(getSubagentRunByRunId(failedSweepRun.runId)?.cleanupCompletedAt).toBeUndefined();
+    },
+  );
+
+  it(
     "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
     { timeout: 35_000 },
     async () => {

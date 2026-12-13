@@ -1,9 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
-import { isIntermediateAssistantTranscriptMessage } from "../../agents/embedded-agent-runner/message-visibility.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
-import { stripContinuationSignal } from "../../auto-reply/continuation/signal.js";
 import {
   projectSessionRowTranscriptFields,
   sessionRowPreviewMessage,
@@ -19,12 +17,13 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
-import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
-import { defaultRuntime } from "../../runtime.js";
 import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
-import { isDeliveryMirrorAssistantMessage } from "../../sessions/transcript-visible-record.js";
+import {
+  extractLateSubagentBracketRunId,
+  stageLateSubagentBracketRunIdsForAgentDb,
+  withLateSubagentBracketStateFence,
+} from "../../state/late-subagent-bracket-fence.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
@@ -95,136 +94,6 @@ export {
   updateSqliteTranscriptEventJsonInTransaction,
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 
-function assistantMessageHasDelegateBracket(message: Record<string, unknown>): boolean {
-  if (
-    typeof message.text === "string" &&
-    stripContinuationSignal(message.text).signal?.kind === "delegate"
-  ) {
-    return true;
-  }
-  if (typeof message.content === "string") {
-    return stripContinuationSignal(message.content).signal?.kind === "delegate";
-  }
-  if (!Array.isArray(message.content)) {
-    return false;
-  }
-  return message.content.some(
-    (block) =>
-      isRecord(block) &&
-      block.type === "text" &&
-      typeof block.text === "string" &&
-      stripContinuationSignal(block.text).signal?.kind === "delegate",
-  );
-}
-
-function isSubagentRunCleanupCompletedInStateDb(
-  stateDb: ReturnType<typeof openOpenClawStateDatabase>["db"],
-  runId: string,
-): boolean {
-  const row: unknown = stateDb
-    .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
-    .get(runId);
-  if (!isRecord(row) || typeof row.payload_json !== "string") {
-    return false;
-  }
-  const parsed: unknown = JSON.parse(row.payload_json);
-  if (!isRecord(parsed)) {
-    return false;
-  }
-  return (
-    typeof parsed.cleanupCompletedAt === "number" ||
-    (isRecord(parsed.parentCompletion) &&
-      typeof parsed.parentCompletion.cleanupCompletedAt === "number")
-  );
-}
-
-function extractLateSubagentBracketRunId(event: TranscriptEvent): string | undefined {
-  if (!isRecord(event) || event.type !== "message" || !isRecord(event.message)) {
-    return undefined;
-  }
-  const message = event.message;
-  if (
-    message.role !== "assistant" ||
-    isDeliveryMirrorAssistantMessage(message) ||
-    message.endTurn === false ||
-    isIntermediateAssistantTranscriptMessage(message)
-  ) {
-    return undefined;
-  }
-  const openclawMeta = message["__openclaw"];
-  const rawRunId = isRecord(openclawMeta) ? openclawMeta.runId : undefined;
-  const runId = typeof rawRunId === "string" && rawRunId.trim() ? rawRunId.trim() : undefined;
-  if (!runId || !assistantMessageHasDelegateBracket(message)) {
-    return undefined;
-  }
-  return runId;
-}
-
-export function withLateSubagentBracketRunIdsStateFence<T>(
-  rawRunIds: Iterable<string>,
-  run: () => T,
-): T {
-  const runIds = new Set<string>(rawRunIds);
-  if (runIds.size === 0) {
-    return run();
-  }
-  let stateDb: ReturnType<typeof openOpenClawStateDatabase>["db"];
-  try {
-    stateDb = openOpenClawStateDatabase().db;
-  } catch (err) {
-    const msg = String(err);
-    if (msg.includes("no such table") || msg.includes("not open")) {
-      return run();
-    }
-    defaultRuntime.log(`[warn] Failed to open state DB for subagent_runs check: ${msg}`);
-    throw err;
-  }
-  const checkAndRun = (): T => {
-    for (const runId of runIds) {
-      let completed: boolean;
-      try {
-        completed = isSubagentRunCleanupCompletedInStateDb(stateDb, runId);
-      } catch (err) {
-        const msg = String(err);
-        if (msg.includes("no such table") || msg.includes("not open")) {
-          return run();
-        }
-        defaultRuntime.log(
-          `[warn] Failed to check subagent_runs cleanup state for ${runId}: ${msg}`,
-        );
-        throw err;
-      }
-      if (completed) {
-        defaultRuntime.log(
-          `[warn] Refusing late continuation delegate bracket append to completed subagent run ${runId}`,
-        );
-        throw new Error(
-          `Cannot append continuation delegate bracket to completed subagent run ${runId}`,
-        );
-      }
-    }
-    return run();
-  };
-  if (stateDb.isTransaction) {
-    return checkAndRun();
-  }
-  return runSqliteImmediateTransactionSync(stateDb, checkAndRun);
-}
-
-export function withLateSubagentBracketStateFence<T>(
-  events: readonly TranscriptEvent[],
-  run: () => T,
-): T {
-  const runIds = new Set<string>();
-  for (const event of events) {
-    const runId = extractLateSubagentBracketRunId(event);
-    if (runId) {
-      runIds.add(runId);
-    }
-  }
-  return withLateSubagentBracketRunIdsStateFence(runIds, run);
-}
-
 /** Returns the exact committed JSON, or false when an existing identity owns the event. */
 export function appendTranscriptEventInTransaction(
   database: OpenClawAgentDatabase,
@@ -241,6 +110,10 @@ export function appendTranscriptEventInTransaction(
         : "unknown";
   const persistedEvent =
     options.eventJson === undefined ? canonicalizeTranscriptEventMedia(event) : event;
+  const lateBracketRunId = extractLateSubagentBracketRunId(persistedEvent);
+  if (lateBracketRunId) {
+    stageLateSubagentBracketRunIdsForAgentDb(database.db, [lateBracketRunId]);
+  }
   return withLateSubagentBracketStateFence([persistedEvent], () =>
     withSqliteDatabaseWriteScope(
       database.db,
@@ -395,7 +268,6 @@ export function appendTranscriptEventInTransaction(
           row.preparedPayload = insertEvent.prepare(row);
           if (batch) {
             batch.events.push(row);
-            const lateBracketRunId = extractLateSubagentBracketRunId(persistedEvent);
             if (lateBracketRunId) {
               batch.lateBracketRunIds?.add(lateBracketRunId);
             }

@@ -36,6 +36,10 @@ import {
   getAgentDeletionDatabaseCleanup,
 } from "./agent-deletion-cleanup.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
+import {
+  clearStagedLateSubagentBracketRunIds,
+  withStagedLateSubagentBracketCommitFence,
+} from "./late-subagent-bracket-fence.js";
 import { retainAgentDatabase } from "./openclaw-agent-db-borrower.js";
 import type {
   OpenClawAgentDatabase,
@@ -232,7 +236,7 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     const { repairAdmission, singleStatement, ...writeOptions } = transactionOptions;
     const database = openAgentDatabase(options, undefined, undefined, repairAdmission);
     const deletionCommit = getAgentDeletionDatabaseCleanup(options)?.withCommit;
-    const withCommit = repairAdmission
+    const baseWithCommit = repairAdmission
       ? (commit: () => void) => {
           repairAdmission.assertCurrent?.();
           if (repairAdmission.expectedIdentity) {
@@ -245,28 +249,39 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           }
         }
       : deletionCommit;
+    const withCommit = (commit: () => void) => {
+      if (baseWithCommit) {
+        baseWithCommit(() => withStagedLateSubagentBracketCommitFence(database.db, commit));
+      } else {
+        withStagedLateSubagentBracketCommitFence(database.db, commit);
+      }
+    };
     const write = () => {
       assertAgentDeletionDatabaseCleanupAccess(database, options);
       assertAgentCreationClaimAccess(database, options);
       return operation(database);
     };
     // Cross-store cleanup guards and PostgreSQL writer custody retain their transaction.
-    if (singleStatement && !withCommit && !isPostgresSqlConnection(database.db)) {
+    if (singleStatement && !baseWithCommit && !isPostgresSqlConnection(database.db)) {
       return runWithSqliteBusyTimeout(
         database.db,
         writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         () => runSqliteSingleStatementSync(database.db, write),
       );
     }
-    return withSqlitePostCommitPublications(database.db, () =>
-      runSqliteImmediateTransactionSync(database.db, write, {
-        busyTimeoutMs: writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-        databaseLabel: database.path,
-        ...writeOptions,
-        operationLabel: writeOptions.operationLabel ?? "agent.write",
-        withCommit,
-      }),
-    );
+    try {
+      return withSqlitePostCommitPublications(database.db, () =>
+        runSqliteImmediateTransactionSync(database.db, write, {
+          busyTimeoutMs: writeOptions.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+          databaseLabel: database.path,
+          ...writeOptions,
+          operationLabel: writeOptions.operationLabel ?? "agent.write",
+          withCommit,
+        }),
+      );
+    } finally {
+      clearStagedLateSubagentBracketRunIds(database.db);
+    }
   }
 
   /** Released SDK guards may read SQLite; preserve their native open and integrity-resume checkpoints. */

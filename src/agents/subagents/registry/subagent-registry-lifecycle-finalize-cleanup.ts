@@ -1,3 +1,4 @@
+import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -7,6 +8,7 @@ import {
   resolveAnnounceCleanupOutcome,
   type SubagentAnnounceFlowOutcome,
 } from "../announce/subagent-announce-obligation.js";
+import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
 import { settleSubagentCompletionInHistory } from "../completion/subagent-completion-admission.store.js";
 import {
   ensureCompletionState,
@@ -478,6 +480,64 @@ async function finishSubagentCleanup(
     finalizeDelivery: args.finalizeDelivery,
   });
   entry = getCurrentSubagentRunOwner(context.options.runs, entry) ?? entry;
+  // Post-commit sweep: because writers hold the state.db IMMEDIATE fence through their
+  // agent.db COMMIT, any bracket accepted before cleanupCompletedAt committed is now
+  // durably visible in agent.db. If a bracket is found OR the sweep fails/is unavailable,
+  // reopen cleanup as incomplete/pending so custody is never silently lost.
+  const shouldSweepPostCommitBracket =
+    entry.execution.outcome?.status === "ok" &&
+    entry.continuationBracketResolvedAt === undefined &&
+    typeof entry.cleanupCompletedAt === "number" &&
+    (entry.completion?.terminalReply !== undefined ||
+      typeof entry.completion?.resultText === "string" ||
+      typeof entry.completion?.fallbackResultText === "string");
+  if (shouldSweepPostCommitBracket && cleanupOwnerCurrent()) {
+    let reopenForBracketOrFailure: boolean;
+    try {
+      const raw = await readSubagentRunAnnounceResult(entry, () =>
+        getCurrentSubagentRunOwner(context.options.runs, entry),
+      );
+      if (raw.authoritativeSourceUnavailable || !raw.continuationParts?.length) {
+        reopenForBracketOrFailure = true;
+      } else {
+        reopenForBracketOrFailure = raw.continuationParts.some(
+          (part) => stripContinuationSignal(part).signal?.kind === "delegate",
+        );
+      }
+    } catch {
+      reopenForBracketOrFailure = true;
+    }
+    if (reopenForBracketOrFailure && cleanupOwnerCurrent()) {
+      entry = await commitSubagentLifecycleMutation(context, {
+        entry,
+        stateContext,
+        assertCurrent: () => {
+          assertSubagentRegistryWriteSourceCurrent(stateContext);
+          const current = getCurrentSubagentRunOwner(context.options.runs, entry);
+          assertSubagentRegistryWriteOutcomeKnown(
+            [current?.runId ?? entry.runId],
+            stateContext.admission,
+          );
+          if (current) {
+            entry = current;
+          }
+        },
+        mutate: (draft) => {
+          draft.continuationElectionPending = true;
+          draft.cleanupHandled = false;
+          draft.cleanupCompletedAt = undefined;
+        },
+      });
+      scheduleResumeSubagentRun(
+        context,
+        entry,
+        MIN_ANNOUNCE_RETRY_DELAY_MS,
+        cleanupGeneration,
+        stateContext,
+      );
+      return;
+    }
+  }
   const endedHookOwnerCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
     return cleanupOwnerCurrent() && context.sessionEffectsHostCurrent(entry);
