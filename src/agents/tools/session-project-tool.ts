@@ -23,12 +23,10 @@ const DESCRIPTION =
   "Pass checkout to copy the current commit and unsaved changes from a project clone in the workspace. Otherwise start from the project's default branch. " +
   "Original files and links stay in place. Move only once. Finish or stop background exec, unfinished children, open terminals, and other runs before moving.";
 
-/** The operator driving this run; owner and channel runs have none. */
 function currentOperator() {
   return resolveGatewayToolOperatorSelection().operatorAuthority;
 }
 
-/** Project access for this run's operator: their scopes and their role's project grants. */
 async function currentProjectRequester(cfg: OpenClawConfig) {
   const { resolveRunProjectRequester } = await import("../../gateway/project-access.js");
   return resolveRunProjectRequester(cfg, { operatorAuthority: currentOperator() });
@@ -54,7 +52,6 @@ export function createSessionProjectTool(
   return {
     label: "Session Project",
     name: "session_project",
-    // The move yields this turn, which a Code Mode exec cannot carry.
     async: false,
     catalogMode: "direct-only",
     description: listOnly
@@ -86,7 +83,6 @@ export function createSessionProjectTool(
           projects: await listSessionProjects(cfg, await currentProjectRequester(cfg)),
         });
       }
-      // A retained tool definition can outlive the prompt that advertised it.
       if (isHomeProjectSession(context.getRuntimeConfig(), caller.agentId, caller.sessionKey)) {
         throw new ToolInputError(
           "Home stays in the agent workspace. Start a separate session for project work.",
@@ -131,7 +127,6 @@ export function createSessionProjectTool(
         requestOwners,
         onYield: options.onYield,
         signal,
-        // The move runs after this turn ends, still for the person who asked for it.
         retainRequester: true,
         resumeInMovedWorkspace: true,
         fenceSuccessors: true,
@@ -142,8 +137,6 @@ export function createSessionProjectTool(
             session,
             carrySource: carrySandbox
               ? async ({ assertCurrent: assertCarryCurrent, skillsSnapshot }) => {
-                  // The initiating turn has settled. Acquire the same workspace
-                  // under the handoff's authority, for the duration of the move.
                   const { resolveSandboxContext } = await import("../sandbox/context.js");
                   const sandbox = await resolveSandboxContext({
                     config: context.getRuntimeConfig(),
