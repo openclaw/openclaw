@@ -520,16 +520,17 @@ describe("plugin-state-store.runtime", () => {
       };
       const open = (maxEntries: number) => {
         const options = { namespace: "receiver", maxEntries, env: state.env };
-        switch (entrypoint) {
-          case "runtime":
-            return runtime.openKeyedStoreV2<string>(options, authority);
-          case "direct":
-            return createPluginStateKeyedStoreV2<string>(pluginId, options, authority);
-          case "core":
-            return createCorePluginStateKeyedStoreV2<string>(
-              { ...options, ownerId: `core:${pluginId}` },
-              authority,
-            );
+        if (entrypoint === "runtime") {
+          return runtime.openKeyedStoreV2<string>(options, authority);
+        }
+        if (entrypoint === "direct") {
+          return createPluginStateKeyedStoreV2<string>(pluginId, options, authority);
+        }
+        if (entrypoint === "core") {
+          return createCorePluginStateKeyedStoreV2<string>(
+            { ...options, ownerId: `core:${pluginId}` },
+            authority,
+          );
         }
         return runtime.openKeyedStore<string>(options).withCurrent!(authority);
       };
