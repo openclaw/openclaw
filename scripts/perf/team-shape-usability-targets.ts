@@ -184,7 +184,7 @@ export function judgeUsabilityTargets(
       ? "no restart in this run"
       : !restartEvidenceComplete
         ? "incomplete restart evidence"
-        : `${restarts.length - late.length} of ${restarts.length} in time; slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms of ${Math.min(...restarts.map((r) => r.deadlineMs))} ms`,
+        : `${restarts.length - late.length} of ${restarts.length} in time; slowest ${Math.max(...restarts.map((r) => r.shutdownMs))} ms; shortest deadline ${Math.min(...restarts.map((r) => r.deadlineMs))} ms`,
     verdict: !restarts.length
       ? "NOT APPLICABLE"
       : judged(restartEvidenceComplete ? late.length === 0 : undefined),

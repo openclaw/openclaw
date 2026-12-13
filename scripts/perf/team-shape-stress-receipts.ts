@@ -58,7 +58,7 @@ export function createTeamStressFanoutReceipts(
   clientCount: number,
   injectionKeys: string[],
   options: {
-    optionalRosterClient?: (client: number) => boolean;
+    optionalRosterClient?: (client: number, sessionKey: string) => boolean;
     requiresBody?: (client: number, sessionKey: string) => boolean;
   } = {},
 ) {
@@ -176,7 +176,9 @@ export function createTeamStressFanoutReceipts(
           );
         }
         for (const [identity, counts] of sessionReceipts.get(key) ?? []) {
-          const required = counts.findIndex((_, client) => !options.optionalRosterClient?.(client));
+          const required = counts.findIndex(
+            (_, client) => !options.optionalRosterClient?.(client, key),
+          );
           const witness = Math.max(0, required);
           const expected = counts[witness]!;
           const optional = required < 0 ? 0 : (optionalToolBodies.get(identity)?.[witness] ?? 0);
@@ -185,7 +187,7 @@ export function createTeamStressFanoutReceipts(
             counts.some(
               (count, client) =>
                 count > expected ||
-                count < expected - (options.optionalRosterClient?.(client) ? optional : 0),
+                count < expected - (options.optionalRosterClient?.(client, key) ? optional : 0),
             )
           ) {
             throw new Error(`incomplete foreground fanout ${identity}: ${JSON.stringify(counts)}`);

@@ -90,6 +90,25 @@ it("allows a proven optional tool omission, but no loss for exact or full-body v
   expect(() => check([0, 1], receipt, "sessions.changed")).toThrow("incomplete foreground fanout");
 });
 
+it("uses each session's subscription when checking a roster-only tool omission", () => {
+  const receipts = createTeamStressFanoutReceipts(2, [], {
+    optionalRosterClient: (i, key) => i === 0 && key === "child",
+  });
+  const receive = (index: number, key: string) =>
+    receipts.observe(index, "session.message", {
+      sessionKey: key,
+      messageId: "1",
+      session: { hasActiveRun: true },
+      message: { role: "toolResult", toolName: "read", isError: false },
+    });
+  receipts.trackForeground(["child"], false);
+  receive(1, "child");
+  expect(() => receipts.assertComplete()).not.toThrow();
+  receipts.trackForeground(["parent"], false);
+  receive(1, "parent");
+  expect(() => receipts.assertComplete()).toThrow("incomplete foreground fanout");
+});
+
 it("rejects a bodyless envelope delivered to a required full-body viewer", () => {
   const receipts = createTeamStressFanoutReceipts(3, [], {
     optionalRosterClient: (i) => i === 2,

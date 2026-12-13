@@ -37,6 +37,7 @@ import {
   publicKeyRawBase64UrlFromEd25519Pem,
   signEd25519Payload,
 } from "../../src/infra/ed25519-signature.js";
+import { writePrivateTextFileAtomicSync } from "../../src/infra/private-file-store.js";
 import { encodePngRgba } from "../../src/media/png-encode.js";
 import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
@@ -1300,8 +1301,8 @@ const teamStressFanout = values["team-stress"]
           (index < exactClients && keys.includes(key)) ||
           !clientConnectParams[index]?.caps.includes("roster-message-bodies-optional"),
         optionalRosterClient: values["skip-foreground-fanout-check"]
-          ? (index) =>
-              index >= exactClients &&
+          ? (index, key) =>
+              !(index < exactClients && keys.includes(key)) &&
               clientConnectParams[index]?.caps.includes("roster-message-bodies-optional") === true
           : undefined,
       },
@@ -2344,7 +2345,7 @@ if (operatorToken) {
   }
   cfg.gateway = { ...cfg.gateway, auth: { mode: "token", token: operatorToken } };
 }
-writeFileSync(configPath, JSON.stringify(cfg));
+writePrivateTextFileAtomicSync(configPath, JSON.stringify(cfg), path.dirname(configPath));
 const chunk = values["answer-chunk"];
 function createTextResponse(chunks: string[], phase?: "commentary") {
   const text = chunks.join("");

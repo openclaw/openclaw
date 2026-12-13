@@ -727,12 +727,18 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             stormRequested: options.refusedCallStorm !== undefined,
             preloadRequested: options.gatewayPreload !== undefined,
           });
-          targets[runName] = judgeUsabilityTargets(measurements[runName], baseline);
+          if (!options.smoke) {
+            targets[runName] = judgeUsabilityTargets(measurements[runName], baseline);
+          }
           writeFileSync(
             path.join(options.output, "campaign.json"),
             JSON.stringify(manifest, null, 2),
           );
-          console.log(formatUsabilityTargets(`USABILITY TARGETS ${runName}`, targets[runName]));
+          if (options.smoke) {
+            console.log(`SETUP ONLY ${runName}: observations retained; no performance verdict`);
+          } else {
+            console.log(formatUsabilityTargets(`USABILITY TARGETS ${runName}`, targets[runName]!));
+          }
         }
       }
     }
