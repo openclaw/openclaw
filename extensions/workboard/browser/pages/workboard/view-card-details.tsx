@@ -42,6 +42,7 @@ import {
   technicalDetailsData,
 } from "./view-card-detail-records.tsx";
 import { CardDiscardDialog } from "./view-card-modal.tsx";
+import { CardReviewRequests } from "./view-card-review-requests.tsx";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import { CardWaitingReason } from "./view-card-waiting.tsx";
 import { EventAttributionRow } from "./view-event-attribution.tsx";
@@ -517,6 +518,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                       onNavigate={navigateAutomation}
                       workboard={props}
                     />
+                    <CardReviewRequests card={card()} />
                     <section
                       class={[
                         "workboard-detail__execution",

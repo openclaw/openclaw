@@ -393,6 +393,10 @@ function readMetadata(
     | undefined;
   // SAFETY: insertCard serializes WorkboardMetadata.review unchanged.
   const review = parseJson(row.review_json) as WorkboardMetadata["review"] | undefined;
+  // SAFETY: insertCard serializes WorkboardMetadata.reviewRequests unchanged.
+  const reviewRequests = parseJson(row.review_requests_json) as
+    | WorkboardMetadata["reviewRequests"]
+    | undefined;
   return optional(
     definedFields({
       attempts,
@@ -422,6 +426,7 @@ function readMetadata(
       stale: stale || undefined,
       interaction: interaction || undefined,
       review: review || undefined,
+      reviewRequests: reviewRequests || undefined,
       lifecycleStatusSourceUpdatedAt: numberValue(row, "lifecycle_status_source_updated_at"),
       failureCount: numberValue(row, "failure_count"),
     }),

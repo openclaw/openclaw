@@ -5922,6 +5922,65 @@ workboard-inline-text {
   font-size: 0.75rem;
 }
 
+/* Review-request rows: a document a human must review, its deep link in a new tab, and a
+   done row damped to --muted while staying readable. */
+.workboard-review-requests__list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workboard-review-requests__row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  border-radius: 6px;
+  font-size: 0.82rem;
+}
+
+.workboard-review-requests__row--done {
+  color: var(--muted);
+}
+
+.workboard-review-requests__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workboard-review-requests__status,
+.workboard-review-requests__reason-label {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.workboard-review-requests__reason {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.workboard-review-requests__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.workboard-review-requests__action.btn {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-color: var(--muted);
+  font-size: 0.75rem;
+}
+
 /* In-app attachment viewer (docs/ui: "Anhang ansehen"). The dialog sits on --bg-elevated,
    so the body keeps the drawer's text colour and only the image needs a frame. */
 .workboard-attachment-viewer {

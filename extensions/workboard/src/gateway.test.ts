@@ -255,6 +255,8 @@ describe("workboard gateway methods", () => {
       "workboard.cards.attachments.delete",
       "workboard.cards.workerLog",
       "workboard.cards.protocolViolation",
+      "workboard.reviewRequests.upsert",
+      "workboard.reviewRequests.resolve",
       "workboard.cards.archive",
       "workboard.cards.export",
     ]);

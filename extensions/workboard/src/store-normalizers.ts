@@ -74,6 +74,10 @@ import type {
   WorkboardProofInput,
   WorkboardWorkerLogInput,
 } from "./store-inputs.js";
+import {
+  assertReviewRequestsFitMetadataBudget,
+  resolveWorkboardReviewRequests,
+} from "./store-review-requests.js";
 import { assertReviewFitsMetadataBudget, resolveWorkboardReview } from "./store-review.js";
 import { normalizeWorkboardAsk, normalizeWorkboardAskKind } from "./workboard-operator-ask.js";
 import { isAbsoluteWorkspacePath } from "./workspace-path.js";
@@ -1057,7 +1061,11 @@ export function normalizeMetadata(
 ): WorkboardMetadata {
   if (!isRecord(value) && !options.automationLaunch) {
     // No patch means no review write: a stored review must not refuse an unrelated write.
-    return trimMetadataToBudget(fallback, { ...options, reviewWritten: false });
+    return trimMetadataToBudget(fallback, {
+      ...options,
+      reviewWritten: false,
+      reviewRequestsWritten: false,
+    });
   }
   const record = isRecord(value) ? value : {};
   // The review family owns its own validation and bounds in `store-review.ts`; both
@@ -1065,6 +1073,9 @@ export function normalizeMetadata(
   // resolved flag says whether *this write* introduced review data - the budget guard is
   // gated on the write, never on the card merely holding a review.
   const resolvedReview = resolveWorkboardReview(record, fallback.review);
+  // The review-request family is its own field family with its own bounds; its flag says
+  // whether *this write* introduced review-request data, exactly like the review flag.
+  const resolvedReviewRequests = resolveWorkboardReviewRequests(record, fallback.reviewRequests);
   const stale = isRecord(record.stale) ? record.stale : null;
   // Archival is a transition owned by archive(), which appends the matching
   // `archived` event. Callers that cannot produce that event (create) must not
@@ -1171,6 +1182,9 @@ export function normalizeMetadata(
     // The review family owns its own validation and bounds in `store-review.ts`; both
     // card writers funnel through here, so its two rules sit at the write path.
     review: resolvedReview.review,
+    // The review-request family owns its own validation and bounds too; both card writers
+    // funnel through here, so its rules sit at the write path next to the review's.
+    reviewRequests: resolvedReviewRequests.reviewRequests,
     lifecycleStatusSourceUpdatedAt: hasLifecycleStatusSourceUpdatedAt
       ? normalizeTimestamp(record.lifecycleStatusSourceUpdatedAt, 0)
       : fallback.lifecycleStatusSourceUpdatedAt,
@@ -1180,6 +1194,7 @@ export function normalizeMetadata(
   return trimMetadataToBudget(normalized, {
     ...options,
     reviewWritten: resolvedReview.reviewWritten,
+    reviewRequestsWritten: resolvedReviewRequests.reviewRequestsWritten,
   });
 }
 
@@ -1285,6 +1300,11 @@ export function trimMetadataToBudget(
      * status settle) on a card that happens to hold a review keeps the trim it always had.
      */
     reviewWritten?: boolean;
+    /**
+     * True when this write carries review-request data that was not already stored. Only
+     * then does the review-request budget guard run, for the same reason as `reviewWritten`.
+     */
+    reviewRequestsWritten?: boolean;
   } = {},
 ): WorkboardMetadata {
   let next = removeUndefinedMetadataFields(metadata);
@@ -1294,6 +1314,10 @@ export function trimMetadataToBudget(
   // introducing review data - a stored review is not ground for refusing a comment.
   if (options.reviewWritten) {
     assertReviewFitsMetadataBudget(next, metadataByteSize, MAX_CARD_METADATA_BYTES);
+  }
+  // The review-request family gets the same terminal guard, gated on its own write.
+  if (options.reviewRequestsWritten) {
+    assertReviewRequestsFitMetadataBudget(next, metadataByteSize, MAX_CARD_METADATA_BYTES);
   }
   while (metadataByteSize(next) > MAX_CARD_METADATA_BYTES) {
     const currentSize = metadataByteSize(next);

@@ -5,12 +5,13 @@ import type {
   WorkboardEvent,
   WorkboardInteractionSurface,
   WorkboardLaunchState,
+  WorkboardReviewRequest,
   WorkboardVerification,
   WorkboardWorkspace,
   WorkboardWorkspaceAccess,
 } from "@openclaw/workboard-contract";
-import type { WorkboardOwnerSlot } from "./persistence-types.js";
 import type { WorkboardClassificationChange } from "./classification-palette.js";
+import type { WorkboardOwnerSlot } from "./persistence-types.js";
 
 type WorkboardCardInput = {
   title?: unknown;
@@ -96,6 +97,14 @@ export type WorkboardUpdateCardOptions = {
    * make room for the review (R27/A9).
    */
   reviewWritten?: boolean;
+  /**
+   * Whether *this write* introduces review-request data, i.e. whether the review-request
+   * budget guard applies. Resolved by `updateCard` from the patch via
+   * `reviewRequestsWrittenInPatch`, never supplied by a caller: the metadata trims that
+   * run after `normalizeMetadata` have to carry it too, or a later unguarded trim would
+   * still drop a comment or a proof to make room for the list.
+   */
+  reviewRequestsWritten?: boolean;
   onClassifications?: (change: WorkboardClassificationChange) => void;
 };
 export type WorkboardCommentInput = { body?: unknown };
@@ -118,6 +127,31 @@ export type WorkboardArtifactInput = {
   url?: unknown;
   path?: unknown;
   mimeType?: unknown;
+};
+export type WorkboardReviewRequestUpsertInput = {
+  documentId?: unknown;
+  label?: unknown;
+  reason?: unknown;
+  link?: unknown;
+  requestedBy?: unknown;
+  /** Stable entry id; defaults to `documentId`. */
+  id?: unknown;
+};
+export type WorkboardReviewRequestResolveInput = {
+  id?: unknown;
+  documentId?: unknown;
+  status?: unknown;
+  remove?: unknown;
+};
+/**
+ * One review-request mutation's outcome. `changed: false` is the replay: nothing was
+ * written, so the card keeps its `updatedAt` and no event was appended. `entry` is the
+ * entry the call created, updated, or found unchanged; absent after a removal.
+ */
+export type WorkboardReviewRequestMutationResult = {
+  card: WorkboardCard;
+  entry?: WorkboardReviewRequest;
+  changed: boolean;
 };
 export type WorkboardAttachmentInput = {
   fileName?: unknown;

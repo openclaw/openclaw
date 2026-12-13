@@ -39,6 +39,7 @@ import {
 } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
+import type { WorkboardReviewRequestMutationResult } from "./store-inputs.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
 import { assertSupportedMetadataKeys } from "./store-metadata-keys.js";
 import { WorkboardCardConflictError, WorkboardStore } from "./store.js";
@@ -108,6 +109,18 @@ function readId(params: Record<string, unknown>): string {
     return value.trim();
   }
   throw new Error("id is required.");
+}
+
+/**
+ * Card id for the review-request methods. Named `cardId` because those params carry an
+ * entry `id` of their own, so the flat card-mutation `id` convention cannot be read.
+ */
+function readCardIdParam(params: Record<string, unknown>): string {
+  const value = params.cardId;
+  if (typeof value === "string" && value.trim()) {
+    return value.trim();
+  }
+  throw new Error("cardId is required.");
 }
 
 function readOptionalPositiveInteger(value: unknown, fieldName: string): number | undefined {
@@ -759,6 +772,26 @@ export function registerWorkboardGatewayMethods(params: {
   });
   cardMutation("workerLog", (id, input) => store.addWorkerLog(id, input));
   cardMutation("protocolViolation", (id, input) => store.recordProtocolViolation(id, input));
+  // The review-request family runs behind its own namespace: those params carry an entry
+  // `id` of their own, so the flat `workboard.cards.*` reading of `id` cannot apply. The
+  // card is `cardId` here, matching the workboard_review_request tools.
+  const reviewRequestMutation = (
+    method: string,
+    mutate: (
+      id: string,
+      input: Record<string, unknown>,
+    ) => Promise<WorkboardReviewRequestMutationResult>,
+  ) =>
+    register(`workboard.reviewRequests.${method}`, WRITE_SCOPE, async ({ params: input }) => {
+      const result = await mutate(readCardIdParam(input), input);
+      return {
+        card: redactClaimToken(result.card),
+        ...(result.entry ? { entry: result.entry } : {}),
+        changed: result.changed,
+      };
+    });
+  reviewRequestMutation("upsert", (id, input) => store.upsertReviewRequest(id, input));
+  reviewRequestMutation("resolve", (id, input) => store.resolveReviewRequest(id, input));
   register("workboard.cards.archive", WRITE_SCOPE, ({ params: input }) =>
     redactCardResult(
       store.archive(readId(input), input.archived, {

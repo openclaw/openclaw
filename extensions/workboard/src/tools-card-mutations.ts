@@ -64,13 +64,7 @@ export function createWorkboardCardMutations(
     return {
       record,
       id,
-      scope: {
-        ownerId,
-        token,
-        runId,
-        ...(agentId ? { agentId } : {}),
-        ...(interaction ? { interaction: { ...interaction, at: Date.now(), runId } } : {}),
-      },
+      scope: mutationScope(record),
       card,
     };
   };
@@ -81,12 +75,32 @@ export function createWorkboardCardMutations(
       // Nest cards so their status cannot be mistaken for the tool result's status.
       return jsonResult({ card: redactClaimToken(await mutate(id, record, scope, card)) });
     };
+  // The claim scope every card-tool write carries: the caller's owner/run identity, an
+  // optional token, and the server-resolved interaction stamp. The claim check itself
+  // lives in the store methods, which re-read it on the queued card.
+  const mutationScope = (record: Record<string, unknown>) => ({
+    ownerId,
+    token: readStringValue(record.token),
+    runId,
+    ...(agentId ? { agentId } : {}),
+    ...(interaction ? { interaction: { ...interaction, at: Date.now(), runId } } : {}),
+  });
   return {
     readCardId: async (rawParams: unknown) => {
       const record = asRecord(rawParams);
       return readStringParam(record, "id") ?? (await readCard(record)).id;
     },
     readScopedCardToolParams: (rawParams: unknown) => readParams(rawParams),
+    /**
+     * Review-request tools name the card `cardId` because an entry has an `id` of its own
+     * (and no card binding: the review-request flow always names its card).
+     */
+    readReviewRequestToolParams: async (rawParams: unknown) => {
+      const record = asRecord(rawParams);
+      const cardId = readStringParam(record, "cardId", { required: true });
+      const card = await store.requireCardByIdOrPrefix(cardId);
+      return { record, id: card.id, scope: mutationScope(record), card };
+    },
     scopedCardMutation: cardMutation,
     claimedCardMutation: (mutate: WorkboardCardMutation) => cardMutation(mutate, true),
   };

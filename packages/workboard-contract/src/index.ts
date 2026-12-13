@@ -234,6 +234,35 @@ export type WorkboardReviewSession = {
   overall?: WorkboardReviewVerdict;
 };
 
+/** Review requests: documents a human must review; the card's own status is never one of these. */
+export const WORKBOARD_REVIEW_REQUEST_STATUSES = ["open", "done"] as const;
+export type WorkboardReviewRequestStatus = (typeof WORKBOARD_REVIEW_REQUEST_STATUSES)[number];
+
+/**
+ * One document a human was asked to review, with the deep link that opens it in the owning
+ * surface and its own open/done lifecycle. Resolving a request never moves the card's
+ * status. Own field family (`metadata.reviewRequests` -> `review_requests_json`), separate
+ * from `WorkboardReviewSession`, which annotates a document rather than pointing at one.
+ */
+export type WorkboardReviewRequest = {
+  /** Stable entry id; defaults to the document id when the caller names none. */
+  id: string;
+  /** OpenReview document id the request points at. */
+  documentId: string;
+  /** Document name shown on the card. */
+  label: string;
+  /** Short reason the review is needed. */
+  reason?: string;
+  /** Deep link into the OpenReview editor; site-relative path or http(s) URL. */
+  link: string;
+  status: WorkboardReviewRequestStatus;
+  createdAt: number;
+  updatedAt?: number;
+  requestedBy?: string;
+  /** When the request was reported done; cleared when it is re-opened. */
+  completedAt?: number;
+};
+
 export type WorkboardRunAttempt = {
   id: string;
   status: WorkboardAttemptStatus;
@@ -666,6 +695,12 @@ export type WorkboardMetadata = {
    * carries it replaces it wholesale, and every write passes the store's review rules.
    */
   review?: WorkboardReviewSession;
+  /**
+   * Documents a human must review, each with its own deep link and open/done status. One
+   * list per card; a write that carries it replaces it wholesale, and every write passes
+   * the store's review-request rules. Resolving an entry never moves the card's status.
+   */
+  reviewRequests?: WorkboardReviewRequest[];
 };
 
 export type WorkboardCard = {
