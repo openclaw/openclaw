@@ -1,18 +1,26 @@
 import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
+import { readSessionRuntimeOwnership } from "../agents/harness/session-runtime-ownership.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeStoredOverrideModel } from "../agents/model-selection-persisted.js";
+import {
+  buildModelAliasIndex,
+  resolveModelRefFromString,
+} from "../agents/model-selection-shared.js";
 import { parseModelRef } from "../agents/model-selection.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveSessionModelOverrideRouteResolution } from "../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { normalizeSessionSearchLiteral } from "../shared/session-search-text.js";
+import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
 import { addSessionListSearchModelFields } from "./session-list-search-fields.js";
 import type { SessionRuntimeResolution } from "./session-runtime-resolution.js";
@@ -150,19 +158,37 @@ export function prepareSessionRowModelSearch(
       add(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
     }
   }
+  const mappedModels = new Set(
+    Object.values(params.cfg.channels?.modelByChannel ?? {}).flatMap((channelMap) =>
+      Object.values(channelMap),
+    ),
+  );
   for (const agentId of agents) {
     const catalog =
       params.modelCatalog instanceof Map ? params.modelCatalog.get(agentId) : undefined;
     const snapshot = readPreparedGatewayModelMetadata(params.cfg, catalog);
     metadata.add(snapshot);
     for (const allowPluginNormalization of [false, true]) {
+      const modelContext = { allowPluginNormalization, manifestPlugins: snapshot ?? [] };
       const selected = resolveSessionConfiguredDefault(params.cfg, agentId, {
-        allowPluginNormalization,
-        manifestPlugins: snapshot ?? [],
+        ...modelContext,
         configuredDefaultModelByAgent: params.rowContext.configuredDefaultModelByAgent,
       });
       defaults.add(selected.provider);
       ref(selected.provider, selected.model);
+      if (mappedModels.size > 0) {
+        const selection = {
+          ...modelContext,
+          cfg: params.cfg,
+          agentId,
+          defaultProvider: selected.provider,
+        };
+        const aliasIndex = buildModelAliasIndex(selection);
+        for (const raw of mappedModels) {
+          const mapped = resolveModelRefFromString({ ...selection, raw, aliasIndex })?.ref;
+          ref(mapped?.provider, mapped?.model);
+        }
+      }
     }
     for (const [id, model] of Object.entries(params.cfg.agents?.entries?.[agentId]?.models ?? {})) {
       ref(undefined, id);
@@ -298,21 +324,66 @@ export function readSessionRowModelFacts(params: {
   const metadataSnapshot = preparedCatalog
     ? readPreparedGatewayModelMetadata(cfg, preparedCatalog)
     : params.preparedModelMetadata;
+  const modelContext = {
+    allowPluginNormalization: !lightweight,
+    manifestPlugins: metadataSnapshot === null ? [] : metadataSnapshot,
+  };
+  const ownership =
+    params.preparedRuntimeOwnership === undefined
+      ? readSessionRuntimeOwnership({
+          config: cfg,
+          agentId,
+          sessionKey: key,
+          sessionEntry: source.entry,
+        })
+      : params.preparedRuntimeOwnership;
   const selectedModel = resolveSessionSelectedModelRef({
+    ...modelContext,
     cfg,
     sessionKey: key,
     source,
     agentId,
     rowContext,
-    preparedRuntimeOwnership: params.preparedRuntimeOwnership,
-    allowPluginNormalization: !lightweight,
-    manifestPlugins: metadataSnapshot === null ? [] : metadataSnapshot,
+    preparedRuntimeOwnership: ownership ?? null,
   });
   const { provider, model } = selectedModel;
+  // Report the reply's channel-mapped selection from persisted conversation facts. Do not
+  // feed it back into placement, catalog/runtime policy, or the shared session selector.
+  const entry = source.entry;
+  let reportedSelectedModel: { provider: string; model: string } = selectedModel;
+  if (
+    cfg.channels?.modelByChannel &&
+    entry &&
+    !ownership?.modelRef &&
+    !selectedModel.storedOverrideSource &&
+    !entry.modelOverride?.trim() &&
+    !entry.providerOverride?.trim() &&
+    !isModelSelectionLocked(entry)
+  ) {
+    const origin = sessionDeliveryOrigin(entry);
+    const mapped = resolveChannelModelOverride({
+      cfg,
+      channel: sessionDeliveryChannel(entry),
+      groupId: entry.groupId,
+      groupChatType: entry.chatType,
+      groupChannel: entry.groupChannel,
+      groupSubject: entry.subject,
+      parentSessionKey: entry.parentSessionKey,
+      directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
+    });
+    if (mapped) {
+      const selection = { ...modelContext, cfg, agentId, defaultProvider: provider };
+      reportedSelectedModel =
+        resolveModelRefFromString({
+          ...selection,
+          raw: mapped.model,
+          aliasIndex: buildModelAliasIndex(selection),
+        })?.ref ?? selectedModel;
+    }
+  }
   const rowModelIdentity = resolveSessionDisplayModelIdentityRefCached({
     cfg,
-    provider,
-    model,
+    ...reportedSelectedModel,
     metadataSnapshot,
     rowContext,
   });
@@ -340,6 +411,7 @@ export function readSessionRowModelFacts(params: {
   });
   return {
     selectedModel,
+    reportedSelectedModel,
     rowModelIdentity,
     thinkingProjection,
     catalogEntry:

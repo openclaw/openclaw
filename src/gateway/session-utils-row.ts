@@ -127,21 +127,26 @@ export function readSessionRowInputs(params: {
     params.rowContext ??
     buildSessionListRowMetadataContext({ now, sessionKeys: [key, ...Object.keys(store)] });
   const displayName = resolveGatewaySessionDisplayName(key, entry);
-  const { selectedModel, rowModelIdentity, thinkingProjection, catalogEntry } =
-    readSessionRowModelFacts({
-      cfg,
-      key,
-      entry,
-      preparedAcpMeta: params.preparedAcpMeta,
-      preparedRuntimeOwnership: params.preparedRuntimeOwnership,
-      runtimeResolution: params.runtimeResolution,
-      preparedModelMetadata: params.preparedModelMetadata,
-      source: params.modelSource ?? { entry, readSourceEntry: (parentKey) => store[parentKey] },
-      agentId,
-      rowContext,
-      modelCatalog: params.modelCatalog,
-      lightweightListRow: lightweight,
-    });
+  const {
+    selectedModel,
+    reportedSelectedModel,
+    rowModelIdentity,
+    thinkingProjection,
+    catalogEntry,
+  } = readSessionRowModelFacts({
+    cfg,
+    key,
+    entry,
+    preparedAcpMeta: params.preparedAcpMeta,
+    preparedRuntimeOwnership: params.preparedRuntimeOwnership,
+    runtimeResolution: params.runtimeResolution,
+    preparedModelMetadata: params.preparedModelMetadata,
+    source: params.modelSource ?? { entry, readSourceEntry: (parentKey) => store[parentKey] },
+    agentId,
+    rowContext,
+    modelCatalog: params.modelCatalog,
+    lightweightListRow: lightweight,
+  });
   const freshSessionTotalTokens = resolveFreshSessionTotalTokens(entry);
   const usageByFallbackModel =
     params.skipTranscriptUsageFallback !== true
@@ -170,7 +175,7 @@ export function readSessionRowInputs(params: {
     activeModel: params.activeModel,
     terminalModel: params.terminalModel,
     storeAgentId: params.storeAgentId,
-    selectedModel,
+    selectedModel: reportedSelectedModel,
     projectedAgentRuns: (rowContext.projectedAgentRuns ??= buildProjectedAgentRunIndex()),
     entry,
     agentId,
