@@ -87,35 +87,29 @@ describe("tool result ordering", () => {
       mode: "progress",
       seed: "spawn-progress",
       preparedItems: true,
+      replaceDispatchedParentRows: true,
       entry: { streaming: { mode: "progress", progress: { toolProgress: true } } },
       update: () => true,
       deleteCurrent,
     });
-    const expectRow = (status: string) => [
-      expect.objectContaining({ toolName: "sessions_spawn", status }),
-    ];
     const wrapperVisible = createDeferred();
     const childVisible = createDeferred();
     const release = createDeferred();
-    const wrapperCompleted = createDeferred();
+    const wrapperDone = createDeferred();
+    const row = (status: string) => expect.objectContaining({ toolName: "sessions_spawn", status });
+    const onItemEvent = async (item: Parameters<typeof draft.pushItemEvent>[0]) => {
+      await draft.pushItemEvent(item);
+      if (item.phase === "start") {
+        (item.itemId === "tool:outer-spawn" ? wrapperVisible : childVisible).resolve();
+      } else if (item.itemId === "tool:outer-spawn" && item.status === "completed") {
+        wrapperDone.resolve();
+      }
+    };
     const onAgentEvent = createAgentRunEventHandler({
       turn: {
         sessionCtx: {},
         typingSignals: { signalToolStart: async () => {} },
-        opts: {
-          onItemEvent: async (item: Parameters<typeof draft.pushItemEvent>[0]) => {
-            await draft.pushItemEvent(item);
-            if (item.phase === "start") {
-              (item.itemId === "tool:outer-spawn" ? wrapperVisible : childVisible).resolve();
-            } else if (
-              item.itemId === "tool:outer-spawn" &&
-              item.status === "completed" &&
-              !(item.hideFromChannelProgress || item.suppressChannelProgress)
-            ) {
-              wrapperCompleted.resolve();
-            }
-          },
-        },
+        opts: { onItemEvent },
       } as AgentTurnParams,
       lifecycleBackstop: createAgentLifecycleTerminalBackstop({
         runId: "spawn-progress",
@@ -173,7 +167,7 @@ describe("tool result ordering", () => {
         },
       });
       await Promise.race([childVisible.promise, run]);
-      expect(draft.getSnapshot().lines).toEqual(expectRow("running"));
+      expect(draft.getSnapshot().lines).toEqual([row("running")]);
       expect(deleteCurrent).not.toHaveBeenCalled();
       release.resolve();
       const result = await run;
@@ -195,8 +189,8 @@ describe("tool result ordering", () => {
           hideFromChannelProgress: true,
         }),
       );
-      await wrapperCompleted.promise;
-      expect(draft.getSnapshot().lines).toEqual(expectRow("completed"));
+      await wrapperDone.promise;
+      expect(draft.getSnapshot().lines).toEqual([row("completed")]);
       expect(h.subscription.getItemLifecycle()).toEqual({
         startedCount: 2,
         completedCount: 2,

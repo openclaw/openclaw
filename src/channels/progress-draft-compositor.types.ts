@@ -63,6 +63,7 @@ export type ChannelProgressDraftCompositorParams = {
   toolIcons?: boolean;
   /** Compact consecutive keyed, prepared tool invocations in status-only progress mode. */
   compactToolRuns?: boolean;
+  replaceDispatchedParentRows?: boolean;
   reasoningGate?: boolean;
   commentaryItalics?: boolean;
   now?: () => number;

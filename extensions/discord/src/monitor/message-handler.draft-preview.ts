@@ -114,6 +114,7 @@ export function createDiscordDraftPreviewController(params: {
   const progressSeed = `${params.accountId}:${params.deliverChannelId}`;
   const progressDraft = createChannelProgressDraftCompositor({
     preparedItems: true,
+    replaceDispatchedParentRows: true,
     entry: params.discordConfig,
     mode: discordStreamMode,
     active: Boolean(draftStream),
@@ -310,6 +311,7 @@ export function createDiscordDraftPreviewController(params: {
       };
       const retainedCompositor = createChannelProgressDraftCompositor({
         preparedItems: true,
+        replaceDispatchedParentRows: true,
         entry: retainedEntry,
         mode: "progress",
         active: true,

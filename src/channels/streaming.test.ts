@@ -653,11 +653,12 @@ it("keeps titled node execution private under status policy and diagnostic under
   );
 });
 
-function createReasoningProgress(progressConfig: Record<string, unknown>) {
+function createReasoningProgress(progressConfig: Record<string, unknown>, replace?: boolean) {
   return createChannelProgressDraftCompositor({
     active: true,
     mode: "progress",
     seed: "reasoning-rows",
+    replaceDispatchedParentRows: replace,
     entry: { streaming: { mode: "progress", progress: progressConfig } },
     update: () => true,
   });
@@ -670,21 +671,25 @@ const reasoningRow = (text: string) => ({
   label: "Reasoning",
 });
 
-it.each(["failed", "blocked"] as const)("shows %s dispatcher after replacement", async (status) => {
-  const progress = createReasoningProgress({ toolProgress: true });
-  const base = { kind: "tool", name: "read", title: "Read", status: "running" };
-  const dispatcher = { ...base, itemId: "tool:dispatcher" };
-  const target = { ...base, itemId: "tool:target", replacesProgressItemId: dispatcher.itemId };
+it.each(["failed", "blocked"] as const)("replaces dispatcher (%s)", async (status) => {
+  const progress = createReasoningProgress({ toolProgress: true }, true);
+  const kept = createReasoningProgress({ toolProgress: true });
+  const parent = { kind: "tool", name: "read", title: "Read", status: "running", itemId: "tool:p" };
+  const child = { ...parent, itemId: "tool:c", replacesProgressItemId: parent.itemId };
   try {
-    await progress.pushItemEvent(dispatcher);
-    await progress.pushItemEvent(target);
-    await progress.pushItemEvent(dispatcher);
-    const lines = () => progress.getSnapshot().lines;
-    expect(lines()).toEqual([expect.objectContaining({ id: target.itemId })]);
-    await progress.pushItemEvent({ ...dispatcher, status, phase: "end" });
-    expect(lines()).toContainEqual(expect.objectContaining({ id: dispatcher.itemId, status }));
+    for (const evt of [parent, child, parent]) {
+      await progress.pushItemEvent(evt);
+    }
+    const rows = () => progress.getSnapshot().lines;
+    expect(rows()).toEqual([expect.objectContaining({ id: child.itemId })]);
+    await progress.pushItemEvent({ ...parent, status, phase: "end" });
+    expect(rows()).toContainEqual(expect.objectContaining({ id: parent.itemId, status }));
+    await kept.pushItemEvent(parent);
+    await kept.pushItemEvent(child);
+    expect(kept.getSnapshot().lines).toHaveLength(2);
   } finally {
     progress.cancel();
+    kept.cancel();
   }
 });
 

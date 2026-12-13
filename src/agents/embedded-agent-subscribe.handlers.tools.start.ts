@@ -132,10 +132,8 @@ export function emitTrackedItemEvent(
   if (itemData.phase !== "update" || emitLiveUpdate) {
     emitToolActivityEvent(ctx, { stream: "item", data: itemData });
   } else {
-    emitAgentEventCallbackBestEffort(ctx, {
-      stream: "item",
-      data: ctx.state.toolActivityPresentation.forChannel(itemData),
-    });
+    const data = ctx.state.toolActivityPresentation.forChannel(itemData);
+    emitAgentEventCallbackBestEffort(ctx, { stream: "item", data });
   }
 }
 
@@ -160,13 +158,11 @@ export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWi
     ...(ctx.params.sessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
     ...event,
   });
-  emitAgentEventCallbackBestEffort(ctx, {
-    stream: event.stream,
-    data:
-      event.stream === "item"
-        ? ctx.state.toolActivityPresentation.forChannel(event.data)
-        : event.data,
-  });
+  const data =
+    event.stream === "item"
+      ? ctx.state.toolActivityPresentation.forChannel(event.data)
+      : event.data;
+  emitAgentEventCallbackBestEffort(ctx, { stream: event.stream, data });
 }
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {

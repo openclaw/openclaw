@@ -112,12 +112,10 @@ export class ToolActivityPresentation {
   }
 
   forChannel(activity: AgentItemEventData): AgentItemEventData {
-    if (
-      activity.status !== "running" ||
-      !activity.toolCallId ||
-      activity.hideFromChannelProgress ||
-      activity.suppressChannelProgress
-    ) {
+    if (activity.status !== "running" || !activity.toolCallId) {
+      return activity;
+    }
+    if (activity.hideFromChannelProgress || activity.suppressChannelProgress) {
       return activity;
     }
     const parent = this.nodes.get(activity.toolCallId)?.parent;

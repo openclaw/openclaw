@@ -429,9 +429,11 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       (isChannelProgressPriorityLine(progressLine) ||
         (typeof progressLine === "object" && progressLine.status?.toLowerCase() === "failed"));
     const shouldStartImmediately = shouldStoreLine && isChannelProgressAttentionLine(progressLine);
-    const replacesId = shouldStoreLine ? options?.replacesProgressItemId : undefined;
+    const replacesId = params.replaceDispatchedParentRows
+      ? options?.replacesProgressItemId
+      : undefined;
     let previous = lines;
-    if (replacesId && !replacedProgressItemIds.has(replacesId)) {
+    if (shouldStoreLine && replacesId && !replacedProgressItemIds.has(replacesId)) {
       replacedProgressItemIds.add(replacesId);
       previous =
         toolRuns?.remove(lines, replacesId) ?? removeChannelProgressDraftLine(lines, replacesId);

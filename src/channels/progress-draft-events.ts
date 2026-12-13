@@ -47,10 +47,10 @@ export function createChannelProgressDraftEventHandlers(params: {
     const line = params.buildLine
       ? params.buildLine(input, options)
       : buildChannelProgressDraftLineForEntry(params.entry, input, options);
-    return params.pushLine(line, {
-      replacesProgressItemId,
-      toolName: input.event === "tool" ? input.name?.trim() : undefined,
-    });
+    return params.pushLine(
+      line,
+      input.event === "tool" ? { toolName: input.name?.trim() } : { replacesProgressItemId },
+    );
   };
 
   return {
