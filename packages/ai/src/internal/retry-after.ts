@@ -106,7 +106,7 @@ export function parseRetryAfterHeadersTiming(
       const numeric =
         typeof value === "number"
           ? value >= 0 && (milliseconds || Number.isInteger(value) || value === Infinity)
-          : (milliseconds ? /^\d+(?:\.\d+)?$/ : /^\d+$/).test(text);
+          : /^\d+(?:\.\d+)?$/.test(text);
       const number = typeof value === "number" ? value : Number(text);
       const retryAt =
         !numeric && !milliseconds ? parseRetryAfterHttpDateMs(text, nowMs) : undefined;
