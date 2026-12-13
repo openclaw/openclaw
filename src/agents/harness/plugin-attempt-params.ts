@@ -9,6 +9,7 @@ import {
 } from "../provider-secret-egress.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
@@ -22,12 +23,11 @@ export async function preparePluginHarnessParams<
 >(
   params: T,
   harness: AgentHarnessImplementation,
-  getNativePermissionsConsent: (policies: ResolvedPluginHarnessToolPolicies) => Promise<boolean>,
+  nativePermissionsConsented: boolean,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
-  webSearchModel?: ModelRef | null,
+  boundModel?: ModelRef | null,
   setToolPolicyScope?: (scope: "conversation" | "turn" | undefined) => void,
-  setToolPolicies?: (policies: ResolvedPluginHarnessToolPolicies) => void,
 ): Promise<T> {
   const boundary = "plugin harness handoff";
   const resolvedApiKey = params.resolvedApiKey
@@ -47,31 +47,41 @@ export async function preparePluginHarnessParams<
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
     harness.conversationToolPolicyNativeTools,
-    webSearchModel === undefined
+    boundModel === undefined
       ? {
           provider: preparedParams.model.provider,
           model: preparedParams.modelId,
         }
-      : webSearchModel,
+      : boundModel,
+    boundModel,
   );
-  setToolPolicies?.(policies);
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.
     assertPluginHarnessConversationToolPolicySupport(harness, true);
   }
+  const hostToolOnly =
+    isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow);
+  const restricted = !hostToolOnly && policies.toolPolicyRestricted;
+  assertPluginHarnessConversationToolPolicySupport(
+    harness,
+    restricted && !nativePermissionsConsented,
+    () => describeAgentHarnessToolPolicyBlock(policies, harness),
+  );
   const policyParams = {
     ...preparedParams,
     preparedWebSearchPolicy: policies.webSearchPolicy,
     pluginHarnessToolPolicySafeDeniedTools:
       policies.safeDeniedToolNames.length > 0 ? policies.safeDeniedToolNames : undefined,
-    pluginHarnessToolPolicyRestricted: policies.toolPolicyRestricted,
+    pluginHarnessToolPolicyRestricted: restricted,
     pluginHarnessToolPolicyScope: hasRuntimePluginToolGrant ? "turn" : policies.toolPolicyScope,
   };
   // Consent means the user accepted that the native runtime runs unrestricted;
   // native harnesses pick their own approval mode from permissionMode.
-  const effectiveParams = (await getNativePermissionsConsent(policies))
+  const effectiveParams = nativePermissionsConsented
     ? { ...policyParams, permissionMode: "full" as const }
-    : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
+    : hostToolOnly
+      ? policyParams
+      : applyPluginHarnessDenyAllToolPolicy(policyParams, policies);
   setToolPolicyScope?.(effectiveParams.pluginHarnessToolPolicyScope);
   setInputAttachmentReadAllowed(
     isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
@@ -108,9 +118,6 @@ function foldRuntimeEventContext(
 function applyPluginHarnessDenyAllToolPolicy<
   T extends import("./types.js").AgentHarnessAttemptParamsV3,
 >(params: T, policies: ResolvedPluginHarnessToolPolicies): T {
-  if (isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow)) {
-    return params;
-  }
   const prompt = resolvePluginHarnessDenyAllToolPolicyPrompt(policies);
   if (!prompt) {
     return params;

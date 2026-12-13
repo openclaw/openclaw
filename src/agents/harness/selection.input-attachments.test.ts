@@ -39,7 +39,11 @@ import * as builtinOpenClaw from "./builtin-openclaw.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./hook-helpers.js";
 import { createAgentHarnessHostCapabilities } from "./host-capability.js";
 import * as harnessLifecycle from "./lifecycle.js";
-import { clearAgentHarnesses, registerAgentHarness } from "./registry.js";
+import {
+  clearAgentHarnesses,
+  getRegisteredAgentHarness,
+  registerAgentHarness,
+} from "./registry.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 import { createHarnessAttemptParams } from "./selection.test-support.js";
 import type { AgentHarness } from "./types.js";
@@ -130,6 +134,54 @@ async function prepareRememberedOwnerConsent(
     staleHarness: { ...harness, supports, runAttempt: nativeStart },
   };
 }
+
+it("withholds inherited Full access on a pre-Doctor session with retired exec policy", async () => {
+  const { attempt, nativeStart, storePath } = await prepareRememberedOwnerConsent(true, {
+    security: "full",
+    ask: "off",
+  });
+  const legacy = { execSecurity: "allowlist", execAsk: "always" };
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: attempt.sessionKey!, storePath },
+    { sessionId: attempt.sessionId, updatedAt: 2, execHost: "gateway", ...legacy },
+  );
+  await runAgentHarnessAttempt(attempt);
+  expect(nativeStart).toHaveBeenCalledOnce();
+  expect(nativeStart.mock.calls[0]![0].permissionMode).toBeUndefined();
+});
+
+it.each(["exec", "canvas"] as const)(
+  "applies the bound native model's %s denial on the first handoff",
+  async (denied) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true, { mode: "full" }, [
+      "canvas",
+    ]);
+    const modelRef = { provider: "native-fixture", model: "selected" };
+    expect(attempt.provider).not.toBe(modelRef.provider);
+    attempt.config = {
+      ...attempt.config,
+      tools: {
+        exec: { mode: "full" },
+        byProvider: { "native-fixture/selected": { deny: [denied] } },
+      },
+    };
+    setRuntimeConfigSnapshot(attempt.config);
+    const { harness } = getRegisteredAgentHarness("codex")!;
+    await runAgentHarnessAttempt(attempt, {
+      harness,
+      auth: "native",
+      modelRef,
+      assertCurrent: async () => {},
+    });
+    expect(nativeStart).toHaveBeenCalledOnce();
+    const [handoff] = nativeStart.mock.calls[0]!;
+    expect(handoff.permissionMode).toBe(denied === "canvas" ? "full" : undefined);
+    expect(handoff.pluginHarnessToolPolicyRestricted).toBe(denied !== "canvas");
+    expect(handoff.pluginHarnessToolPolicySafeDeniedTools).toEqual(
+      denied === "canvas" ? ["canvas"] : undefined,
+    );
+  },
+);
 
 it.each([
   [true, { security: "deny" }, undefined],

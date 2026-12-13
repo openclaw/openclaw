@@ -239,7 +239,7 @@ it.each([
         preparePluginHarnessParams(
           params,
           harness,
-          async () => false,
+          false,
           () => {},
           false,
           modelLess ? null : { provider: "openai", model: "search-allowed" },
