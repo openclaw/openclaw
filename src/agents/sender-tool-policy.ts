@@ -1,7 +1,3 @@
-/**
- * Applies per-agent toolsBySender matches before global sender policy so
- * channel delivery can narrow tool access by sender identity.
- */
 import { resolveToolsBySender } from "../config/group-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../routing/session-key.js";
@@ -20,7 +16,6 @@ type SenderToolPolicyParams = {
   senderE164?: string | null;
 };
 
-/** Resolves sender-scoped sandbox tool policy, preferring agent config over global config. */
 export function resolveSenderToolPolicy(
   params: SenderToolPolicyParams,
 ): SandboxToolPolicy | undefined {
@@ -28,7 +23,6 @@ export function resolveSenderToolPolicy(
   if (!cfg) {
     return undefined;
   }
-  // The requester session is authoritative when a message action targets a different channel.
   const messageProvider =
     parseSessionDeliveryRoute(params.sessionKey)?.channel ?? params.messageProvider;
   const sender = {

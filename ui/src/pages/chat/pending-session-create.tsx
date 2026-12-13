@@ -35,7 +35,6 @@ type PendingSessionCreateProps = {
   gatewayStatus?: GatewayStatusProps | null;
 };
 
-/** Draft-owned input stays local; real pane controllers mount after acceptance. */
 function PendingSessionCreateContent(
   props: PendingSessionCreateProps,
   context: ApplicationContext,
@@ -63,7 +62,6 @@ function PendingSessionCreateContent(
   };
   const closeImage = () => openImage(null);
   onSettled(() => {
-    // These events revoke image custody synchronously, even between render commits.
     const stopGateway = context.gateway.subscribe(closeImage);
     const stopCreate = context.chatSubmissions.subscribeCreate(closeImage);
     return () => {
@@ -121,7 +119,6 @@ function PendingSessionCreateContent(
       : submissions.readCreateMessage(props.sessionKey);
     const creationComposer = composerProjection()?.read();
     const displayName = pendingCreate?.displayName;
-    // A background start can be opened from the Gateway's row before it answers.
     const row = context.sessions.state.result?.sessions.find(
       (candidate) => candidate.key === props.sessionKey,
     );
@@ -129,7 +126,6 @@ function PendingSessionCreateContent(
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =
       pendingCreate !== undefined && context.agents.state.pendingAgent?.id === agentId;
-    // Foreground handoffs await a generated title; a background start is plainly "New session".
     const background = pendingCreate !== undefined && pendingCreate !== submissions.readCreate();
     const statusLabel =
       snapshot.phase !== "connected"
@@ -137,8 +133,6 @@ function PendingSessionCreateContent(
         : creatingAgent
           ? t("agentChip.creatingAgent")
           : (chatStartupStatusLabel(null, startup) ?? t("newSession.starting"));
-    // Reuse the chat chrome without mounting session controllers or granting
-    // mutation access to an identity that the Gateway has not admitted yet.
     const noAction = () => {};
     return {
       submitting,
@@ -185,7 +179,6 @@ function PendingSessionCreateContent(
         errorAction: errorAction
           ? {
               ...errorAction,
-              // Placement recovery needs its recovery scope; a background retry only a connection.
               disabled:
                 snapshot.phase !== "connected" ||
                 (!failure && !snapshot.client?.recoveryScopeReady),
@@ -248,8 +241,7 @@ function PendingSessionCreateContent(
     <>
       <div class="sidebar-region">
         <div class="sidebar-region__header">
-          {/* Phones show the admitted chat's own header from the first frame; its
-              session controls stay disabled until the Gateway accepts the session. */}
+          {}
           <Show when={props.mergedChrome} fallback={<ChatPaneHeader {...view().header} />}>
             <ChatPaneMobileHeader
               title={view().header.title}

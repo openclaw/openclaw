@@ -60,8 +60,6 @@ function prepare(params: Omit<Parameters<typeof prepareImpl>[0], "apiRegistry">)
 
 describe("prepareModelForSimpleCompletion", () => {
   beforeAll(async () => {
-    // Dynamic import lets the mocked transport/provider modules settle before
-    // the unit under test captures custom stream registration helpers.
     ({ prepareModelForSimpleCompletion: prepareImpl } =
       await import("./simple-completion-transport.js"));
   });

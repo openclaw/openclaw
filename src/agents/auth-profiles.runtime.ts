@@ -1,4 +1,3 @@
-/** Runtime auth-profile facade for lazy model selection and fallback paths. */
 export { resolveAuthProfileEligibility, resolveAuthProfileOrder } from "./auth-profiles/order.js";
 export {
   ensureAuthProfileStore,

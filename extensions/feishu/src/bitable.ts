@@ -38,7 +38,6 @@ async function listBitableMetadata<T>(
     if (!res.data?.has_more) {
       return items;
     }
-    // Cursors are opaque: reject blanks without changing the value sent back to Feishu.
     const nextToken = res.data.page_token;
     if (!nextToken?.trim()) {
       throw new Error(`${api} returned a missing page token`);
@@ -151,7 +150,7 @@ async function getBitableMeta(client: Lark.Client, url: string) {
 
 type CleanupLogger = { debug: (msg: string) => void };
 
-const DEFAULT_CLEANUP_FIELD_TYPES = new Set([3, 5, 17]); // SingleSelect, DateTime, Attachment
+const DEFAULT_CLEANUP_FIELD_TYPES = new Set([3, 5, 17]);
 
 function isDefaultEmptyBitableFieldValue(value: unknown): boolean {
   if (value === undefined || value === null || value === "") {
@@ -221,7 +220,6 @@ async function createApp(
           const defaultFieldsToDelete = fieldsRes.data.items.filter(
             (f) => !f.is_primary && DEFAULT_CLEANUP_FIELD_TYPES.has(f.type ?? 0),
           );
-          // Keep primary-field rename ahead of deletions, with independent failure accounting.
           for (const field of [primaryField, ...defaultFieldsToDelete]) {
             if (!field?.field_id) {
               continue;
@@ -267,7 +265,6 @@ async function createApp(
               ensureLarkSuccess(response, "bitable.appTableRecord.batchDelete");
               cleanedRows = emptyRecordIds.length;
             } catch {
-              // Fallback: delete one by one if batch API is unavailable
               for (const recordId of emptyRecordIds) {
                 try {
                   const response = await client.bitable.appTableRecord.delete({
@@ -335,8 +332,6 @@ const GetRecordSchema = Type.Object({
   record_id: Type.String({ description: "Record ID to retrieve" }),
 });
 
-// TypeBox emits an empty schema for Any/Unknown, which Bedrock-backed validators
-// can reject inside patternProperties. Keep the existing any-JSON-value contract explicit.
 const BitableFieldValueSchema = Type.Unsafe<BitableRecordFields[string]>({
   type: ["string", "number", "boolean", "object", "array", "null"],
 });

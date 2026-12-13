@@ -29,8 +29,6 @@ function spawnRoot(file: string, args: string[]) {
 }
 
 async function listProcesses(tempDir: string): Promise<number[]> {
-  // Stream and retain only owned fixtures: unrelated host command lines can
-  // exceed execFileSync's buffer and must not leak into a failed assertion.
   const child = spawn("ps", ["-axo", "pid=,command="], { stdio: ["ignore", "pipe", "ignore"] });
   const closed = once(child, "close");
   const rows: number[] = [];
@@ -114,7 +112,6 @@ describe.skipIf(process.platform === "win32")("Codex app-server process containm
       field === "startedAt"
         ? { ...identity, startedAt: "Mon Jan 1 00:00:00 2001" }
         : { ...identity, pgid: identity.pgid + 1 };
-    // PID reuse retires a stale row; group drift remains ambiguous and blocks startup.
     expect(await terminateCodexAppServerOrphan(stale)).toBe(field === "startedAt");
     expect(child).toMatchObject({ exitCode: null, signalCode: null });
     expect(process.kill(child.pid!, 0)).toBe(true);
@@ -295,8 +292,6 @@ process.stdin.on("end", () => process.exit(0));
       inspectionDeadline: number,
       pids?: readonly number[],
     ): Promise<PosixProcess[]> => {
-      // Identity faults exercise signalling; cleanup needs a separate OS
-      // observation. A queued kill alone must not certify an uninterruptible child.
       if (descendantSignalled && mode === "confirmation-timeout" && !confirmationStalled) {
         confirmationStalled = true;
         clockOffset += Math.max(1, inspectionDeadline - performance.now() + 1);
@@ -321,7 +316,6 @@ process.stdin.on("end", () => process.exit(0));
         !rootStopObserved &&
         rows.some((row) => row.pid === rootIdentity.pid && row.state === "T")
       ) {
-        // Do not let synthetic stopped rows outrun delivery of the real SIGSTOP.
         while (
           !(await actualProcess(rootIdentity.pid, inspectionDeadline))?.state.startsWith("T")
         ) {

@@ -28,7 +28,6 @@ const readJson = (root: string, name: string) =>
 const readFiles = (root: string) =>
   readdirSync(root).map((name) => [name, readFileSync(path.join(root, name), "utf8")]);
 
-// This is the same minimal Page boundary for each capture; cases override only their failing I/O.
 function pageFixture(overrides: object) {
   return {
     frames: () => [],
@@ -105,7 +104,6 @@ describe("shared proof capture", () => {
           pending.reject(new Error("late diagnostic failure"));
         }
         await vi.runAllTimersAsync();
-        // Capture again: unchanged old artifact bytes alone cannot detect a late WeakMap write.
         expect(await capture()).toEqual(expected);
       }
       expect(vi.getTimerCount()).toBe(0);
@@ -130,7 +128,6 @@ describe("shared proof capture", () => {
           stage === "evaluation"
             ? pending.promise
             : new Promise((resolve) => {
-                // A slow read leaves only the remaining capture budget for the screenshot.
                 setTimeout(() => resolve({ failureSummary: { available: true } }), 4_000);
               }),
         screenshot,
@@ -705,7 +702,6 @@ describe("shared proof capture", () => {
       },
     };
     const screenshot = vi.fn(async (options: { path: string }) => {
-      // A broken caller must fail before it can write outside this test's owned directory.
       expect(options.path).toBe(path.join(owner.artifactDir, "state.png"));
       writeFileSync(options.path, "sidebar-proof");
       return Buffer.from("sidebar-proof");

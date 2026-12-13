@@ -1,4 +1,3 @@
-// Real native stdout, independent of browser/automation scheduling.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -80,5 +79,4 @@ if (process.argv[3] === "history-recovery") {
     );
   }
 }
-// Hold completion so the running preview can be checked independently of final reconciliation.
 await waitFor("producer-finish");

@@ -135,7 +135,6 @@ async function createHarness(
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 const activeHarnesses = new Set<Harness>();
 function installHarnessCleanup() {
-  // Child-suite teardown runs before the root harness deletes stores and restores timers.
   afterEach(async () => {
     for (const h of activeHarnesses) {
       try {
@@ -213,7 +212,6 @@ async function finishWatcherRun(
 
   const job = h.cron.getJob(jobId)!;
   const historyState = createCronServiceState(h.deps);
-  // Recover the split history/job commit left by released schedulers.
   await finishCronRun(historyState, {
     taskRunId: createCronRunHandle({
       state: historyState,
@@ -245,7 +243,6 @@ async function finishWatcherRun(
   });
 
   const history = readHistory(h.storePath, jobId);
-  // The legacy result is durable while its job still carries the running marker.
   expect(history).toEqual([
     expect.objectContaining({ jobId, status: "ok", completionStatus: "succeeded" }),
   ]);
@@ -815,7 +812,6 @@ describe("cron trigger save checks", () => {
     delivery: { mode: "announce" as const, channel: "telegram", to: "19098680" },
   };
 
-  /** The scheduler wake is captured so the test decides when the host timer fires. */
   async function startWatchers(deps: Partial<CronServiceDeps>) {
     const { storePath } = await makeStorePath();
     const { cron, state } = createCronServiceWithStateForTest({
@@ -877,7 +873,6 @@ describe("cron trigger save checks", () => {
       });
       expect(sendCronFailureAlert).not.toHaveBeenCalled();
 
-      // An edited trigger gets the same first check.
       vi.setSystemTime(savedAt + 5_000);
       evaluateCronTrigger.mockResolvedValue(evaluated(false, { state: "repaired" }));
       const edited = await s.cron.update(job.id, { trigger: { script: "return {fire: false}" } });
@@ -982,12 +977,10 @@ describe("cron trigger save checks", () => {
     const h = await createHarness();
     const script = [
       "async function check() { const r = await exec({ command: 'ls' }); return r.aggregated; }",
-      // `r` here is the helper's own parameter, not the exec() result bound below.
       "function label(r) { return r.text; }",
       "const r = await exec({ command: 'printf ok' });",
       "const prs = await github__list_prs({ state: 'open' });",
       "const count = parseInt(String(prs.length), 10);",
-      // Guarded reads of an absent field and overridden fires all run fine.
       "const out = r.stdout ? r.stdout.trim() : r.aggregated.trim();",
       "if (!out) { return { fire: null, ['fire']: false }; }",
       "return { fire: null, ...{ fire: (await check()).length > count && !!label({ text: out }) }, state: { count } };",
@@ -1041,8 +1034,6 @@ describe("cron trigger save checks", () => {
     expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
   });
 
-  // A cap entry means what it means at run time: a plugin id grants that plugin's tools, a glob
-  // may put `*` anywhere, and names match case-insensitively.
   it.each([
     ["a plugin id", ["exec", "acme-weather"], "await weather_now({ city: 'Pune' });"],
     [
@@ -1083,7 +1074,6 @@ describe("cron trigger startup", () => {
       evaluateCronTrigger,
     });
     try {
-      // The Gateway accepts cron.add while its scheduler start is still pending.
       const job = await cron.add(
         watcher({ sessionTarget: "main", payload: { kind: "systemEvent", text: "quiet" } }),
       );

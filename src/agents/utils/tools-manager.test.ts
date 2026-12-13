@@ -264,7 +264,6 @@ it.each(["Windows zip", "decoded body"])("installs %s with bounded extraction", 
       }
     },
   );
-  // Fetch has already decoded the body; this header still describes wire bytes.
   const releases = mockDownload(
     new Response(archive, {
       headers: windows ? {} : { "content-encoding": "gzip", "content-length": "104857601" },
@@ -359,7 +358,6 @@ it.each(["release", "download"] as const)("releases %s HTTP errors", async (phas
   const guarded = guardedResponse(response);
   let releases;
   if (phase === "release") {
-    // A successful spawn with a nonzero exit (e.g. GLIBC mismatch) must still download.
     spawnSyncMock.mockReturnValue({ status: 1 });
     fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded);
     releases = [guarded.release];

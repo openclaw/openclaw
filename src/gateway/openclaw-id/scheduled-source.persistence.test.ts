@@ -209,7 +209,6 @@ it.each([
     directAdmin: true,
     originalRevoked: true,
   },
-  // The same account's other device, or the original device reapproved, edits only timing.
   { kind: "member", target: "isolated", reset: false, direct: true, editor: "sibling" },
   { kind: "owner", target: "isolated", reset: false, direct: true, editor: "sibling" },
   {
@@ -327,7 +326,6 @@ it.each([
           context: { config, agentId: "main", sessionKey: "agent:main:cron:condition" },
           scheduledToolPolicy: request.scheduledToolPolicy,
           createTools: async (admitted) => {
-            // Conditions keep the source policy too, even when no model payload ever starts.
             observed = readAdmittedRunOperatorAuthority(admitted);
             sender = readScheduledSenderBit(admitted);
             return [
@@ -418,7 +416,6 @@ it.each([
             profileId: administrativeProfile?.id ?? profile.id,
             scopes: directAdmin || kind === "owner" ? ["operator.admin"] : ["operator.write"],
           });
-          // Socket admission has classified this fixture as independent of plugin access grants.
           client.internal = {
             authenticatedOperator: true,
             authenticatedControlUi: true,
@@ -593,7 +590,6 @@ it.each(["member", "owner"] as const)(
         });
         const savedSnapshot = JSON.stringify(fixture.snapshot);
         const snapshot = JSON.parse(savedSnapshot);
-        // Replace the resident lookup to represent a new runtime loading the same durable source.
         current = structuredClone(current);
         setOpenClawIdTunnelPrincipalLookup(() => current);
         const restored = await restoreGatewayOperatorSource({
@@ -617,7 +613,6 @@ it.each(["member", "owner"] as const)(
             expect(restored.authority.scopes).toContain("operator.write");
           }
           const original = structuredClone(current);
-          // Both certificate and membership loss refuse fresh starts, not admitted requests.
           setOpenClawIdTunnelPrincipalLookup(undefined);
           expectCurrent(restored.authority);
           await expect(fixture.restore()).rejects.toThrow();
@@ -633,7 +628,6 @@ it.each(["member", "owner"] as const)(
           }
           if (original.kind === "member") {
             current = { ...original, role: "viewer" };
-            // Membership labels do not replace the canonical profile's operator role.
             const relabeled = await fixture.restore();
             try {
               expectCurrent(relabeled.authority);
@@ -1194,7 +1188,6 @@ it("keeps owner-only standing within the retained scope and fences control edits
     context.cron = cron;
     context.resolveGatewayContext = () => context;
     try {
-      // Failure repair and notices treat a restored Control UI source as owner only under admin scope.
       for (const [scopes, owner] of [
         [["operator.admin"], true],
         [["operator.write"], false],
@@ -1335,7 +1328,6 @@ it("keeps owner-only standing within the retained scope and fences control edits
       expect(control.operatorSource?.snapshot.scopes).not.toContain("operator.admin");
       expect(control.operatorSource?.snapshot.controlUiAdmin).toBe(false);
       expect(() => control.assertOperatorSourceCurrent?.()).not.toThrow();
-      // A concurrent same-requester edit narrows the standing source before this control commits.
       await cron.update(
         job.id,
         { description: "narrowed elsewhere" },

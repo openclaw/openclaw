@@ -81,7 +81,6 @@ it("uses the real provider lifecycle and authorized private Git transport for pr
       "pinned private content\n",
     );
     expect(result.cacheHit).toBe(false);
-    // Stop after real transfer; do not advertise synthetic node readiness.
     throw new Error("Owned allocation observer completed");
   });
   pool.provider = {

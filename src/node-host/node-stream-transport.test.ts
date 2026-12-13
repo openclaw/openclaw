@@ -86,7 +86,6 @@ async function websocketHarness(onConnection?: (ws: WebSocket) => void, target?:
   });
   return { ...harness, wss };
 }
-// Raw peers deliberately leave the websocket/TCP close handshake incomplete.
 function rawGateway(onFrame: (socket: net.Socket) => void, onPeer?: (socket: net.Socket) => void) {
   return net.createServer({ allowHalfOpen: Boolean(onPeer) }, (socket) => {
     onPeer?.(socket);
@@ -382,7 +381,6 @@ it("settles after the target closes before drain", async () => {
     highWaterMark: 1,
     read() {},
     write(_chunk, _encoding, _callback) {
-      // The target closes with a write pending, so it will never emit drain.
       writes++;
       wrote.resolve();
     },
@@ -535,7 +533,6 @@ describe("node stream close acknowledgement", () => {
           }
         });
       });
-      // An oversized message fails the server socket (1009) like the Gateway attach server.
       ws.on("error", () => settled.resolve());
       ws.once("close", () => settled.resolve());
     });

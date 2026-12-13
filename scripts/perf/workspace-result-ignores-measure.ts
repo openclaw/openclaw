@@ -1,20 +1,3 @@
-/**
- * Synthetic local workspace checkpoint through the real projection/store/staging owners.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-result-ignores-measure.ts <scratch> <label> <accepted|rejected> [timing|allocation|cpu]
- * OPENCLAW_BENCH_BASELINE_DIR may select an immutable sparse source overlay using
- * worker-retained-heap-preload. Freeze changed owners for both arms before running.
- * Run fresh processes serially: two baseline A/A pairs, then five interleaved A/B
- * pairs. Default fixture: 22k tracked files +40k ignored files, 1.144 GB logical.
- * WORKSPACE_BENCH_TRACKED/IGNORED override counts for smoke checks only.
- * WORKSPACE_BENCH_OUTPUT=tool-cache writes unignored npm cache entries instead,
- * including one 64 MiB + 1 byte object. The 62k-file fixture is 1.21 GB logical;
- * baseline must reject that object, candidate must publish only the source edit.
- * Acceptance: preserve one tracked edit and exclude every ignored output; rejected
- * changed bytes become 12 accepted bytes. Compare median/p95 wall, CPU and sampled
- * allocation against identical-code controls; timing and profiling are separate.
- * This measures warm-owner checkpointing on the host filesystem, not btrfs,
- * container preparation, a model turn, or an agent-database workload.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -135,7 +118,6 @@ try {
         continue;
       }
       const identity = JSON.parse(await fs.readFile(path.join(profileRoot, name), "utf8"));
-      // A custody heartbeat retires between operations; its ready file is historical.
       if (identity.script !== "gateway-state-owner-heartbeat.worker.ts") {
         names.push(name);
       }
@@ -215,7 +197,6 @@ try {
         errorMessage.includes(`Cloud workspace result is too large: ${cacheObject}`),
         errorMessage,
       );
-      // Fixture changed bytes are rejected before publication, including the source edit.
       changedBytes =
         ignored * ignoredBytes - ignoredBytes + oversizedCacheBytes + Buffer.byteLength(edit);
       changedFiles = ignored + 1;

@@ -1,11 +1,3 @@
-/**
- * Compare the actual MCP HTTP fetch owner against a separate-process loopback server.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/mcp-http-dispatcher-measure.ts \
- *   --base-ref <sha> --iterations 1000 --pairs 5 --output .local/mcp-http-measure
- * This snapshots only baseline mcp-http-fetch.ts; both arms use current dependencies.
- * It is an owner-module comparison, not whole-build or Gateway throughput proof.
- * Serial pairs alternate AB/BA, with allocation and untraced timing in separate workers.
- */
 import assert from "node:assert/strict";
 import { fork, execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -142,7 +134,6 @@ async function serve() {
     }
     process.send?.({ requests, connections, socketsUsed: sockets.size, deliveredBytes });
   });
-  // Bind only a high loopback port; retry collisions without touching other listeners.
   for (let attempt = 0; ; attempt++) {
     try {
       server.listen(40_000 + Math.floor(Math.random() * 20_000), "127.0.0.1");
@@ -200,7 +191,6 @@ async function measure() {
         gcMs += entry.duration;
         gcCount++;
         gcMaxPauseMs = Math.max(gcMaxPauseMs, entry.duration);
-        // Node exposes GC detail, but its PerformanceEntry declaration omits it.
         const kind = (entry as PerformanceEntry & { detail: { kind: number } }).detail.kind;
         const stats = gcByKind[gcKindNames.get(kind) ?? "other"];
         stats.count++;

@@ -44,7 +44,6 @@ it.each([
   ).toBe(expected);
 });
 
-// Output classification is shared with read probes; retain the exec-specific guards and delegation.
 it.each([
   ["exhausted", { ...policy, attempt: 2 }, false],
   ["valid nonce", { ...policy, text: `nonce-c ${mismatch}` }, false],

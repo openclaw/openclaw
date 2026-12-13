@@ -9,7 +9,6 @@ import {
 } from "../../utils/message-channel-normalize.js";
 import type { QuestionPromptDelivery } from "./question-prompt-send.js";
 
-/** Builds a portable prompt sender for Gateway-scoped / loopback tool construction. */
 export function createChannelQuestionPromptDelivery(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -38,8 +37,6 @@ export function createChannelQuestionPromptDelivery(params: {
         deliveryRetryOwner: "caller",
         signal: options?.signal,
       });
-      // Fail closed when the durable batch did not reach the chat. ask_user then
-      // cancels instead of waiting on Control UI after a suppressed or failed send.
       if (durableMessageBatchMayHaveReachedRecipient(send)) {
         return;
       }

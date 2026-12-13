@@ -44,7 +44,6 @@ export function normalizeSessionToolOverrides(
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-/** Compare sparse tool policy overlays by their canonical stored meaning. */
 export function sessionToolOverridesEqual(
   left: SessionToolOverrides | null | undefined,
   right: SessionToolOverrides | null | undefined,
@@ -55,7 +54,6 @@ export function sessionToolOverridesEqual(
   );
 }
 
-/** Retained enables require both owners; either owner can deny a capability. */
 export function intersectSessionToolOverrides(
   retained: SessionToolOverrides | undefined,
   current: SessionToolOverrides | undefined,

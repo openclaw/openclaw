@@ -15,7 +15,6 @@ type FeishuSendScope = {
 
 const sendScope = new AsyncLocalStorage<FeishuSendScope>();
 
-/** Mutation errors preserve uncertainty after earlier requests reached the provider. */
 export function withFeishuRequestContext<T>(
   assertCurrent: (() => void) | undefined,
   request: () => Promise<T>,
@@ -23,7 +22,6 @@ export function withFeishuRequestContext<T>(
   return assertCurrent ? sendScope.run({ assertCurrent }, request) : request();
 }
 
-/** Keep invocation authority out of the shared, account-cached SDK client. */
 export function withFeishuSendContext<T>(
   context: FeishuSendContext,
   send: () => Promise<T>,
@@ -43,8 +41,6 @@ export function withFeishuSendContext<T>(
       });
     }
   };
-  // The host owns this lifetime, including pending typing cleanup. Returning a
-  // send result restores the ambient binding without inventing another expiry.
   return sendScope.run({ assertCurrent, onPlatformSendDispatch }, send);
 }
 
@@ -52,7 +48,6 @@ export function captureFeishuSendAuthority(): (() => void) | undefined {
   return sendScope.getStore()?.assertCurrent;
 }
 
-/** Only recipient-visible request owners opt into durable dispatch accounting. */
 export function withFeishuMessageDispatch<T>(request: () => Promise<T>): Promise<T> {
   const scope = sendScope.getStore();
   scope?.assertCurrent();

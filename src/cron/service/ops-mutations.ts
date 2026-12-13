@@ -64,7 +64,6 @@ import {
 
 const RETRY_ADD_AFTER_SESSION_CLEANUP = new Error("retry add after session cleanup");
 
-/** Cancels only caller-corroborated definitions while the durable lifecycle fence holds. */
 export async function quiesceJobs(
   state: CronServiceState,
   jobs: readonly { id: string; revision: string }[],
@@ -93,7 +92,6 @@ export async function quiesceJobs(
   });
 }
 
-/** Adds or converges a declaration-keyed cron job inside one store lock and write transaction. */
 export async function add(
   state: CronServiceState,
   input: CronJobCreate,
@@ -172,7 +170,6 @@ export async function add(
     const job = plan.job;
     const existing = plan.previous.jobs.find((entry) => entry.id === job.id);
     if (existing && opts?.keepDeclarationFor) {
-      // No mutation: do not capture new runtime authority or republish the operator's job.
       source.assertCurrent();
       opts.commitGuard?.();
       return { ...existing, created: false, updated: false, job: existing };
@@ -261,7 +258,6 @@ export async function add(
   });
 }
 
-/** Prunes an owned job family from obsolete store partitions after active-store convergence. */
 export async function removeStaleJobFamily(
   state: CronServiceState,
   family: { declarationKey: string; name: string; ownerPluginTag: string },
@@ -412,7 +408,6 @@ async function updateLoadedJob(params: {
   });
 }
 
-/** Updates a cron job patch in-place, recomputes affected schedule state, and persists it. */
 export async function update(
   state: CronServiceState,
   id: string,
@@ -427,7 +422,6 @@ export async function update(
   return await locked(state, async () => await updateLoadedJob({ state, source, id, patch, opts }));
 }
 
-/** Updates a cron job only after a store-locked caller precondition passes. */
 export async function updateWithPrecondition(
   state: CronServiceState,
   id: string,
@@ -446,7 +440,6 @@ export async function updateWithPrecondition(
   );
 }
 
-/** Removes a cron job through its worker owner before canceling and cleaning up host work. */
 export async function remove(state: CronServiceState, id: string, opts?: CronRemoveOptions) {
   const preparation = prepareCronServiceStore(state);
   if (preparation) {
@@ -585,7 +578,6 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
   return outcome.value;
 }
 
-/** The caller retains its agent-deletion fence while the cron lock joins roster and row writes. */
 export async function removeAgentJobsTransactional<T>(
   state: CronServiceState,
   agentId: string,
@@ -621,8 +613,6 @@ export async function removeAgentJobsTransactional<T>(
       }
       roster = { error };
     }
-    // Retain the original rows through roster failure. Atomic removal owns scratch and grant
-    // revocation too, so failed or uncertain cleanup leaves a complete source for retry.
     const removedJobIds = new Set(removedJobs.map((job) => job.id));
     try {
       await persistCronJobMutation({

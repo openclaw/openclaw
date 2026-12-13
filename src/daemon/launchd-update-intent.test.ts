@@ -152,7 +152,6 @@ async function transferred() {
   if (acquired.kind !== "acquired") {
     throw new Error("fixture acquisition failed");
   }
-  // A transferred lease has a distinct live helper and executor, as in native handoff.
   const payload = JSON.parse(acquired.lease.payload);
   payload.helper = store.processIdentity(pid);
   mutateHandoff("payload_json = ?", JSON.stringify(payload));
@@ -177,7 +176,6 @@ beforeEach(async () => {
   const tmp = path.join(root, "private-tmp");
   fs.mkdirSync(tmp, { mode: 0o700 });
   vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(tmp);
-  // Every real handoff/operation-lock access resolves here, not HOME/TMPDIR or the live store.
   expect(resolveManagedUpdateLeaseDatabasePath()).toBe(
     path.join(tmp, "managed-update-handoffs.sqlite"),
   );
@@ -192,9 +190,7 @@ beforeEach(async () => {
     OPENCLAW_CONFIG_PATH: path.join(root, "service.json"),
   };
   fs.writeFileSync(effectiveEnv.OPENCLAW_CONFIG_PATH!, "{}");
-  // This fixture child never imports OpenClaw or opens a handoff store; only the test parent does.
   await startChild("process.stdout.write('ready\\n'); setInterval(()=>{}, 60000)");
-  // The synthetic LaunchAgent has a live PID but no native job separate from this runner.
   vi.spyOn(serviceMembership, "inspectServiceProcessMembershipSync").mockImplementation((target) =>
     target === pid ? "outside" : "unknown",
   );
@@ -314,7 +310,6 @@ it("joins the serving child's database cleanup after its launchd wrapper exits",
 });
 
 afterEach(async () => {
-  // A timed-out case must retire its child before joining the native shutdown wait.
   const cleanup = cleanupServingChild;
   cleanupServingChild = undefined;
   await cleanup?.();
@@ -401,7 +396,6 @@ it.each(["missing", "missing-marker", "wrong-run", "replaced", "wrong-pid", "sta
       writeJson(meta, { version: 1, meta: { root, runId: "wrong", handoffId: "handoff-owner" } });
     }
     if (fault === "replaced") {
-      // Fault injection represents replacement by the helper, not an executor's release grant.
       mutateHandoff("owner='replacement'");
     }
     if (fault === "stale-process" || fault === "wrong-pid") {
@@ -454,7 +448,6 @@ it.each(["none", "legacy", "successor", "update.run"])(
     if (writer !== "none") {
       onBootout = () => {
         if (writer === "legacy") {
-          // Published writers use wall-clock timestamps, not monotonic increments.
           run("UPDATE gateway_restart_intent SET reason='gateway.restart'");
         } else {
           vi.spyOn(Date, "now").mockReturnValue(

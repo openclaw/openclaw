@@ -29,7 +29,6 @@ async function createAcpProcessEnv(): Promise<NodeJS.ProcessEnv> {
     scenario: "minimal",
   });
   onTestFinished(() => state.cleanup());
-  // Exclude the one-time migration diagnostic from the clean-exit signal.
   closeOpenClawStateDatabaseByPath(openOpenClawStateDatabase({ env: state.env }).path);
   return {
     ...state.env,
@@ -43,8 +42,6 @@ async function createAcpProcessEnv(): Promise<NodeJS.ProcessEnv> {
 }
 
 function withoutSqliteTransactionWarnings(stderr: string): string {
-  // Slow-hold logger output is load-dependent performance diagnostics, not ACP clean-exit
-  // signal; see the settlement diagnostics in sqlite-transaction.ts.
   return stderr
     .split("\n")
     .filter(
@@ -94,8 +91,6 @@ it("processes an initialize frame buffered before Gateway hello", async () => {
       env,
       interact: async (runningChild) => {
         const responsePromise = waitForJsonLine(runningChild, INITIALIZE_FRAME.id);
-        // Write before the Gateway handshake completes. Startup monitoring must
-        // retain this frame for the eventual AgentSideConnection reader.
         runningChild.stdin.write(`${JSON.stringify(INITIALIZE_FRAME)}\n`);
         response = await responsePromise;
         runningChild.stdin.end();

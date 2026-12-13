@@ -52,7 +52,6 @@ export type WebPushAuthority = NotificationAuthoritySnapshot & {
   principal: Awaited<ReturnType<typeof prepareOpenClawIdTunnelPrincipalLookup>>;
 };
 
-/** Resolve current recipients from the pairing owner's prepared authority facts. */
 export function listCurrentWebPushTargets(
   params: WebPushAuthority & {
     requiredScopes: readonly string[];
@@ -73,7 +72,6 @@ export function listCurrentWebPushTargets(
     const peerKey = params.devicePeer(subscription.deviceId, OPERATOR_ROLE);
     const principal = peerKey ? params.principal(peerKey) : undefined;
     if (peerKey && !principal) {
-      // An ID-managed browser never falls back to its linked local profile's grants.
       return [];
     }
     const operatorToken = device.tokens?.[OPERATOR_ROLE];
@@ -124,8 +122,6 @@ export function listCurrentWebPushTargets(
     if (!scopesAllowed(requiredScopes)) {
       return [];
     }
-    // Only targeted callers request extra visibility. Both current authorities must
-    // grant it; generic pushes retain their deliberately narrow required scopes.
     const visibilityScopes =
       rolePolicy || principal?.kind === "owner"
         ? (requestedVisibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
@@ -146,7 +142,6 @@ export function listCurrentWebPushTargets(
   });
 }
 
-/** Keep both binding and pairing authority until the synchronous provider start. */
 export async function withCurrentWebPushAuthority<T>(
   params: {
     stateDir?: string;
@@ -178,7 +173,6 @@ export async function withCurrentWebPushAuthority<T>(
         ? await prepareUserProfileCatalog(options)
         : undefined;
       try {
-        // Pairing preparation can yield after a profile merge or preference mutation.
         for (;;) {
           const profileIds = new Set(
             subscriptions.flatMap((subscription) => {
@@ -225,7 +219,6 @@ export async function withCurrentWebPushAuthority<T>(
               return {
                 start: () => {
                   assertCurrent?.();
-                  // Boxing releases storage and profile leases without retaining provider I/O.
                   return { value: action?.start() };
                 },
               };
@@ -254,7 +247,6 @@ export async function withCurrentWebPushAuthority<T>(
     const action = await limitPreparation(() => run(eventBindings.subscriptions));
     return action?.start();
   });
-  // Session facts are released; provider completion is awaited by the caller.
   return delivery?.value;
 }
 
@@ -263,7 +255,6 @@ type NotificationRecipientProfile = NonNullable<GatewayClient["preparedSessionPr
   githubLogin?: string | null;
 };
 
-/** A notification recipient's current named role; delivery is the work start that reads it. */
 function notificationRecipientRolePolicy(
   cfg: OpenClawConfig,
   profile: NotificationRecipientProfile,
@@ -277,11 +268,6 @@ function notificationRecipientRolePolicy(
   );
 }
 
-/**
- * A person reached without a paired device (a linked chat account) as a Gateway client, or
- * undefined when their current named role does not grant `requiredScopes`. Without a role,
- * only intents that require no scope pass. Visibility scopes are added when the role grants them.
- */
 export function notificationPersonClient(params: {
   cfg: OpenClawConfig;
   profile: NotificationRecipientProfile;

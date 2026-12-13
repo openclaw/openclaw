@@ -737,7 +737,6 @@ it.each(["telegram", "discord", "slack"] as const)(
           abortSignal: new AbortController().signal,
           deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent: () => {} },
         });
-      // Execute from the reloaded job, with no manual provenance reconstruction.
       try {
         const result = await evaluate();
         expect(result, JSON.stringify(result)).toMatchObject({ kind: "evaluated", fire: false });
@@ -871,7 +870,6 @@ it.each([
         scheduledToolPolicy: accountPolicy,
       });
       if (definition === "erased policy") {
-        // Canonical legacy state retained the tool cap without a scheduled policy.
         delete dormant.scheduledToolPolicy;
         await saveCronStore(storePath, store);
         expect((await readJob()).scheduledToolPolicy).toBeUndefined();

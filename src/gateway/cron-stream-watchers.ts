@@ -25,7 +25,6 @@ type CronStreamWatchers = {
   inspect: (jobId: string) => CronStreamOwnerSnapshot | undefined;
 };
 
-/** Keep direct mutations and reconcile decisions on the same stop-reason contract. */
 export function resolveStreamStopReason(
   job: CronStoredJob,
   cronEnabled = true,
@@ -46,13 +45,11 @@ export function resolveStreamStopReason(
   return job.state.streamRestartExhausted ? "restart-exhausted" : undefined;
 }
 
-/** Supervise line-producing cron sources through one serialized owner per job. */
 export function createCronStreamWatchers({
   hostExecutionDisabled,
   ...params
 }: Omit<CronStreamOwnerParams, "minIntervalMs"> & {
   hostExecutionDisabled?: boolean;
-  /** Test seams; production uses the built-in cadence and retry schedules. */
   minIntervalMs?: number;
 }): CronStreamWatchers {
   const spawnBroker = getSpawnBroker();
@@ -82,9 +79,6 @@ export function createCronStreamWatchers({
       if (!existing) {
         return createOwner(job);
       }
-      // Watcher-internal disposal of an obsolete owner, not a durable removal:
-      // a retiring "removed" stop would rotate the live job's identity and
-      // strand the replacement built from this snapshot behind the CAS guard.
       await existing.stop("schedule-update");
       if (stopped) {
         return undefined;
@@ -140,10 +134,6 @@ export function createCronStreamWatchers({
     await owner.start(job);
   };
 
-  // Stop with the failure contained: owner.stop() applies its synchronous
-  // admission fence when called, so callers that must fence *every* source
-  // (reconcile, shutdown) initiate all stops first and log stragglers instead
-  // of letting one stubborn child reject the whole sweep.
   const stopOwnerLogged = async (
     owner: CronStreamJobOwner,
     reason: CronStreamStopReason,
@@ -165,11 +155,6 @@ export function createCronStreamWatchers({
     if (reason === "shutdown") {
       stopped = true;
     }
-    // Every stop is initiated before any await, so each owner's synchronous
-    // fence and scope pre-cancel fire even when a sibling stop later rejects.
-    // Settlement is a barrier: shutdown must not resolve (or reject) while any
-    // owner teardown is still in flight, so failures surface only after all
-    // owners settled.
     const settled = await Promise.allSettled(
       Array.from(owners.values(), (owner) => owner.stop(reason)),
     );
@@ -194,9 +179,6 @@ export function createCronStreamWatchers({
     }
     const streamJobs = jobs.filter(isCronStreamJob);
     const wantedIds = new Set(streamJobs.map((job) => job.id));
-    // One failing stop must not abort the sweep: each stop is bounded, its
-    // scope pre-cancel fires when initiated, and stopOwnerLogged contains the
-    // rejection so every remaining owner still gets fenced and stopped.
     for (const [jobId, owner] of owners.entries()) {
       if (wantedIds.has(jobId)) {
         continue;
@@ -227,9 +209,6 @@ export function createCronStreamWatchers({
       try {
         await start(job);
       } catch (error) {
-        // A schedule replacement can reject when the old child refuses to
-        // exit; contain it like the stop branches so one stubborn source
-        // cannot leave the remaining jobs unreconciled.
         params.logger.warn(
           { jobId: job.id, err: String(error) },
           "cron-stream: reconcile start failed",

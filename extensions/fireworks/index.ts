@@ -108,8 +108,6 @@ export default defineSingleProviderPluginEntry({
       }
       const underlying = isKimi
         ? createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload }) => {
-            // Fireworks Kimi can emit chain-of-thought in visible `content` unless
-            // the Anthropic-style thinking toggle is explicitly disabled.
             payload.thinking = { type: "disabled" };
             delete payload.reasoning;
             delete payload.reasoning_effort;

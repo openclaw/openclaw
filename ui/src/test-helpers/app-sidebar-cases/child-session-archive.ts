@@ -152,7 +152,6 @@ describe("AppSidebar child session archives", () => {
     childButton(sidebar).click();
     await archiveSession.mock.results[0]!.value;
     await closeArchiveUndoToast();
-    // Await the committed archive and its reconciliation, not just rendering.
     await waitForFast(() => expect(archived).toBe(true));
     await waitForFast(() => expect(query("[data-child-session-toggle]")).toBeNull());
     expect(query(childSelector)).toBeNull();
