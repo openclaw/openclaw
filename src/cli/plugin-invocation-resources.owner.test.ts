@@ -350,7 +350,6 @@ it("seals acquisition before physical disposal even inside retained cleanup", as
   try {
     await disposing.promise;
     await resources.runCleanup(async () => {
-      // A repeated close cannot reopen admission after the disposal snapshot was taken.
       resources.beginClose();
       await expectClosed(resources.acquire(load));
     });
@@ -405,7 +404,6 @@ it.each(["returned", "cooperating"] as const)(
     const fixture = nativeFixture({ sdkProvider: true });
     await withInvocation(async (resources, cleanup) => {
       const registry = await resources.acquire(fixture.load);
-      // Terminal cleanup consumes an admitted handle; it cannot acquire a retired provider.
       const providers = withPluginRuntimeRegistryScope(registry, fixture.resolveProviders);
       const entered = createDeferredCore();
       const resume = createDeferredCore();
@@ -437,14 +435,12 @@ it.each(["returned", "cooperating"] as const)(
           expect(getPendingCliDisposers()).toContain("agent-harness/native-cleanup");
           expect(stderr).toHaveBeenCalledWith(expect.stringContaining("native-cleanup"));
         } else {
-          // A completed disposer wrapper is not evidence that its admitted descendant finished.
           expect(getPendingCliDisposers()).not.toContain("agent-harness/native-cleanup");
         }
         release = resources.release();
         await vi.advanceTimersByTimeAsync(0);
         expectNative(fixture, true);
       } finally {
-        // Native worker shutdown joins through setImmediate; fake timers must end first.
         vi.useRealTimers();
         resume.resolve();
         await Promise.allSettled([closing, descendant]);
@@ -461,7 +457,6 @@ it.each(["returned", "cooperating"] as const)(
 it("releases the first native acquisition even when it is created only during cleanup", async () => {
   const fixture = nativeFixture();
   await withInvocation(async (resources, cleanup) => {
-    // The invocation captures its owner before any registry or command preparation exists.
     const dispose = async () => {
       await getCliPluginInvocationResources()!.acquire(fixture.load);
       fixture.state.afterCleanup = fixture.state.database!.prepare("SELECT 42 AS value").get();

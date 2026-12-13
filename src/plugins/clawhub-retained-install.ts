@@ -41,8 +41,6 @@ export async function prepareClawHubInstalledRetention(params: {
   let retainedResult: Extract<InstallPluginResult, { ok: true }> | undefined;
   let repairDependencies: PluginDependencySpecMap | undefined;
   const retained = params.install.retainInstalled;
-  // File-list-only releases still require extraction and verification; a saved
-  // observed digest alone is not an attested artifact identity.
   if (
     params.install.mode === "update" &&
     !params.install.dryRun &&
@@ -58,7 +56,6 @@ export async function prepareClawHubInstalledRetention(params: {
       packageName: params.canonicalPackageName,
     }))
   ) {
-    // A dry run classifies, validates and scans the installed copy exactly as installation would.
     const validated = await installPluginFromSourceDir({
       ...params.install,
       sourceDir: retained.installPath,

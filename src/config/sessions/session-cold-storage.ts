@@ -249,7 +249,6 @@ async function archiveSessionColdBatch(
             if (afterSeq !== undefined) {
               afterSeq = unit.afterSeq;
             }
-            // A row ceiling bounds each admission; feedback leaves headroom below 50 ms.
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
@@ -270,7 +269,6 @@ async function archiveSessionColdBatch(
         );
       }
       assertCurrent();
-      // Advance only after cleanup succeeds. Restarting loses progress, never pending work.
       if (batch.cleanupCursor) {
         cleanupCursors.set(storePath, batch.cleanupCursor);
       } else {
@@ -328,7 +326,6 @@ export async function restoreSessionColdTranscript(
   if (memory) {
     memory.authority.assertCurrent();
     memory.binding?.actor.assertReadable();
-    // Memory sessions have no archive, including sessions that were never created or already closed.
     return;
   }
   assertCurrent?.();
@@ -355,7 +352,6 @@ export async function restoreSessionColdTranscript(
     const identity = await readDatabasePathIdentity(databasePath);
     assertPreparedCurrent();
     if (!identity.key.startsWith("file:")) {
-      // First writers may create this store; there is no cold transcript to restore yet.
       return;
     }
     return await withSessionHistoryWorkerDatabase(
@@ -466,7 +462,6 @@ export async function restoreSessionColdTranscript(
       }
       signal?.throwIfAborted();
       assertCurrent?.();
-      // Keep viewed history hot without changing canonical transcript timestamps or bytes.
       const now = Date.now();
       for (const [id, until] of restoredUntil) {
         if (until <= now) {

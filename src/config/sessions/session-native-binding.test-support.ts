@@ -143,7 +143,6 @@ export async function createNativeBindingFixture(
   registry.plugins.push(createPluginRecord({ id: kind }));
   registry.agentHarnesses.push({ pluginId: kind, source: "runtime", harness: native.harness });
   if (mode === "legacy") {
-    // Legacy opaque cleanup must coexist with the typed worker participant.
     registry.agentHarnesses.push({
       pluginId: "core",
       source: "runtime",

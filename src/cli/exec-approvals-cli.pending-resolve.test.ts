@@ -227,7 +227,7 @@ describe("exec approvals pending and resolve CLI", () => {
             },
             3_000,
             -500,
-          ), // The Gateway list is authoritative despite the CLI clock.
+          ),
         ];
       }
       return [];
@@ -261,8 +261,6 @@ describe("exec approvals pending and resolve CLI", () => {
       "Agent / Session",
       "Expires In",
     );
-    // System-agent approvals show only their reviewer-safe presentation; the
-    // raw host-local operation must never reach the terminal.
     expect(runtimeOutput()).not.toContain("apply-system-change");
     expect(runtimeErrors).toHaveLength(0);
   });
@@ -273,7 +271,6 @@ describe("exec approvals pending and resolve CLI", () => {
         return [
           pendingEntry(" victim ", { command: "echo padded" }, 2_000),
           pendingEntry("victim", { command: "echo exact" }, 1_000),
-          // Ill-formed ids cannot resolve through the unified schema; omit dead tokens.
           pendingEntry("bad-\uD800", { command: "echo surrogate" }, 500),
         ];
       }
@@ -358,8 +355,6 @@ describe("exec approvals pending and resolve CLI", () => {
   });
 
   it("rejects an id token that also exists as a raw approval id", async () => {
-    // Explicit token form: the display helper renders safe ids raw, but the
-    // resolve path must stay ambiguity-safe for pasted tokens regardless.
     const displayId = `id64_${Buffer.from("foo", "utf16le").toString("base64url")}`;
     callGatewayFromCli.mockImplementation(
       async (method: string, _opts: unknown, params?: unknown) => {

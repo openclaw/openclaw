@@ -65,12 +65,10 @@ function receivePage(
     (page) => {
       queued.remainingReaders--;
       signal?.throwIfAborted();
-      // Dispatch closes the group; the final receiver owns the original after earlier clones finish.
       if (queued.remainingReaders === 0) {
         return page;
       }
       if (page.kind === "rpc" && page.page.encodedResponse) {
-        // Wire bytes are immutable; each reader still owns its mutable page metadata.
         const response = page.page.encodedResponse;
         const { encodedMessagesDeflate, ...metadata } = page.page;
         const copy = structuredClone({
@@ -131,11 +129,9 @@ function readQueuedHistory(
     input.kind === "cold-metadata"
       ? owner.readColdMetadata({ sessionId: input.sessionId, env: input.env })
       : owner.run(() => {
-          // Page callers cannot join a SQLite snapshot that has already started.
           forget();
           return input;
         }, key.length * 2);
-  // Initial metadata probes share only in-flight work; queued restores bypass this map.
   void operation.then(
     (result) => {
       forget();
@@ -268,7 +264,6 @@ export async function readSessionHistoryPageInWorker(
   });
   const admission = receipt ? { ...receipt } : undefined;
   let inputBytes = JSON.stringify(capturedRequest).length * 2;
-  // Retain caller admission across asynchronous target discovery as well as the page read.
   if (
     pendingHistoryReaders >= DEFAULT_WORKER_PENDING_TASKS ||
     pendingHistoryBytes + inputBytes > DEFAULT_WORKER_PENDING_BYTES
@@ -280,7 +275,6 @@ export async function readSessionHistoryPageInWorker(
   try {
     const resolved = await prepareSqliteTranscriptReadScope(capturedScope, signal);
     signal?.throwIfAborted();
-    // Key normalization needs no second store discovery after the physical target is prepared.
     const entryValidationKey = bound.entryValidationScope
       ? resolveSqliteScope({
           agentId: resolved.agentId,
@@ -309,7 +303,6 @@ export async function readSessionHistoryPageInWorker(
     }
     const preparedTarget = resolved;
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
-      // Only display-history projections resolve subagent lineage across stores.
       const sourceReads =
         capturedRequest.kind === "rpc" ||
         capturedRequest.kind === "rpc-message" ||

@@ -15,7 +15,6 @@ type Preparation<Operations extends SqliteWorkerOperations> = Required<
   Pick<SqliteWorkerBackend<Operations>, "prepare">
 >;
 
-/** A bound backend borrows native state; only its executor closes the connection. */
 export function bindSqliteWorkerDatabase<Operations extends SqliteWorkerOperations>(
   database: EngineConnection,
   backend: BindingImplementation<Operations> & Preparation<Operations>,
@@ -30,7 +29,6 @@ export function bindSqliteWorkerDatabase<Operations extends SqliteWorkerOperatio
 ): SqliteWorkerDatabaseBinding<Operations> {
   let closed = false;
   const assertOpen = () => {
-    // Preserve the native rollback failure even after retirement closes the handle.
     assertTransactionUsable(database);
     if (closed || !database.isOpen) {
       throw new Error("SQLite worker binding is closed");

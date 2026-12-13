@@ -1,6 +1,3 @@
-/**
- * Public SDK helpers for maintaining generated blocks inside Markdown files.
- */
 import { escapeRegExp } from "../shared/regexp.js";
 
 export const MEMORY_IMPORT_PATH_PATTERN =
@@ -31,12 +28,10 @@ function isLineWhitespace(value: string): boolean {
   return /^[\t \r\n]*$/.test(value);
 }
 
-/** Ensures generated Markdown content ends with exactly the caller-provided body plus newline. */
 export function withTrailingNewline(content: string): string {
   return content.endsWith("\n") ? content : `${content}\n`;
 }
 
-/** Replaces all existing managed blocks with one current block, or appends it if missing. */
 export function replaceManagedMarkdownBlock(params: ManagedMarkdownBlockParams): string {
   const headingPrefix = params.heading ? `${params.heading}\n` : "";
   const managedBlock = `${headingPrefix}${params.startMarker}\n${params.body}\n${params.endMarker}`;

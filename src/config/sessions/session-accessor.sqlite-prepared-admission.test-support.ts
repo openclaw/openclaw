@@ -250,7 +250,6 @@ export function observePreparedWorkerAdmission({
     if (phase === "checking") {
       checking[owner] += 1;
       if (held) {
-        // The atomic claimant, not cross-worker message order, identifies the held check.
         heldWorker = worker;
         entered.resolve(owner);
       }
