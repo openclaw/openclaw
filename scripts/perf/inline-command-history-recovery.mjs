@@ -221,6 +221,7 @@ function shareableRecoverySample(sample) {
           readyAt: number(row.receipt?.readyAt),
           actual: row.receipt?.actual === true,
           published: row.receipt?.published === true,
+          renderedBeforeRelease: row.receipt?.renderedBeforeRelease === true,
           visibleBeforeRelease: row.receipt?.visibleBeforeRelease === true,
           repeatedTrue: number(row.receipt?.repeatedTrue),
           repeatedFalse: number(row.receipt?.repeatedFalse),
@@ -269,6 +270,11 @@ export function historyRecoveryMeasurement(receipt, candidate) {
   assert.equal(receipt.response?.method, "chat.history");
   assert.equal(receipt.response?.ok, true, "held history response must succeed");
   assert.equal(receipt.response?.hasFinalMarker, true, "held history must contain final stdout");
+  assert.equal(
+    receipt.renderedBeforeRelease,
+    false,
+    "already-rendered stdout is not recovery latency",
+  );
   assert.equal(receipt.visibleBeforeRelease, false, "previsible stdout is not recovery latency");
   assert(Number.isFinite(receipt.releasedAt));
   assert(

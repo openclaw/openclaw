@@ -149,6 +149,7 @@ describe("inline command benchmark facts", () => {
     const receipt = {
       marker,
       response: { method: "chat.history", marker, ok: true, hasFinalMarker: true },
+      renderedBeforeRelease: false,
       visibleBeforeRelease: false,
       releasedAt: 100,
       visibleAt: 103,
@@ -171,6 +172,7 @@ describe("inline command benchmark facts", () => {
         response: { ...receipt.response, marker: `inline-recovery-warm-${"2".repeat(32)}:` },
       },
       { ...receipt, visibleBeforeRelease: true },
+      { ...receipt, renderedBeforeRelease: true },
       { ...receipt, visibleAt: null },
       { ...receipt, readyAt: 99 },
     ]) {

@@ -214,6 +214,16 @@ export function installInlineCommandRenderCounters() {
         }
       });
       recovery.readActual = () => owner.transcript.isPositionSettled;
+      recovery.readRendered = () =>
+        [...owner.element.querySelectorAll("openclaw-chat-tool-card")].some(
+          (card) =>
+            card.querySelector(".chat-tool-row--running") &&
+            [
+              ...card.querySelectorAll(
+                ".chat-tool-term__out code, .chat-command-trail__preview pre",
+              ),
+            ].some((output) => output.textContent.includes(marker)),
+        );
       recovery.readVisible = () =>
         [...owner.element.querySelectorAll("openclaw-chat-tool-card")].some(
           (card) =>
@@ -242,9 +252,10 @@ export function installInlineCommandRenderCounters() {
         hasFinalMarker: true,
         receivedAt: response.receivedAt,
       };
-      recovery.visibleBeforeRelease = recovery.readVisible();
-      if (recovery.visibleBeforeRelease) {
-        throw new Error("Previsible stdout cannot qualify as recovery latency");
+      recovery.renderedBeforeRelease = recovery.readRendered();
+      recovery.visibleBeforeRelease = recovery.renderedBeforeRelease && recovery.readVisible();
+      if (recovery.renderedBeforeRelease) {
+        throw new Error("Already-rendered stdout cannot qualify as recovery latency");
       }
       const sample = () => {
         if (!recovery || recovery.releasedAt === null) {
@@ -281,7 +292,8 @@ export function installInlineCommandRenderCounters() {
       if (!recovery) {
         return null;
       }
-      const { readActual, readVisible, element, ...receipt } = recovery;
+      const { readActual, readRendered, readVisible, element, ...receipt } = recovery;
+      void readRendered;
       void readVisible;
       void element;
       return { ...receipt, actual: readActual() };

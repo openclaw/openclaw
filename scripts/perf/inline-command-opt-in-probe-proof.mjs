@@ -40,12 +40,12 @@ const fixture = await build({
         if (id === `\0${fixtureId}`) {
           return `import { createBrowserGatewaySocket } from ${JSON.stringify(path.resolve("ui/src/api/gateway-browser-socket.ts"))};
 import { render } from "@solidjs/web";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { ChatToolCard } from ${JSON.stringify(path.resolve("ui/src/pages/chat/components/chat-tool-cards.solid.tsx"))};
 import ${JSON.stringify(path.resolve("ui/src/styles.css"))};
 import ${JSON.stringify(path.resolve("ui/src/styles/chat.ts"))};
 window.createFixtureGatewaySocket = createBrowserGatewaySocket;
-window.mountRecoveryCard = (container, outputText) => render(() => createComponent(ChatToolCard, { card: { id: "recovery-output", name: "exec", live: true, args: { command: "printf recovery" }, outputText }, options: { messageKey: "recovery-output", runActive: true, expanded: true, onToggleExpanded() {} } }), container);`;
+window.mountRecoveryCard = (container, outputText) => { let setOutput; const dispose = render(() => { const [card, setCard] = createSignal({ id: "recovery-output", name: "exec", live: true, args: { command: "printf recovery" }, outputText }); setOutput = (next) => setCard((previous) => ({ ...previous, outputText: next })); return createComponent(ChatToolCard, { get card() { return card(); }, options: { messageKey: "recovery-output", runActive: true, expanded: true, onToggleExpanded() {} } }); }, container); return { setOutput, dispose }; };`;
         }
         return undefined;
       },
@@ -636,7 +636,9 @@ try {
     }
     await page.evaluate(installInlineCommandRenderCounters);
     await page.evaluate(() => {
-      const marker = `inline-recovery-cold-${"3".repeat(32)}:`;
+      const oldMarker = `inline-recovery-cold-${"3".repeat(32)}:`;
+      const marker = `inline-recovery-warm-${"4".repeat(32)}:`;
+      const initialOutput = `${"Earlier stdout line.\n".repeat(80)}${oldMarker}`;
       document.documentElement.style.cssText = "height:auto;overflow:auto";
       document.body.style.cssText = "display:block;height:auto;overflow:auto;margin:0";
       const spacer = document.body.appendChild(document.createElement("div"));
@@ -646,11 +648,13 @@ try {
       const host = clipper.appendChild(document.createElement("openclaw-chat-pane"));
       host.style.cssText = "display:block;width:1200px";
       window.recoveryGeometryFixture = {
+        oldMarker,
         marker,
+        initialOutput,
         spacer,
         clipper,
         host,
-        dispose: window.mountRecoveryCard(host, `${"Earlier stdout line.\n".repeat(80)}${marker}`),
+        card: window.mountRecoveryCard(host, initialOutput),
       };
     });
     await page.waitForFunction(() => {
@@ -659,12 +663,12 @@ try {
         current.host.querySelector('.chat-tool-row--running[aria-expanded="true"]') &&
         current.host
           .querySelector(".chat-tool-term__out code")
-          ?.textContent.includes(current.marker)
+          ?.textContent.includes(current.oldMarker)
       );
     });
     results.recoveryGeometry = await page.evaluate(async () => {
-      const { marker, host, spacer, clipper, dispose } = window.recoveryGeometryFixture;
-      const terminal = host.querySelector(".chat-tool-term__out");
+      const { oldMarker, marker, initialOutput, host, spacer, clipper, card } =
+        window.recoveryGeometryFixture;
       let settled = true;
       const listeners = new Set();
       const owner = {
@@ -688,6 +692,26 @@ try {
         new Promise((resolve) => {
           requestAnimationFrame(() => requestAnimationFrame(resolve));
         });
+      probe.beginRecovery("recovery-geometry", oldMarker);
+      let preRenderedClippedRejected = false;
+      let preRenderedReleaseCalls = 0;
+      try {
+        probe.releaseRecovery(
+          {
+            method: "chat.history",
+            marker: oldMarker,
+            ok: true,
+            hasFinalMarker: true,
+            receivedAt: performance.now(),
+          },
+          () => {
+            preRenderedReleaseCalls++;
+          },
+        );
+      } catch {
+        preRenderedClippedRejected = true;
+      }
+      const preRendered = probe.finishRecovery();
       probe.beginRecovery("recovery-geometry", marker);
       settled = false;
       for (const listener of listeners) {
@@ -702,6 +726,7 @@ try {
           receivedAt: performance.now(),
         },
         () => {
+          card.setOutput(`${initialOutput}\n${marker}`);
           settled = true;
           for (const listener of listeners) {
             listener();
@@ -711,6 +736,7 @@ try {
       clipper.scrollLeft = clipper.scrollWidth;
       window.scrollTo(0, clipper.offsetTop);
       await frame();
+      const terminal = host.querySelector(".chat-tool-term__out");
       const verticalClipped = probe.recovery().visibleAt;
       terminal.scrollTop = terminal.scrollHeight;
       await frame();
@@ -728,12 +754,25 @@ try {
         scrollWidth: clipper.scrollWidth,
         clientWidth: clipper.clientWidth,
       };
-      dispose();
+      card.dispose();
       host.remove();
       clipper.remove();
       spacer.remove();
-      return { verticalClipped, horizontalClipped, offscreen, receipt, geometry };
+      return {
+        preRenderedClippedRejected,
+        preRenderedReleaseCalls,
+        preRendered,
+        verticalClipped,
+        horizontalClipped,
+        offscreen,
+        receipt,
+        geometry,
+      };
     });
+    assert.equal(results.recoveryGeometry.preRenderedClippedRejected, true);
+    assert.equal(results.recoveryGeometry.preRenderedReleaseCalls, 0);
+    assert.equal(results.recoveryGeometry.preRendered.renderedBeforeRelease, true);
+    assert.equal(results.recoveryGeometry.preRendered.visibleBeforeRelease, false);
     assert.equal(results.recoveryGeometry.verticalClipped, null);
     assert.equal(results.recoveryGeometry.horizontalClipped, null);
     assert.equal(results.recoveryGeometry.offscreen, null);
