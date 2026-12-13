@@ -676,6 +676,34 @@ it("expands home-relative device-folder media on the device, not the Gateway", a
   );
 });
 
+it("reads a literal tilde-prefixed name in the device folder, not the Gateway cwd", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("~draft.png", deviceRoot);
+  const context = deviceContext(deviceRoot);
+  await expectMetadata(
+    "~draft.png",
+    { available: true, mimeType: "image/png", sizeBytes: PNG.length },
+    { context },
+  );
+  const ticket = await mediaTicket("~draft.png", { context });
+  await expectBytes("~draft.png", { ticket, context }, PNG, "image/png");
+  // A message reader matches the same folder-relative name in an image block.
+  state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.sessions.read"] });
+  state.message = { role: "assistant", content: [{ type: "image", url: "~draft.png" }] };
+  onTestFinished(() => {
+    state.message = undefined;
+  });
+  const messageTicket = await mediaTicket("~draft.png", { context, messageId: "device-message" });
+  await expectBytes(
+    "~draft.png",
+    { ticket: messageTicket, context, messageId: "device-message" },
+    PNG,
+    "image/png",
+  );
+});
+
 // Windows treats both fixture spellings as one file.
 it.skipIf(process.platform === "win32")(
   "keeps a POSIX backslash literal in home-relative media outside device folders",

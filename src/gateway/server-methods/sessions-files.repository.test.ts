@@ -988,6 +988,40 @@ it("opens equivalent home spellings and absolute-document assets in a device fol
   expect(assets).toEqual([expect.objectContaining({ ref: "style.css", mimeType: "text/css" })]);
 });
 
+// Windows cannot create the literal backslash directory.
+it.skipIf(process.platform === "win32")(
+  "joins preview assets inside a literal backslash directory on a POSIX device",
+  async () => {
+    sessionKey = "agent:main:dashboard:device-folder-backslash-assets";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId,
+        deviceFolder: { deviceId: "paired-device", path: workspace },
+        lifecycleRevision,
+        updatedAt: Date.now(),
+      },
+    );
+    fs.mkdirSync(workspaceFile("docs\\archive"));
+    fs.mkdirSync(workspaceFile("docs/archive"), { recursive: true });
+    writeFile("docs\\archive/index.html", '<link rel="stylesheet" href="style.css">');
+    writeFile("docs\\archive/style.css", "body { color: teal; }\n");
+    writeFile("docs/archive/style.css", "body { color: red; }\n");
+    for (const document of [
+      "docs\\archive/index.html",
+      workspaceFile("docs\\archive/index.html"),
+    ]) {
+      const { assets } = await files.ok("assets", { path: document, refs: ["style.css"] });
+      expect(assets).toEqual([
+        expect.objectContaining({
+          ref: "style.css",
+          content: Buffer.from("body { color: teal; }\n").toString("base64"),
+        }),
+      ]);
+    }
+  },
+);
+
 it("joins preview assets beside a Windows device document path", async () => {
   sessionKey = "agent:main:dashboard:device-folder-windows-assets";
   placementDir = "C:\\work\\project";

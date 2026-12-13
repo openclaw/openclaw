@@ -29,6 +29,7 @@ import {
 } from "../artifact-download-grants.js";
 import {
   deviceFolderAbsolutePath,
+  deviceFolderAssetPath,
   deviceFolderRelativePath,
 } from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -149,12 +150,15 @@ async function handleSessionFilesRead(
         if (!folder) {
           return value;
         }
-        if (deviceFolderAbsolutePath(value, folder)) {
-          return deviceFolderRelativePath(value, folder) ?? value;
-        }
-        // The shared asset join is POSIX; only a Windows device treats backslashes as separators.
-        return folder.path.startsWith("/") ? value : value.replaceAll("\\", "/");
+        return deviceFolderAbsolutePath(value, folder)
+          ? (deviceFolderRelativePath(value, folder) ?? value)
+          : value;
       };
+      const deviceFolder = source.entry?.deviceFolder;
+      const repositoryAssetPath = deviceFolder
+        ? (document: string, relative: string) =>
+            deviceFolderAssetPath(document, relative, deviceFolder)
+        : undefined;
       let retainedRepository: SessionWorkspaceAccess;
       try {
         assertCurrent();
@@ -229,6 +233,7 @@ async function handleSessionFilesRead(
                 assertCurrent: assertPreviewCurrent,
                 ...(repository
                   ? {
+                      repositoryAssetPath,
                       repositoryFile: async (assetPath: string) => {
                         const result =
                           repository.kind === "stored"
@@ -289,6 +294,7 @@ async function handleSessionFilesRead(
             assertCurrent,
             ...(repository
               ? {
+                  repositoryAssetPath,
                   repositoryFile: async (path: string) => {
                     const repositoryResult =
                       repository.kind === "stored"

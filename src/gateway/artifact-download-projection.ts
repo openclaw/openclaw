@@ -13,8 +13,6 @@ export type ArtifactDownloadResponseRequest = {
   expectedDigest: string;
   method: "GET" | "HEAD";
   headers: Partial<Pick<IncomingHttpHeaders, "range" | "if-range" | "if-none-match">>;
-  /** Aborts when the browser leaves before the response finishes. */
-  signal?: AbortSignal;
 };
 
 export type ArtifactDownloadResponse = {

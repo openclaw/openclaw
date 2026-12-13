@@ -16,6 +16,8 @@ type SessionWorkspaceAssetsParams = SessionFileReadBoundary & {
   refs: string[];
   assertCurrent?: () => void;
   repositoryFile?: (path: string) => Promise<SessionFileEntry | undefined>;
+  /** Device folders join assets by the device's path rules, not repository normalization. */
+  repositoryAssetPath?: (documentPath: string, relativePath: string) => string | undefined;
 };
 type AssetError = Extract<SessionsFilesAssetsResult["assets"][number], { error: string }>["error"];
 
@@ -60,9 +62,11 @@ async function readAsset(
   maxBytes: number,
 ): Promise<{ buffer: Buffer; filePath: string } | AssetError> {
   if (params.repositoryFile) {
-    const filePath = resolveRepositoryArtifactPath(
-      path.posix.join(path.posix.dirname(params.path), relativePath),
-    );
+    const filePath = params.repositoryAssetPath
+      ? params.repositoryAssetPath(params.path, relativePath)
+      : resolveRepositoryArtifactPath(
+          path.posix.join(path.posix.dirname(params.path), relativePath),
+        );
     if (filePath === undefined) {
       return "outside_session_boundary";
     }

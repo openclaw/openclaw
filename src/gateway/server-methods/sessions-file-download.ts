@@ -134,8 +134,8 @@ export async function respondSessionFileDownload(params: {
       prepared: { artifact, digest: identity },
       assertCurrent,
       release: params.release,
-      read: async (request) => {
-        const current = await prepare(request.signal);
+      read: async (request, preparationSignal) => {
+        const current = await prepare(preparationSignal);
         assertCurrent();
         if (
           current.status === "missing" &&

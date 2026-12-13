@@ -131,9 +131,9 @@ function messageMediaSources(message: unknown): string[] {
 
 function mediaIdentity(source: string, policy: MediaPolicy) {
   const normalized =
-    (policy.deviceFolder
-      ? deviceFolderHomeReference(source.trim(), policy.deviceFolder)
-      : undefined) ?? normalizeAssistantMediaSource(source);
+    policy.deviceFolder && source.trim().startsWith("~")
+      ? source.trim()
+      : normalizeAssistantMediaSource(source);
   if (!normalized) {
     return undefined;
   }
@@ -274,9 +274,10 @@ export async function handleControlUiAssistantMediaRequest(
     return false;
   }
   applyControlUiSecurityHeaders(res, getRemoteControlUiIngressContext(req));
-  // Home-relative references wait for the policy: a device folder expands them on its device.
+  // Tilde references wait for the policy: a device folder expands `~/` on its device and
+  // keeps a name such as `~draft.png` relative to the folder, never the Gateway's cwd.
   const requestedSource = (url.searchParams.get("source") ?? "").trim();
-  const homeRelative = /^~(?:$|[\\/])/.test(requestedSource);
+  const homeRelative = requestedSource.startsWith("~");
   let source = homeRelative ? requestedSource : normalizeAssistantMediaSource(requestedSource);
   if (!source) {
     respondControlUiNotFound(res);

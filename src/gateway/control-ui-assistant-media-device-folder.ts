@@ -35,6 +35,26 @@ export function resolveDeviceFolderMediaSource(source: string, folder: DeviceFol
   return folderPath(folder).resolve(folder.path, source);
 }
 
+/**
+ * A preview asset beside a folder-relative document, by the device's path rules:
+ * a POSIX device keeps backslashes as name characters. Undefined leaves the folder.
+ */
+export function deviceFolderAssetPath(
+  documentPath: string,
+  relativePath: string,
+  folder: DeviceFolder,
+): string | undefined {
+  const document =
+    folderPath(folder) === path.win32 ? documentPath.replaceAll("\\", "/") : documentPath;
+  const joined = path.posix.join(path.posix.dirname(document), relativePath);
+  return path.posix.isAbsolute(joined) ||
+    path.win32.isAbsolute(joined) ||
+    joined === ".." ||
+    joined.startsWith("../")
+    ? undefined
+    : joined;
+}
+
 /** A comparable absolute reference on the folder's device, else undefined. */
 export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): string | undefined {
   const paths = folderPath(folder);

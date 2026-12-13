@@ -76,18 +76,20 @@ export async function handleArtifactDownloadHttpRequest(
   const thumbnail = grantSource.image && url.searchParams.get("variant") === "thumbnail";
   try {
     assertCurrent();
-    prepared = await grantSource.read({
-      expectedDigest: grantSource.digest,
-      method: thumbnail ? "GET" : req.method,
-      signal: requestAbort.signal,
-      headers: thumbnail
-        ? {}
-        : {
-            range: req.headers.range,
-            "if-range": req.headers["if-range"],
-            "if-none-match": req.headers["if-none-match"],
-          },
-    });
+    prepared = await grantSource.read(
+      {
+        expectedDigest: grantSource.digest,
+        method: thumbnail ? "GET" : req.method,
+        headers: thumbnail
+          ? {}
+          : {
+              range: req.headers.range,
+              "if-range": req.headers["if-range"],
+              "if-none-match": req.headers["if-none-match"],
+            },
+      },
+      requestAbort.signal,
+    );
     assertCurrent();
     if (thumbnail) {
       // Lazy streams own their resources when opened. A preview must never open

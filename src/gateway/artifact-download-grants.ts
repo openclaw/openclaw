@@ -19,8 +19,10 @@ type DownloadSource =
       kind: "bytes";
       digest: string;
       image: boolean;
+      /** The signal aborts when the browser leaves; the request itself stays plain data. */
       read: (
         request: ArtifactDownloadResponseRequest,
+        signal?: AbortSignal,
       ) => Promise<ArtifactDownloadResponse | undefined>;
     }
   | { kind: "managed"; path: string }
