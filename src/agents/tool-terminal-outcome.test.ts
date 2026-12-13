@@ -538,9 +538,10 @@ describe("tool terminal outcome observer", () => {
       parameters: Type.Object({ task: Type.Optional(Type.String()) }),
       execute: vi.fn(async () => jsonResult({ status: "ok" })),
     };
-    setPluginToolMeta(openClawTool, { pluginId: "fake-catalog" });
+    setPluginToolMeta(openClawTool, { pluginId: "fake-catalog", optional: false });
     setPluginToolMeta(mcpTool, {
       pluginId: "fake-catalog",
+      optional: false,
       mcp: {
         serverName: "remote-demo",
         safeServerName: "remoteDemo",
