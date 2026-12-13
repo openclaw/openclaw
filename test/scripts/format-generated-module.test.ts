@@ -115,7 +115,7 @@ describe("formatGeneratedModule", () => {
     const message = failureMessage(() => ({
       status: 1,
       stderr: `你好${"x".repeat(16_380)}`,
-      stdout: "",
+      stdout: "🐾" + "y".repeat(16_381),
     }));
     expect(message).toMatch(/stderr tail:\n好x/u);
     expect(message).not.toContain("�");
