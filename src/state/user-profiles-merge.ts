@@ -42,12 +42,10 @@ export function mergeUserProfiles(
   ];
   mutation?.before(db, ...sourceProfileIds, targetProfileId);
   assertProfilesAreNotDelegated(db, [...sourceProfileIds, targetProfileId]);
-  // A placeholder may be merged away (into the person it invited), never merged into.
   assertProfilesAreNotInvitePlaceholders(db, [targetProfileId]);
   prepareUserProfileGitHubMerge(db, sourceProfileIds, targetProfileId);
   const source = requireResolvedUserProfileById(db, sourceProfileId);
   if (source.avatar !== null) {
-    // Explicit profile linking preserves the target portrait, or carries the source upload.
     executeSqliteQuerySync(
       db,
       kysely
@@ -82,7 +80,6 @@ export function mergeUserProfiles(
   for (const { email } of sourceEmails) {
     setUserProfileEmailBinding(db, email, targetProfileId, now);
   }
-  // A merged placeholder has found its person; its invite mark must not follow it.
   executeSqliteQuerySync(
     db,
     kysely

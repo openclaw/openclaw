@@ -663,7 +663,6 @@ it.each(["claim", "text", "image"] as const)(
         );
       }
       expect(steer).toHaveBeenCalledTimes(kind === "claim" ? 0 : 1);
-      // A later permitted answer must still consume the original pending question.
       await steerActiveSessionWithOptionalDeliveryWait(
         session,
         "Continue",

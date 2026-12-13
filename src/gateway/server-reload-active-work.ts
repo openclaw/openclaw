@@ -48,7 +48,6 @@ export function createGatewayActiveWorkTracker(options: {
       const details = formatActiveDetails(getActiveCounts()).join(", ");
       return `${details} ${status}`;
     } catch (err) {
-      // Diagnostics must not prevent the existing timeout from forcing a restart.
       return `pending work unknown (${String(err)})`;
     }
   };
@@ -57,8 +56,6 @@ export function createGatewayActiveWorkTracker(options: {
     isTransactionCurrent: () => boolean,
     publicationPending: boolean,
   ): Promise<boolean> => {
-    // Returns true when the wait was cancelled (restart or config supersession),
-    // false when active work drained or timed out and channel reload may proceed.
     if (!isTransactionCurrent()) {
       return true;
     }
@@ -69,8 +66,6 @@ export function createGatewayActiveWorkTracker(options: {
     const channelIds = [...new Set(channels)];
     const channelNames = channelIds.join(", ");
     const shouldProceedForLeaseDemand = (counts: ReturnType<typeof getActiveCounts>) => {
-      // Watcher, plugin application, and managed secrets hold the process lease here;
-      // work queued behind that lease cannot finish until this reload returns.
       if (!hasPluginLifecycleLeaseDemand()) {
         return false;
       }
@@ -132,7 +127,6 @@ export function createGatewayActiveWorkTracker(options: {
         }
       }
     } finally {
-      // A cancelled wait must not clear a newer transaction's diagnostic lease.
       if (deferredChannelReload === deferred) {
         deferredChannelReload = undefined;
       }

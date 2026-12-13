@@ -6,12 +6,6 @@ import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 
-/**
- * Independent sessions are created by the visible-spawn owner, so the caller
- * attribution, admission, and containment inheritance match
- * sessions_spawn(visible: true). Only supervision differs: no run registration,
- * completion event, or yield expectation.
- */
 export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAgentTool {
   const spawn = createSessionsSpawnTool({ ...opts, independent: true });
   return {
@@ -30,15 +24,12 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      // Spawn treats non-string destination values as absent; reject them like sessions.create.
       for (const key of ["label", "agentId", "cwd", "group", "model"]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
       }
       const { message: _message, ...destination } = params;
-      // An unlinked source has no person to select. Ignore only this stray model selector,
-      // never a linked participant refusal or a missing/revoked requester context.
       const caller = getGatewayToolCallerIdentity();
       const unlinkedRequester = readAdmittedUnlinkedChannelRequester(
         caller?.operationalRunInstance,

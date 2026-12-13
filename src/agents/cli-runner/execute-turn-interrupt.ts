@@ -10,7 +10,6 @@ export type CliTerminalSourceReply = {
 
 type CliTurnInterruptReason = Parameters<CliBackendTurnInterrupt["interrupt"]>[0];
 
-/** Sends one graceful turn end once both its reason and the backend capability are known. */
 export function createCliTurnInterruptRequest() {
   let interrupt: CliBackendTurnInterrupt | undefined;
   let supported = false;
@@ -25,7 +24,6 @@ export function createCliTurnInterruptRequest() {
     const target = interrupt;
     const { reason } = requested;
     pending = Promise.resolve().then(() => target.interrupt(reason));
-    // The execution owner joins this promise and cancels the transport on failure.
     void pending.catch(() => {});
   };
   return {
@@ -49,8 +47,6 @@ export function createCliTurnInterruptRequest() {
       if (!reply) {
         return {};
       }
-      // A confirmed final send ends an interruptible turn at its receipt, even
-      // when Claude has queued a conclusion. Only a local mirror can anchor that receipt.
       const receipt = reply.nativeCheckpoint;
       return {
         terminalSourceReplyDelivered: true,
@@ -65,23 +61,15 @@ export function createCliTurnInterruptRequest() {
   };
 }
 
-/**
- * Ends the turn once a sessions_yield result is consumed: a real yield, or an earlier
- * turn's already-pending wait after this turn delivered its visible reply or in a settle
- * wake that owes none. That earlier wake resumes the session, so trailing assistant text
- * is not a reply (embedded parity).
- */
 export function createCliYieldTurnEnd(
   turnInterrupt: ReturnType<typeof createCliTurnInterruptRequest>,
   options: { isOptionalSettleWake?: () => boolean } = {},
 ) {
   let yielded = false;
-  // Per input: a steered input must deliver its own reply before its yield ends the turn.
   let deliveredForInput = false;
   let pendingAfterSourceReply = false;
   return {
     yielded: () => yielded,
-    /** A supported yield or source-reply interrupt owns the turn's end; later text is not a reply. */
     suppressesAssistantOutput: () =>
       (yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported(),
     markYielded() {
@@ -105,7 +93,6 @@ export function createCliYieldTurnEnd(
         return;
       }
       if (yielded) {
-        // Native's tool-result record confirms the yield response was consumed before interruption.
         turnInterrupt.request("yield");
       } else if (pendingAfterSourceReply) {
         turnInterrupt.request("source_reply");

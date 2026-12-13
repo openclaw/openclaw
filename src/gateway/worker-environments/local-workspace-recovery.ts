@@ -103,7 +103,6 @@ async function openRecoverableFile(
   return file;
 }
 
-/** Advice uses the same eligibility checks as relocation, under the existing workspace lease. */
 export async function describeLocalWorkspaceRecovery(
   error: Error,
   owner: LocalWorkspaceOwner,
@@ -117,8 +116,6 @@ export async function describeLocalWorkspaceRecovery(
         symlinks: "reject",
         hardlinks: "reject",
       });
-      // The scan already had the accepted tree and the host index. Explicit recovery
-      // still verifies live path membership before it moves any bytes.
       const file = await openRecoverableFile(owner, state, stateRoot, selectedPath, {
         aggregateOverflow: error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX),
         inCanonical: state.oversizedFileIsCanonical(selectedPath),
@@ -135,15 +132,11 @@ export async function describeLocalWorkspaceRecovery(
           "\nRun this command in Bash or zsh on the Gateway host, then retry the session. The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.",
         { cause: error },
       );
-    } catch {
-      // A diagnostic candidate is not relocation authority. Try the next new
-      // file without advertising a command for an admitted or unsafe path.
-    }
+    } catch {}
   }
   return error;
 }
 
-/** Explicit operator recovery, before settlement: never discard or ignore a guest file. */
 export async function recoverLocalWorkspaceFile(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -187,8 +180,6 @@ export async function recoverLocalWorkspaceFile(params: {
       });
       const source =
         path.relative(stateRoot.rootReal, selected.projection_path) + "/" + selectedPath;
-      // Outside projection expiry as well as synchronization. The operator owns these
-      // named recovery artifacts; no automatic retention/deletion policy is added.
       const destination =
         "workspace-recovery/" + owner.worktree.id + "/" + params.recoveryId + "/" + selectedPath;
       const recoveredPath = path.join(stateRoot.rootReal, destination);
@@ -197,8 +188,6 @@ export async function recoverLocalWorkspaceFile(params: {
         current();
         return { path: recoveredPath, bytes: file.stat.size };
       };
-      // A lost response may follow a completed move. Never overwrite a recovery or
-      // replay removal when both names survive a partial filesystem operation.
       if (await stateRoot.exists(destination)) {
         if (await stateRoot.exists(source)) {
           throw new Error("Both file names exist; inspect retained artifact at " + recoveredPath);
@@ -242,13 +231,9 @@ export async function recoverLocalWorkspaceFile(params: {
           ) {
             throw new Error("Recovery copy does not match the retained file", { cause: error });
           }
-          // A crash before source removal leaves both names; the existing both-names
-          // error surfaces those copies for operator inspection on retry.
           await stateRoot.remove(source);
         }
       } catch (error) {
-        // Filesystem rejection after dispatch may have preserved either/both names.
-        // Always disclose the stable recovery path, never infer non-publication.
         throw new Error(
           "Recovery move did not finish; inspect " + recoveredPath + " before retrying",
           { cause: error },

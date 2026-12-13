@@ -13,7 +13,6 @@ import { isTrustedToolInputError } from "./tool-input-error.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function makeDir(workspace = false) {
-  // The tracker canonicalizes the system temp root (macOS /var is a symlink).
   return tempDirs.make("openclaw-patch-", workspace ? process.cwd() : undefined);
 }
 
@@ -217,8 +216,6 @@ describe("applyPatch", () => {
     "updates in place when legacy bridge move target %s names the source file",
     async (movePath) => {
       const memory = createMemoryPatchSandbox({ "source.txt": "foo\nbar\n" });
-      // The public bridge contract permits resolved container paths with dot
-      // segments. Its filesystem still treats these spellings as one file.
       memory.bridge.resolvePath = ({ filePath }) => ({
         relativePath: filePath,
         containerPath: path.posix.isAbsolute(filePath) ? filePath : `/sandbox/${filePath}`,
@@ -339,7 +336,6 @@ describe("applyPatch", () => {
   });
 
   it("rejects symlinks within cwd with workspace containment", async () => {
-    // File symlinks require SeCreateSymbolicLinkPrivilege on Windows.
     if (process.platform === "win32") {
       return;
     }
@@ -352,8 +348,6 @@ describe("applyPatch", () => {
     const patch = buildUpdatePatch("link.txt", "-initial\n+updated");
 
     await expect(applyPatch(patch, { cwd: dir, workspaceOnly: true })).rejects.toThrow(
-      // fs-safe 0.5.2 reports the symlink rejection through the boundary-read
-      // validation path ("unsafe path") instead of a symlink-specific message.
       /path is not a regular file under root|symlink open blocked|unsafe path/i,
     );
     await expect(fs.readFile(target, "utf8")).resolves.toBe("initial\n");
@@ -366,8 +360,6 @@ describe("applyPatch", () => {
     await fs.writeFile(outsideFile, "victim\n", "utf8");
 
     const linkDir = path.join(dir, "linkdir");
-    // Use 'junction' on Windows — junctions target directories without
-    // requiring SeCreateSymbolicLinkPrivilege.
     await fs.symlink(outsideDir, linkDir, process.platform === "win32" ? "junction" : undefined);
 
     const patch = buildDeletePatch("linkdir/victim.txt");
@@ -397,8 +389,6 @@ describe("applyPatch", () => {
     await fs.writeFile(outsideTarget, "keep\n", "utf8");
 
     const linkDir = path.join(dir, "link");
-    // Use 'junction' on Windows — junctions target directories without
-    // requiring SeCreateSymbolicLinkPrivilege.
     await fs.symlink(outsideDir, linkDir, process.platform === "win32" ? "junction" : undefined);
 
     const patch = buildDeletePatch("link");
@@ -452,7 +442,6 @@ describe("applyPatch", () => {
         applyPatch(patch, {
           cwd: dir,
           workspaceOnly: true,
-          // Rebind after queue admission and before the guarded worker effect.
           prepareHostFileMutation: async () => {
             await createRebindableDirectoryAlias({ aliasPath: slot, targetPath: outside });
             return { assertCurrent: () => {} };

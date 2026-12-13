@@ -60,7 +60,6 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { readToolInputSchema, readToolOutputSchema } from "./tool-schemas.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize } from "./truncate.js";
 
-/** Returns a display string for string/nullish values, or null for unsupported values. */
 function str(value: unknown): string | null {
   if (typeof value === "string") {
     return value;
@@ -71,7 +70,6 @@ function str(value: unknown): string | null {
   return null;
 }
 
-/** Replaces tabs with stable spaces so terminal layout does not shift by tab stop. */
 function replaceTabs(text: string): string {
   return text.replace(/\t/g, "   ");
 }
@@ -150,12 +148,10 @@ async function suggestLocalReadPaths(filePath: string): Promise<string> {
   let entries: (string | Buffer)[];
   try {
     if (process.versions.bun) {
-      // Bun's Dir iterator materializes the entire listing with Dirents. Ask for just names.
       entries = await fsReaddir(parent);
     } else {
       entries = [];
       const directory: AsyncIterable<Dirent<string | Buffer>> = await fsOpendir(parent, {
-        // POSIX Node readdir breaks collation ties in raw byte order.
         // @ts-expect-error @types/node omits the buffer encoding for opendir.
         encoding: process.platform === "win32" ? "utf8" : "buffer",
       });
@@ -209,21 +205,12 @@ interface CompactReadClassification {
 
 const COMPACT_RESOURCE_FILE_NAMES = new Set(["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"]);
 
-/**
- * Pluggable operations for the read tool.
- * Override these to delegate file reading to remote systems (for example SSH).
- */
 interface ReadOperations {
-  /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
-  /** Resolve a user-supplied path for this read backend. */
   resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
-  /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
-  /** Check if file is readable (throw if not) */
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
-  /** Detect image MIME type, return null or undefined for non-images */
   detectImageMimeType?: (
     absolutePath: string,
     buffer: Buffer,
@@ -238,15 +225,10 @@ const defaultReadOperations: ReadOperations = {
 };
 
 export interface ReadToolOptions {
-  /** Whether to auto-resize images to 2000x2000 max. Default: true */
   autoResizeImages?: boolean;
-  /** Custom operations for file reading. Default: local filesystem */
   operations?: ReadOperations;
-  /** Complete model-visible call budget; individual pages never exceed the session ceiling. */
   maxBytes?: number;
-  /** Prepared text budget; standalone readers retain their byte-only allowance. */
   modelBudget?: ToolResultBudget;
-  /** Prepared capability for embedded calls, which carry no extension model context. */
   modelHasVision?: boolean;
 }
 
@@ -442,7 +424,6 @@ function formatReadResult(
   const { getCapabilities, getImageDimensions, imageFallback } = loadTuiRuntime();
   const caps = getCapabilities();
   if (imageBlocks.length > 0 && (!caps.images || !showImages)) {
-    // When inline images are unavailable, preserve visible evidence that media was returned.
     const imageIndicators = imageBlocks
       .map((img) => {
         const mimeType = img.mimeType ?? "image/unknown";
@@ -523,8 +504,6 @@ function createReadToolDefinitionInternal(
             let version: string | undefined;
             let sha256: string | undefined;
             try {
-              // Share write/edit ordering through capture, retaining only a bounded
-              // text snapshot before releasing the path queue for rendering.
               const inputPathResolution = resolveReadToolInputPath(ops, path, cwd);
               const queueKeysResolution = inputPathResolution.then(
                 async (absoluteInputPath) =>
@@ -625,7 +604,6 @@ function createReadToolDefinitionInternal(
                 },
               ];
             } else if (mimeType) {
-              // Backends may reuse their Buffer while image preparation awaits processing.
               const imageBytes = Buffer.from(buffer);
               const processed = await processImage(
                 { data: imageBytes, mimeType },
@@ -728,8 +706,6 @@ function createReadToolDefinitionInternal(
                 capture(version, sha256);
               }
               if (textDetails) {
-                // A full-fit selection can still have a continuation and borrow the decoded file.
-                // Detach both bounded channels regardless of EOF, preserving exact UTF-16 units.
                 const sameContent = outputText === textDetails.content;
                 outputText = Buffer.from(outputText, "utf16le").toString("utf16le");
                 textDetails.content = sameContent
@@ -796,7 +772,6 @@ export function createReadToolDefinition(
   return createReadToolDefinitionInternal(cwd, options);
 }
 
-/** Core-only selected-root admission; the public SDK factory keeps its existing contract. */
 export function createSkillRootReadTool(
   cwd: string,
   options: ReadToolOptions,

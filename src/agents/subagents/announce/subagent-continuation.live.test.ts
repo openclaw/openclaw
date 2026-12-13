@@ -1,4 +1,3 @@
-// Real-provider child continuation and retained Control UI transcripts share one Gateway.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -64,7 +63,6 @@ describeLive("subagent continuation live", () => {
       const modelConfig = resolveLiveSubagentModelConfig();
       requireLiveSubagentAuth(modelConfig);
       const { chromium } = await import("playwright");
-      // Resolve the installed browser before the fixture replaces HOME.
       const executablePath = resolvePlaywrightChromiumExecutablePath(chromium.executablePath());
       const artifactDir = createControlUiE2eArtifactDir("subagent-continuation-live");
       const token = `subagent-continuation-${randomUUID()}`;
@@ -148,7 +146,6 @@ describeLive("subagent continuation live", () => {
         sessionKey: childSessionKey,
       })?.sessionId;
       expect(childSessionId).toEqual(expect.any(String));
-      // The in-process Gateway owns these native execution and completion rows.
       expect(paused).toMatchObject({
         requesterSessionKey: sessionKey,
         pauseReason: "sessions_yield",
@@ -289,8 +286,6 @@ describeLive("subagent continuation live", () => {
         await parentPage.screenshot({
           path: path.join(artifactDir, "02-parent-completed.png"),
         });
-        // The removed activity-row TTL is not a completion signal. A fresh chat
-        // read must retain the exact delivered reply and leave the composer idle.
         stage = "verify completion transcript after reload";
         await parentPage.reload();
         await waitForControlUiGatewayReady(parentPage);
@@ -326,7 +321,6 @@ describeLive("subagent continuation live", () => {
           sessionKey: childSessionKey,
           completion: "task",
         });
-        // Completion input can travel as private runtime context, outside display history.
         const visibleCompletions = parentMessages.filter(
           (message) =>
             message.role === "assistant" &&

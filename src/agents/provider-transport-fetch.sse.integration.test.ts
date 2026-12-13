@@ -261,7 +261,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
         api: transport.api,
         baseUrl: `${origin}/v1`,
       });
-      // A missing Responses budget must fall back to an earlier 2x idle deadline.
       const idleTimeoutMs = Math.max(400, scenario.interval * 2);
       const stream = await streamWithIdleTimeout(
         transport.createStream(),
@@ -274,12 +273,10 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
       );
       const consuming = (async () => {
         for await (const event of stream) {
-          // Consume the public stream so the watchdog owns the complete request.
           void event;
         }
         return await stream.result();
       })();
-      // Observe rejection while the test drives the peer between iterator waits.
       const settled = consuming.catch(() => undefined);
       settleStream = async () => {
         await settled;
@@ -294,8 +291,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
           awaitGateBeforeSettlement(gate.promise, consuming, "stream settled before body receipt"),
           signal,
         );
-        // Diagnostics precede the body handler. Drain real I/O and the transport's
-        // zero-delay cooperative yield before advancing the watchdog clock.
         await setImmediate();
         await vi.advanceTimersByTimeAsync(0);
       };
@@ -331,8 +326,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
         expect(onIdleTimeout).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ message: expect.stringContaining(reason) }),
         );
-        // The remote socket must close while the peer is still withholding EOF,
-        // before fixture cleanup can manufacture cancellation.
         await withinTest(peerClosed.promise, signal);
         expect(response.writableEnded).toBe(false);
       }
@@ -342,7 +335,6 @@ describe.each(transports)("guarded $api SSE liveness integration", (transport) =
       server.listener.closeAllConnections();
       try {
         await settleStream?.();
-        // Finish the shared transport turn before discarding its fake-clock callback.
         await vi.advanceTimersByTimeAsync(0);
       } finally {
         vi.useRealTimers();
@@ -397,7 +389,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
       const peerClosed = createDeferred();
       const terminalsReceived = createDeferred();
       const expectedRequests = scenario === "refusal" ? 0 : scenario === "421 replay" ? 2 : 1;
-      // sendHeaders precedes socket writes. Only the independent peer counts receipts.
       const observed = new Map<object, { sends: number; terminals: Set<string> }>();
       const unrelated = new Set<object>();
       let receipts = 0;
@@ -439,7 +430,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
       subscriptions.push({ channel: channel("undici:client:sendHeaders"), event: "send" });
       const listeners = subscriptions.map(({ channel: diagnostic, event }) => {
         const listener = (message: unknown) => {
-          // Undici carries the same request object through creation, sends and terminals.
           const { request } = message as DiagnosticsChannel.RequestCreateMessage;
           if (String(request.origin) !== origin) {
             return;
@@ -460,7 +450,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
           } else if (event === "headers") {
             headersReceived.resolve();
           } else if (event === "trailers" || event === "error") {
-            // Repeated error callbacks are not extra requests; retain conflicting terminals.
             observation.terminals.add(event);
             if (
               observed.size === expectedRequests &&
@@ -533,13 +522,11 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
               : "stop",
         );
         if (scenario === "refusal") {
-          // This synthetic transport code survives the SDK cause-chain privacy projection.
           expect(result.errorCode).toBe("ECONNREFUSED");
         } else {
           await withinTest(terminalsReceived.promise, signal);
         }
         if (scenario === "abort after headers") {
-          // Prove cancellation before fixture teardown can close the peer on our behalf.
           await withinTest(peerClosed.promise, signal);
           expect(heldResponse?.writableEnded).toBe(false);
         }
@@ -560,7 +547,6 @@ describe.each(anthropicTransports)("guarded Anthropic $name observations", (tran
           }
         }
       }
-      // Keep the listener through dispatcher drainage so late conflicts cannot disappear.
       expect(receipts).toBe(expectedRequests);
       expect(observed.size).toBe(expectedRequests);
       expect([...observed.values()].map((value) => value.sends)).toEqual(

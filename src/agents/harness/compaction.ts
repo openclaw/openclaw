@@ -147,8 +147,6 @@ async function resolveHarnessCompactApiKey(params: {
   ) => {
     const apiKey = compactParams.resolvedApiKey?.trim() || undefined;
     if (harness.authBootstrap === "harness" && !runtimeAuthPlan && apiKey) {
-      // Ambient keys need a verified route before crossing into harness-owned auth.
-      // With no key, the harness can safely use its own native auth store.
       throw new Error(
         `Unable to prepare a route-locked native compaction attempt for ${provider}/${modelId}; refusing harness-owned ambient auth.`,
       );
@@ -387,7 +385,6 @@ async function resolveHarnessCompactApiKey(params: {
   };
 }
 
-/** Runs harness-provided compaction when the selected runtime supports it. */
 export async function maybeCompactAgentHarnessSession(
   params: CompactEmbeddedAgentSessionParams,
   options: InternalAgentHarnessCompactionOptions,
@@ -561,8 +558,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
         `Agent harness ${harness.id} cannot enforce the host-isolated tool policy required for compaction`,
       );
     }
-    // Native runtimes own subscription login, but a provider-locked Platform
-    // route must receive the exact host-prepared key selected for this attempt.
     const harnessOwnsAuth =
       harness.authBootstrap === "harness" &&
       !runtimePlanRequiresHostApiKey(resolvedRuntimeAuthPlan);
@@ -613,7 +608,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     const { createAgentHarnessHostCapabilities } = await import("./host-capability.js");
     const admittedRunContext = await admission.admit("plugin-harness", harness.id);
     assertSourceCurrent();
-    // Compaction reasons are not agent-run triggers.
     const { model: modelId, trigger: _compactionTrigger, ...hostAttempt } = resolvedCompactParams;
     const host = createAgentHarnessHostCapabilities({
       attempt: { ...hostAttempt, modelId, runId, admittedRunContext },
@@ -652,8 +646,6 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     assertProviderAuthAuthority(dispatchParams.runtimeModel);
     if (options.nativeCompactionRequest) {
       if (nativeCompaction) {
-        // Registry ownership, not a public harness property or result, grants
-        // the Codex-only fallback authority recorded at this dispatch boundary.
         options.onNativeCompactionCapabilityUsed?.();
         return await nativeCompaction({
           ...dispatchParams,

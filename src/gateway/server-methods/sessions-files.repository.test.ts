@@ -277,7 +277,6 @@ it.skipIf(process.platform === "win32")(
     if (download.status !== "ok") {
       throw new Error("Retained repository file is unavailable");
     }
-    // One native module graph keeps the broker's child identity intact.
     const moduleUrl = (relative: string) => pathToFileURL(path.resolve(relative)).href;
     const output = execNodeEvalSync(
       `
@@ -356,7 +355,6 @@ it("downloads original live repository bytes in bounded windows and rejects stal
   writeFile("binary.zip", bytes);
   const download = await files.ok("download", "binary.zip", undefined, connection);
   expect(download.filename).toBe("binary.zip");
-  // The RPC prepares metadata without reading any file bytes.
   expect(run.mock.calls.every(([command]) => JSON.parse(command.input!).offset === undefined)).toBe(
     true,
   );
@@ -625,7 +623,6 @@ it("keeps a timed-out remote save owned until its physical write drains before S
   const realRename = fs.promises.rename.bind(fs.promises);
   const renameSpy = vi.spyOn(fs.promises, "rename").mockImplementation(async (...args) => {
     if (args[1] === target) {
-      // Hold publication after its final authorization check has dispatched it.
       writing.resolve();
       await releaseWrite.promise;
     }
@@ -651,7 +648,6 @@ it("keeps a timed-out remote save owned until its physical write drains before S
       );
       void physicalWrite.catch(() => undefined);
       await writing.promise;
-      // The real transport sends cancellation and returns before the node write joins.
       cancelled.abort();
       return { ok: false, error: { code: "TIMEOUT", message: "node invoke timed out" } };
     }

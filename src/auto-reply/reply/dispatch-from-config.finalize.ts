@@ -72,8 +72,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const finalReplies = Array.isArray(finalResult) ? finalResult : finalResult ? [finalResult] : [];
   const replies = explicitSilence ? retainSilentFinalPayloads(finalReplies) : finalReplies;
   const scheduledPayload = state.params.replyOptions?.scheduledAutomation?.job.payload;
-  // Automation result assembly already requires a successful, meaningful final.
-  // This opt-in must not enable reasoning blocks before that outcome is known.
   const finalReasoningEnabled = scheduledPayload
     ? scheduledPayload.kind === "agentTurn" && scheduledPayload.includeReasoning === true
     : state.reasoningPayloadsEnabled;
@@ -133,9 +131,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       if (!statusDelivered) {
         throw error;
       }
-      // A delivered waiting status must not strand its child completion when
-      // the batch handoff races a replaced registry row. Release the child
-      // to its normal terminal-delivery owner instead.
       logVerbose(
         `dispatch-from-config: continuation batch handoff failed: ${formatErrorMessage(error)}`,
       );
@@ -144,8 +139,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   };
   try {
     throwIfDispatchOperationAborted();
-    // Final delivery follows every source-ordered progress callback, including
-    // trailing commentary on silent or streaming-delivered turns.
     if (state.preserveProgressCallbackStartOrder) {
       await state.progressState.progressCallbackStartTail;
     }
@@ -154,7 +147,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     for (const [replyIndex, reply] of replies.entries()) {
       throwIfDispatchOperationAborted();
-      // Progress and earlier final deliveries can wait while a later input evicts this followup.
       if (reply === queuedRequesterNotice) {
         if (isPolicyDrop() && (!durableDropOutcome || explicitFollowup)) {
           reply.text =
@@ -196,7 +188,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
             }
           : {}),
       });
-      // A canonical speech final owns synthesis, including a channel veto or failed attempt.
       if (
         isReplyPayloadTerminalContent(reply) &&
         !getReplyPayloadMetadata(reply)?.precedingInputAnswer &&
@@ -224,22 +215,17 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           finalReply.blockDeliveryOutcome === "failed-deliver" &&
           !finalReply.pendingBlock
         ) {
-          // Ambiguous direct delivery has no recorded retry custodian; fence its distinct final.
           await settlePendingFinalDelivery({ kind: "pending-final", ...completion }, "unknown", [
             "prepared",
           ]);
         } else {
-          // Explicit block custody covers this prepared duplicate; queued/unknown source survives.
           await suppressPendingFinalDelivery(reply);
         }
         continue;
       }
       if (finalReply.pendingBlock) {
-        // Final-only media cannot confirm or clear the block's independent pending text.
         continue;
       }
-      // Queue admission can still be cancelled or fail. Keep the owner's receipt
-      // until this exact final payload settles as delivered.
       const onFinalDeliverySuccess = getReplyPayloadMetadata(reply)?.onFinalDeliverySuccess;
       if (onFinalDeliverySuccess) {
         if (finalReply.dispatcherOutcome) {
@@ -252,13 +238,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           onFinalDeliverySuccess();
         }
       }
-      // Metadata survives usage, threading, and transcript decoration; object identity does not.
       if (pendingContinuationSettlement && getReplyPayloadMetadata(reply)?.continuationStatus) {
         if (finalReply.dispatcherOutcome) {
           registerReplyDispatcherSettledTask(dispatcher, async () => {
             const outcome = await finalReply.dispatcherOutcome;
-            // A post-send error can leave visibility unknown. Only an acknowledged
-            // status may yield the requester and hold child completion delivery.
             await settleContinuation(outcome === "delivered");
           });
           continuationSettlementRegistered = true;
@@ -277,8 +260,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       await settleContinuation(true);
     }
   } finally {
-    // The batch owns release even when an earlier payload fails or the status
-    // is filtered out. An admitted status transfers ownership to queue settlement.
     if (!continuationSettlementRegistered) {
       await settleContinuation(false);
     }
@@ -302,8 +283,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         ),
       )
         .then(async (outcomes) => {
-          // Core terminal settlement includes cleanup. A cancelled send may have
-          // found an already-delivered intent before reaching that settlement.
           if (
             hasCustomDelivery ||
             outcomes.some(
@@ -320,12 +299,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         });
       registerReplyDispatcherSettledTask(dispatcher, () => reconcilePendingFinal);
     } else {
-      // Routed delivery has a transport result already. Custom dispatchers that
-      // do not expose the core observer retain the legacy queue-admission behavior.
       await clearPendingFinalDeliveryAfterSuccess(pendingFinalDeliveryIdentity);
     }
-    // Register any remaining cleanup before honoring a late abort. The outer
-    // settle owner still runs it from finally.
     throwIfDispatchOperationAborted();
   }
   if (
@@ -346,7 +321,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       autoMode === "tagged" &&
       state.cleanBlockTtsDirectiveText &&
       extractTtsDirectiveFacts(deferredTtsTextPending).facts;
-    // Cleaned block text cannot carry tagged speech, even in all mode.
     if (
       taggedBlockSpeech ||
       (ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
@@ -464,18 +438,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !replyAcceptedByActiveRun;
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
   if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
-    // Only a turn that still looks empty pays for settlement: pending admissions
-    // must resolve (beforeDeliver cancellation, pre-transport failure) before the
-    // silence verdict. A silent turn that still queued an earlier steered answer
-    // also waits, so that send starts before this dispatch's plugin scope closes.
-    // Turns with settled visibility or a policy-suppressed fallback skip the wait,
-    // so deliveries that legitimately outlive the turn (queued same-session
-    // mirroring) cannot deadlock the gate on themselves.
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
   }
   if (queuedSettleResult === "settled") {
-    // Adapter-owned presentation may capture a final after sending hooks. Keep that
-    // intentional suppression distinct from invisible, cancelled, or failed delivery.
     channelTransformSuppressed ||=
       noVisibleReplyFallbackAllowed() &&
       finalDeliveries.length > 0 &&
@@ -494,9 +459,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   }
   let counts = dispatcher.getQueuedCounts();
   let noVisibleReplyFallbackDelivered = false;
-  // A required answer cannot override unresolved transport custody.
-  // An aborted or timed-out settle leaves delivery state unknown; admission
-  // then keeps its legacy trust and the turn ends without a fallback.
   if (queuedSettleResult === "settled" && noVisibleReplyFallbackAllowed()) {
     try {
       throwIfDispatchOperationAborted();
@@ -514,8 +476,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         ...(!queueCapRejected ? { mirror: false } : {}),
       });
       if (result) {
-        // Hook-suppressed results (ok + suppressed) stay undelivered so the
-        // eligibility flag survives for channel-level fallbacks.
         if (isRoutedReplyDelivered(result)) {
           queuedFinal = true;
           noVisibleReplyFallbackDelivered = true;
@@ -536,8 +496,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
           if (outcome === undefined || outcome === "delivered" || outcome === "failed-deliver") {
             queuedFinal = true;
             noVisibleReplyFallbackDelivered = true;
-            // Re-snapshot so the delivered fallback is reflected in reported counts,
-            // matching the TTS-only path which enqueues before the snapshot.
             counts = dispatcher.getQueuedCounts();
           }
         }
@@ -592,7 +550,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     ...(state.replyResolverError ? { error: state.replyResolverError } : {}),
   };
   state.recordAgentDispatchCompleted(dispatchOutcome, dispatchDetails);
-  // output.value is model-authored text only; delivered text is never a substitute.
   state.recordProcessed(dispatchOutcome, {
     ...dispatchDetails,
     ...(rawLlmResponse !== undefined ? { finalResponse: rawLlmResponse } : {}),

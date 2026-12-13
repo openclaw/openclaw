@@ -345,7 +345,6 @@ it.each(["standard", null] as const)(
         let turn: AdmittedFollowupTurn | undefined;
         try {
           turn = await admitQueued(state, queued);
-          // Awaiting each patch here keeps this turn admitted until its assertions finish.
           if (queued.prompt === "A") {
             admittedA = turn;
             expect(turn.queued.run).toMatchObject(selectionX);
@@ -406,8 +405,6 @@ it.each(["standard", null] as const)(
       const release = createDeferredCore();
       const admit = replyAdmission.admitReplyTurn;
       vi.spyOn(replyAdmission, "admitReplyTurn").mockImplementation(async (params) => {
-        // The source has been claimed and its initial run copied. Keep real
-        // admission behind an asynchronous boundary while the real patch commits.
         entered.resolve();
         await release.promise;
         return admit(params);
@@ -609,8 +606,6 @@ it.each([
             ...owner,
             available: async (agentId) => {
               const availableCatalog = await owner.available(agentId);
-              // The real patch has committed, but still holds lifecycle ordering
-              // while preparing its queue publication. Let B try to start here.
               if (
                 !held &&
                 (loadSessionEntry(scope)?.thinkingLevel === "high" ||
@@ -639,13 +634,10 @@ it.each([
         await committed.promise;
         expect(b.run).toMatchObject(selectionX);
         starting = admitQueued(state, b, async () => {
-          // Source adoption is awaited after admission. A newer write here
-          // must affect C without changing the already admitted B snapshot.
           await patchSuccessfully(later);
         });
         void starting.catch(requestingClaim.reject);
         await requestingClaim.promise;
-        // The writer fence holds mailbox selection before reply admission begins.
         expect(expectDefined(b.controllerInput, "queued input").claim).toBeUndefined();
         releaseRefresh.resolve();
         expect((await changing)[0]).toBe(true);

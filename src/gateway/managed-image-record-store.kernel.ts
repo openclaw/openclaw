@@ -134,7 +134,6 @@ function listManagedImageOriginalMediaIdsInDatabase(db: EngineConnection): strin
     db,
     getNodeSqliteKysely<ManagedImageRecordDatabase>(db)
       .selectFrom("managed_outgoing_image_records")
-      // Preserve native integer decoding failures before destructive orphan cleanup.
       .select([
         "original_media_id",
         "original_width",
@@ -160,7 +159,6 @@ function insertManagedImageRecordInDatabase(
   return true;
 }
 
-/** Promote a transient record atomically so concurrent message commits cannot lose state. */
 function attachManagedImageRecordInDatabase(
   db: EngineConnection,
   params: ManagedImageRecordAttachment,
@@ -203,7 +201,6 @@ function attachManagedImageRecordInDatabase(
   return true;
 }
 
-/** Both cleanup transitions require the exact planned row; concurrent updates win. */
 function mutateManagedImageCleanupInDatabase(
   db: EngineConnection,
   planned: ManagedImageRecord,

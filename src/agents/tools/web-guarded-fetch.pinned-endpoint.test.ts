@@ -1,8 +1,3 @@
-// Pinned trusted-host endpoint tests run the real SSRF guard: trusted mode keeps
-// refusing private hosts; exact-host trust honors the configured host as typed,
-// including loopback, refuses cloud-metadata destinations in direct and env-proxy
-// mode, and still rejects loopback, unspecified, link-local and metadata DNS
-// answers for a configured name.
 import { isIP } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
@@ -23,12 +18,8 @@ const PRIVATE_NAMES = [
   "10.0.0.5",
 ];
 const PRIVATE_HOSTS = [...PRIVATE_NAMES, "[fd00::1]"] as const;
-// The trusted fake-IP policy exempts fd00::/7 on purpose (see
-// `allowIpv6UniqueLocalRange`), so loopback stands in for the IPv6 literal here.
 const TRUSTED_BLOCKED_HOSTS = [...PRIVATE_NAMES, "[::1]"] as const;
 const LOOPBACK_HOSTS = ["127.0.0.1", "[::1]", "localhost", "tavily.localhost"] as const;
-// Metadata destinations in every encoding the guard classifies, plus the
-// hostname the guard already blocks; none may gain exact-host trust.
 const METADATA_HOSTS = [
   "169.254.169.254",
   "[::ffff:169.254.169.254]",
@@ -38,7 +29,6 @@ const METADATA_HOSTS = [
 ] as const;
 const METADATA_ADDRESSES = ["169.254.169.254", "fd00:ec2::254", "100.100.100.200"] as const;
 
-/** Resolves names to `nameAddress` and passes IP literals through, like a private zone or hosts file. */
 function createPassthroughLookup(nameAddress = "10.0.0.5"): LookupFn {
   return vi.fn(async (hostname: string) => {
     const family = isIP(hostname);
@@ -66,7 +56,6 @@ function stubEnvProxy() {
 
 describe("pinned trusted-host web tools endpoint", () => {
   beforeEach(() => {
-    // Env proxy routing would skip local DNS pinning; keep both modes on the pinned path.
     for (const key of PROXY_ENV_KEYS) {
       vi.stubEnv(key, "");
     }
@@ -112,7 +101,6 @@ describe("pinned trusted-host web tools endpoint", () => {
 
   it.each([
     ...[...PRIVATE_HOSTS, CONFIGURED_HOST].map((host) => [`https://${host}/search`, "10.0.0.5"]),
-    // Operator-configured loopback endpoints, with names resolving like a hosts-file entry.
     ...LOOPBACK_HOSTS.map((host) => [`http://${host}:8080/search`, "127.0.0.1"]),
   ])("pinned trusted-host mode reaches the configured endpoint %s", async (url, nameAddress) => {
     const fetchImpl = vi.fn(async () => okResponse());
@@ -129,8 +117,6 @@ describe("pinned trusted-host web tools endpoint", () => {
   it.each(METADATA_HOSTS.flatMap((host) => [[host, false] as const, [host, true] as const]))(
     "pinned trusted-host mode refuses the metadata destination %s (env proxy: %s) before any lookup or request",
     async (host, proxied) => {
-      // An env proxy would resolve the name and perform no address check, so the
-      // refusal has to happen before any dispatch.
       if (proxied) {
         stubEnvProxy();
       }
@@ -221,8 +207,6 @@ describe("pinned trusted-host web tools endpoint", () => {
   it.each([false, true])(
     "pinned trusted-host mode under an env proxy skips local DNS and keeps the hostname rule (off-host redirect: %s)",
     async (redirected) => {
-      // With an env proxy the proxy resolves the name, as for every trusted call,
-      // so the hostname allowlist is the check that still applies to every hop.
       stubEnvProxy();
       const lookupFn = createFixedLookup("10.0.0.5");
       const fetchImpl = vi.fn(async () =>

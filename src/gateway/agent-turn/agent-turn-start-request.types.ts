@@ -9,7 +9,6 @@ import type { AgentTurnIo, AgentTurnPrincipal } from "./types.js";
 export type AgentTurnStartRequest = {
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;
-  /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];

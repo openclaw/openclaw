@@ -85,7 +85,6 @@ describe("activation demand overlapping presence admission", () => {
         },
       });
       if (activation === "expired") {
-        // The spare's later demand timestamp must not extend the 1,100 activation.
         fixture.nowMs = 2_100;
       }
       const running = owner.setHumanPresence(true);
@@ -93,8 +92,6 @@ describe("activation demand overlapping presence admission", () => {
       fixture.operations.add(settled);
       try {
         await entered.promise;
-        // Other-project reconciliation proves the inventory pass reached its effect phase
-        // without releasing held presence admission. All planned reserves commit first.
         await awaitGateBeforeSettlement(
           otherProgressed.promise,
           running,

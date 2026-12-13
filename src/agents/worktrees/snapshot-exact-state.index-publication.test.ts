@@ -50,7 +50,6 @@ describe.skipIf(process.platform === "win32")("exact-state index publication", (
       const f = await fixture(root);
       const outside = path.join(root, "outside.txt");
       await fs.writeFile(outside, "outside bytes\n");
-      // The receipt that names the staging root is published as a Git ref.
       const planted = ["index", sharedName].map((name) =>
         path.join(f.gitDirectory, `${name}.openclaw-${path.basename(f.temporaryRoot)}`),
       );
@@ -91,7 +90,6 @@ describe.skipIf(process.platform === "win32")("exact-state index publication", (
                 return;
               }
               replaced = true;
-              // Keep Git itself working through the link so only the publication guard can refuse.
               fsSync.cpSync(f.gitDirectory, outside, { recursive: true });
               fsSync.writeFileSync(
                 path.join(outside, "commondir"),

@@ -73,7 +73,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   const thinkingPlan = resolveSubagentThinkingOverride(params);
   if (thinkingPlan.status === "error") {
     const { provider, model } = splitModelRef(requestedModel);
-    // The hint is provider/model-specific because valid thinking levels vary by backend.
     const hint = formatThinkingLevels(
       provider,
       model,
@@ -159,8 +158,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       modelOverrideSource,
       ...(modelOrigin
         ? {
-            // Selected child models are session overrides, not legacy fallback residue.
-            // Self-origin metadata keeps cleanup from discarding them before first use.
             modelOverrideFallbackOriginProvider: modelOrigin.provider,
             modelOverrideFallbackOriginModel: modelOrigin.model,
           }

@@ -1,7 +1,3 @@
-/**
- * Models-config test harness utilities. The helpers isolate HOME, config
- * caches, plugin loader state, fetch mocks, and ambient provider env vars.
- */
 import { afterEach, beforeEach } from "vitest";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,10 +7,7 @@ import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js"
 import { captureEnv } from "../test-utils/env.js";
 import { resetModelsJsonReadyCacheForTest } from "./models-config-state.test-support.js";
 
-/** Runs a models-config test with an isolated temp HOME and no session cleanup. */
 export function withModelsTempHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
-  // Models-config tests do not exercise session persistence; skip draining
-  // unrelated session lock state during temp-home teardown.
   return withTempHomeBase(
     async (home) => {
       try {
@@ -27,7 +20,6 @@ export function withModelsTempHome<T>(fn: (home: string) => Promise<T>): Promise
   );
 }
 
-/** Installs before/after hooks that reset config, plugin, env, and fetch state. */
 export function installModelsConfigTestHooks(opts?: {
   restoreFetch?: boolean;
   resetPluginLoaderState?: boolean;
@@ -62,7 +54,6 @@ export function installModelsConfigTestHooks(opts?: {
   });
 }
 
-/** Restores selected environment variables after one async test body. */
 export async function withTempEnv<T>(vars: string[], fn: () => Promise<T>): Promise<T> {
   const environment = captureEnv(vars);
   try {
@@ -72,14 +63,12 @@ export async function withTempEnv<T>(vars: string[], fn: () => Promise<T>): Prom
   }
 }
 
-/** Deletes environment variables used by models-config provider discovery. */
 export function unsetEnv(vars: string[]) {
   for (const envVar of vars) {
     delete process.env[envVar];
   }
 }
 
-/** Ambient env vars cleared by implicit provider discovery tests. */
 export const MODELS_CONFIG_IMPLICIT_ENV_VARS = [
   "VITEST",
   "NODE_ENV",
@@ -125,7 +114,6 @@ export const MODELS_CONFIG_IMPLICIT_ENV_VARS = [
   "XIAOMI_API_KEY",
   "ANTHROPIC_VERTEX_PROJECT_ID",
   "CLOUD_ML_REGION",
-  // Avoid ambient AWS creds unintentionally enabling Bedrock discovery.
   "AWS_ACCESS_KEY_ID",
   "AWS_CONFIG_FILE",
   "AWS_BEARER_TOKEN_BEDROCK",
@@ -137,7 +125,6 @@ export const MODELS_CONFIG_IMPLICIT_ENV_VARS = [
   "AWS_SHARED_CREDENTIALS_FILE",
 ];
 
-/** Canonical custom proxy provider config used by models-config tests. */
 export const CUSTOM_PROXY_MODELS_CONFIG: OpenClawConfig = {
   models: {
     providers: {

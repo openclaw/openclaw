@@ -1,4 +1,3 @@
-// Physical WebSocket ingress adapts into the shared Gateway connection owner.
 import type { WebSocketServer } from "ws";
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/index.js";
 import {
@@ -54,7 +53,6 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       connectionMetricsTimer = undefined;
       return;
     }
-    // Refresh late exporters and dropped snapshots, including after diagnostics re-enable.
     connectionMetricsTimer ??= setInterval(publishConnections, 30_000).unref();
     emitTrustedDiagnosticEvent({ type: "gateway.ws.connections", operators });
   };
@@ -72,7 +70,6 @@ export function attachGatewayWsConnectionHandler(params: AttachGatewayWsConnecti
       socket.terminate();
       return;
     }
-    // Install before ws parses the first frame; the upgrade emits synchronously.
     const compression = installGatewayDeflateCodec(socket);
     if (!compression && !warnedDeflateCodec) {
       warnedDeflateCodec = true;

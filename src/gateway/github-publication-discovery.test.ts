@@ -151,7 +151,6 @@ describe("GitHub publication discovery", () => {
     clearNativeGitHubTokenCache();
     sessionChanges.emit({ all: true, scope: "config" });
     vi.mocked(prepareGitHubPublicationFact).mockImplementationOnce(async (params) => {
-      // The preparation owner checks this live guard before performing I/O.
       expect(params.assertCurrent?.()).toBe(false);
       return published;
     });
@@ -183,7 +182,6 @@ describe("GitHub publication discovery", () => {
     stale.resolve(published);
     await oldRefresh;
     expect(clock.armedAtMs).toBeNull();
-    // Explicit demand still returns immediately and can prepare a previously unknown target.
     expect(readGitHubPublicationFact(session)).toEqual({ available: false });
     rebind();
     const replacement = {
@@ -321,7 +319,6 @@ describe("GitHub publication discovery", () => {
     sessionChanges.emit({ all: true, scope: "config" });
     const refreshing = clock.wake();
     expect(prepareGitHubPublicationFact).toHaveBeenCalledOnce();
-    // Demand replaces the preparing session; the wave continues before the stale result settles.
     const replaced = { ...wave[0]!, sessionId: "wave-0-next" };
     readGitHubPublicationFact(replaced);
     await vi.waitFor(() => expect(prepareGitHubPublicationFact).toHaveBeenCalledTimes(2));
