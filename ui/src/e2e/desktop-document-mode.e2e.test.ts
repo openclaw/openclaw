@@ -257,7 +257,6 @@ suite.define(() => {
     async (initialState) => {
       await suite.withPage(desktopContextOptions, async ({ context, page }) => {
         const sessionKey = "agent:main:cloud-desktop";
-        // This test exercises an explicit manual open, not automatic discovery.
         await page.addInitScript(
           ({ key, sessionKey: scopedSessionKey }) => {
             localStorage.setItem(
@@ -342,7 +341,6 @@ suite.define(() => {
 
         const target = await gateway.waitForRequest("environments.status");
         expect(target.params).toEqual({ environmentId: sessionEnvironment.id });
-        // Paired-device headers resolve their display name once; Desktop still targets status directly.
         expect(await gateway.getRequests("environments.list")).toHaveLength(
           initialState === "offline" ? 1 : 0,
         );
@@ -376,7 +374,6 @@ suite.define(() => {
         await expect.poll(() => popout.getAttribute("href")).toBe(focusPath);
 
         const selectedDesktop = await remoteView(panel).elementHandle();
-        // Placement changes must not even briefly rewrite an explicit pop-out link.
         const hrefChanges = await popout.evaluateHandle((link) => {
           const previousHrefs: Array<string | null> = [];
           const observer = new MutationObserver((changes) => {

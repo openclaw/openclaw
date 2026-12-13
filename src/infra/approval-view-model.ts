@@ -123,7 +123,6 @@ function buildApprovalViewBase<TPhase extends ApprovalPhase>(
   };
 }
 
-/** Builds the presentation model for an unresolved approval. */
 export function buildPendingApprovalView(request: ApprovalRequestInput): PendingApprovalView {
   const normalizedRequest = normalizeApprovalRequest(request);
   const allowedDecisions =
@@ -143,7 +142,6 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
   };
 }
 
-/** Builds the presentation model for an approval after a decision was recorded. */
 export function buildResolvedApprovalView(
   request: ApprovalRequestInput,
   resolved: ApprovalResolved,
@@ -159,7 +157,6 @@ export function buildResolvedApprovalView(
   };
 }
 
-/** Builds the presentation model shown when an approval can no longer be acted on. */
 export function buildExpiredApprovalView(request: ApprovalRequestInput): ExpiredApprovalView {
   return buildApprovalViewBase(normalizeApprovalRequest(request), "expired");
 }

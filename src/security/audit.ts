@@ -10,10 +10,12 @@ import {
 } from "../agents/agent-scope-config.js";
 import { resolveExecDefaults } from "../agents/exec-defaults.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { SecurityAuditSuppression } from "../config/types.openclaw.js";
 import {
@@ -46,6 +48,7 @@ import {
 } from "./audit-mcporter-registry.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
+import { collectGlobalAndAgentToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -86,29 +89,17 @@ type SecurityAuditOptions = {
   platform?: NodeJS.Platform;
   deep?: boolean;
   includeFilesystem?: boolean;
-  /** Override where to check state (default: resolveStateDir()). */
   stateDir?: string;
-  /** Override config path check (default: resolveConfigPath()). */
   configPath?: string;
-  /** Time limit for deep gateway probe. */
   deepTimeoutMs?: number;
-  /** Dependency injection for tests. */
   plugins?: ChannelPlugin[];
-  /** Whether to import plugin modules to discover plugin security audit collectors. */
   loadPluginSecurityCollectors?: boolean;
-  /** Dependency injection for tests (Windows ACL checks). */
   execIcacls?: ExecFn;
-  /** Dependency injection for tests (Docker label checks). */
   execDockerRawFn?: ExecDockerRawFn;
-  /** Optional preloaded config snapshot to skip audit-time config file reads. */
   configSnapshot?: ConfigFileSnapshot | null;
-  /** Optional explicit auth for deep gateway probe. */
   deepProbeAuth?: SecurityAuditExplicitGatewayAuth;
-  /** Optional explicit Gateway auth mode/secret for config-only audit checks. */
   auditGatewayAuthOverride?: SecurityAuditGatewayAuthOverride;
-  /** Override workspace used for workspace plugin discovery. */
   workspaceDir?: string;
-  /** Dependency injection for tests. */
   probeGatewayFn?: ProbeGatewayFn;
 };
 
@@ -444,26 +435,48 @@ function collectExecRuntimeFindings(
   const defaultHostIsExplicitSandbox = globalExecHost === "sandbox";
   const approvals = loadExecApprovals();
 
-  if (defaultHostIsExplicitSandbox && defaultSandboxMode === "off") {
+  const isMainSessionSandboxed = (agentId: string) =>
+    resolvePreparedSandboxRuntimeStatus({
+      cfg,
+      agentId,
+      sessionKey: resolveCanonicalMainSessionKey({
+        agentId,
+        mainKey: cfg.session?.mainKey,
+        sessionScope: cfg.session?.scope,
+      }),
+      preparedSessionEntry: null,
+    }).sandboxed;
+  const unsandboxedMainAgents = listAgentIds(cfg).filter(
+    (agentId) =>
+      (resolveAgentConfig(cfg, agentId)?.tools?.exec?.host ?? globalExecHost) === "sandbox" &&
+      !isMainSessionSandboxed(agentId),
+  );
+
+  if (
+    defaultHostIsExplicitSandbox &&
+    (defaultSandboxMode === "off" || unsandboxedMainAgents.length > 0)
+  ) {
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_defaults",
       severity: "warn",
-      title: "Exec host is sandbox but sandbox mode is off",
+      title:
+        defaultSandboxMode === "off"
+          ? "Exec host is sandbox but sandbox mode is off"
+          : "Exec host is sandbox but main sessions are not sandboxed",
       detail:
-        "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
-        "In this mode, exec fails closed because no sandbox runtime is available.",
+        defaultSandboxMode === "off"
+          ? "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
+            "In this mode, exec fails closed because no sandbox runtime is available."
+          : `tools.exec.host is explicitly set to sandbox, but main sessions for ${unsandboxedMainAgents.join(", ")} ` +
+            "still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode (`agents.defaults.sandbox.mode="non-main"` or `"all"`) or set tools.exec.host to "gateway" with approvals.',
+        'Enable sandbox mode (`agents.defaults.sandbox.mode="all"`, and `agents.entries.*.sandbox.mode="all"` for overrides) or set tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
   const agents = listAgentEntries(cfg).filter((entry) => typeof entry.id === "string");
   const riskyAgents = agents
-    .filter(
-      (entry) =>
-        entry.tools?.exec?.host === "sandbox" &&
-        resolveSandboxConfigForAgent(cfg, entry.id).mode === "off",
-    )
+    .filter((entry) => entry.tools?.exec?.host === "sandbox" && !isMainSessionSandboxed(entry.id))
     .map((entry) => entry.id)
     .slice(0, 5);
 
@@ -471,29 +484,24 @@ function collectExecRuntimeFindings(
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_agents",
       severity: "warn",
-      title: "Agent exec host uses sandbox while sandbox mode is off",
+      title: "Agent exec host uses sandbox but main sessions are not sandboxed",
       detail:
         `agents.entries.*.tools.exec.host is set to sandbox for: ${riskyAgents.join(", ")}. ` +
-        "With sandbox mode off, exec fails closed for those agents.",
+        "Their main sessions still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode`) or set their tools.exec.host to "gateway".',
+        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode="all"`) or set their tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
-  // Judge host exec the way the runtime runs it: an unsandboxed scope with no
-  // exec settings runs security=full, ask=off (prepareExecDefaults), not deny.
   const defaultsExec = cfg.tools?.exec;
   const effectiveExecScopes = listAgentIds(cfg).map((agentId) => {
     const exec = resolveAgentConfig(cfg, agentId)?.tools?.exec;
     const resolved = resolveExecDefaults({
       cfg,
       agentId,
-      // Non-main mode leaves each agent's main session on the host.
-      sandboxAvailable: resolveSandboxConfigForAgent(cfg, agentId).mode === "all",
+      sandboxAvailable: isMainSessionSandboxed(agentId),
       execApprovals: approvals,
     });
-    // Explicit full trust or switched-off approvals is an operator choice worth a
-    // finding on its own; a bare default only counts once open channels reach it.
     const configured =
       (exec?.security ?? defaultsExec?.security) === "full" ||
       (exec?.mode ?? defaultsExec?.mode) === "full" ||
@@ -884,8 +892,6 @@ async function collectAgentSkillMcpBoundaryFindings(params: {
   }
   const globalMcporterRegistry = await readGlobalMcporterRegistrySummary(params.stateDir);
   if (globalMcporterRegistry.status === "rejected") {
-    // An existing registry that cannot be inspected must not silently vanish
-    // from the audit; tell the operator the MCP boundary check is incomplete.
     findings.push({
       checkId: "tools.exec.mcporter_registry_inspection_incomplete",
       severity: "warn",
@@ -1040,6 +1046,7 @@ export async function runSecurityAuditCore(
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
   findings.push(...collectElevatedFindings(cfg));
+  findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
   findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)

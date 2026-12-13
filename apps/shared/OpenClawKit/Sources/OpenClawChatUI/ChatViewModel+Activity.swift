@@ -124,7 +124,7 @@ extension OpenClawChatViewModel {
         let card = showsProgress ? self.progressCard : nil
         return ChatActivityInput(
             approvalPending: approvalPending,
-            children: self.activityChildren.roster,
+            children: ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true),
             goal: session?.goal,
             goalOperationLabel: session?.goal.flatMap { self.goalOperationLabel(for: $0) },
             plan: card.map { card in

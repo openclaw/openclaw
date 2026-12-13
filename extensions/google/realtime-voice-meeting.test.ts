@@ -98,7 +98,6 @@ beforeEach(() => {
   connectMock.mockReset().mockImplementation(async (params) => {
     const connection = { params, session: createSdkSession() };
     connections.push(connection);
-    // The SDK delivers open and setupComplete before returning its Session.
     params.callbacks.onopen?.();
     receive({ setupComplete: {} }, connection);
     return connection.session;

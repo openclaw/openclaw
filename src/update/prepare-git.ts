@@ -14,6 +14,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
+  resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
 import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
@@ -51,18 +52,16 @@ async function selectIrohArtifact(
     }
   }
   if (candidates.length === 0) {
-    return undefined; // Native builds are opt-in.
+    return undefined;
   }
   const crateTree = ["rev-parse", "--verify", "--quiet", "HEAD:" + IROH_CRATE];
   const targetTree = await gitRead(releaseRoot, crateTree);
   if (targetTree) {
     for (const root of candidates) {
       const crate = path.join(root, IROH_CRATE);
-      // A pulled checkout may have a matching HEAD but a binary from before the pull.
       if ((await gitRead(root, crateTree)) !== targetTree || !isIrohBuildCurrent(crate, binary)) {
         continue;
       }
-      // The napi build can rewrite its generated JS loader; only inspect native inputs here.
       const dirty = await gitRead(root, [
         "status",
         "--porcelain=v1",
@@ -77,7 +76,6 @@ async function selectIrohArtifact(
   }
   return {};
 }
-/** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
 export async function prepareGit(params: {
   checkout: string;
   runningRoot: string;
@@ -91,10 +89,10 @@ export async function prepareGit(params: {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
   const env = {
-    ...process.env,
+    ...resolveGitUpdateCommandEnv(process.env),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
-    sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
+    sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
@@ -169,7 +167,6 @@ export async function prepareGit(params: {
       }
       await params.onStep?.(name, "completed");
     };
-    // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
     reason = "package-manager-unavailable";
     const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
       timeoutMs: remaining(),
@@ -253,7 +250,6 @@ export async function prepareGit(params: {
       const restore = restoreWorkspace;
       restoreWorkspace = undefined;
       await restore();
-      // The restorer preserves build edits. Publish only after checking those edits.
       const args = [
         "status",
         "--porcelain=v1",

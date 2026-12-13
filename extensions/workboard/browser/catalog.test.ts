@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "./api/gateway.ts";
@@ -48,7 +49,7 @@ async function startRefresh(response: unknown) {
       return Promise.resolve(response);
     })
     .mockResolvedValueOnce(catalog("platform"));
-  runtime.sync(client, true);
+  runtime.sync(client, "read");
   await expectBoard("ops");
   change();
   await expectRequests(2);
@@ -73,7 +74,7 @@ it("refreshes only summaries without overwriting completed card mutations", asyn
     .mockResolvedValueOnce({ cards: [card], boards: [board("ops")] })
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce({ card: moved });
-  runtime.sync(client, true);
+  runtime.sync(client, "read");
   await expectBoard("ops");
   expect(host.state.cards).toEqual([]);
   host.state.cards = [card];
@@ -99,7 +100,7 @@ it("queues a forced refresh behind the current client load", async () => {
   const first = createDeferred<ReturnType<typeof catalog>>();
   request.mockReturnValueOnce(first.promise).mockResolvedValueOnce(catalog("ops"));
 
-  runtime.sync(client, true);
+  runtime.sync(client, "read");
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   change();
   first.resolve(catalog("default"));
@@ -113,15 +114,15 @@ it.each(["client", "disconnect", "reconnect"])("rejects stale %s", async (mode) 
   await startRefresh(pending.promise);
   if (mode === "client") {
     change();
-    runtime.sync({ ...client }, true);
+    runtime.sync({ ...client }, "read");
   } else {
-    runtime.sync(client, false);
+    runtime.sync(client, null);
     if (mode === "disconnect") {
       pending.resolve(catalog("stale"));
       await pending.promise;
       expectCachedBoard("ops");
     }
-    runtime.sync(client, true);
+    runtime.sync(client, "read");
   }
   await expectBoard("platform");
   if (mode !== "disconnect") {
@@ -133,10 +134,50 @@ it.each(["client", "disconnect", "reconnect"])("rejects stale %s", async (mode) 
   expect(request).toHaveBeenCalledTimes(3);
 });
 
+it("does not let host publications bypass backoff or rearm a refused retry", async () => {
+  vi.useFakeTimers();
+  request.mockRejectedValueOnce(new Error("Temporary failure")).mockRejectedValue(
+    new GatewayProtocolRequestError({
+      code: "INVALID_REQUEST",
+      message: "missing scope: operator.admin",
+    }),
+  );
+  runtime.sync(client, "read");
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.sync(client, "read");
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(request).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  runtime.sync(client, "read");
+  change();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("backs off up to 30 seconds before recovering the catalog", async () => {
+  vi.useFakeTimers();
+  request.mockRejectedValue(
+    new GatewayProtocolRequestError({ code: "UNAVAILABLE", message: "Temporarily unavailable" }),
+  );
+  runtime.sync(client, "read");
+  await vi.advanceTimersByTimeAsync(0);
+  for (const [index, delay] of [2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
+    change();
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(request).toHaveBeenCalledTimes(index + 1);
+    if (index === 5) {
+      request.mockResolvedValueOnce(catalog("ops"));
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(index + 2);
+  }
+  await expectBoard("ops");
+});
+
 it.each([false, true])("retries failed refresh (throw=%s)", async (reject) => {
   vi.useFakeTimers();
   await startRefresh(reject ? new Error("Catalog unavailable") : { ok: true });
-  runtime.sync(client, true);
+  runtime.sync(client, "read");
   await vi.advanceTimersByTimeAsync(2_000);
 
   await expectBoard("platform");

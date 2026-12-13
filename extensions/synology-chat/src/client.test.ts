@@ -13,7 +13,6 @@ import {
 } from "./client.js";
 import type { SynologyHostedMediaUrl } from "./outbound-media.js";
 
-// Vitest hoists transport mocks before the static client import.
 vi.mock("node:https", async () => {
   const actual = await vi.importActual<typeof import("node:https")>("node:https");
   const httpsRequest = vi.fn();

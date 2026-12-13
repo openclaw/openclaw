@@ -66,7 +66,6 @@ export async function claimBackupNamespace(
   takeover: boolean,
 ): Promise<void> {
   if (takeover) {
-    // Explicit takeover must also work when the old claim cannot be decoded.
     await location.delete(OWNER_KEY);
   }
   let owner = await readNamespaceOwner(location);
@@ -83,7 +82,6 @@ export async function claimBackupNamespace(
         { sizeBytes: bytes.length },
       );
     } catch (error) {
-      // A concurrent claimant may have won the no-overwrite publication.
       owner = await readNamespaceOwner(location);
       if (!owner) {
         throw error;
@@ -102,7 +100,6 @@ export async function assertBackupNamespaceOwner(
   assertOwner(location, namespace, deviceId, await readNamespaceOwner(location));
 }
 
-/** Discovery is read-only and incomplete claim metadata must never prevent recovery. */
 export async function listBackupNamespaces(
   backups: StorageLocation,
 ): Promise<Array<{ namespace: string; hostname?: string }>> {
@@ -123,7 +120,6 @@ export async function listBackupNamespaces(
       } catch {
         return false;
       }
-      // Discover claims by key even if their encrypted contents or size are damaged.
       namespaces.add(namespace);
       return file !== OWNER_KEY;
     },

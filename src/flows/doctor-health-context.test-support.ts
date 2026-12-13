@@ -53,7 +53,6 @@ export function createDoctorHealthFlowContext(overrides: ContextFixture = {}): C
   };
 }
 
-/** Runs a contribution's owner check, as Doctor traces it under Gateway maintenance. */
 export async function decideDoctorContributionPending(
   contribution: DoctorHealthContribution,
   ctx: Context,

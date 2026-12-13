@@ -150,7 +150,6 @@ export async function writeGitFixtureManifest(
 }
 
 async function createGitFixtureCheckout(directory: string, manifest: Record<string, unknown> = {}) {
-  // Keep fixture-local identity authoritative during candidate rebases.
   isolateGitIdentity();
   const seed = await getOrCreatePromise(gitFixtureSeeds, JSON.stringify(manifest), async () => {
     const seedDirectory = await fs.realpath(gitFixtureDirectories.make("openclaw-git-seed-"));

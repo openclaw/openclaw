@@ -20,7 +20,6 @@ type Entry = {
   representation?: PublicSessionRepresentation;
 };
 
-/** The route owns this bounded derived cache; publication authority is never cached here. */
 export function createPublicSessionRepresentationCache() {
   const entries = new Map<string, Entry>();
   let bytes = 0;
@@ -40,7 +39,6 @@ export function createPublicSessionRepresentationCache() {
   };
   const stop = [
     sessionChanges.subscribe((change) => {
-      // Run publications change live card facts, not published transcript or media content.
       const runtimeOnly =
         change.scope === "runtime" ||
         change.scope === "agent-runs" ||
@@ -98,7 +96,6 @@ export function createPublicSessionRepresentationCache() {
             remove(key, entry);
             return representation;
           }
-          // Completion, not build admission, makes this representation most recently used.
           entries.delete(key);
           entries.set(key, entry);
           for (const [oldestKey, oldest] of entries) {

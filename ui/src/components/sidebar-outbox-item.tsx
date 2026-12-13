@@ -27,7 +27,6 @@ export function renderSidebarOutboxItem(
   },
   context: ApplicationContext = useApplication(),
 ) {
-  // Keep the mounted row and Gateway authority for retained click handlers.
   const initialEntry = untrack(() => params.entry);
   const connectionRevision = context.gateway.connectionRevision;
   const recoveryScope = context.gateway.snapshot.client?.recoveryScope;
@@ -40,7 +39,6 @@ export function renderSidebarOutboxItem(
     sessions.revision();
     const entry = params.entry;
     const row = findUiSessionRow(context, entry.sessionKey, entry.agentId);
-    // Use only known titles, not raw keys or the private message and attachment text.
     const title =
       row &&
       [row.label, row.displayName, row.derivedTitle]
@@ -109,7 +107,6 @@ export function renderSidebarOutboxItem(
             data-issue-row-focus
             onClick={(event) =>
               handleNavigationClick(event, () => {
-                // A retained DOM handler cannot navigate a retired Gateway or delivery row.
                 if (
                   context.gateway.connectionRevision !== connectionRevision ||
                   context.gateway.snapshot.client?.recoveryScope !== recoveryScope ||

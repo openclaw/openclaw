@@ -81,7 +81,6 @@ export function applyCloudflareAiGatewayConfig(
   );
 }
 
-/** Registered setup keeps authored rows and seeds the default only in replace mode. */
 export function applyCloudflareAiGatewayProviderConnectionConfig(
   cfg: OpenClawConfig,
   params: { accountId: string; gatewayId: string },

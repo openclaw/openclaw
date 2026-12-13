@@ -68,7 +68,6 @@ function projectDemand(
   return demand;
 }
 
-/** Projects admitted session work without turning idle placements into slot reservations. */
 export function createDevicePlacementDemandReader(
   sources: DevicePlacementDemandSources & {
     placements: Pick<WorkerSessionPlacementStore, "getMany">;

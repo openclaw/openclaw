@@ -233,7 +233,6 @@ describe("promptGatewayConfig", () => {
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: false }));
     expect(result.config.gateway?.auth?.trustedProxy?.allowLoopback).toBe(true);
     expect(isTrustedProxyAddress("127.0.0.1", result.config.gateway?.trustedProxies)).toBe(true);
-    // Every IPv4 hop is trusted, so the forwarded client address is consumed as a proxy too.
     expect(await authorizeConfiguredProxy(result.config, "127.0.0.1")).toEqual({
       ok: false,
       reason: "proxy_attribution_required",

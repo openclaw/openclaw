@@ -2,10 +2,6 @@ import { expect } from "vitest";
 import "../lib/toast-host.tsx";
 import { waitForFast } from "./wait-for.ts";
 
-/**
- * Closes the held archive's Undo toast through its dismiss control, which ends the
- * window and sends the archive. Mounts a toast host when the test has none.
- */
 export async function closeArchiveUndoToast(): Promise<void> {
   let host = document.querySelector("openclaw-toast-host");
   const mounted = !host;

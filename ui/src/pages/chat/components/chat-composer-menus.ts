@@ -37,7 +37,6 @@ export function resolveChatSlashCommandArgOptions(
   );
 }
 
-/** Hosts own admission; both editors expose the same active suggestion to assistive technology. */
 export function resolveComposerMenus(
   paneId: string,
   commandsVisible: boolean,

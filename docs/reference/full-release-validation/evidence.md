@@ -44,6 +44,14 @@ unchanged registry state; final writers retain trust, approval, content, and rea
 checks. Pre-fanout budgeting cannot prevent later job/attempt growth exceeding final
 artifact limits: fail sealing, never truncate evidence.
 
+## Changelog-only reuse
+
+`split-changelog-release-v1` requires a successful direct-root Code parent:
+`.evidenceReuse == null`, `.directRoot == true`, and every child’s
+`sourceParentRunId` must equal the Code parent run ID. A waiver reseal or a parent
+that reused evidence cannot seed this policy. Per-child reuse is exact-target
+only; it does not carry children across Code and Release SHAs.
+
 ## Stable-qualified beta to final
 
 A regular prerelease such as `2026.11.24-beta.2` can supply product evidence for
@@ -176,11 +184,14 @@ step narrowing uses authenticated attempt evidence, not a rewritten receipt.
 
 Child receipts record execution at their producer Q, not at the current Q. With
 `reuse_evidence=true`, eligible raw successful or failed child receipts may be
-reused across Q after authenticating the producer and reevaluating the raw results
-under current Q grants. Preserve original producer Q, run/attempt, candidate,
-inputs, artifact digests, and raw conclusions. A prior accepted verdict is not a
-substitute for reevaluation: removing or narrowing a grant can make retained
-failures blocking again.
+reused across Q after authenticating the producer and evaluating the receipt's
+sealed job results under current Q grants. For frozen receipts without step
+metadata, a step-scoped grant can use the recorded attempt to authenticate the
+step for that exact job. Reuse does not reconstruct the rest of the workload.
+The decision uses the accepted selection from the execution plan without
+revalidating its receipt. A prior accepted verdict is not a substitute for
+reevaluation: removing or narrowing a grant can make retained failures blocking
+again.
 
 Accepted receipts return before another unwaived child is dispatched. A waiver
 does not create a receipt or turn an old failed parent green. A new parent must

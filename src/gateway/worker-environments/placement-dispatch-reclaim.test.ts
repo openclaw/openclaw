@@ -430,7 +430,6 @@ describe("worker placement dispatch reclaim", () => {
   );
 
   it("retains and reports cloud versions that conflict during an idle reclaim", async () => {
-    // This lifecycle fixture records only a synthetic conflict ref; Git history has its own proof.
     using history = vi.spyOn(workspaceResultStaging, "adoptStagedWorkerWorkspaceHistory");
     history.mockResolvedValue(undefined);
     const harness = await createHarness(database, placementStore, {
