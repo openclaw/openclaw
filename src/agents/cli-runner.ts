@@ -1,4 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
@@ -72,7 +73,7 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/type
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
-import { recordModelFallbackStop } from "./failover-error.js";
+import { findCliTimeoutError, recordModelFallbackStop } from "./failover-error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
@@ -220,8 +221,12 @@ export async function runPreparedCliAgent(
         : meta.agentTerminal?.agentSuccess === "false"
           ? "error"
           : "ok",
-    context.params.abortSignal,
+    { signal: context.params.abortSignal, isAbortedError: isCliTurnCensusAborted },
   );
+}
+
+function isCliTurnCensusAborted(error: unknown): boolean {
+  return isAbortError(error) || findCliTimeoutError(error) !== undefined;
 }
 
 async function runPreparedCliAgentWithCaller(

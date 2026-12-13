@@ -66,11 +66,11 @@ type InertTargetContract = {
   source: { readText: (relativePath: string) => string | null };
 };
 const UPDATE_FIRST_HOP_COMPAT_CATALOGS = new Set([
-  "3a07518cac2a3f92c0ecb73e177ced4ae3350872be59c8c9a1871c2f0e3c0773",
-  "edf5302a5bb101f2a2efaf9735cd0ae90081bd1b693e0c77a1f8e56ada865096",
-  "0a12e16a5b6a2d723472cff04a05b356751da92a54c7b9a19cbb539c94190bb6",
-  "2cb55271610aae5578175cf1587574231e9a72f9420a544d73370a8d3b8531ec",
-  "dfa812490cac8f09a274d698eb54c7c4a4b8474f3e264fbd38008af70b013cb3",
+  "da6d90dbb7cdae147b5b17d841a9d925100bc2c2c21a561adfc6f2f2762f2eab",
+  "9e5cbc3d99fdf1b03c76c90156d5b227508b98697f168458eda6d206f1dd9e5a",
+  "088c8f6a5846bf63a9ceac6104dfaf69cf3ee2fdc9782f6f823a4bb0b037a843",
+  "a2565154ccba63ca89c331d645aac650ee0a4df89a1adbc336150d626e674f90",
+  "3e9771bf54a2421280a086d902d1e346bc5bf17923b2f057acc1d48e02c87021",
 ]);
 const IOS_WATCH_RELAY_COMMANDS = ['"watch.status"', '"watch.notify"'];
 type DockerE2ePlanOptions = {
@@ -420,7 +420,10 @@ function supportsUpdateFirstHopCompatForTarget(
   if (end < 0) {
     return false;
   }
-  const block = source.slice(start, end + 3);
+  const entries = source
+    .slice(start + startMarker.length, end + 3)
+    .replace(/^(?:(?:\r\n|[\n\r\u2028\u2029])[ \t]*\/\/[^\n\r\u2028\u2029]*)+/u, "");
+  const block = startMarker + entries;
   return UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"));
 }
 
