@@ -481,7 +481,7 @@ suite.define(() => {
       const padLeft = Number.parseFloat(getComputedStyle(brand).paddingLeft) || 0;
       return imgRect.left - (brandRect.left + padLeft);
     });
-    expect(logoInset).not.toBeNull();
+    assert(logoInset !== null);
     expect(Math.abs(logoInset)).toBeLessThanOrEqual(1);
   });
 
