@@ -361,6 +361,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await settleViewport();
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   await pane.updateComplete;
+  expect(publishedPositionSettled, "history recovery publishes the committed position").toBe(true);
   const detail = expectDefined(
     pane.querySelector(".chat-tool-term__out code"),
     "expanded grouped output",
