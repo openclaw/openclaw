@@ -8,6 +8,7 @@ import type { ResolvedNextcloudTalkAccount } from "./accounts.js";
 import { resolveNextcloudTalkApiCredentials } from "./api-credentials.js";
 import { buildNextcloudTalkOcsOptions } from "./guarded-response.js";
 
+const INVALID_ROOM_METADATA = "Invalid Talk room metadata";
 const ROOM_CACHE_TTL_MS = 5 * 60 * 1000;
 const ROOM_CACHE_ERROR_TTL_MS = 30 * 1000;
 const ROOM_CACHE_MAX_ENTRIES = 1000;
@@ -111,10 +112,19 @@ export async function resolveNextcloudTalkRoomKind(params: {
     try {
       const payload = await readProviderJsonResponse<{
         ocs?: { data?: { type?: number | string; token?: string }; meta?: { status?: string } };
-      }>(response, "Nextcloud Talk room info failed");
-      const type = parseStrictPositiveInteger(payload.ocs?.data?.type);
+      }>(
+        response,
+        "Nextcloud Talk room info failed",
+        params.verifyGroup
+          ? {
+              malformedResponseError: INVALID_ROOM_METADATA,
+              onOverflow: () => new Error(INVALID_ROOM_METADATA),
+            }
+          : undefined,
+      );
+      const type = parseStrictPositiveInteger(payload?.ocs?.data?.type);
       if (params.verifyGroup) {
-        return payload.ocs?.meta?.status === "ok" &&
+        return payload?.ocs?.meta?.status === "ok" &&
           payload.ocs.data?.token === roomToken &&
           (type === 2 || type === 3)
           ? "group"
@@ -123,6 +133,12 @@ export async function resolveNextcloudTalkRoomKind(params: {
       const kind = resolveRoomKindFromType(type);
       return kind ? cacheRoomInfo(key, kind, ROOM_CACHE_TTL_MS) : undefined;
     } catch (error) {
+      if (
+        params.verifyGroup &&
+        !(error instanceof Error && error.message === INVALID_ROOM_METADATA)
+      ) {
+        throw error;
+      }
       return fallback(error);
     }
   } finally {

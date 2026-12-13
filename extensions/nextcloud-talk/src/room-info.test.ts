@@ -252,3 +252,26 @@ it.each([429, 503])(
     ).rejects.toThrow(String(status));
   },
 );
+
+it("distinguishes an interrupted group metadata body from malformed JSON", async () => {
+  const lookupGroup = () =>
+    resolveNextcloudTalkRoomKind({
+      account: lookupAccount("interrupted"),
+      roomToken: "room",
+      verifyGroup: true,
+    });
+  const disconnect = new TypeError("response disconnected");
+  const release = mockResponse(
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(disconnect);
+        },
+      }),
+    ),
+    malformedResponse(),
+  );
+  await expect(lookupGroup()).rejects.toThrow("response disconnected");
+  await expect(lookupGroup()).resolves.toBeUndefined();
+  expect(release).toHaveBeenCalledTimes(2);
+});

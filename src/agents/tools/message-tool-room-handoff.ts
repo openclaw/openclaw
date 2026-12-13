@@ -62,6 +62,12 @@ export async function executeRoomHandoff(params: {
     ...receipt,
     reason,
     ...(reason === "post_unconfirmed" ? { nextStep: uncertainPostNextStep } : {}),
+    ...(reason === "room_single_account_required"
+      ? {
+          nextStep:
+            "Handoffs require a single configured Talk account. Use an ordinary send if only a post is needed.",
+        }
+      : {}),
     ...(reason === "room_lookup_unavailable"
       ? {
           nextStep:
@@ -218,6 +224,9 @@ export async function executeRoomHandoff(params: {
     ) {
       return reject("room_binding_unavailable");
     }
+    if (plugin.config.listAccountIds(config).length !== 1) {
+      return reject("room_single_account_required");
+    }
     const route = resolveAgentRoute({
       cfg: config,
       channel,
@@ -228,8 +237,7 @@ export async function executeRoomHandoff(params: {
       route.groupScope === "main" ||
       route.agentId !== agentId ||
       route.sessionKey !== room.sessionKey ||
-      sourceKey === room.sessionKey ||
-      plugin.config.listAccountIds(config).length !== 1
+      sourceKey === room.sessionKey
     ) {
       return reject("room_binding_unavailable");
     }

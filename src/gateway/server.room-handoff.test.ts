@@ -79,6 +79,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
   let rejectedAttempts = 0;
   let lostAttempts = 0;
   const lostText = "Lose this acknowledgment.";
+  let multipleAccounts = false;
   let verified = true;
   let unavailable = false;
   const writes: Array<{ to: string; text: string }> = [];
@@ -92,6 +93,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     ...createChannelTestPluginBase({
       id: channel,
       capabilities: nextcloudTalkPlugin.capabilities,
+      config: { listAccountIds: () => (multipleAccounts ? [accountId, "extra"] : [accountId]) },
     }),
     messaging: {
       ...nextcloudTalkPlugin.messaging,
@@ -292,6 +294,14 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       status: "sent",
       platformMessageId: "ordinary",
     });
+    multipleAccounts = true;
+    expect(await invoke(question, "multiple")).toMatchObject({
+      post: "not_attempted",
+      turn: "not_started",
+      reason: "room_single_account_required",
+      nextStep: expect.stringContaining("ordinary send"),
+    });
+    multipleAccounts = false;
     unavailable = true;
     expect(await invoke(question, "unavailable")).toMatchObject({
       post: "not_attempted",
