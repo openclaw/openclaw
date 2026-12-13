@@ -25,6 +25,7 @@ import {
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { boundContextEngineAssembly } from "../context-engine/bounded-context.js";
 import { resolveMaxActiveTranscriptBytes } from "../context-engine/transcript-byte-limit.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -439,13 +440,17 @@ async function readPlan(
   // summary, unless compaction is off or a selected context engine may own it.
   // A session whose next request on this route is a bounded switch view only pings: the pings
   // warm that view, and an idle summary would read the whole history instead.
-  // The summary request reads the foreground window, but its cut replaces all history before
-  // the kept tail, so a window that leaves out earlier messages only pings.
+  // The summary request reads the foreground window and the transcript byte cut, but its cut
+  // replaces all history before the kept tail, so either leaving out earlier messages only pings.
   const windowCovers = (messages: readonly AgentMessage[]) => {
     const filtered = filterHeartbeatTranscriptArtifacts([...messages]);
+    const windowed = limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns });
     return (
-      limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns }).length ===
-      filtered.length
+      windowed.length === filtered.length &&
+      boundContextEngineAssembly(
+        { messages: windowed, estimatedTokens: 0 },
+        maxActiveTranscriptBytes,
+      ).messages.length === windowed.length
     );
   };
   let compaction: Series["compaction"];

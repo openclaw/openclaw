@@ -1569,6 +1569,38 @@ describe("keep-warm eligibility", () => {
       historyLimit: 2,
       slot: "ping",
     },
+    // The final transcript byte cut leaves out earlier messages the summary would replace.
+    {
+      name: "byte limit below a large session's history",
+      promptTokens: 160_000,
+      pings: 2,
+      maxBytes: 4_000,
+      slot: "ping",
+    },
+    // An automation session pings only on the way to a summary, so it gets none.
+    {
+      name: "byte limit below an automation session's history, in its first pings",
+      promptTokens: 160_000,
+      pings: 1,
+      automation: true,
+      maxBytes: 4_000,
+      slot: "none",
+    },
+    {
+      name: "byte limit and a covering window on a large group session",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 50,
+      maxBytes: 4_000,
+      slot: "ping",
+    },
+    {
+      name: "byte limit above a large session's history",
+      promptTokens: 160_000,
+      pings: 2,
+      maxBytes: 1_000_000,
+      slot: "summary",
+    },
     {
       name: "a large group session whose history window covers its history",
       promptTokens: 160_000,
@@ -1932,6 +1964,7 @@ describe("keep-warm eligibility", () => {
                 keepRecentTokens: 100,
                 ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
+                ...("maxBytes" in row ? { maxActiveTranscriptBytes: row.maxBytes } : {}),
               },
             },
           },

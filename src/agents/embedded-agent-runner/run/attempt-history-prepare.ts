@@ -287,12 +287,44 @@ export async function prepareEmbeddedAttemptHistory(
       }
     }
 
+    // After a model switch (explicit or fallback), a large history becomes a bounded,
+    // deterministic view; the transcript is unchanged. Context engines own their assembly.
+    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
+    // session's own turns cached. Other forks, including an idle summary, read the history whole.
+    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
+    const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
+    // A copied chat fork's own turns bypass the view, so its prewarm does too.
+    const sourceEntry =
+      cacheReadFork && viewSessionKey
+        ? await readSessionEntryInWorker(
+            { agentId: sessionAgentId, storePath, sessionKey: viewSessionKey },
+            assertActive,
+          )
+        : undefined;
+    const sourceCopiedFork =
+      viewSessionKey !== undefined &&
+      sourceEntry?.forkSource !== undefined &&
+      sourceEntry.forkSource.entryId === undefined &&
+      isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
+    const switchViewEligible =
+      !isSettledTurnFinalization &&
+      viewSessionKey !== undefined &&
+      (cacheReadFork || attempt.sessionPersistence !== "detached") &&
+      !explicitChatFork &&
+      !sourceCopiedFork &&
+      (!activeContextEngine || activeContextEngine.info.id === "legacy");
+    const route = `${attempt.provider}/${attempt.modelId}`;
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
+      // After a switch or fallback the admitted turn is sent whole and once: it is split off
+      // before the channel's history window and travels beside the history, which alone the
+      // window, the view and the final transcript cut bound.
       const start = historyLengthBeforeUser(
         heartbeatFiltered,
-        activeContextEngine && attempt.resumeAfterEngineCompaction
+        activeContextEngine &&
+          (attempt.resumeAfterEngineCompaction ||
+            (switchViewEligible && answeredByAnotherRoute(heartbeatFiltered, route)))
           ? admission?.idempotencyKey
           : undefined,
       );
@@ -317,33 +349,7 @@ export async function prepareEmbeddedAttemptHistory(
         },
       );
     }
-    // After a model switch (explicit or fallback), a large history becomes a bounded,
-    // deterministic view; the transcript is unchanged. Context engines own their assembly.
-    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
-    // session's own turns cached. Other forks, including an idle summary, read the history whole.
-    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
-    const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
-    // A copied chat fork's own turns bypass the view, so its prewarm does too.
-    const sourceEntry =
-      cacheReadFork && viewSessionKey
-        ? await readSessionEntryInWorker(
-            { agentId: sessionAgentId, storePath, sessionKey: viewSessionKey },
-            assertActive,
-          )
-        : undefined;
-    const sourceCopiedFork =
-      viewSessionKey !== undefined &&
-      sourceEntry?.forkSource !== undefined &&
-      sourceEntry.forkSource.entryId === undefined &&
-      isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
-    if (
-      !isSettledTurnFinalization &&
-      viewSessionKey &&
-      (cacheReadFork || attempt.sessionPersistence !== "detached") &&
-      !explicitChatFork &&
-      !sourceCopiedFork &&
-      (!activeContextEngine || activeContextEngine.info.id === "legacy")
-    ) {
+    if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
       const viewTarget = cacheReadFork
         ? attempt.sessionForkRequest?.sourceTarget
@@ -379,23 +385,11 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
-      const route = `${attempt.provider}/${attempt.modelId}`;
-      const pendingStart = historyLengthBeforeUser(limited, admission?.idempotencyKey);
-      // After a switch or fallback the admitted turn is sent whole and once, whether or not the
-      // history before it is packed: it travels beside that history, which alone the final
-      // transcript cut bounds.
-      if (
-        activeContextEngine &&
-        !activeTurn &&
-        pendingStart < limited.length &&
-        answeredByAnotherRoute(limited, route)
-      ) {
-        activeTurn = limited.slice(pendingStart);
-        limited = limited.slice(0, pendingStart);
-      }
       const view = selectSwitchView({
         messages: limited,
-        pendingStart: activeTurn ? limited.length : pendingStart,
+        pendingStart: activeTurn
+          ? limited.length
+          : historyLengthBeforeUser(limited, admission?.idempotencyKey),
         route,
         now: Date.now(),
         cacheLifetimeMs: (history) =>

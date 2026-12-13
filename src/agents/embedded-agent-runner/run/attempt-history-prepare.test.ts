@@ -487,6 +487,85 @@ it.each([
   },
 );
 
+it.each([
+  { name: "a one-turn DM window", dmHistoryLimit: 1 },
+  { name: "no channel window", dmHistoryLimit: undefined },
+])(
+  "keeps a fallback's steered two-batch turn whole and once past $name",
+  async ({ dmHistoryLimit }) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    const earlier = createAssistantOutput(previous);
+    earlier.content = [{ type: "text", text: "earlier answer" }];
+    fixture.messages.splice(
+      0,
+      fixture.messages.length,
+      { role: "user", content: "GOAL: ship the handoff", timestamp: 1 },
+      earlier,
+    );
+    // The failed model ran a tool batch, took a steer and ran a second batch; the fallback
+    // continues the same admitted turn.
+    const user = {
+      role: "user" as const,
+      content: "Read both files.",
+      idempotencyKey: "turn",
+      timestamp: 3,
+    };
+    const [call, result] = completedRead("read-1", "first", previous);
+    const steer = {
+      role: "user" as const,
+      content: "Also check the tests.",
+      timestamp: 4,
+      __openclaw: { steerTargetRunId: "run-1" },
+    };
+    const [secondCall, secondResult] = completedRead("read-2", "second", previous);
+    const pending = [user, call, result, steer, secondCall, secondResult];
+    fixture.messages.push(...pending);
+    Object.assign(fixture.input, {
+      activeContextEngine: new LegacyContextEngine(),
+      resolveActiveContextEnginePluginId: () => "legacy",
+      agentDir: "/tmp/s11-hierarchy/agent",
+    });
+    Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+    Object.assign(fixture.input.attempt, {
+      sessionKey: "agent:main:telegram:direct:peer",
+      replayCurrentTranscript: true,
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+      config: {
+        ...fixture.input.attempt.config,
+        channels: { telegram: { dmHistoryLimit } },
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    expect(JSON.stringify(sent[0])).toContain("GOAL: ship the handoff");
+    expect(sent.slice(-pending.length)).toEqual([
+      user,
+      call,
+      expect.objectContaining({ toolCallId: "read-1" }),
+      steer,
+      secondCall,
+      expect.objectContaining({ toolCallId: "read-2" }),
+    ]);
+    for (const [key, value] of [
+      ["idempotencyKey", "turn"],
+      ["toolCallId", "read-1"],
+      ["toolCallId", "read-2"],
+    ] as const) {
+      expect(sent.filter((message) => Reflect.get(message, key) === value)).toHaveLength(1);
+    }
+    expect(sent.filter((message) => message === steer)).toHaveLength(1);
+  },
+);
+
 it("names each parallel tool result's own entry in its switch-view stub", async () => {
   mocks.rewriteCallIds.on = true;
   const fixture = createFixture();
