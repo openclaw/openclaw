@@ -1023,7 +1023,8 @@ export function assertCompatibleKilocodeOAuthConfig(
   const configuredModel = config.agents?.defaults?.model;
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
-  let selectedModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
+  const starterModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
+  let selectedModelId = starterModelId;
   if (primaryRef?.trim()) {
     const resolved = resolveModelRefFromString({
       raw: primaryRef,
@@ -1035,37 +1036,50 @@ export function assertCompatibleKilocodeOAuthConfig(
       selectedModelId = resolved.ref.model;
     }
   }
-  const selectedModel = provider.models?.find((model) => model.id === selectedModelId);
-  if (selectedModel?.baseUrl) {
-    try {
-      assertKilocodeOAuthGatewayBase(selectedModel.baseUrl);
-    } catch (cause) {
+  const modelsToValidate = new Map<string, string>([
+    [starterModelId, "default Kilo model"],
+    [selectedModelId, "selected model"],
+  ]);
+  for (const [modelId, label] of modelsToValidate) {
+    const model = provider.models?.find((candidate) => candidate.id === modelId);
+    if (!model) {
+      continue;
+    }
+    if (model.baseUrl) {
+      try {
+        assertKilocodeOAuthGatewayBase(model.baseUrl);
+      } catch (cause) {
+        throw new ProviderAuthFailure("client_misconfigured", {
+          providerDetail: `Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the ${label} uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.`,
+          cause,
+        });
+      }
+    }
+    if (
+      model.headers &&
+      Object.keys(model.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
+    ) {
       throw new ProviderAuthFailure("client_misconfigured", {
-        providerDetail:
-          "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the selected model uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.",
-        cause,
+        providerDetail: `Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the ${label} sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or open Models and choose Kilo Gateway API key.`,
       });
     }
-  }
-  if (
-    selectedModel?.headers &&
-    Object.keys(selectedModel.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
-  ) {
-    throw new ProviderAuthFailure("client_misconfigured", {
-      providerDetail:
-        "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the selected model sets an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or open Models and choose Kilo Gateway API key.",
-    });
   }
 }
 
 export async function prepareKilocodeRuntimeAuth(ctx: {
   apiKey: string;
-  model: { baseUrl?: string; headers?: Record<string, unknown> };
+  model: { api?: string; baseUrl?: string; headers?: Record<string, unknown> };
 }): Promise<
   | {
       apiKey: string;
       baseUrl?: string;
-      request?: { headers: Record<string, string | null> };
+      request?: {
+        headers?: Record<string, string | null>;
+        auth?:
+          | { mode: "provider-default" }
+          | { mode: "authorization-bearer"; token: string }
+          | { mode: "header"; headerName: string; value: string; prefix?: string };
+      };
     }
   | undefined
 > {
@@ -1081,7 +1095,16 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
     );
   }
   const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
-  return normalizedBaseUrl === LEGACY_GATEWAY_BASE_URL
-    ? { apiKey: ctx.apiKey, baseUrl: OAUTH_GATEWAY_BASE_URL }
-    : undefined;
+  const request =
+    ctx.model.api === "anthropic-messages"
+      ? { auth: { mode: "authorization-bearer" as const, token: ctx.apiKey } }
+      : undefined;
+  if (normalizedBaseUrl === LEGACY_GATEWAY_BASE_URL) {
+    return {
+      apiKey: ctx.apiKey,
+      baseUrl: OAUTH_GATEWAY_BASE_URL,
+      ...(request ? { request } : {}),
+    };
+  }
+  return request ? { apiKey: ctx.apiKey, request } : undefined;
 }

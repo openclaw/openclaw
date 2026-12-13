@@ -951,6 +951,34 @@ describe("gateway guard", () => {
       }),
     ).rejects.toThrow(/OrganizationId/u);
   });
+
+  it("sends Bearer auth for anthropic-messages OAuth models only", async () => {
+    await expect(
+      prepareKilocodeRuntimeAuth({
+        apiKey: "inference-access",
+        model: { api: "anthropic-messages", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+      }),
+    ).resolves.toEqual({
+      apiKey: "inference-access",
+      request: { auth: { mode: "authorization-bearer", token: "inference-access" } },
+    });
+    await expect(
+      prepareKilocodeRuntimeAuth({
+        apiKey: "inference-access",
+        model: { api: "anthropic-messages", baseUrl: "https://api.kilo.ai/api/gateway" },
+      }),
+    ).resolves.toEqual({
+      apiKey: "inference-access",
+      baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+      request: { auth: { mode: "authorization-bearer", token: "inference-access" } },
+    });
+    await expect(
+      prepareKilocodeRuntimeAuth({
+        apiKey: "inference-access",
+        model: { api: "openai-completions", baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+      }),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe("plugin wiring", () => {
@@ -1561,6 +1589,38 @@ describe("plugin wiring", () => {
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
       /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects an incompatible starter model even when primary selects another row", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: { defaults: { model: { primary: "kilocode/compatible-model" } } },
+        models: {
+          mode: "replace",
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team-starter",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+                { ...CATALOG_MODEL_ROW, id: "compatible-model", headers: {} },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /default Kilo model.*OrganizationId.*open Models/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
