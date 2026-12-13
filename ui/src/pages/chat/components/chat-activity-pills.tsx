@@ -21,7 +21,7 @@ import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
-import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
+import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
 import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
 import "./chat-activity-pills.css";
 
@@ -609,7 +609,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
         strip = element;
       }}
       class="chat-activity-pills"
-      hidden={!hasVisibleChatActivityPills(props)}
+      hidden={!visibleChatActivityPills(props)}
       data-presented={props.presented ? "true" : "false"}
       data-navigates={props.navigate ? "true" : undefined}
       role="group"

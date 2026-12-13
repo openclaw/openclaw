@@ -200,15 +200,15 @@ function ChatComposerView(input: ChatViewInput) {
       presented: input.presented,
       navigate: !input.props.mobileComposer,
       approvalPending: Boolean(input.props.inlineApproval),
-      subagents: destinations?.onOpenSubagents
+      subagents: destinations.onOpenSubagents
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
-        goal && destinations?.goal
+        goal && destinations.goal
           ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
           : undefined,
       progress:
-        card && destinations?.onOpenProgress
+        card && destinations.onOpenProgress
           ? {
               card,
               pane: input.props,
@@ -217,7 +217,7 @@ function ChatComposerView(input: ChatViewInput) {
               onOpen: destinations.onOpenProgress,
             }
           : undefined,
-      pullRequests: destinations?.onOpenPullRequest
+      pullRequests: destinations.onOpenPullRequest
         ? {
             items: orderSessionPullRequests(input.props.pullRequests ?? []),
             status: input.props.pullRequestsStatus ?? "ready",
@@ -225,7 +225,7 @@ function ChatComposerView(input: ChatViewInput) {
           }
         : undefined,
       publication:
-        input.props.githubPublication && destinations?.publication?.eligible
+        input.props.githubPublication && destinations.publication?.eligible
           ? { view: input.props.githubPublication, onOpen: destinations.publication.onOpen }
           : undefined,
     };

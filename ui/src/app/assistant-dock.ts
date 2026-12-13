@@ -13,7 +13,7 @@ export type AssistantDockOwner = {
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
   readonly homeOpen?: boolean;
-  openHomePage?: () => void;
+  openHomePage: () => void;
 };
 
 export class AssistantDock {
@@ -51,7 +51,7 @@ export class AssistantDock {
   }
 
   openHomePage(): void {
-    this.owner?.openHomePage?.();
+    this.owner?.openHomePage();
   }
 
   close(activation?: object): void {
