@@ -52,6 +52,7 @@ function codexAppServerModelsToCatalogEntries(
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
+        ...(model.serviceTiers && { supportedServiceTiers: model.serviceTiers }),
         supportsReasoningEffort: model.supportedReasoningEfforts.length > 0,
         supportedReasoningEfforts: model.supportedReasoningEfforts,
       },

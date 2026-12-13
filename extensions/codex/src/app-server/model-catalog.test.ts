@@ -141,6 +141,7 @@ describe("Codex app-server model catalog", () => {
           id: "synthetic-reasoning-model",
           model: "codex-execution-model",
           displayName: "Synthetic reasoning model",
+          serviceTiers: [],
           inputModalities: ["text", "image", "unknown"],
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
         },
@@ -166,6 +167,7 @@ describe("Codex app-server model catalog", () => {
         params: { codexAppServerRuntimeModel: "codex-execution-model" },
         compat: {
           supportsReasoningEffort: true,
+          supportedServiceTiers: [],
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
         },
       },
