@@ -731,6 +731,7 @@ async function settleRefusedRestartCompletions(params: {
             ? { childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens }
             : {}),
         requesterSessionKey: child.requesterSessionKey,
+        ...(child.requesterAgentId ? { requesterAgentId: child.requesterAgentId } : {}),
         task: child.task,
         queueCutoff: {},
         cfg,

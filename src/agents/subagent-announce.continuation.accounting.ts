@@ -112,6 +112,7 @@ export async function prepareSubagentContinuationAccounting(params: {
   /** Durable marker that usage counters were absent at terminal completion; never fill from later live counters. */
   childUsageAbsentAtTerminal?: boolean;
   requesterSessionKey: string;
+  requesterAgentId?: string;
   task: string;
   queueCutoff: QueuedDelegateCutoff;
   cfg: { session?: { store?: unknown } };
@@ -216,7 +217,8 @@ export async function prepareSubagentContinuationAccounting(params: {
       const recordedAmount = accumulatedChildTokens > 0 ? accumulatedChildTokens : 1;
       const configuredSessionStore =
         typeof params.cfg.session?.store === "string" ? params.cfg.session.store : undefined;
-      const parentAgentId = resolveAgentIdFromSessionKey(params.requesterSessionKey);
+      const parentAgentId =
+        params.requesterAgentId ?? resolveAgentIdFromSessionKey(params.requesterSessionKey);
       const parentStorePath = resolveSessionStorePathCore(configuredSessionStore, {
         agentId: parentAgentId,
       });

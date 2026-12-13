@@ -300,6 +300,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       : {}),
     ...(params.childUsageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
     requesterSessionKey: params.targetRequesterSessionKey,
+    ...(params.targetRequesterAgentId ? { requesterAgentId: params.targetRequesterAgentId } : {}),
     task: params.task,
     queueCutoff: ownQueue,
     cfg: params.cfg,
