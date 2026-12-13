@@ -348,6 +348,29 @@ describe("Browser panel streaming", () => {
     expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
   });
 
+  it("keeps a closed background tab out when a pre-close list arrives after recovery", async () => {
+    const stale = createDeferred<unknown>();
+    const sibling = createBrowserPanelTestTab("tab-a", PAGE_URL, "Page");
+    const closing = createBrowserPanelTestTab("tab-b", NEXT_URL, "Other");
+    const original = { running: true, tabs: [sibling, closing] };
+    const lists = [original, stale.promise, { running: true, tabs: [sibling] }];
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs/tab-b") {
+        throw new Error("Close unconfirmed");
+      }
+      return path === "/tabs" ? lists.shift() : undefined;
+    });
+    await start(controller);
+    const pending = controller.refreshAll();
+    await controller.closeTab("tab-b");
+    await controller.retryEmptyError();
+    expect(controller.errorText).toBeNull();
+    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+    stale.resolve(original);
+    await pending;
+    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  });
+
   it("retires a pending close when a newer action uses the same view", async () => {
     const close = createDeferred();
     const { controller } = setup(async () => close.promise);

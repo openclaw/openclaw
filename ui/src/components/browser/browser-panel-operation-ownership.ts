@@ -28,6 +28,7 @@ type BrowserPanelInvocation = {
   readonly client: BrowserRequestClient;
   epoch: number;
   readonly id: number;
+  readonly snapshotOrder: number;
   isCurrent(): boolean;
 };
 
@@ -45,6 +46,8 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       }
     | undefined;
   let requestedMutation = 0;
+  let requestedSnapshot = 0;
+  let acceptedSnapshot = 0;
   let requestedCapture = 0;
   let requestedInspection = 0;
   let capturePending = false;
@@ -243,6 +246,7 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
         client,
         epoch: lifecycleEpoch,
         id: requestedMutation,
+        snapshotOrder: ++requestedSnapshot,
         isCurrent: () =>
           operations.isLive(invocation.epoch, client) && invocation.id === requestedMutation,
       };
@@ -255,11 +259,13 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       snapshotTargetId: string | null,
     ): boolean {
       if (
+        invocation.snapshotOrder < acceptedSnapshot ||
         !operations.isLive(invocation.epoch, invocation.client) ||
         (!invocation.isCurrent() && snapshotTargetId !== currentTargetId)
       ) {
         return false;
       }
+      acceptedSnapshot = invocation.snapshotOrder;
       return true;
     },
 
