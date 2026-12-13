@@ -412,7 +412,7 @@ function* projectSessionPatchSteps(
   }
   // Choosing a speed again is the explicit retry after a provider declined Fast.
   if (patch.fastMode !== undefined) {
-    delete next.fastModeDeclined;
+    delete next._fastModeDeclined;
   }
 
   if ("toolOverrides" in patch) {

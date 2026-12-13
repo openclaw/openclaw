@@ -370,8 +370,9 @@ type SessionEntryCore = SessionEntryProvenance &
     /**
      * The provider ran a requested Fast turn on this model at standard speed. Fast stays off for
      * this model until the session's speed or model changes, so later turns stop asking for it.
+     * Core-owned: plugin slot keys must start with a letter, so no plugin can claim this name.
      */
-    fastModeDeclined?: { provider: string; model: string; runtime: string; reason: string };
+    _fastModeDeclined?: { provider: string; model: string; runtime: string; reason: string };
     toolOverrides?: SessionToolOverrides;
     swarmGroupId?: string;
     swarmCollector?: boolean;

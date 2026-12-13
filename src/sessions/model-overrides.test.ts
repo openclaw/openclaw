@@ -59,7 +59,7 @@ describe("applyModelOverrideToSessionEntry", () => {
     contextTokens: 160_000,
     contextBudgetStatus: contextBudgetStatusFixture(anthropic),
     promptCacheExpiresAt: 1_800_000,
-    fastModeDeclined: { ...anthropic, runtime: "claude-cli", reason: "extra_usage_disabled" },
+    _fastModeDeclined: { ...anthropic, runtime: "claude-cli", reason: "extra_usage_disabled" },
   };
   const override = { providerOverride: openai.provider, modelOverride: openai.model };
   const runtimeFields = [
@@ -68,7 +68,7 @@ describe("applyModelOverrideToSessionEntry", () => {
     "contextTokens",
     "contextBudgetStatus",
     "promptCacheExpiresAt",
-    "fastModeDeclined",
+    "_fastModeDeclined",
   ] as const;
   const overrideFields = [
     "providerOverride",
@@ -89,9 +89,9 @@ describe("applyModelOverrideToSessionEntry", () => {
     applyModelOverrideToSessionEntry({ entry, selection: openai });
     // Choosing the same model again changes nothing else.
     expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(false);
-    entry.fastModeDeclined = { ...openai, runtime: "codex-cli", reason: "free" };
+    entry._fastModeDeclined = { ...openai, runtime: "codex-cli", reason: "free" };
     expect(applyModelOverrideToSessionEntry({ entry, selection: openai }).updated).toBe(true);
-    expectCleared(entry, "fastModeDeclined");
+    expectCleared(entry, "_fastModeDeclined");
   });
   it("clears stale runtime for an unchanged override", () => {
     const entry = update({ ...override, ...runtime }, { selection: openai });

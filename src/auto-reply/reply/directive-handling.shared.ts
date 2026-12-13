@@ -130,7 +130,7 @@ export function resolveDirectiveTouchedSessionFields(params: {
     }
   }
   if (directives.hasFastDirective) {
-    fields.add("fastModeDeclined");
+    fields.add("_fastModeDeclined");
   }
   if (directives.hasExecDirective && params.allowPrivilegedPersistence) {
     for (const field of SESSION_EXEC_DIRECTIVE_FIELDS) {
@@ -222,9 +222,9 @@ export function applySessionDirectiveFields(params: {
   if (
     (directives.clearFastMode ||
       (directives.hasFastDirective && directives.fastMode !== undefined)) &&
-    sessionEntry.fastModeDeclined
+    sessionEntry._fastModeDeclined
   ) {
-    delete sessionEntry.fastModeDeclined;
+    delete sessionEntry._fastModeDeclined;
     updated = true;
   }
   if (

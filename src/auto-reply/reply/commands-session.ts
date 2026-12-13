@@ -132,9 +132,9 @@ async function persistSessionCommandSetting<
     }
     // Choosing a speed is the retry after a provider declined Fast.
     const touchedFields: Array<keyof SessionEntry> =
-      field === "fastMode" ? [field, "fastModeDeclined"] : [field];
+      field === "fastMode" ? [field, "_fastModeDeclined"] : [field];
     if (field === "fastMode") {
-      delete params.sessionEntry.fastModeDeclined;
+      delete params.sessionEntry._fastModeDeclined;
     }
     if (!(await persistCommandSession({ ...params, touchedFields }))) {
       return sessionEntryPersistenceConflictReply();

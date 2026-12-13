@@ -130,7 +130,7 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   }
   if (patch.fastMode !== undefined) {
     // Choosing a speed also clears a provider's declined Fast (`applySessionsPatchToStore`).
-    fields.push("fastMode", "fastModeDeclined");
+    fields.push("fastMode", "_fastModeDeclined");
   }
   return {
     fields,

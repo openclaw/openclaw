@@ -207,7 +207,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
 
     expect(cronSession.sessionEntry).toMatchObject({
       fastMode: true,
-      fastModeDeclined: {
+      _fastModeDeclined: {
         provider: "test-cli",
         model: "test-model",
         runtime: "test-cli",
@@ -219,7 +219,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
   it("keeps Fast off for a scheduled turn on a session whose CLI declined it", async () => {
     Object.assign(cronSession.sessionEntry, {
       fastMode: true,
-      fastModeDeclined: {
+      _fastModeDeclined: {
         provider: "test-cli",
         model: "test-model",
         runtime: "test-cli",

@@ -275,7 +275,7 @@ describe("handleFastCommand", () => {
       const target = entry({
         updatedAt: 1,
         fastMode: true,
-        fastModeDeclined: {
+        _fastModeDeclined: {
           provider: "anthropic",
           model: "claude-opus-5-5",
           runtime: "claude-cli",
@@ -298,7 +298,7 @@ describe("handleFastCommand", () => {
         storePath: params.storePath,
         sessionKey: params.sessionKey,
       });
-      expect([saved?.fastMode, saved?.fastModeDeclined]).toEqual([true, undefined]);
+      expect([saved?.fastMode, saved?._fastModeDeclined]).toEqual([true, undefined]);
     });
   });
 

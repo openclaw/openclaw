@@ -132,8 +132,8 @@ export function applyModelOverrideToSessionEntry(params: {
   }
 
   // Choosing a model again, even the current one, retries a declined Fast.
-  if (entry.fastModeDeclined) {
-    delete entry.fastModeDeclined;
+  if (entry._fastModeDeclined) {
+    delete entry._fastModeDeclined;
     updated = true;
   }
   if (updated) {
@@ -141,7 +141,7 @@ export function applyModelOverrideToSessionEntry(params: {
       entry.liveModelSwitchPending = true;
     }
     delete entry.fallbackNotice;
-    delete entry.fastModeDeclined;
+    delete entry._fastModeDeclined;
     entry.updatedAt = Date.now();
   }
 

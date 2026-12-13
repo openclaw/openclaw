@@ -614,7 +614,7 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
     s.check({
       fastMode: true,
-      fastModeDeclined: { provider: "anthropic", model: "claude-opus-5-5", ...declined },
+      _fastModeDeclined: { provider: "anthropic", model: "claude-opus-5-5", ...declined },
     });
   });
 

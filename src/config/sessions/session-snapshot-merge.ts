@@ -32,7 +32,7 @@ const MODEL_OVERRIDE_RUNTIME_FIELDS = [
   "modelProvider",
   "model",
   "fallbackNotice",
-  "fastModeDeclined",
+  "_fastModeDeclined",
   "contextTokens",
   "contextTokensSource",
   "contextBudgetStatus",

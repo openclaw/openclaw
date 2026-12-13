@@ -1301,7 +1301,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
   it("reports a declined Fast with its reason until Fast is chosen again", async () => {
     const sessionEntry = createSessionEntry({
       fastMode: true,
-      fastModeDeclined: {
+      _fastModeDeclined: {
         provider: "anthropic",
         model: "claude-opus-4-6",
         runtime: "claude-cli",
@@ -1328,7 +1328,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     );
     await run("/fast on");
     expect(sessionEntry).toMatchObject({ fastMode: true });
-    expect(sessionEntry.fastModeDeclined).toBeUndefined();
+    expect(sessionEntry._fastModeDeclined).toBeUndefined();
     expect((await run("/fast status"))?.text).toContain("Current fast mode: on");
   });
 

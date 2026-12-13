@@ -1212,7 +1212,7 @@ describe("prepared status", () => {
         resolvedHarness: "claude-cli",
         sessionEntry: entry({
           fastMode: true,
-          fastModeDeclined: {
+          _fastModeDeclined: {
             provider: "anthropic",
             model: "claude-opus-5-5",
             runtime: "claude-cli",

@@ -190,7 +190,7 @@ it("stops requesting Fast for the model whose provider declined it in this sessi
   } as unknown as FollowupRun["run"];
   const sessionEntry = {
     fastMode: true,
-    fastModeDeclined: {
+    _fastModeDeclined: {
       provider: "anthropic",
       model: "claude-opus-5-5",
       runtime: "claude-cli",
