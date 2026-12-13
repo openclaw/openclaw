@@ -18,7 +18,11 @@ import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isImplicitSameChatApprovalAuthorization } from "../../plugin-sdk/approval-auth-helpers.js";
-import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import {
+  INTERNAL_MESSAGE_CHANNEL,
+  isInternalNonDeliveryChannel,
+  normalizeMessageChannel,
+} from "../../utils/message-channel.js";
 import { resolveChannelAccountId } from "./channel-context.js";
 import { commandReply, requireGatewayClientScope } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
@@ -223,10 +227,20 @@ export async function handleApproveCommandFromContext(
     return missingScope;
   }
 
-  // Channels with reviewer custody let the Gateway judge the actor; elsewhere an
-  // OpenClaw change needs the current configured owner, like the tool that proposed it.
-  const systemAgentNeedsOwner =
-    !approvalCapability?.authorizeActorActionAsync && !approvalCapability?.authorizeActorAction;
+  const normalizedChannel = normalizeMessageChannel(params.command.channel);
+  const isExternalChannelSender =
+    normalizedChannel !== undefined &&
+    normalizedChannel !== INTERNAL_MESSAGE_CHANNEL &&
+    !isInternalNonDeliveryChannel(normalizedChannel) &&
+    !Array.isArray(params.ctx.GatewayClientScopes);
+  const hasChannelApprovalAuth = Boolean(
+    approvalCapability?.authorizeActorActionAsync || approvalCapability?.authorizeActorAction,
+  );
+  // Channels with reviewer custody let the Gateway judge the actor; elsewhere a
+  // chat channel sender needs the current configured owner, and Gateway clients
+  // remain authorized by their operator scopes.
+  const channelNeedsOwner = isExternalChannelSender && !hasChannelApprovalAuth;
+  const systemAgentNeedsOwner = !hasChannelApprovalAuth;
   const commandBehaviors = new Map<ChannelApprovalKind, ApproveCommandBehavior | undefined>();
   for (const approvalKind of approvalKinds) {
     commandBehaviors.set(
@@ -249,17 +263,17 @@ export async function handleApproveCommandFromContext(
     if (Array.from(commandBehaviors.values()).some((behavior) => behavior?.kind === "ignore")) {
       return { shouldContinue: false };
     }
-    return systemAgentRefusedForOwner ? ownerOnlyResult : null;
+    return channelRefusedForOwner || systemAgentRefusedForOwner ? ownerOnlyResult : null;
   };
 
   const resolvedBy = `${params.command.channel}:${params.command.senderId ?? "unknown"}`;
   const callApprovalMethod = async (approvalKind: ChannelApprovalKind): Promise<void> => {
-    // Channel senders deciding an OpenClaw change carry their identity so the
-    // Gateway's final decision guard rechecks live custody (channel approvers,
-    // or else configured owner). Gateway clients are authorized by their scopes.
+    // Channel senders always carry their identity so the Gateway's final
+    // decision guard rechecks live custody (channel approvers, or configured
+    // owner + channel/account binding). Gateway clients are authorized by their scopes.
     const reviewer =
-      approvalCapability?.authorizeActorActionAsync ||
-      approvalCapability?.authorizeActorAction ||
+      hasChannelApprovalAuth ||
+      isExternalChannelSender ||
       (approvalKind === "system-agent" && !Array.isArray(params.ctx.GatewayClientScopes))
         ? {
             channel: params.command.channel,
@@ -293,14 +307,20 @@ export async function handleApproveCommandFromContext(
       : resolveApprovalOverGateway({ ...request, resolveMethod: approvalKind }));
   };
 
+  const channelRefusedForOwner = channelNeedsOwner && !params.command.senderIsOwner;
   const systemAgentRefusedForOwner =
     systemAgentNeedsOwner &&
     !params.command.senderIsOwner &&
     authorizations["system-agent"].authorized;
   const ownerOnlyResult = commandReply(
-    "❌ Only the owner can approve OpenClaw changes in this chat.",
+    parsed.id.startsWith("system-agent:") || !channelRefusedForOwner
+      ? "❌ Only the owner can approve OpenClaw changes in this chat."
+      : "❌ Only the owner can approve requests in this chat.",
   );
   const methods = approvalKinds.filter((approvalKind) => {
+    if (channelRefusedForOwner) {
+      return false;
+    }
     if (approvalKind === "system-agent" && systemAgentRefusedForOwner) {
       return false;
     }

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   config: { listAccountIds: vi.fn(), defaultAccountId: vi.fn() },
   hasApproverSettings: { value: true },
   supportsScopedPluginReviewers: { value: false },
+  linkedAdminSenders: new Set<string>(),
 }));
 
 // mock-isolation: Custody tests supply account and approver fixtures without loading channel plugins.
@@ -29,11 +30,37 @@ vi.mock("../channels/plugins/index.js", () => ({
       : undefined,
 }));
 
-// mock-isolation: Match synthetic owners without loading channel plugins; qa-channel covers that boundary.
+// mock-isolation: Match synthetic owners without loading channel plugins; command-to-Gateway tests cover real SQLite profiles.
 vi.mock("../auto-reply/command-owner-facts.js", async (importOriginal) => ({
   ...(await importOriginal<typeof CommandOwnerFacts>()),
-  isConfiguredCommandOwner: (cfg: OpenClawConfig, actor: { channel: string; senderId: string }) =>
-    cfg.commands?.ownerAllowFrom?.includes(`${actor.channel}:${actor.senderId}`) === true,
+  prepareCommandOwnerAuthority: async (
+    cfg: OpenClawConfig,
+    actor: { channel?: string; accountId?: string; senderId?: string },
+  ) => {
+    const key = `${actor.channel}:${actor.senderId}`;
+    const configured = cfg.commands?.ownerAllowFrom?.includes(key) === true;
+    const linkedAdmin = mocks.linkedAdminSenders.has(
+      `${actor.channel}:${actor.accountId}:${actor.senderId}`,
+    );
+    if (configured) {
+      return Object.freeze({
+        source: "configured-owner",
+        isCurrent: (currentCfg: OpenClawConfig) =>
+          currentCfg.commands?.ownerAllowFrom?.includes(key) === true,
+      });
+    }
+    if (linkedAdmin) {
+      return Object.freeze({
+        source: "profile:admin-1",
+        isCurrent: () =>
+          mocks.linkedAdminSenders.has(`${actor.channel}:${actor.accountId}:${actor.senderId}`),
+      });
+    }
+    return Object.freeze({
+      source: undefined,
+      isCurrent: () => false,
+    });
+  },
 }));
 
 const reviewer = (accountId: string) => ({ channel: "telegram", accountId, senderId: "owner" });
@@ -67,6 +94,7 @@ beforeEach(() => {
   mocks.config.defaultAccountId.mockReset().mockReturnValue("default");
   mocks.hasApproverSettings.value = true;
   mocks.supportsScopedPluginReviewers.value = false;
+  mocks.linkedAdminSenders.clear();
 });
 
 it("authorizes an explicit target using its delivered conversation", async () => {
@@ -205,22 +233,65 @@ it("requires a channel capability to enforce configured plugin reviewers", async
   expect(await prepare("plugin", slackReviewer, cfg)?.authorizes(pending)).toBe(true);
 });
 
-it("grants owner custody only for system changes on channels without approver settings", async () => {
+it("enforces owner and channel-account custody on channels without approver settings", async () => {
   const ircSender = { channel: "irc", accountId: "default", senderId: "alice" };
   const cfg: OpenClawConfig = { commands: { ownerAllowFrom: ["irc:alice"] } };
   const change = request({ command: "set config logging.level to info" });
+  const sameChannelExec = request({
+    command: "printf approval",
+    turnSourceChannel: "irc",
+    turnSourceAccountId: "default",
+  });
+  const crossChannelExec = request({
+    command: "printf approval",
+    turnSourceChannel: "telegram",
+    turnSourceAccountId: "ops",
+  });
+  const crossAccountExec = request({
+    command: "printf approval",
+    turnSourceChannel: "irc",
+    turnSourceAccountId: "ops",
+  });
+  const forwardedCfg: OpenClawConfig = {
+    ...cfg,
+    approvals: {
+      exec: {
+        enabled: true,
+        mode: "targets",
+        targets: [{ channel: "irc", accountId: "default", to: "#ops" }],
+      },
+    },
+  };
   mocks.hasApproverSettings.value = false;
-  for (const [approvalKind, senderId, allowed] of [
-    ["system-agent", "alice", true],
-    ["system-agent", "bob", false],
-    ["exec", "alice", false],
-    ["plugin", "alice", false],
-  ] as const) {
-    const custody = prepare(approvalKind, { ...ircSender, senderId }, cfg);
-    if (allowed) {
-      expect(await custody?.authorizes(change)).toBe(true);
-    } else {
-      expect(custody).toBeNull();
-    }
+
+  for (const approvalKind of ["system-agent", "exec", "plugin"] as const) {
+    using bobCustody = prepare(approvalKind, { ...ircSender, senderId: "bob" }, cfg);
+    expect(await bobCustody?.authorizes(sameChannelExec), approvalKind).toBe(false);
   }
+
+  expect(await prepare("system-agent", ircSender, cfg)?.authorizes(change)).toBe(true);
+
+  using execCustody = prepare("exec", ircSender, cfg);
+  expect(await execCustody?.authorizes(sameChannelExec)).toBe(true);
+  expect(await execCustody?.authorizes(crossChannelExec)).toBe(false);
+  expect(await execCustody?.authorizes(crossAccountExec)).toBe(false);
+  expect(await execCustody?.authorizes(change)).toBe(false);
+
+  using forwardedCustody = prepare("exec", ircSender, forwardedCfg);
+  expect(await forwardedCustody?.authorizes(crossChannelExec)).toBe(true);
+
+  using pluginCustody = prepare("plugin", ircSender, cfg);
+  expect(await pluginCustody?.authorizes(pluginRequest("irc", "default"))).toBe(true);
+  expect(await pluginCustody?.authorizes(pluginRequest("telegram", "ops"))).toBe(false);
+  expect(await pluginCustody?.authorizes(pluginRequest("irc", "ops"))).toBe(false);
+
+  mocks.linkedAdminSenders.add("irc:default:carol");
+  const linkedAdmin = { channel: "irc", accountId: "default", senderId: "carol" };
+  using linkedExecCustody = prepare("exec", linkedAdmin, {});
+  expect(await linkedExecCustody?.authorizes(sameChannelExec)).toBe(true);
+  expect(await linkedExecCustody?.authorizes(crossChannelExec)).toBe(false);
+  expect(await linkedExecCustody?.authorizes(crossAccountExec)).toBe(false);
+  expect(linkedExecCustody?.isCurrent(sameChannelExec)).toBe(true);
+  mocks.linkedAdminSenders.delete("irc:default:carol");
+  expect(linkedExecCustody?.isCurrent(sameChannelExec)).toBe(false);
 });

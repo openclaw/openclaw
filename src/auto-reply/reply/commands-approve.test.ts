@@ -365,11 +365,50 @@ describe("handleApproveCommand", () => {
     expect((await approve(params))?.reply?.text).toContain(
       "Only the owner can approve OpenClaw changes",
     );
-    expect(
-      resolveApprovalOverGatewayMock.mock.calls.filter(
-        ([request]) => (request as { approvalKind?: string }).approvalKind === "system-agent",
+    expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-owners and attaches reviewer identity for owners on channels without approval auth", async () => {
+    const linePlugin = createApprovalTestPlugin("line", "LINE");
+    setPlugins(linePlugin);
+    const cfg: OpenClawConfig = { commands: { text: true } };
+
+    const nonOwnerResult = await approve(
+      buildApproveParams(
+        "/approve a1b2c3d4 allow-once",
+        cfg,
+        { ...channelContext("line", "non-owner-42"), AccountId: "default" },
+        { isAuthorizedSender: true, senderIsOwner: false },
       ),
-    ).toHaveLength(0);
+    );
+    expectReply(nonOwnerResult, "Only the owner can approve requests in this chat.");
+    expect(resolveApprovalOverGatewayMock).not.toHaveBeenCalled();
+
+    resolveApprovalOverGatewayMock
+      .mockRejectedValueOnce(new Error("unknown or expired approval id"))
+      .mockResolvedValueOnce(undefined);
+    const ownerResult = await approve(
+      buildApproveParams(
+        "/approve plugin:abc12345 allow-once",
+        cfg,
+        { ...channelContext("line", "owner-1"), AccountId: "default" },
+        { isAuthorizedSender: true, senderIsOwner: true },
+      ),
+    );
+    expectReply(ownerResult, "Approval allow-once submitted");
+    expect(resolveApprovalOverGatewayMock).toHaveBeenCalledTimes(2);
+    expect(approvalResolverRequest(0)).toMatchObject({
+      resolveMethod: "exec",
+      channel: "line",
+      accountId: "default",
+      senderId: "owner-1",
+    });
+    expect(approvalResolverRequest(1)).toMatchObject({
+      resolveMethod: "plugin",
+      channel: "line",
+      accountId: "default",
+      senderId: "owner-1",
+    });
   });
 
   it("rejects unauthorized or invalid Telegram /approve variants", async () => {
