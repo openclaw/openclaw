@@ -70,6 +70,7 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import {
   createExecToolExecutionTimeoutResolver,
   resolveExecTimeoutDefaults,
@@ -617,6 +618,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (yielded || run.session.backgrounded) {
           return;
         }
+        if (
+          allowBackground &&
+          !run.session.requestCancelled &&
+          isAcceptedTurnHandoff(signal?.reason)
+        ) {
+          onYieldNow();
+          return;
+        }
         // Cancellation must win over foreground-to-background promotion while
         // the child settles; detached background sessions keep their owner.
         toolAborted = true;
@@ -639,13 +648,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         }
       };
 
-      if (signal?.aborted) {
-        onAbortSignal();
-      } else if (signal) {
-        signal.addEventListener("abort", onAbortSignal, { once: true });
-        registeredAbortSignal = signal;
-      }
-
       // Neither the race nor its losing process promise may retain this turn's
       // caller context after a background result has returned.
       const backgrounded = withoutGatewayToolCallerIdentity(() =>
@@ -666,6 +668,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         markBackgrounded(run.session);
         backgrounded.resolve({ status: "backgrounded" });
       };
+
+      if (signal?.aborted) {
+        onAbortSignal();
+      } else if (signal) {
+        signal.addEventListener("abort", onAbortSignal, { once: true });
+        registeredAbortSignal = signal;
+      }
 
       try {
         if (!toolAborted && launchesBackground && yieldWindow !== null) {
