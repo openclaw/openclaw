@@ -50,7 +50,7 @@ beforeEach(() => {
         plugin: {
           ...createChannelTestPluginBase({
             id: channel,
-            capabilities: { chatTypes: ["direct", "group"] },
+            capabilities: { chatTypes: ["direct", "group"], nativeCommands: true },
           }),
           conversationBindings: {
             setIdleTimeoutBySessionKeyAsync: async ({
@@ -185,6 +185,30 @@ it("rolls the routed DM session over for /private on and off only where DMs are 
   expect(resetCommand("/private", isolatedDms).matchedResetTriggerLower).toBeUndefined();
   expect(resetCommand("/private on", {}).matchedResetTriggerLower).toBeUndefined();
   expect(resetCommand("/private on", isolatedDms, true).matchedResetTriggerLower).toBeUndefined();
+});
+
+it("does not roll the session over for a text /private where text commands are off", () => {
+  const textOff = { ...isolatedDms, commands: { text: false } } as OpenClawConfig;
+  const resolve = (CommandSource?: "native") =>
+    resolveSessionResetCommand({
+      ctx: { Body: "/private on", Surface: channel, CommandSource } as MsgContext,
+      cfg: textOff,
+      agentId: "main",
+      isGroup: false,
+      commandText: "/private on",
+      rawText: "/private on",
+      resetTriggers: ["/new", "/reset"],
+      resetAuthorized: true,
+    }).matchedResetTriggerLower;
+  expect(resolve()).toBeUndefined();
+  expect(resolve("native")).toBe("/private on");
+});
+
+it("refuses /private off without ending a session that is not private", async () => {
+  const result = await handlePrivateCommand(params("/private off", isolatedDms), true);
+  expect(result?.reply?.text).toBe(
+    "This session is not private. Send /private on to start a private session.",
+  );
 });
 
 it("decides the shared-main refusal from the session the DM routed to", () => {

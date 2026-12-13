@@ -136,7 +136,10 @@ import {
   prepareSessionResetCleanupGuard,
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
-import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
+import {
+  isInapplicablePrivateToggle,
+  resolveAuthorizedSessionResetCommand,
+} from "./session-reset-command.js";
 import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
 import {
   resolveReplySessionFreshness,
@@ -325,8 +328,6 @@ async function initSessionStateAttemptLocked(
     ? undefined
     : resetCommand.matchedResetTriggerLower;
   const { softResetMatched, triggerBodyNormalized } = resetCommand;
-  const resetTriggered = matchedResetTriggerLower !== undefined;
-  const bodyStripped = resetTriggered ? (resetCommand.payload ?? "") : undefined;
 
   // Settle binding reads before taking the session snapshot.
   const softResetAllowed =
@@ -379,6 +380,10 @@ async function initSessionStateAttemptLocked(
     inputDeliveryKey: attemptContext.inputDeliveryKey,
   });
   const entry = initializationSnapshot.currentEntry;
+  const resetTriggered =
+    matchedResetTriggerLower !== undefined &&
+    !isInapplicablePrivateToggle(matchedResetTriggerLower, entry);
+  const bodyStripped = resetTriggered ? (resetCommand.payload ?? "") : undefined;
   // The creation owner installs the admitted isolation requirement only on a
   // new row. A concurrent existing target keeps its own sandbox contract.
   const creationSandbox =

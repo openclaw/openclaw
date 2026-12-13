@@ -1,10 +1,11 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
-import { DEFAULT_RESET_TRIGGERS } from "../../config/sessions/types.js";
+import { DEFAULT_RESET_TRIGGERS, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
 import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry.js";
+import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import type { MsgContext } from "../templating.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import {
@@ -15,6 +16,13 @@ import {
 import { stripMentions } from "./mentions.js";
 
 const PRIVATE_SESSION_TRIGGERS = ["/private on", "/private off"] as const;
+
+export function isInapplicablePrivateToggle(
+  matchedResetTriggerLower: string | undefined,
+  entry: Pick<SessionEntry, "privateSession"> | undefined,
+): boolean {
+  return matchedResetTriggerLower === "/private off" && entry?.privateSession !== true;
+}
 
 type ResolvedSessionResetCommand = {
   matchedResetTriggerLower?: string;
@@ -236,6 +244,11 @@ export function resolveSessionResetCommand(
   if (privateToggle) {
     if (
       params.isGroup ||
+      !shouldHandleTextCommands({
+        cfg: params.cfg,
+        surface: normalizeLowercaseStringOrEmpty(params.ctx.Surface ?? params.ctx.Provider),
+        commandSource: params.ctx.CommandSource,
+      }) ||
       isSharedMainDmSession({
         cfg: params.cfg,
         agentId: params.agentId,

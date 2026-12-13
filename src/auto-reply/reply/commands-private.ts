@@ -15,6 +15,8 @@ import { resolveConversationBindingContextFromMessage } from "./conversation-bin
 const PRIVATE_ON_REPLY =
   "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions";
 const PRIVATE_OFF_REPLY = "Private session closed and sealed. Started a fresh normal session.";
+const NOT_PRIVATE_REPLY =
+  "This session is not private. Send /private on to start a private session.";
 const SHARED_MAIN_REPLY =
   "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.";
 
@@ -50,7 +52,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       return commandReply(
         params.sessionEntry?.privateSession
           ? "This session is private: OpenClaw won't save it to memory or let other sessions search it. Send /private off to leave it."
-          : "This session is not private. Send /private on to start a private session.",
+          : NOT_PRIVATE_REPLY,
       );
     }
     const conversation = resolveConversationBindingContextFromMessage({
@@ -62,11 +64,14 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       return commandReply("/private is unavailable in this conversation.");
     }
     const bindings = getSessionBindingService();
+    if (mode === "off" && params.sessionEntry?.privateSession !== true) {
+      return commandReply(NOT_PRIVATE_REPLY);
+    }
     try {
       if (mode === "off") {
         await endRoutedSession(params);
         const bound = await bindings.resolveByConversationAsync(conversation);
-        if (bound && params.sessionEntry?.privateSession) {
+        if (bound) {
           await bindings.unbind({
             bindingId: bound.bindingId,
             scope: bound.conversation,

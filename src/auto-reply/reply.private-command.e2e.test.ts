@@ -129,6 +129,27 @@ describe("/private", () => {
     });
   });
 
+  it("leaves a normal DM session intact when /private off has nothing to leave", async () => {
+    await withTempHome(async (home) => {
+      const cfg = fullRuntimeCfg(home);
+      const storePath = requireSessionStorePath(cfg);
+      const dmKey = "agent:main:telegram:direct:111";
+      await replaceSessionEntry(
+        { storePath, sessionKey: dmKey },
+        { sessionId: "dm", lifecycleRevision: "before", updatedAt: Date.now() },
+      );
+
+      const replies = await sendDirect(cfg, "/private off", dmKey);
+
+      expect(replies).toEqual([
+        expect.objectContaining({ text: expect.stringContaining("This session is not private") }),
+      ]);
+      const entry = loadSessionEntry({ storePath, sessionKey: dmKey });
+      expect(entry?.sessionId).toBe("dm");
+      expect(entry?.lifecycleRevision).toBe("before");
+    });
+  });
+
   it("keeps the private flag when /new rolls a private session over", async () => {
     await withTempHome(async (home) => {
       const cfg = fullRuntimeCfg(home);
