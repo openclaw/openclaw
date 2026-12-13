@@ -404,7 +404,7 @@ it.each([
                           },
                     });
                     if (captureRace) {
-                      await expect(refresh).rejects.toThrow(/sign-in.*Automations/i);
+                      await expect(refresh).rejects.toThrow(/automation changed.*latest settings/i);
                     } else {
                       await refresh;
                     }

@@ -32,12 +32,13 @@ the account and still-approved device that last authorized it. Open
 **Automations**, select the existing automation, choose **Edit**, and save. This
 renews an expired sign-in without changing what runs or the job ID.
 
-If that device is unavailable or its access was revoked, signing in on another
-device and saving an unchanged automation will not take over its permissions.
+If that device is unavailable, its access was revoked, or you had to connect and
+approve it again, saving an unchanged automation will not take over its permissions.
 From the authorizing account on your current approved device, choose **Edit**,
-review what the automation does, make an intentional change to its prompt or
-tools, and save. That change authorizes the revised task from this device. If
-you need exactly the same task, recreate the automation instead.
+review what the automation does, make an intentional change to its instructions,
+script, tools, or execution settings, and save. That change authorizes the revised
+task from this device. Changing only its name or timing is not new authorization.
+If you need exactly the same task, recreate the automation instead.
 
 An account listed in `commands.ownerAllowFrom` acts as the shared owner in chat,
 even when linked to a personal profile. It can pause or resume a job without

@@ -191,7 +191,9 @@ export function reconcileCronOperatorSource(params: {
       ? params.captured
       : undefined;
   if (params.captured && !captured) {
-    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    throw new TypeError(
+      "This automation changed before your edits could be saved. Review its latest settings before trying again.",
+    );
   }
   const previous = previousJob?.operatorSource;
   if (
