@@ -189,3 +189,7 @@ export function handleChatSelectionPointerUp(
   };
   selectionPopupTimer = pending;
 }
+
+export function isChatSelectionPopupElement(element: HTMLElement): boolean {
+  return activeSelectionPopup?.element === element;
+}

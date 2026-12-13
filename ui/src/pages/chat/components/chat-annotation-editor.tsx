@@ -17,7 +17,7 @@ import {
   mountChatSelectionPopup,
   positionChatSelectionPopup,
 } from "./chat-selection-popup-view.tsx";
-import { removeChatSelectionPopup } from "./chat-selection-popup.tsx";
+import { isChatSelectionPopupElement, removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
 export function showChatAnnotationEditor(options: {
   paneId: string;
@@ -213,5 +213,5 @@ export function showChatAnnotationEditor(options: {
   }
   input.focus({ preventScroll: true });
   input.setSelectionRange(input.value.length, input.value.length);
-  return true;
+  return isChatSelectionPopupElement(popup);
 }
