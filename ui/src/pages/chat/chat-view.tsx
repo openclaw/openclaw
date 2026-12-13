@@ -196,8 +196,6 @@ function ChatComposerView(input: ChatViewInput) {
     }
     const goal = input.props.selectedSession?.goal;
     const card = input.props.progressCard;
-    // The Home dock has no Details: its pills open Home full page like the dock header, and
-    // finished work (an achieved goal, a completed task, merged or closed PRs) stays there.
     const dock = !input.props.mobileComposer && input.props.applicationContext?.assistantDock;
     return {
       presented: input.presented,
@@ -232,7 +230,14 @@ function ChatComposerView(input: ChatViewInput) {
           }
         : undefined,
       publication:
-        input.props.githubPublication && destinations?.publication?.eligible
+        input.props.githubPublication &&
+        destinations?.publication?.eligible &&
+        !(
+          dock &&
+          !input.props.githubPublication.activity &&
+          !input.props.githubPublication.error &&
+          input.props.githubPublication.result?.status === "published"
+        )
           ? { view: input.props.githubPublication, onOpen: destinations.publication.onOpen }
           : undefined,
     };

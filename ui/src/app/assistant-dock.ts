@@ -50,7 +50,6 @@ export class AssistantDock {
     this.owner.openSession(params, activation);
   }
 
-  /** The dock header's explicit Home selection, including same-route split binding. */
   openHomePage(): void {
     this.owner?.openHomePage?.();
   }

@@ -16,7 +16,12 @@ import {
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { captureUiProofEnabled, chatMessage } from "./chat-flow.test-support.ts";
-import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
+import {
+  publicationMethods,
+  publicationOptions,
+  waitForWatchedSessionKey,
+} from "./chat-github-publication.test-support.ts";
+import { nextPaint } from "./chat-session-diff.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -267,6 +272,88 @@ suite.define(() => {
       },
     );
   });
+  it.each(["published", "failed"] as const)(
+    "shows a retained %s publication in the dock only while it needs action",
+    async (status) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), colorScheme: "dark", deviceScaleFactor: 2 },
+        async ({ page }) => {
+          const errors: string[] = [];
+          page.on("pageerror", (error) => errors.push(error.message));
+          const receipt =
+            status === "published"
+              ? {
+                  requestId: "4f0c5a3e-2b7d-4c1e-9a6f-0d8e7b5c3a21",
+                  publisher: publicationOptions.shared,
+                  status,
+                  repository: "openclaw/openclaw",
+                  branch: "fix/example-4821",
+                  headCommit: "a".repeat(40),
+                  url: pullRequest(4821, {}).url,
+                }
+              : {
+                  requestId: "4f0c5a3e-2b7d-4c1e-9a6f-0d8e7b5c3a21",
+                  publisher: publicationOptions.shared,
+                  status,
+                  code: "push_rejected",
+                  message: "GitHub rejected the push.",
+                  nextAction: "Check the branch and try again.",
+                };
+          const gateway = await installMockGateway(page, {
+            sessionKey: homeKey,
+            sessions: [
+              createControlUiSessionRow(homeKey, "Main session", now),
+              createControlUiSessionRow(pageKey, "Release notes", now - 1000),
+            ],
+            historyMessages: [chatMessage("assistant", "The release fix is out.")],
+            featureMethods: ["chat.history", ...publicationMethods],
+            methodResponses: {
+              [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
+              "sessions.github.options": {
+                ...publicationOptions,
+                latestShared: { result: receipt, confirmation: null },
+              },
+            },
+          });
+          const merged = status === "published" ? [pullRequest(4821, { state: "merged" })] : [];
+          if (merged.length) {
+            await page.goto(controlUiSessionUrl(suite.server.baseUrl, homeKey));
+            const details = await openChatDetails(page);
+            await emitPullRequests(
+              gateway,
+              await waitForWatchedSessionKey(gateway, homeKey),
+              merged,
+            );
+            const row = details.locator(".chat-pr").filter({ hasText: "4821" }).first();
+            await row.locator(".chat-pr__actions-trigger").click();
+            await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
+            await expect
+              .poll(() => details.locator('.chat-pr[data-state="merged"]').count())
+              .toBe(0);
+          }
+
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, pageKey));
+          await openProgressHomeDock(page);
+          const dock = page.locator(".assistant-panel");
+          await emitPullRequests(gateway, await waitForWatchedSessionKey(gateway, homeKey), merged);
+          await gateway.waitForRequest("sessions.github.options");
+          const publication = dock.locator('.activity-pill[data-family="publication"]');
+          if (status === "failed") {
+            await publication.waitFor();
+            expect(await publication.getAttribute("data-tone")).toBe("danger");
+          } else {
+            await nextPaint(page);
+            await nextPaint(page);
+            expect(await publication.count()).toBe(0);
+            expect(await dock.locator(".chat-activity-pills").count()).toBe(0);
+          }
+          await capture(page, dock, `retained-${status}-publication`);
+          expect(await gateway.getRequests("sessions.github.publish")).toEqual([]);
+          expect(errors).toEqual([]);
+        },
+      );
+    },
+  );
   it("opens Home from a dock pill exactly as the dock header does, keeping the draft", async () => {
     const layout: ChatSplitLayout = {
       activePaneId: "unbound",
