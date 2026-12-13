@@ -259,8 +259,9 @@ async function resolveUpdateInstallOwnership(
     }
     return { installKind: "immutable", immutable };
   }
-  // Sealed npm release metadata outranks Git discovery: an enclosing repository,
-  // an exported GIT_DIR or a marker inside the release must not reclassify it.
+  // Sealed npm release metadata outranks Git discovery: an enclosing repository or an
+  // exported GIT_DIR must not reclassify it. Git installs keep their linked worktree
+  // marker, which the predicate reads to leave them checkouts.
   const probeGit =
     !isNpmPackageReleaseRootSync(root) &&
     (process.env.GIT_DIR ||

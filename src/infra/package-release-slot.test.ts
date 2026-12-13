@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { resolveOpenClawInstallationRootSync } from "./openclaw-root.js";
 import {
+  isNpmPackageReleaseRootSync,
   readPackageReleaseSlotSync,
   resolvePackageReleaseSlotForRootSync,
 } from "./package-release-slot-path.js";
@@ -16,7 +17,10 @@ import {
   readPackageReleaseIdentity,
   switchPackageReleaseLink,
 } from "./package-release-slot.js";
-import { createPackageReleasePrefixFixture } from "./package-release-slot.test-support.js";
+import {
+  createPackageReleasePrefixFixture,
+  createResidentPackageReleasePrefixFixture,
+} from "./package-release-slot.test-support.js";
 import { resolveUpdateInstallRoot, updateInstallRootsMatch } from "./update-install-root.js";
 
 let dir: string;
@@ -31,6 +35,26 @@ afterEach(() => {
 const current = () => {};
 
 describe.skipIf(process.platform === "win32")("release slot recognition", () => {
+  it("recognizes both npm release layouts and keeps a worktree marker a checkout", () => {
+    const global = createPackageReleasePrefixFixture(path.join(dir, "global"));
+    const npmRelease = global.addRelease("r1", "2026.12.2");
+    global.linkTo("r1");
+    // npm's layout is package ownership regardless of a marker inside the release.
+    fs.writeFileSync(path.join(npmRelease, ".git"), "gitdir: /elsewhere\n");
+    expect(isNpmPackageReleaseRootSync(npmRelease)).toBe(true);
+    expect(isNpmPackageReleaseRootSync(global.slot)).toBe(true);
+
+    const resident = createResidentPackageReleasePrefixFixture(path.join(dir, "resident"));
+    const residentRelease = resident.addRelease("r1", "2026.12.2");
+    resident.linkTo("r1");
+    expect(isNpmPackageReleaseRootSync(residentRelease)).toBe(true);
+    expect(isNpmPackageReleaseRootSync(resident.slot)).toBe(true);
+    // The same outer layout with a linked worktree's marker stays a checkout.
+    fs.writeFileSync(path.join(residentRelease, ".git"), "gitdir: /elsewhere\n");
+    expect(isNpmPackageReleaseRootSync(residentRelease)).toBe(false);
+    expect(isNpmPackageReleaseRootSync(resident.slot)).toBe(false);
+  });
+
   it("keeps the link path as the installation identity across a release switch", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     const first = fixture.addRelease("r1", "2026.11.3");

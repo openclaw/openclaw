@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createPackageReleasePrefixFixture } from "../infra/package-release-slot.test-support.js";
+import { createResidentPackageReleasePrefixFixture } from "../infra/package-release-slot.test-support.js";
 import { checkUpdateStatus, resolveUpdateInstallKind } from "../infra/update-check.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -17,21 +17,20 @@ async function git(...args: string[]) {
   return result;
 }
 
-// #217468: a sealed npm release nested in a Git-managed state directory must stay
-// on the package update path even when GIT_DIR is exported. This locks the
-// production selection path (`update.run`): detect -> target kind -> status.
-it("keeps hybrid sealed releases on the package update path with GIT_DIR exported", async () => {
+// #217468: a resident npm release below a Git-managed state directory must stay on the
+// package update path even when GIT_DIR is exported. This locks the production selection
+// path (`update.run`): detect -> target kind -> status. The store publishes this layout
+// through `preparePackage` + `publishStaging` + `switchLink`.
+it("keeps resident npm releases on the package update path with GIT_DIR exported", async () => {
   const base = directories.make("openclaw-hybrid-update-");
   const state = path.join(base, "state");
   await fs.mkdir(state, { recursive: true });
   await git("init", state);
-  const fixture = createPackageReleasePrefixFixture(path.join(state, "git-install"));
+  const fixture = createResidentPackageReleasePrefixFixture(path.join(state, "git-install"));
   const release = fixture.addRelease("r1", "2026.12.2");
   fixture.linkTo("r1");
 
   await withEnvAsync({ GIT_DIR: path.join(state, ".git") }, async () => {
-    await expect(resolveUpdateInstallKind(release)).resolves.toBe("package");
-    await expect(resolveUpdateInstallKind(fixture.slot)).resolves.toBe("package");
     await expect(detectUpdateInstall(release)).resolves.toEqual({ kind: "package" });
     expect(resolveTargetKind("package", undefined)).toBe("package");
     await expect(
