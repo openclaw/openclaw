@@ -659,7 +659,7 @@ it("keeps healthy production reads available and reports a quarantined sibling",
   }));
 
 it.each(["label", "session-id-or-key", "transcript-aliases"] as const)(
-  "refuses a quarantined row selected by %s",
+  "refuses a malformed quarantined row selected by %s before it decodes",
   (selector) =>
     withDatabase(async (database, env) => {
       const sessionKey = "agent:main:selector-quarantine";
@@ -669,8 +669,10 @@ it.each(["label", "session-id-or-key", "transcript-aliases"] as const)(
         label: "selector-label",
       });
       markCanonicalSessionValidationPending(database, [sessionKey]);
+      // Invalid JSON without canonical certification: decoding alone cannot tell this
+      // selected row apart from an absent one, so selection must be classified in SQL.
       database.db
-        .prepare("UPDATE session_nodes SET entry_valid = -1 WHERE session_key = ?")
+        .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
         .run(sessionKey);
       await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
 
@@ -688,7 +690,7 @@ it.each(["label", "session-id-or-key", "transcript-aliases"] as const)(
                 kind: "session-exact-entries" as const,
                 database: { agentId: database.agentId, path: database.path },
                 env,
-                selection: { kind: "session-id-or-key" as const, sessionIdOrKey: sessionKey },
+                selection: { kind: "session-id-or-key" as const, sessionIdOrKey: "selector-session" },
                 projection: "list" as const,
               }
             : {

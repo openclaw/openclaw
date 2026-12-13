@@ -121,11 +121,13 @@ export function readSelectedSessionEntriesInDatabase(
           ),
       );
     }
-    const selectedQuery = query.select((eb) =>
-      options.transcriptSessionIds === undefined
-        ? eb.val(0).as("transcript_selected")
-        : eb("session_key", "in", selected).as("transcript_selected"),
-    );
+    const selectedQuery = query
+      .select((eb) =>
+        options.transcriptSessionIds === undefined
+          ? eb.val(0).as("transcript_selected")
+          : eb("session_key", "in", selected).as("transcript_selected"),
+      )
+      .select((eb) => eb("session_key", "in", selected).as("selection_selected"));
     const rows = iterateSqliteQuerySync(
       database.db,
       hasCanonicalSessionValidationProjection(database)
@@ -137,24 +139,14 @@ export function readSelectedSessionEntriesInDatabase(
       if (isInternalSessionEffectsKey(row.session_key)) {
         continue;
       }
-      const entry = parseSessionEntryJson(
-        row,
-        fullEntryKeys.has(row.session_key) ? "full" : "list",
-      );
-      // Retained headers and unreadable rows stay placeholders here; exact reads report
-      // their own repair refusal for the selected key.
-      if (!entry) {
-        continue;
-      }
-      const matchesSelection =
+      // The SQL selector decides membership before JSON decoding: a quarantined row that
+      // this request selected must report repair, while unrelated rows stay omitted.
+      const selectedBySql =
         keys.has(row.session_key) ||
-        row.transcript_selected ||
-        (options.label !== undefined && entry.label === options.label) ||
-        (options.sessionIdOrKey !== undefined &&
-          (row.session_key === options.sessionIdOrKey ||
-            entry.sessionId === options.sessionIdOrKey));
+        row.transcript_selected !== 0 ||
+        row.selection_selected !== 0;
       if (invalidSessionKeys?.has(row.session_key)) {
-        if (!matchesSelection) {
+        if (!selectedBySql) {
           continue;
         }
         throw (
@@ -164,6 +156,21 @@ export function readSelectedSessionEntriesInDatabase(
           )
         );
       }
+      const entry = parseSessionEntryJson(
+        row,
+        fullEntryKeys.has(row.session_key) ? "full" : "list",
+      );
+      // Retained headers stay placeholders here; exact reads report their own repair
+      // refusal for the selected key.
+      if (!entry) {
+        continue;
+      }
+      const matchesSelection =
+        selectedBySql ||
+        (options.label !== undefined && entry.label === options.label) ||
+        (options.sessionIdOrKey !== undefined &&
+          (row.session_key === options.sessionIdOrKey ||
+            entry.sessionId === options.sessionIdOrKey));
       try {
         validateCanonicalSessionEntryFacts(row, entry);
       } catch (error) {
