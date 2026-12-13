@@ -139,7 +139,8 @@ export function AgentCreateDialog(props: {
         ...(preset === "inherit-main" || preset === "restricted" ? { accessPreset: preset } : {}),
       });
       if (created && preset === "inherit-main" && form.isConnected) {
-        props.onCancel();
+        closing = true;
+        await props.onCancel();
       }
     } catch (error) {
       await onError(error);
@@ -155,7 +156,7 @@ export function AgentCreateDialog(props: {
       class="agent-create-modal"
       label={dialogTitle()}
       initialFocus={() => nameInput}
-      onModal-cancel={() => props.onCancel()}
+      onModal-cancel={() => void props.onCancel()}
     >
       <form
         class="oc-dialog agent-create-dialog"
@@ -178,7 +179,7 @@ export function AgentCreateDialog(props: {
               </a>
             )
           }
-          onClose={() => props.onCancel()}
+          onClose={() => void props.onCancel()}
         />
         <div class="oc-dialog__body agent-create-dialog__body">
           <div class="agent-create-dialog__preview">
@@ -233,7 +234,7 @@ export function AgentCreateDialog(props: {
             onUpload={(file) => {
               clearError();
               const result = (latestUpload = uploadAvatar(file));
-              void result.catch((error) => {
+              void result.catch((error: unknown) => {
                 if (latestUpload === result) {
                   setCreationError(formatUiError(error));
                 }
@@ -256,7 +257,7 @@ export function AgentCreateDialog(props: {
               if (pickerFooter().mode === "generate" && pickerFooter().generated) {
                 pickerActions()?.reset();
               } else {
-                props.onCancel();
+                void props.onCancel();
               }
             }}
           >

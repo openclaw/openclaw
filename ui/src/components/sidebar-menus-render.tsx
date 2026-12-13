@@ -284,14 +284,29 @@ function renderSidebarMenus(
                   }
                 : undefined
             }
-            onCancel={() => projected.closeAgentCreateDialog()}
+            onCancel={() => {
+              projected.closeAgentCreateDialog();
+              return view.updateComplete;
+            }}
             onCreate={(identity) => {
-              if (identity.accessPreset !== "inherit-main") {
+              const keepOpen = identity.accessPreset === "inherit-main";
+              if (!keepOpen) {
                 projected.closeAgentCreateDialog();
               }
-              return retryControlUiImport(() => import("../app/create-agent.ts")).then(
+              const creation = retryControlUiImport(() => import("../app/create-agent.ts")).then(
                 ({ createApplicationAgent }) => createApplicationAgent(context, identity),
               );
+              if (keepOpen) {
+                return creation;
+              }
+              return creation.catch((error: unknown) => {
+                showToast({
+                  severity: "error",
+                  message: t("agentChip.creationFailed", { error: formatUiError(error) }),
+                  durationMs: 12_000,
+                });
+                return false;
+              });
             }}
           />
         </Loading>

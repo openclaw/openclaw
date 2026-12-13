@@ -157,13 +157,16 @@ export function createSidebarMenus(deps: {
     </Boundary>
   );
 
-  function setField<Key extends keyof SidebarMenusState>(key: Key, value: SidebarMenusState[Key]) {
+  function setField<Key extends keyof SidebarMenusState>(
+    key: Key,
+    value: SidebarMenusState[Key],
+  ): void {
     if (Object.is(state[key], value)) {
       return;
     }
     state[key] = value;
     listeners.forEach((listener) => listener());
-    return commit();
+    void commit();
   }
 
   const loadMenuRenderer = () => void menuRendererImport.load().catch(() => undefined);
@@ -574,7 +577,7 @@ export function createSidebarMenus(deps: {
     },
 
     closeAgentCreateDialog() {
-      return setField("agentCreateDialogOpen", false);
+      setField("agentCreateDialogOpen", false);
     },
 
     toggleIdentityMenu(trigger: HTMLElement) {
