@@ -143,36 +143,31 @@ export async function reservePersonalVoiceTranscript(params: {
   payload: Record<string, unknown>;
   text: string;
   sessionKey: string;
-}): Promise<{ idempotencyKey: string; admit: () => void; release: () => void }> {
+}): Promise<{ idempotencyKey: string; release: () => void }> {
   const { canonicalKey } = await loadGatewaySessionEntryReadOnlyInWorker({
     cfg: params.cfg,
     key: params.sessionKey,
     excludeInternalEffects: true,
   });
-  const receipt = {
-    sessionKey: canonicalKey,
-    fingerprint: resolveVoiceTranscriptFingerprint(params.payload, params.text),
-    now: Date.now(),
-  };
-  const admit = () => recordVoiceTranscript(receipt);
+  const fingerprint = resolveVoiceTranscriptFingerprint(params.payload, params.text);
+  const now = Date.now();
   const previous = personalVoiceReservations.get(canonicalKey);
   if (
     previous &&
-    previous.fingerprint === receipt.fingerprint &&
-    receipt.now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS
+    previous.fingerprint === fingerprint &&
+    now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS
   ) {
-    return { idempotencyKey: previous.idempotencyKey, admit, release: () => {} };
+    return { idempotencyKey: previous.idempotencyKey, release: () => {} };
   }
   const reserved = {
-    fingerprint: receipt.fingerprint,
-    ts: receipt.now,
+    fingerprint,
+    ts: now,
     idempotencyKey: `personal-node-voice:${randomUUID()}`,
   };
   personalVoiceReservations.set(canonicalKey, reserved);
   pruneMapToMaxSize(personalVoiceReservations, MAX_RECENT_VOICE_TRANSCRIPTS);
   return {
     idempotencyKey: reserved.idempotencyKey,
-    admit,
     release: () => {
       if (personalVoiceReservations.get(canonicalKey) === reserved) {
         personalVoiceReservations.delete(canonicalKey);

@@ -173,9 +173,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
             nodeSession?.connId === context.nodeRegistry.get(nodeId)?.connId &&
             nodeSession?.client.invalidated !== true,
           respond: (ok, _payload, error) => {
-            if (ok) {
-              transcript?.admit();
-            } else {
+            if (!ok) {
               transcript?.release();
             }
             respond(

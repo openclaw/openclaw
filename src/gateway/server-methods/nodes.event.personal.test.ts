@@ -1,8 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { personalNodeSubscriptionId } from "../server-chat-state.js";
-import { nodeEventHandlers } from "./nodes.event.js";
-import { NodeEventHarness } from "./nodes.event.test-support.js";
-import { invokeNodeRequest } from "./nodes.invoke.test-support.js";
+import { NodeEventHarness, personalNode } from "./nodes.event.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 const forwarded = vi.hoisted(() => [] as { method: string; params: Record<string, unknown> }[]);
@@ -36,34 +34,6 @@ vi.mock("./gateway-personal-caller.js", async (importOriginal) => ({
   resolveAuthenticatedPersonalGatewayProfileId: (client: GatewayClient | null) =>
     client?.connect.role === "operator" ? "phone-owner" : undefined,
 }));
-
-function personalNode() {
-  const harness = new NodeEventHarness();
-  const node = harness.register("node-conn", "phone-1", "openclaw-ios", "iOS");
-  Object.assign(node.connect.device!, { publicKey: "phone-key" });
-  node.internal = { ...node.internal, personalNodeOwnerProfileId: "phone-owner" };
-  const operator = {
-    connId: "operator-conn",
-    connect: { role: "operator", scopes: [], device: { id: "phone-1", publicKey: "phone-key" } },
-  } as unknown as GatewayClient;
-  Object.assign(harness.context, {
-    getRuntimeConfig: () => ({}),
-    getClientConnIds: (match: (client: GatewayClient) => boolean) => {
-      match(operator);
-      return [];
-    },
-  });
-  const send = (event: string, payload: Record<string, unknown>, id: string) =>
-    invokeNodeRequest(
-      nodeEventHandlers["node.event"]!,
-      harness.context,
-      node,
-      "node.event",
-      { event, payload },
-      id,
-    );
-  return { send };
-}
 
 it("forwards a personal node agent link's thinking and timeout to chat.send", async () => {
   forwarded.length = 0;

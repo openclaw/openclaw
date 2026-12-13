@@ -8,7 +8,7 @@ import type { GatewayWsClient } from "../server/ws-types.js";
 import { nodeEventHandlers } from "./nodes.event.js";
 import { invokeNodeRequest } from "./nodes.invoke.test-support.js";
 import { createWorkerSupervisorNodeClient } from "./nodes.runner-inventory.test-support.js";
-import type { GatewayRequestHandlerOptions } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 
 export class NodeEventHarness {
   binding = { identity: "identity-1", generation: "generation-1" };
@@ -62,4 +62,32 @@ export class NodeEventHarness {
       .map(([, payload]) => payload);
   node = () => this.nodeRegistry.get("node-1");
   active = () => this.nodeRegistry.getActiveNode();
+}
+
+export function personalNode() {
+  const harness = new NodeEventHarness();
+  const node = harness.register("node-conn", "phone-1", "openclaw-ios", "iOS");
+  Object.assign(node.connect.device!, { publicKey: "phone-key" });
+  node.internal = { ...node.internal, personalNodeOwnerProfileId: "phone-owner" };
+  const operator = {
+    connId: "operator-conn",
+    connect: { role: "operator", scopes: [], device: { id: "phone-1", publicKey: "phone-key" } },
+  } as unknown as GatewayClient;
+  Object.assign(harness.context, {
+    getRuntimeConfig: () => ({}),
+    getClientConnIds: (match: (client: GatewayClient) => boolean) => {
+      match(operator);
+      return [];
+    },
+  });
+  const send = (event: string, payload: Record<string, unknown>, id: string) =>
+    invokeNodeRequest(
+      nodeEventHandlers["node.event"]!,
+      harness.context,
+      node,
+      "node.event",
+      { event, payload },
+      id,
+    );
+  return { send };
 }
