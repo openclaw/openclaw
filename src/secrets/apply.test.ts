@@ -899,7 +899,7 @@ describe("secrets apply", () => {
   });
 
   it.each([false, true])(
-    "cleans shadowed web keys without migrating settings (include: %s)",
+    "preserves recoverable web keys without migrating settings (include: %s)",
     async (included) => {
       const provider = {
         enabled: false,
@@ -930,8 +930,16 @@ describe("secrets apply", () => {
       );
       expect(await readJsonFile(backup)).toEqual(
         wrap({
-          search: { provider: "brave", brave: {}, maxResults: 7 },
-          x_search: { maxResults: 9 },
+          search: {
+            provider: "brave",
+            ...(included ? { apiKey: OPENAI_API_KEY_ENV_REF } : {}),
+            brave: included ? { apiKey: OPENAI_API_KEY_ENV_REF } : {},
+            maxResults: 7,
+          },
+          x_search: {
+            ...(included ? { apiKey: OPENAI_API_KEY_ENV_REF } : {}),
+            maxResults: 9,
+          },
         }),
       );
       expect(await readText(fixture.configPath)).toBe(live);

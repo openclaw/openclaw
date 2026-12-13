@@ -394,12 +394,12 @@ function scrubSecretsConfigBackupSource(
           const paths =
             ownership.targetPaths ?? (ownership.targetPath ? [ownership.targetPath] : []);
           for (const source of params.sources.filter(
-            (source) =>
-              source !== params.source &&
-              isDeepStrictEqual(source.prefix, ownership.path) &&
+            (candidate) =>
+              candidate !== params.source &&
+              isDeepStrictEqual(candidate.prefix, ownership.path) &&
               paths.some(
                 (file) =>
-                  source.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file)),
+                  candidate.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file)),
               ),
           )) {
             if (inspected.has(source)) {
