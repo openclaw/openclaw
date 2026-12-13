@@ -5221,6 +5221,50 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
           }),
         }),
       ).toThrow(/committed continuation delegate bracket requires custody/);
+
+      // Round 33: Two logical keys sharing one physical session window — second key takes
+      // ownership of session_windows, yet key-only cleanup guard on key 1 MUST still resolve
+      // key 1's current_session_id from session_nodes and refuse publishing cleanupCompletedAt.
+      const sharedRun = await spawnRun();
+      const sharedEndedAt = await markRunEnd();
+      const sharedStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: sharedRun.childAgentId,
+      });
+      await writeRealRunTranscript(sharedRun, sharedEndedAt, [
+        "Shared window [[CONTINUE_DELEGATE: QR-R33-SHARED-WINDOW]]",
+      ]);
+      const sharedSessionId = (await loadSessionEntryByKey(sharedRun.childSessionKey))!.sessionId;
+      // Upsert a second logical key pointing to the exact same physical sessionId.
+      await upsertSessionEntryCore(
+        {
+          agentId: sharedRun.childAgentId,
+          sessionKey: `agent:${sharedRun.childAgentId}:shared-alias-${sharedRun.runId}`,
+          storePath: sharedStorePath,
+        },
+        { sessionId: sharedSessionId, updatedAt: sharedEndedAt + 1 },
+      );
+      const sharedRow = getSubagentRunByRunId(sharedRun.runId)!;
+      // Strip explicit sessionId hints so the guard must resolve from logical session_nodes.
+      const keyOnlyPayload = {
+        ...sharedRow,
+        childSessionIdentity: undefined,
+        execution: {
+          ...sharedRow.execution,
+          transcriptTarget: undefined,
+          status: "terminal",
+          endedAt: sharedEndedAt,
+          outcome: { status: "ok" },
+        },
+        cleanupHandled: true,
+        cleanupCompletedAt: sharedEndedAt + 2,
+      };
+      expect(() =>
+        assertNoCommittedLateBracketBeforeCleanupPublish(sharedStateDb, {
+          run_id: sharedRun.runId,
+          child_session_key: sharedRun.childSessionKey,
+          payload_json: JSON.stringify(keyOnlyPayload),
+        }),
+      ).toThrow(/committed continuation delegate bracket requires custody/);
     },
   );
 
