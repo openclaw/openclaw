@@ -211,6 +211,7 @@ export async function processMessage(params: {
           params.groupHistories,
           params.groupHistoryKey,
           admission.ingress.admission === "dispatch",
+          params.groupHistoryLimit,
         )
       : undefined;
   const historySnapshot = params.groupHistory ?? snapshot;
@@ -410,8 +411,11 @@ export async function processMessage(params: {
     ) {
       return false;
     }
-    const admittedGroupHistory = checkpointRows();
-    if (!admittedGroupHistory.length && !hasRestoredHistory) {
+    const rows = checkpointRows();
+    // An empty snapshot on a deferred mention edit records that its draft
+    // matched, without retaining a second copy of the draft or sender.
+    const admittedGroupHistory = rows.length || params.msg.event.isEdit ? rows : undefined;
+    if (!admittedGroupHistory && !hasRestoredHistory) {
       return false;
     }
     registerCheckpoint();

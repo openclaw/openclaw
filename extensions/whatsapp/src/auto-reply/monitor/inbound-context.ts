@@ -51,6 +51,21 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
   return owner;
 }
 
+// An overlapping turn still owns its reserved rows. They become eligible
+// for the unread limit again only when that turn releases them unconsumed.
+function limitUnreadHistory(rows: GroupHistoryEntry[], limit: number) {
+  if (rows.length <= limit) {
+    return rows;
+  }
+  const unread = rows.filter((row) => !inFlightHistory.has(row));
+  const excess = unread.length - limit;
+  if (excess <= 0) {
+    return rows;
+  }
+  const expired = new Set(unread.slice(0, excess));
+  return rows.filter((row) => !expired.has(row));
+}
+
 export function restoreGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -73,7 +88,7 @@ export function restoreGroupHistory(
     restoredHistory.add(entry);
   }
   histories.delete(key);
-  histories.set(key, ordered.slice(-limit));
+  histories.set(key, limitUnreadHistory(ordered, limit));
   evictOldHistoryKeys(histories);
 }
 
@@ -282,12 +297,14 @@ export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
+  limit = Infinity,
   edit?: ReturnType<typeof editGroupHistory>,
 ) {
   // An empty snapshot is still fixed for every route in this turn.
   const entries =
     histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
-  let contextEntries = entries;
+  let contextEntries =
+    !reserve && entries.length > limit ? entries.slice(entries.length - limit) : entries;
   const rowIndex = edit ? entries.indexOf(edit.row) : -1;
   if (edit && rowIndex >= 0) {
     const { row, messageId } = edit;
@@ -320,6 +337,9 @@ export function snapshotGroupHistory(
         }
       }
       const current = histories.get(key);
+      if (reserve && !consumed && current && current.length > limit) {
+        histories.set(key, limitUnreadHistory(current, limit));
+      }
       if (consumed && entries.length > 0 && current) {
         const read = new Set(entries);
         histories.set(

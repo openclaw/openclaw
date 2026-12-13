@@ -177,19 +177,42 @@ function sendQuestion(monitor: Monitor, id: string, text: string, timestamp: num
 }
 
 function sendQuietEdit(monitor: Monitor, target: string, participant: string, day = "Friday") {
+  sendGroupEdit(
+    monitor,
+    target,
+    participant,
+    { conversation: `Delivery: ${day}` },
+    day === "Friday" ? 1_700_000_047 : 1_700_000_048,
+  );
+}
+
+function sendGroupEdit(
+  monitor: Monitor,
+  target: string,
+  participant: string,
+  editedMessage:
+    | { conversation: string }
+    | { extendedTextMessage: { text: string; contextInfo: { mentionedJid: string[] } } },
+  timestamp: number,
+) {
   monitor.sock.ev.emit("messages.upsert", {
     type: "notify",
     messages: [
       {
-        key: { id: `${target}-update-${day}`, remoteJid: GROUP_JID, fromMe: false, participant },
-        messageTimestamp: day === "Friday" ? 1_700_000_047 : 1_700_000_048,
+        key: {
+          id: `${target}-update-${timestamp}`,
+          remoteJid: GROUP_JID,
+          fromMe: false,
+          participant,
+        },
+        messageTimestamp: timestamp,
         message: {
           editedMessage: {
             message: {
               protocolMessage: {
                 type: 14,
                 key: { id: target },
-                editedMessage: { conversation: `Delivery: ${day}` },
+                editedMessage,
               },
             },
           },
@@ -294,6 +317,97 @@ describe("WhatsApp queued followup group context across restart", () => {
       expect(recovered[0]?.body).toContain("@123 When is the delivery?");
     },
   );
+
+  it.each(["Delivery Thursday", undefined])(
+    "replays only the deferred native mention edit with prior note %s",
+    async (note) => {
+      const cfg = makeGroupConfig();
+      const queue = createTestDurableInboundQueue();
+      const seen: Array<string[] | undefined> = [];
+      const first = await startMonitor(cfg, queue, deferTurns(seen));
+      const question = {
+        extendedTextMessage: {
+          text: "@123 When is delivery?",
+          contextInfo: { mentionedJid: [SELF_JID] },
+        },
+      };
+      try {
+        if (note) {
+          await sendNote(first, "note", note, 1_700_000_001);
+        }
+        await sendNote(first, "draft", "Draft", 1_700_000_002);
+        sendGroupEdit(first, "draft", SENDER_JID, question, 1_700_000_003);
+        await waitForInboundWorkDrained();
+        expect(seen).toEqual([note ? [note] : undefined]);
+      } finally {
+        await first.listener.close();
+      }
+      const { pending, recovered } = await restartAndRecover(cfg, queue, 1, {
+        duringReplay: (monitor) =>
+          sendGroupEdit(
+            monitor,
+            "missing",
+            SENDER_JID,
+            { extendedTextMessage: { ...question.extendedTextMessage, text: "@123 Ignore me" } },
+            1_700_000_004,
+          ),
+      });
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.metadata?.admittedGroupHistory?.map((row) => row.body)).toEqual(
+        note ? [note] : [],
+      );
+      expect(recovered[0]?.history).toEqual(seen[0]);
+      expect(recovered[0]?.body).toContain("@123 When is delivery?");
+      expect(recovered[0]?.body).not.toContain("Draft");
+    },
+  );
+
+  it("keeps a delayed note within the history limit during overlapping replay", async () => {
+    const cfg = makeGroupConfig({ groupHistoryLimit: 1 });
+    const queue = createTestDurableInboundQueue();
+    const seen: Array<string[] | undefined> = [];
+    const first = await startMonitor(cfg, queue, deferTurns(seen), { groupHistoryLimit: 1 });
+    try {
+      await sendNote(first, "first-note", "Thursday", 1_700_000_020);
+      sendQuestion(first, "first-question", "@123 Day?", 1_700_000_021);
+      await waitForInboundWorkDrained();
+      await sendNote(first, "late-note", "Friday", 1_700_000_010);
+      sendQuestion(first, "next-question", "@123 Which day?", 1_700_000_022);
+      await waitForInboundWorkDrained();
+      expect(seen).toEqual([["Thursday"], ["Friday"]]);
+    } finally {
+      await first.listener.close();
+    }
+    const replayed: Array<string[] | undefined> = [];
+    const defer = deferTurns(replayed);
+    const resume = Promise.withResolvers<void>();
+    const second = await startMonitor(
+      cfg,
+      queue,
+      async (params) => {
+        const result = await defer(params);
+        if (replayed.length === 1) {
+          await resume.promise;
+        }
+        return result;
+      },
+      { groupHistoryLimit: 1 },
+    );
+    try {
+      await vi.waitFor(() => expect(replayed).toHaveLength(2), { timeout: 5000 });
+      resume.resolve();
+      await waitForInboundWorkDrained();
+      expect(replayed).toEqual(seen);
+      expect(
+        (await queue.listClaims()).map((claim) =>
+          claim.metadata?.admittedGroupHistory?.map((entry) => entry.body),
+        ),
+      ).toEqual(seen);
+    } finally {
+      resume.resolve();
+      await second.listener.close();
+    }
+  });
 
   it("enforces history limits and context visibility when restoring admitted group context", async () => {
     const queue = createTestDurableInboundQueue();

@@ -96,11 +96,11 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         return false;
       }
       for (const clear of previous) {
-        await clear([]);
+        await clear(undefined);
       }
       previous.length = 0;
       for (const { id, adopt } of edits) {
-        if (rows.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === id))) {
+        if (rows?.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === id))) {
           await adopt();
         }
       }
@@ -181,9 +181,14 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         lifecycle,
         dispatch: async (admissionLifecycle) => {
           try {
-            const admittedGroupHistory = deliveries.flatMap(
-              (entry) => entry.turnAdoptionLifecycle?.admittedGroupHistory ?? [],
-            );
+            // Only a standalone edit can own a saved match. Keep a fresh receipt
+            // distinct from one admitted with an empty context.
+            const admittedGroupHistory =
+              deliveries.length === 1
+                ? deliveries[0]?.turnAdoptionLifecycle?.admittedGroupHistory
+                : deliveries.flatMap(
+                    (entry) => entry.turnAdoptionLifecycle?.admittedGroupHistory ?? [],
+                  );
             const orderedEntries =
               deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
                 ? await applyBufferedEdits(deliveries, admittedGroupHistory)

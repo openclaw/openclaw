@@ -43,7 +43,7 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> &
   WhatsAppDurableInboundMetadata & {
     replayOrder?: { receivedAt: number; id: string };
-    saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[]) => Promise<boolean>;
+    saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[] | undefined) => Promise<boolean>;
   };
 
 type WhatsAppIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
@@ -155,7 +155,7 @@ export function createWhatsAppIngressMonitor(params: {
               updateMetadata(
                 { id, claim },
                 {
-                  metadata: rows.length ? { admittedGroupHistory: rows } : undefined,
+                  metadata: rows ? { admittedGroupHistory: rows } : undefined,
                 },
               )
           : undefined,

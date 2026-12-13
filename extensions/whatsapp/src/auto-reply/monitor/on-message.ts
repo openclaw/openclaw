@@ -252,8 +252,12 @@ export function createWebOnMessageHandler(params: {
     }
     const ingressLifecycle = resolveWhatsAppIngressLifecycle(msg);
     const admittedGroupHistory = ingressLifecycle?.admittedGroupHistory;
+    // This immutable edit receipt already matched the sender and draft before
+    // deferral. Fresh edits still have to match unread history below.
+    const replayedMentionEdit =
+      msg.event.isEdit && msg.wasMentioned === true && Array.isArray(admittedGroupHistory);
     let edit: ReturnType<typeof editGroupHistory>;
-    if (editId) {
+    if (editId && !replayedMentionEdit) {
       edit = editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
@@ -281,7 +285,7 @@ export function createWebOnMessageHandler(params: {
     const restoreAdmittedHistory = () => {
       if (
         conversationKind === "group" &&
-        !msg.event.isEdit &&
+        (!msg.event.isEdit || replayedMentionEdit) &&
         admission.ingress.admission === "dispatch" &&
         admittedGroupHistory?.length
       ) {
@@ -298,6 +302,7 @@ export function createWebOnMessageHandler(params: {
         params.groupHistories,
         groupHistoryKey,
         admission.ingress.admission === "dispatch",
+        params.groupHistoryLimit,
         edit,
       );
     using editHistory = edit ? snapshotHistory() : undefined;
