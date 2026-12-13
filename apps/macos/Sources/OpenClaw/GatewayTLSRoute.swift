@@ -137,58 +137,70 @@ struct GatewayTLSRoute: Equatable, Sendable {
 }
 
 enum GatewayTLSRepairCoordinator {
+    enum Outcome: Equatable, Sendable {
+        case replacedByThisCall
+        case alreadySatisfied
+        case declined(GatewayTLSRenewalDecline)
+    }
+
     private static let logger = Logger(subsystem: "ai.openclaw", category: "gateway.tls-repair")
 
-    /// Keep lifecycle-owner validation and repair on the same executor. The store's
-    /// conditional update owns cross-connection CAS, not a separate actor hop.
     nonisolated static func repairOnCurrentExecutor(
         route: GatewayTLSRoute?,
         url: URL,
         failure: GatewayTLSValidationFailure) -> Bool
     {
-        guard let decline = self.repairDecline(route: route, url: url, failure: failure) else { return true }
-        let port = failure.port.map(String.init) ?? "default"
-        self.logger.notice(
-            """
-            gateway TLS pin renewal declined: \(decline.rawValue, privacy: .public) \
-            failure=\(failure.kind.rawValue, privacy: .public) \
-            host=\(failure.host, privacy: .public) port=\(port, privacy: .public)
-            """)
-        return false
+        switch self.repairOutcomeOnCurrentExecutor(route: route, url: url, failure: failure) {
+        case .replacedByThisCall, .alreadySatisfied: true
+        case .declined: false
+        }
     }
 
-    private nonisolated static func repairDecline(
+    /// Keep lifecycle-owner validation and repair on the same executor. Only a successful
+    /// conditional update attributes the replacement to this call; an identical pin does not.
+    nonisolated static func repairOutcomeOnCurrentExecutor(
         route: GatewayTLSRoute?,
         url: URL,
-        failure: GatewayTLSValidationFailure) -> GatewayTLSRenewalDecline?
+        failure: GatewayTLSValidationFailure) -> Outcome
     {
-        guard let route else { return .noTLSRoute }
-        if let decline = route.trustedPinReplacementDecline(url: url, failure: failure) { return decline }
-        guard let storeKey = failure.storeKey else { return .pinStoreMismatch }
-        guard let observedFingerprint = failure.observedFingerprint else { return .certificateUnavailable }
+        func declined(_ decline: GatewayTLSRenewalDecline) -> Outcome {
+            let port = failure.port.map(String.init) ?? "default"
+            self.logger.notice(
+                """
+                gateway TLS pin renewal declined: \(decline.rawValue, privacy: .public) \
+                failure=\(failure.kind.rawValue, privacy: .public) \
+                host=\(failure.host, privacy: .public) port=\(port, privacy: .public)
+                """)
+            return .declined(decline)
+        }
 
-        guard !Task.isCancelled else { return .cancelled }
+        guard let route else { return declined(.noTLSRoute) }
+        if let decline = route.trustedPinReplacementDecline(url: url, failure: failure) { return declined(decline) }
+        guard let storeKey = failure.storeKey else { return declined(.pinStoreMismatch) }
+        guard let observedFingerprint = failure.observedFingerprint else { return declined(.certificateUnavailable) }
+
+        guard !Task.isCancelled else { return declined(.cancelled) }
         let current = GatewayTLSStore.loadFingerprint(stableID: storeKey)
         // Keychain reads can block; cancellation may arrive while they are in flight.
-        guard !Task.isCancelled else { return .cancelled }
+        guard !Task.isCancelled else { return declined(.cancelled) }
         if current == observedFingerprint {
-            return nil
+            return .alreadySatisfied
         }
         guard route.params.expectedFingerprint != nil,
               let failedFingerprint = failure.expectedFingerprint
-        else { return .noLearnedPin }
+        else { return declined(.noLearnedPin) }
         if GatewayTLSStore.replaceFingerprint(
             observedFingerprint,
             ifCurrent: failedFingerprint,
             stableID: storeKey)
         {
-            return nil
+            return .replacedByThisCall
         }
         // Another connection may have won after our read. Only its identical
         // trusted certificate satisfies this repair; never overwrite a different pin.
-        guard !Task.isCancelled else { return .cancelled }
+        guard !Task.isCancelled else { return declined(.cancelled) }
         let winner = GatewayTLSStore.loadFingerprint(stableID: storeKey)
-        guard !Task.isCancelled else { return .cancelled }
-        return winner == observedFingerprint ? nil : .pinChanged
+        guard !Task.isCancelled else { return declined(.cancelled) }
+        return winner == observedFingerprint ? .alreadySatisfied : declined(.pinChanged)
     }
 }
