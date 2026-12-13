@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   validatePluginsInstallParams,
   validatePluginsRefreshParams,
   validatePluginsReloadParams,
@@ -175,6 +179,10 @@ export const pluginMutationHandlers: GatewayRequestHandlers = {
         throw new ManagedPluginLifecycleError(
           "Local plugin artifacts require a connection from the Gateway host. Run `openclaw plugins install` on that host.",
         );
+      }
+      const cli = client?.connect?.client;
+      if (cli?.id === GATEWAY_CLIENT_NAMES.CLI && cli.mode === GATEWAY_CLIENT_MODES.CLI) {
+        return installManagedPlugin({ request: params, ...lifecycle });
       }
       return installManagedPlugin({
         request: params,

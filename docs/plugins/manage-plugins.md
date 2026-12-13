@@ -198,7 +198,8 @@ prompt when consent is required, including automatic installs of required
 runtime plugins. Noninteractive or silent setup cannot approve new capabilities.
 Review and preinstall or enable the plugin with `--accept-capabilities`, then
 retry setup. Noninteractive plugin install, update, and enable commands also
-require the explicit flag when consent is needed:
+require the explicit flag when consent is needed. `openclaw plugins install` asks the
+same way when a local Gateway is running and applies the install there:
 
 ```bash
 openclaw plugins install <package> --accept-capabilities
