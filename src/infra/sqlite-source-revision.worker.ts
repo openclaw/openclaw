@@ -1,4 +1,3 @@
-// Keep this child independent of SQLite and the shared runtime import graph.
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import {
   readStableSqliteFileGeneration,

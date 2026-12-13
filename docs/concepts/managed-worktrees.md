@@ -876,6 +876,15 @@ notice instead of a restore button and tells you to ask an administrator to
 recover the original workspace or start a new conversation. Invalid saved
 snapshots report an error and never silently fall back to a fresh checkout.
 
+If an enabled automation targets the conversation (`--session session:<key>`) and
+tries to run while the checkout is missing, run history records "Bound automation
+worktree is missing, retired, or mismatched." This also applies if someone deleted
+the folder outside OpenClaw. Restore the workspace, then retry the run.
+
+Archiving the conversation can disable bound automations before they run. Jobs
+created from the conversation can also pause. Restoring the conversation does not
+re-enable them. After restoring the workspace, [re-enable paused jobs](/automation/cron-jobs/troubleshooting).
+
 The button uses the `worktrees.restore` operation. Administrators and the person
 who started the conversation see it; everyone else is asked to have an
 administrator restore the workspace or to start a new conversation.
@@ -952,7 +961,7 @@ OpenClaw applies these cleanup rules:
 - Snapshot records remain restorable for 30 days. Cleanup then deletes the snapshot ref and registry row.
 - Live owner leases protect active runs from eviction. Ordinary idle cleanup also preserves foreign or unrecognized Git worktree locks.
 
-Maintenance works in small batches with a time budget, yields between batches, and resumes from its previous position until the sweep finishes; the batch size is not an hourly removal limit. Filesystem scans, lossless checks, and nested-repository inspection run in the Git worker. The Gateway request starts or observes the same background job instead of waiting for the entire fleet to be inspected; `openclaw worktrees gc` reports that owner's progress. Health summaries include each eviction reason and any live-owner refusal. Scratch entry deferrals are counted in the cleanup receipt and completion summary, with up to 16 sampled reasons. Host IO pressure is recorded as the optional `scratchDeferred: "io-pressure"` reason and formatted as a scratch deferral. These summaries use info level unless the worktree cleanup outcome is partial; exceptions that prevent the scratch phase from running still report a failure.
+Maintenance works in small batches with a time budget, yields between batches, and resumes from its previous position until the sweep finishes; the batch size is not an hourly removal limit. A [Gateway suspension](/gateway/external-apps#cooperative-host-suspension) attempt stops the running pass instead of waiting out its pacing or host IO pressure backoff; a removal already under way finishes first, and the next pass resumes the backlog. Filesystem scans, lossless checks, and nested-repository inspection run in the Git worker. The Gateway request starts or observes the same background job instead of waiting for the entire fleet to be inspected; `openclaw worktrees gc` reports that owner's progress. Health summaries include each eviction reason and any live-owner refusal. Scratch entry deferrals are counted in the cleanup receipt and completion summary, with up to 16 sampled reasons. Host IO pressure is recorded as the optional `scratchDeferred: "io-pressure"` reason and formatted as a scratch deferral. These summaries use info level unless the worktree cleanup outcome is partial; exceptions that prevent the scratch phase from running still report a failure.
 
 The first cleanup pass starts with post-ready maintenance, after deferred startup
 settles and its grace period expires; later passes remain hourly. Restarting drops

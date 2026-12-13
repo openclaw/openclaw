@@ -61,7 +61,6 @@ export function applyCronRunUsage(
   return projectCronRunUsage(usage);
 }
 
-/** Preserve each completed prompt's prices and diagnostics across a continuation. */
 export async function recordCronRunUsage(params: {
   prepared: PreparedCronRunContext;
   runs: readonly CronCompletedPromptRun[];
@@ -162,7 +161,6 @@ export async function recordCronRunUsage(params: {
     });
   }
   if (hasSessionUsage) {
-    // Missing prices stay unknown; repricing the sum with the final model would misbill earlier prompts.
     prepared.cronSession.sessionEntry.estimatedCostUsd = estimatedCostUsd;
   }
 }

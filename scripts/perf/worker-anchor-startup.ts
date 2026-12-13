@@ -1,8 +1,3 @@
-// Build each revision with: node --import ./scripts/tsx.mjs scripts/perf/worker-anchor-startup.ts build <root>
-// Measure interleaved fresh anchors: node --import ./scripts/tsx.mjs scripts/perf/worker-anchor-startup.ts measure <baseline-root> <candidate-root>
-// Linux: run under strace -f -ttt -T -e trace=process -o <trace> to join clone timestamps by the printed PIDs.
-// The wall-time field ends at the ready receipt; kernel clone timestamps give spawn-to-spawn time.
-// Acceptance: no candidate compile-cache misses before spawn; lower median and p95 spawn latency.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";

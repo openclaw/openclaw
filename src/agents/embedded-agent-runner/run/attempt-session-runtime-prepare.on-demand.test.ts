@@ -1,4 +1,3 @@
-// Deferred tools stay out of the session's sent tool list across turns and restarts.
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -64,9 +63,7 @@ it.each([
         : { codeMode: false, toolSearch: { mode: "tools" as const } },
     };
     setRuntimeConfigSnapshot(config);
-    // One turn through the embedded attempt's real tool construction, catalog and pin.
     const turn = async () => {
-      // Process memory does not survive a Gateway restart; only the transcript does.
       clearEmbeddedSessionPromptStates([sessionId]);
       const manager = await SessionManager.openAsync(scope);
       mocks.manager.mockImplementation(async (input) => {
@@ -185,9 +182,7 @@ it.each([
     };
     const first = await turn();
     expect(first.sent).not.toContain("github_publish");
-    // The transport keeps an undeclared call to it native for this run's later requests.
     expect(first.deferred).toContain("github_publish");
-    // Repeated first-use calls stay known to the stream's unknown-tool guard (threshold 10).
     const calls = Array.from({ length: 11 }, (_, n) => [makeCall("github_publish", `c${n}`)]);
     const guarded = wrapStreamFnTrimToolCallNames(createTurnSequenceStream(calls), first.live, {
       unknownToolThreshold: 10,
@@ -201,7 +196,6 @@ it.each([
       expect(later.sent, label).toEqual(first.sent);
       expect(later.entry, label).toBeDefined();
     }
-    // Compaction and /new or /reset start a new series.
     const history = await SessionManager.openAsync(scope);
     if (boundary === "reset") {
       await history.appendResetBoundaryAsync("reset");

@@ -159,7 +159,6 @@ it("reuses committed row facts when a changed model catalog updates session list
         hostReads.restore();
       }
 
-      // A catalog publication cannot turn an in-flight stored update into stale presentation.
       const first = scopes[0]!;
       const renewalRead = pauseRowFacts(reads);
       replaceSessionEntrySync(first, {
@@ -237,7 +236,6 @@ it("retains session facts on identity-scope changes and refreshes changes that a
       const { gateway: _gateway, ...withoutGateway } = cfg;
       await publish(withoutGateway, false);
 
-      // A policy publication must retain work already queued by a committed session write.
       reads.length = 0;
       seed("live", {
         sessionId: "live",

@@ -1,10 +1,3 @@
-/**
- * Isolated Doctor contract reads, including fresh callbacks and awaited phase cleanup.
- * Each phase uses one awaited registry read for selection, preparation and values.
- * Use the pinned Bun, serial A/A and alternating A/B processes, and new --output directories.
- * The default small fixture uses --files; --fixture large captures 26 synthetic dependencies.
- * These phase times exclude fixture creation/imports and are not whole-Doctor timings.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

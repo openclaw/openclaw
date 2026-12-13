@@ -105,7 +105,6 @@ it.each([
     client.connect.client.deviceFamily = "Linux";
     const node = registry.register(client, { pairingIdentity: "node-exec" });
     if (initialPolicy) {
-      // Reload the registered connection so withholding comes from its real policy owner.
       expect(node.commands).toEqual(approved);
       config = { gateway: { nodes: { commands: commandPolicy } } };
       registry.refreshRuntimePolicy(config);

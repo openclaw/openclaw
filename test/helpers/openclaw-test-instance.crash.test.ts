@@ -58,7 +58,6 @@ it.skipIf(process.platform === "win32")(
       await instance.startGateway();
       const identity = await (await fetch(`http://127.0.0.1:${instance.port}/readyz`)).json();
       const original = instance.child!;
-      // The exposed PID is the executing Node command, not its relay or anchor.
       expect(original.pid).toBe(identity.pid);
       pids.push(identity.pid, identity.intermediate, identity.grandchild);
       await withinTest(receipts.waitFor("grandchild", "ready"), signal);
@@ -82,7 +81,6 @@ it.skipIf(process.platform === "win32")(
         expect(isProcessAlive(pid), `custody left pid ${pid} alive`).toBe(false);
       }
     } finally {
-      // Failed survival assertions must not strand a detached fixture process.
       for (const pid of pids.toReversed()) {
         killPidIfAlive(pid);
       }

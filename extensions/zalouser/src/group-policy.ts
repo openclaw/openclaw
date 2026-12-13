@@ -17,7 +17,6 @@ export function buildZalouserGroupCandidates(params: {
   const groupChannel = toGroupCandidate(params.groupChannel);
   const groupName = toGroupCandidate(params.groupName);
 
-  // Admission and tool policy must use the same stable group identifiers.
   const candidates = [groupId];
   if (groupId) {
     candidates.push(`group:${groupId}`);
@@ -42,8 +41,6 @@ export function resolveZalouserGroupScope(
   groups: ZalouserGroups | undefined,
   candidates: string[],
 ) {
-  // Whole-entry selection: an exact candidate hides every wildcard field.
-  // Candidate construction owns aliases, names, and wildcard fallback.
   const tree: ScopeTree = { scopes: groups ?? {} };
   const key =
     candidates.find((candidate) => candidate !== "*" && Object.hasOwn(tree.scopes, candidate)) ??

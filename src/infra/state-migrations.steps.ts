@@ -40,11 +40,9 @@ export async function runLegacyStateMigrationSteps(
   const deferredSteps: LegacyStateMigrationStep[] = [];
   let haltedBy: LegacyStateMigrationStepReceipt | undefined;
 
-  // Keep writers serial. Scoped ownership refusals leave independent owners available.
   for (const [index, step] of steps.entries()) {
     const refusedDependencies = [...(options?.refusedAgentDatabasePaths ?? [])].filter(
       (databasePath) =>
-        // Post-session plugins depend on canonical session repair, including its database owners.
         step.deferredExecution?.kind === "post-session-plugin" ||
         (step.reversibility !== "not-applicable" &&
           [...step.source, ...step.target].some(
@@ -72,8 +70,6 @@ export async function runLegacyStateMigrationSteps(
       continue;
     }
     if (step.deferredExecution) {
-      // This phase depends on later canonical session repair. Keep its authority open
-      // until that writer runs; an earlier refusal still closes it through the tail path.
       deferredSteps.push(step);
       continue;
     }

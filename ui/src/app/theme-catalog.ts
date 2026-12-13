@@ -32,7 +32,6 @@ export type CatalogTheme = {
   palette: Pick<ImportedCustomTheme, "light" | "dark">;
 };
 
-/** Connection-scoped projection; profile preferences remain the selection owner. */
 export function createThemeCatalog(
   gateway: ApplicationGateway,
   onChange: () => void,
@@ -192,7 +191,6 @@ export function createThemeCatalog(
     snapshot = { themes: [], error: null };
     onChange();
   };
-  // Retire profile-scoped catalog data immediately when connection ownership changes.
   const stopGateway = gateway.subscribe(() => {
     const connected = gateway.snapshot.phase === "connected";
     const scopeChanged = gateway.connection.gatewayUrl !== ownerScope;
@@ -236,7 +234,6 @@ export function createThemeCatalog(
     }
   });
 
-  // The application creates this cache before assigning it to its theme owner.
   if (ownerConnected) {
     queueMicrotask(() => {
       if (!disposed) {
@@ -247,8 +244,6 @@ export function createThemeCatalog(
 
   return {
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
-      // Appearance needs every card's palette, not just the selected theme.
-      // Reuse the selection cache and its connection/profile invalidation.
       for (const entry of snapshot.themes) {
         ensureDefinition(entry.id);
       }
@@ -261,7 +256,6 @@ export function createThemeCatalog(
         const scope = readScope;
         read = {
           scope,
-          // A held previous selection must not delay the current palette.
           result: Promise.race([
             Promise.all([catalogRead, definitionReads.get(theme)]),
             retired.promise,

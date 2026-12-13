@@ -1,4 +1,3 @@
-// Register shared transport mocks before publication owners load.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -140,7 +139,6 @@ describe("local checkout publication", () => {
     ]);
     for (const [other, message] of [
       [workspace, "not a git repository"],
-      // The refusal names the admitted paths; a bare scope gives a tool caller no next step.
       [root, "operator.admin. Without it, workspacePath"],
       [path.join(source.cwd, ".git"), "operator.admin"],
       ["repository", "cwd must be absolute"],
@@ -168,7 +166,6 @@ describe("local checkout publication", () => {
   });
 
   it.each(LOCAL_CHECKOUT_OUTCOMES)("local checkout outcome: %s", async (outcome) => {
-    // Separate clones share one remote, so their publication branches must not collide.
     const names = vi
       .spyOn(sessionSlugs, "createCrustaceanSlug")
       .mockReturnValueOnce("first-publication")
@@ -221,7 +218,6 @@ describe("local checkout publication", () => {
       outcome === "writer project" || outcome === "task access"
         ? f.maintainerSource
         : f.guestSource;
-    // Subagent tool calls arrive as a System client capped at operator.write.
     const systemScopes: OperatorScope[] | undefined =
       outcome === "system private project"
         ? guestScopes
@@ -315,7 +311,6 @@ describe("local checkout publication", () => {
     }
     let managed: string | undefined;
     if (outcome === "unowned managed worktree") {
-      // Managed worktrees live outside every agent workspace, like the configured worktree root.
       const managedRoot = tempDirs.make("openclaw-managed-worktrees-");
       const { fingerprint } = await actual.managedWorktrees.resolveRepositoryIdentity(source.cwd);
       for (const [name, ownerKind] of [
@@ -339,7 +334,6 @@ describe("local checkout publication", () => {
         });
       }
       managed = path.join(managedRoot, "unowned-task");
-      // A session-scoped guest cannot create worktrees, and a session's checkout stays its own.
       const writer = requesterClient;
       for (const [key, client, checkout] of [
         ["guest-managed-worktree", f.guestSource.client, managed],
@@ -461,8 +455,6 @@ describe("local checkout publication", () => {
         sessionId: SESSION_ID,
         lifecycleRevision: loadSessionEntryReadOnly(scope)!.lifecycleRevision ?? null,
       };
-      // Create the previous version's task shape through real creation and publication
-      // owners; accepted receipts must be written by the coordinator, never seeded.
       for (let index = 0; index < (outcome === "previous task" ? 1 : 2); index++) {
         const idempotencyKey = `previous-publication-${index}`;
         const taskId = deriveGitHubPublicationTaskId(origin, idempotencyKey);
@@ -547,7 +539,6 @@ describe("local checkout publication", () => {
       expect(result).toMatchObject([true, { url, branch }]);
     }
     expect(await readPublicationWorktreeState(source)).toEqual(before);
-    // Publishing a task must not redirect the next turn's editor or shell.
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(loadSessionEntryReadOnly(scope)?.worktree).toBeUndefined();
     if (outcome === "foreign project") {
@@ -585,8 +576,6 @@ describe("local checkout publication", () => {
       true,
       { status: "published", url: expect.stringContaining("/pull/") },
     ]);
-    // No caller named a title or body: the PR describes the task's first commit, without its
-    // trailers, while the publication commit keeps naming its branch.
     expect(f.publishedTitles[0]).toBe("Implement the requested change");
     expect(f.publishedBodies[0]).toMatch(/^Why\.\n\nKeep this explanation\.\nMore context\.\n\n/u);
     expect(f.publishedBodies[0]).not.toContain("Signed-off-by:");
@@ -715,7 +704,6 @@ describe("local checkout publication", () => {
       }
       if (outcome === "project") {
         projectVisibility = "private";
-        // A retry checks current access again before it reaches the accepted receipt.
         for (const key of ["local-checkout", "new-project-task"]) {
           expect(await invoke(publicationSource, true, key)).toMatchObject([
             false,
@@ -729,7 +717,6 @@ describe("local checkout publication", () => {
       return;
     }
 
-    // Fixing CI, or amending, in the same checkout updates its task, branch and PR.
     for (const [text, args] of [
       ["follow-up\n", ["commit", "-qam", "Fix CI"]],
       ["amended\n", ["commit", "-qa", "--amend", "--no-edit"]],
@@ -752,9 +739,6 @@ describe("local checkout publication", () => {
     }
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
     expect(source.effects).toEqual(["push", "pull_request", "push", "push"]);
-    // The PR branch is checked out only in the task's own checkout, so follow-up work lands
-    // there. Publishing it updates the same task, branch and PR, also after published
-    // history was rewritten in place.
     const taskCheckout = task.entry.spawnedCwd!;
     for (const [text, args] of [
       ["review feedback\n", ["commit", "-qam", "Address review feedback"]],
@@ -804,7 +788,6 @@ describe("local checkout publication", () => {
     }
     before = await readPublicationWorktreeState(source);
 
-    // A later task can edit and publish another repository from the same conversation.
     const other = path.join(root, "another-repository");
     await source.git("clone", "--no-local", source.cwd, other);
     await source.git(
@@ -844,7 +827,6 @@ describe("local checkout publication", () => {
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(await readPublicationWorktreeState(source)).toEqual(before);
 
-    // Deleting the source task must not turn the parent's original retry into a new publication.
     const deleted = vi.fn();
     await handleGatewayRequest({
       req: {

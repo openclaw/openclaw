@@ -7,7 +7,6 @@ import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 import { resolveKnownUpdateGuidance } from "./update-overlay-helpers.ts";
 
-/** The overlay owner reconciles the ledger on reconnect; the toast only presents its receipt. */
 export function bindUpdateToast(
   gateway: ApplicationGateway,
   overlays: ApplicationOverlays,

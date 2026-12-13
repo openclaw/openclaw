@@ -216,10 +216,6 @@ const ImageGenerateToolSchema = Type.Object({
 
 const parseImageOption = createEnumOptionParser(ToolInputError);
 
-/**
- * Re-encodes provider images that exceed the media store cap so a paid generation is kept.
- * Fails only when no encoding fits, naming the generated image, its size and the cap.
- */
 async function fitGeneratedImagesToMaxBytes<
   T extends { buffer: Buffer; mimeType: string; fileName?: string },
 >(images: readonly T[], maxBytes: number): Promise<{ images: T[]; messages: string[] }> {
@@ -373,7 +369,6 @@ export function createImageGenerateTool(
       status: createImageGenerateStatusActionResult,
       generate: (params, signal) => {
         const model = readToolStringParam(params, "model");
-        // Generation may finish in a background task; carry the turn's admitted authority to it.
         const operatorAuthority = readOperatorToolRunAuthority();
         const deliveryMode = readToolStringParam(params, "deliveryMode");
         if (deliveryMode !== undefined && deliveryMode !== "review") {

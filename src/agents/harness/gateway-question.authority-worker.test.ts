@@ -386,7 +386,6 @@ it.each([
       manager.close();
       await manager.drain();
     }
-    // Non-isolated workers share retained sharing facts with the next test file.
     assertNoRetainedSessionSharingReads();
   });
 });

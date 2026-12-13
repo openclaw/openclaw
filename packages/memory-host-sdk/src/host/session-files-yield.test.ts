@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover session files yield behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -10,7 +9,6 @@ import { buildSessionEntry, streamSessionEntry } from "./session-files.js";
 const sessionDirs = useSessionStoreTempDirs(afterAll, "session-entry-yield-");
 
 describe("buildSessionEntry responsiveness", () => {
-  // SQLite exports render in the transcript worker and settle observers after export.
   it.each(["archive", "sqlite"])(
     "yields at raw ordinals even for excluded %s records",
     async (source) => {
@@ -88,7 +86,6 @@ describe("buildSessionEntry responsiveness", () => {
         storePath: path.join(root, "sessions.json"),
       };
       await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-      // Exceed the snapshot and slice budgets so the change occurs between real worker reads.
       const records = Array.from({ length: 6 }, (_, index) => ({
         type: "message",
         id: "row-" + index,
@@ -129,7 +126,6 @@ describe("buildSessionEntry responsiveness", () => {
               ).toBe(true);
             }
           },
-          // No onReset: the shipped observer contract cannot retract callback effects.
         },
       );
       expect(summary).not.toBeNull();

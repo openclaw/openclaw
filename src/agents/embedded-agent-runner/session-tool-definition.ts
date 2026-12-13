@@ -31,7 +31,6 @@ export function indexSessionTools(tools: readonly AnyAgentTool[]): Map<string, A
   return new Map(tools.map((tool) => [sessionToolMcpIdentity(tool) ?? tool.name, tool]));
 }
 
-// One current descriptor per live schema publication; retired schemas release their slot.
 const publishedToolDefinitions = new WeakMap<object, SessionToolDefinition>();
 
 export function describeSessionToolDefinition(
@@ -52,7 +51,6 @@ export function describeSessionToolDefinition(
   const definition = { name, description, parameters, mcpIdentity };
   if (published) {
     retainOwnedTranscriptPayload(parameters);
-    // Detach name/description backing once and seal the descriptor at the transcript boundary.
     normalizeTranscriptJsonValue({ definition }, "");
     publishedToolDefinitions.set(published, definition);
   }
@@ -65,7 +63,6 @@ export function sameToolParameters(left: unknown, right: unknown): boolean {
   }
   const a = getPublishedRuntimeToolInputSchema(left);
   const b = getPublishedRuntimeToolInputSchema(right);
-  // Restored transcript pins have no publication fact; derive only their side.
   return a || b
     ? (a?.canonicalFingerprint ?? sha256Hex(stableStringify(left))) ===
         (b?.canonicalFingerprint ?? sha256Hex(stableStringify(right)))

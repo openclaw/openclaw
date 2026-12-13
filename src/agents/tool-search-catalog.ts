@@ -82,11 +82,6 @@ function compactMcpInstructions(instructions: string | undefined): string | unde
   return `${truncateUtf16Safe(instructions, MAX_SEARCH_MCP_INSTRUCTIONS_CHARS - 3)}...`;
 }
 
-/**
- * Opt-in for the model-facing tool_describe and Code Mode describe(). Output schemas can be
- * tens of thousands of characters, and a call's result already shows its shape, so models get
- * them only on request. Non-model consumers read the full entry from describeToolSearchCatalogEntry.
- */
 export const TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION = "includeRarelyNeededOutputSchema";
 export const TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION_DESCRIPTION =
   "Rarely needed; leave unset. Adds the tool's full output schema, which can cost tens of thousands of characters of context. A call's result already shows its shape. Set true only when you must know the result shape before calling, for example to plan code over the result.";
@@ -137,8 +132,6 @@ function instructionsHintForEntry(entry: ToolSearchCatalogDescriptor): string | 
     : UNRETRIEVABLE_INSTRUCTIONS_HINT;
 }
 
-// Registered entries are immutable snapshots, so reuse compares live descriptors. Registration
-// keeps entries id-sorted and unique, so equal catalogs match position by position.
 function sameCatalogDescriptors(
   previous: readonly ToolSearchCatalogEntry[],
   next: readonly ToolSearchCatalogEntry[],
@@ -171,8 +164,6 @@ function sameCatalogSchema(source: CatalogSource, a: unknown, b: unknown): boole
   if (a === b) {
     return true;
   }
-  // Remote/client schemas may be attacker-sized or lazy hostile objects; only identity
-  // proves reuse, so a replaced schema never gets traversed.
   if (source !== "openclaw") {
     return false;
   }
@@ -204,7 +195,6 @@ export function prepareToolSearchCatalogExecutionTool(
       return tool;
     }
     const source = getBeforeToolCallSourceTool(tool);
-    // The catalog already bound the run context. The error override only affects network tools.
     if (
       (source &&
         source.parameters === tool.parameters &&
@@ -227,9 +217,6 @@ function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): Tool
   const classified = classifyAgentToolSource(tool);
   const source = sourceOverride ?? classified.source;
   const sourceName = sourceOverride === "client" ? "client" : classified.sourceName;
-  // A forwarded bundle tool may retain its owner but not its process-local listing. Its
-  // provider parameters alone cannot establish a complete wire contract. Fixed utilities
-  // and adapters outside bundle materialization keep their own discovery contract.
   const listedMcpInputSchema =
     source === "mcp" &&
     classified.mcp?.operation === "tool" &&
@@ -257,13 +244,6 @@ function shouldCatalogTool(tool: AnyAgentTool): boolean {
   return !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) && tool.catalogMode !== "direct-only";
 }
 
-/**
- * Core file/shell primitives and caller-required names (e.g. message when it is
- * the only reply path) stay visible while remaining searchable. Both must
- * resolve to trusted OpenClaw tools: an MCP lookalike must never become a
- * direct delivery or core-coding tool. Tools that poll by design stay deferred:
- * dispatch_action carries their `repeatable` declarations to the repeat guard.
- */
 export function isDirectVisibleCatalogTool(
   tool: AnyAgentTool,
   directToolNames: ReadonlySet<string>,
@@ -276,23 +256,8 @@ export function isDirectVisibleCatalogTool(
   );
 }
 
-/**
- * A run whose MCP tools need at most this many schema bytes declares them directly. Each
- * avoided discovery step saves one re-sent request (about 51.5 KB measured on a fresh
- * install) plus its tool_describe result (about 1 KB) and the directory rows, so over an
- * eight-request session direct schemas break even near 8 KB. Measured catalogs: a 5-tool
- * tracker 2.1 KB and server-everything 7.8 KB fit; filesystem 14 KB, github 16 KB and
- * playwright 19 KB keep search.
- */
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 
-/**
- * MCP tools a pinning runner declares directly. Without pinned names this chooses by the
- * catalog's schema bytes, for a series' first request; with them it keeps exactly the MCP tools
- * the session pin already sends, so the provider tool list stays fixed while server inventory
- * changes reach the directory. A name another tool also uses stays deferred: a lookalike never
- * shadows a trusted direct tool.
- */
 export function selectDirectMcpToolNames(
   tools: readonly AnyAgentTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
@@ -393,12 +358,9 @@ function finalizeCatalogAvailability(
   pinnedMcpAliases?: ReadonlySet<string>,
 ): ToolSearchCatalogEntry[] {
   const orderedEntries = entries.toSorted((a, b) => a.id.localeCompare(b.id));
-  // Selected-out eligible tools still own their native names. Recording the collision
-  // on descriptors keeps cached directories and name-based lookup in agreement.
   const directNames = new Set(
     [...directTools.filter(shouldCatalogTool), ...directClientTools].map((tool) => tool.name),
   );
-  // Client definitions win exact-name shadows, matching the guest projection.
   const tools = [
     ...directTools,
     ...orderedEntries
@@ -407,7 +369,6 @@ function finalizeCatalogAvailability(
     ...directClientTools,
   ];
   finalizeAgentToolAvailability(tools, { toolExecutionAllow });
-  // The array is a fresh copy, but its descriptors may belong to retained snapshots.
   orderedEntries.forEach((entry, index) => {
     const requiresExactId =
       directNames.has(entry.name) || pinnedMcpAliases?.has(entry.name) === true;
@@ -440,7 +401,6 @@ function registerToolSearchCatalog(params: {
   const metadata = existing && catalogMetadata.get(existing);
   const prior = params.mode === "append" ? existing : undefined;
   const priorMetadata = prior && metadata;
-  // Appending client definitions cannot widen the current run's execution policy.
   const toolExecutionAllow = prior ? priorMetadata?.toolExecutionAllow : params.toolExecutionAllow;
   const directTools = params.directTools ?? priorMetadata?.directTools;
   const directClientTools = params.directClientTools ?? priorMetadata?.directClientTools;
@@ -452,7 +412,6 @@ function registerToolSearchCatalog(params: {
   for (const entry of params.entries) {
     byId.set(entry.id, entry);
   }
-  // Callable bindings can change while descriptors stay equal; finalize before reuse.
   const entries = finalizeCatalogAvailability(
     Array.from(byId.values()),
     toolExecutionAllow,
@@ -490,9 +449,6 @@ function registerToolSearchCatalog(params: {
   }
   const next = {
     entries,
-    // Appended client tools extend the same counter lifetime. A replacement
-    // gets a new scope so telemetry consumers never infer resets from values.
-    // Hex avoids credential-shaped substrings that transcript redaction would alter.
     counterScope: prior?.counterScope ?? generateSecureHex(12),
     searchCount: prior?.searchCount ?? 0,
     describeCount: prior?.describeCount ?? 0,
@@ -509,8 +465,6 @@ function registerToolSearchCatalog(params: {
 
 export function clearToolSearchCatalog(params: { catalogRef?: ToolSearchCatalogRef }): void {
   if (params.catalogRef) {
-    // Capture only aggregate facts before releasing executable state. Disposal
-    // can wake an in-flight wait that still needs its final diagnostics.
     if (params.catalogRef.current) {
       params.catalogRef.closedTelemetry = getTelemetry(params.catalogRef.current);
       const metadata = catalogMetadata.get(params.catalogRef.current);
@@ -535,11 +489,9 @@ export function clearToolSearchCatalog(params: { catalogRef?: ToolSearchCatalogR
   }
 }
 
-/** Restricts a run-scoped catalog to an already-resolved set of concrete tool names. */
 export function restrictToolSearchCatalog(params: {
   catalogRef?: ToolSearchCatalogRef;
   allowedToolNames: ReadonlySet<string>;
-  /** Availability dependencies only; these names never authorize catalog entries. */
   allowedDirectToolNames?: ReadonlySet<string>;
   baselineEntries?: readonly ToolSearchCatalogEntry[];
 }): number {
@@ -577,7 +529,6 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
   }
   const participationCeiling = ctx.pluginExecutionAuthority?.participationCeiling;
   if (participationCeiling) {
-    // Catalog refs are run-owned. Narrow exact-id dispatch as well as discovery.
     const matches = participationToolMatcher(
       catalog.entries.map((entry) => entry.tool),
       participationCeiling,
@@ -648,8 +599,6 @@ export function compactToolSearchCatalogEntry(
   const instructions = options.fullInstructions
     ? fullInstructions
     : compactMcpInstructions(fullInstructions);
-  // Node provenance is namespace-only metadata; generic Tool Search keeps its
-  // existing MCP result shape outside Code Mode.
   const mcp = entry.mcp
     ? {
         serverName: entry.mcp.serverName,
@@ -668,10 +617,6 @@ export function compactToolSearchCatalogEntry(
     name: entry.name,
     label: entry.label,
     description: entry.description,
-    // tool_describe already returns MCP input schemas whole, so search summarizes them
-    // with the same bounded, structure-only renderer. Client tools stay "unknown":
-    // Code Mode renders their compact entries into its system-prompt index, and
-    // caller-supplied schema text stays out of the prompt.
     input:
       entry.source === "client" ? "unknown" : compactToolInputHint(discoveryInputSchema(entry)),
     ...(instructionsHint ? { instructionsHint } : {}),
@@ -772,8 +717,6 @@ export function applyToolCatalogCompaction(
           (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
-        // Availability owners can mutate the catalog view. Keep it independent
-        // of the already-published tool when the owner needs that projection.
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
       }
       entry.directVisible = directVisible;
@@ -793,7 +736,6 @@ export function applyToolCatalogCompaction(
     toolExecutionAllow: params.toolExecutionAllow,
     directTools,
   });
-  // dispatch_action executes any catalog entry, so it carries every entry's own declaration.
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {
     dispatcher.repeatable = dispatchRepeatable(catalog);

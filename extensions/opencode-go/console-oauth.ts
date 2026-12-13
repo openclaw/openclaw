@@ -1,11 +1,3 @@
-/**
- * OpenCode Console browser sign-in (device authorization) for the `opencode-go` provider.
- * OpenClaw signs in as its own Console client, `openclaw`, so it never shares or impersonates
- * the OpenCode Console CLI's sign-in. Console refresh tokens are single-use: reusing one revokes
- * the whole sign-in, so each credential owns exactly one refresh chain. This plugin and the
- * `opencode` plugin each sign in separately for that reason, and keep their own copy of this file
- * because plugins cannot share private code.
- */
 import {
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
@@ -65,7 +57,6 @@ async function postConsoleJson(
   try {
     const payload = await readProviderJsonObjectResponse(response, "OpenCode Console sign-in", {
       maxBytes: 64 * 1024,
-      // Suppress JSON parser causes, which can contain credential bytes.
       requestHeaders: {},
     });
     if (!response.ok || payload.error !== undefined) {
@@ -84,7 +75,6 @@ async function postConsoleJson(
   }
 }
 
-/** Console rotates the refresh token on every refresh; the previous one is never reusable. */
 function parseToken(payload: Record<string, unknown>): OAuthCredentials {
   const lifetimeMs = positiveSecondsToSafeMilliseconds(payload.expires_in);
   const expires =
@@ -145,7 +135,6 @@ export async function loginOpencodeConsole(ctx: ProviderAuthContext): Promise<OA
   ) {
     throw new Error("OpenCode Console returned an invalid device authorization response.");
   }
-  // Console answers with a path on its own origin; approving anywhere else would sign in for another site.
   const url = URL.parse(link, `${CONSOLE_URL}/`);
   if (!url || url.origin !== CONSOLE_ORIGIN || url.username || url.password) {
     throw new Error("OpenCode Console returned an invalid verification URL.");
@@ -169,9 +158,7 @@ export async function loginOpencodeConsole(ctx: ProviderAuthContext): Promise<OA
   if (!ctx.isRemote && !ctx.prompter.deviceCode) {
     try {
       await ctx.openUrl(url.href);
-    } catch {
-      // The displayed URL remains usable when this host cannot launch a browser.
-    }
+    } catch {}
     assertCurrent();
   }
   const progress = ctx.prompter.progress("Waiting for OpenCode Console approval…");

@@ -39,7 +39,6 @@ async function fixture() {
   };
 }
 
-// Register the plugin on the fixture API, capturing session actions and tool factories.
 async function register(f: any) {
   const actions = new Map(),
     factories = new Map();
@@ -370,8 +369,6 @@ it("conversation uploads and downloads cannot reach private originals or receipt
   );
 });
 
-// Exercise the public SDK boundary, not just the storage service. Base64 must
-// fit host JSON validation on both upload and download.
 it("native feature adapter accepts full-size upload and download chunks", async () => {
   const f = await fixture(),
     { actions } = await register(f);

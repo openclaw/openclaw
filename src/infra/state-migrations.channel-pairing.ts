@@ -1,4 +1,3 @@
-// Doctor-only import of legacy channel pairing JSON into shared SQLite state.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -69,8 +68,6 @@ export function detectLegacyChannelPairingState(params: {
           (stem === channelId || stem.startsWith(`${channelId}-`)),
       );
     });
-  // Pairing requests carry their own account metadata. Only allowFrom filenames need
-  // config facts, which can materialize channel runtimes even when no input exists.
   const accounts =
     !accountDiscoveryDeferred && files.some((filename) => filename.endsWith(ALLOW_FROM_SUFFIX))
       ? params.resolveAccounts?.()
@@ -162,7 +159,6 @@ function parseAllowFromFilename(
       continue;
     }
     const accountKey = stem.slice(channel.length + 1);
-    // Fold case only: either side may contain punctuation that safe-key encoding would conflate.
     const matchingAccountIds = (accountIds[channel] ?? []).filter((accountId) => {
       try {
         const encodedAccountId = safeAccountKey(accountId);
@@ -172,7 +168,6 @@ function parseAllowFromFilename(
         }
         return accountId.toLowerCase() === accountKey.toLowerCase();
       } catch {
-        // One invalid configured candidate must not abort every legacy migration.
         return false;
       }
     });
@@ -181,9 +176,6 @@ function parseAllowFromFilename(
     } else if (matchingAccountIds.length > 1) {
       hasAccountCollision = true;
     } else if (accountKey === DEFAULT_ACCOUNT_ID && CHANNEL_IDS.includes(channel)) {
-      // "default" is canonical, so bundled `<channel>-default` files resolve without config.
-      // Keep this on CHANNEL_IDS: knownChannelIds also includes configured and pairing-file ids.
-      // After safeAccountKey finds no match, those other channels must remain unresolved.
       targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
     } else if (accountIds[channel]) {
       hasRemovedAccount = true;
@@ -245,7 +237,6 @@ function normalizeAllowEntry(channel: PairingChannel, value: unknown): string {
   try {
     adapter = getPairingAdapter(channel);
   } catch {
-    // Doctor must preserve an unknown/external channel's ids even when its runtime is not loaded.
     adapter = null;
   }
   const normalized = adapter?.normalizeAllowEntry ? adapter.normalizeAllowEntry(raw) : raw;

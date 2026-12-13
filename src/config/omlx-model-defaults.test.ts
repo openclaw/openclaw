@@ -23,7 +23,6 @@ function read(id = "oMLX", mode: "replace" | "merge" = "merge", cap?: number) {
       },
     },
   });
-  // The config IO's source view precedes the defaults required by runtime config types.
   const source = { models } as OpenClawConfig;
   const runtime = applyModelDefaults(source);
   const clone = captureRuntimeConfigWithSource(cloneConfigWithResolutionFacts(runtime), source);

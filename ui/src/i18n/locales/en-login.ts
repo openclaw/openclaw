@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Recovery copy follows the lazy login and plugin views; the loader label stays eager.
 const enLogin = {
   connection: {
     help: {

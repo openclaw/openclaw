@@ -56,7 +56,6 @@ export function useRetainedIngressState(
     if (retainedFailure) {
       throw retainedFailure.error;
     }
-    // The earlier cold/authority cases retain isolated fixtures and never enter this owner.
     const state = (retainedState ??= await createOpenClawTestState({
       layout: "state-only",
       prefix: "openclaw-ingress-queue-retained-",
@@ -84,7 +83,6 @@ export function useRetainedIngressState(
       if (outcome.status === "rejected") {
         throw outcome.reason;
       }
-      // Callback finally blocks have restored spies; native commands and their descendants settled.
       runOpenClawStateWriteTransaction(
         ({ db }) =>
           executeSqliteQuerySync(

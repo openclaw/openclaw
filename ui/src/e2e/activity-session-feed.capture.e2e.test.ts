@@ -255,7 +255,6 @@ suite.define(() => {
               : Number.POSITIVE_INFINITY;
           })
           .toBeLessThan(2);
-        // The row reads title, one meta line, then Inspect run closing the recap.
         await expectText(liveRow.locator(".activity-feed__session-meta")).toContain("Alice Chen");
         const phoneInspect = feed.locator(
           `[data-activity-recap="${key}"] .activity-feed__inspect-run`,
@@ -263,7 +262,6 @@ suite.define(() => {
         expect(await phoneInspect.getAttribute("href")).toBe(
           "/activity?view=run&run=mock%20run%3Aa%2Fb",
         );
-        // The person filter is one icon button that reports the active choice on itself.
         await people.click();
         await page.locator(`[data-activity-person="${alice.id}"]`).click();
         await waitForControlUiRoute(page, {
@@ -386,12 +384,10 @@ suite.define(() => {
         expect(await meta("unresolved").locator(".activity-feed__session-owner").count()).toBe(0);
         await expectCount(meta("unresolved").locator(".activity-feed__session-time")).toBe(1);
         await expectText(meta("named")).toContain("Alice Chen");
-        // A person with no name gets the generic avatar, not the first digit of their id.
         await expectCount(rowLink("unresolved").locator(".activity-feed__unknown-avatar")).toBe(1);
         await expectCount(rowLink("unresolved").locator(".viewer-avatar__initials")).toBe(0);
         await expectText(rowLink("named").locator(".viewer-avatar__initials")).toBe("AC");
 
-        // Selecting the full identity keeps its unnamed heading private.
         await activity.locator(".activity-feed__people-trigger").click();
         const labelEdges = await activity
           .locator(".activity-feed__people-name")

@@ -569,7 +569,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const configured = await render("user", true);
       expect(configured.publicationSchema).not.toHaveProperty("properties.workspacePath");
       const rebound = await render("event");
-      // A sandbox-only change retains the definition admitted by the config-triggered re-pin.
       expect(rebound).toEqual(configured);
       config = baseConfig;
       setRuntimeConfigSnapshot(config);
@@ -748,7 +747,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
       const searchDescription = (list: { name: string; description: string }[]) =>
         list.find((tool) => tool.name === "tool_search")!.description;
-      // The MCP directory lives in the system prompt; tool_search stays the bare definition.
       const description = searchDescription(controls);
       expect(searchDescription(tools)).toBe(description);
       const usage = (tool: string) => [{ toolId: `mcp:granola:${tool}`, score: 4, updatedAt: 1 }];
@@ -766,7 +764,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const runtime = await fixture.prepare();
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const sent = searchDescription(pinTools(tools));
-      // A fixed listing never admits a tool a later turn builds.
       expect(
         pinTools([...tools, createStubTool("late")]).some(
           (t: { name: string }) => t.name === "late",
@@ -787,7 +784,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       Object.assign(fixture.activeSession, { agent: { state: { messages: [] } } });
       await runtime.prepareSystemPromptUpdate!("unchanged");
       expect(refreshTools).not.toHaveBeenCalled();
-      // Committed compaction refreshes the snapshot; tools re-pin before the next request.
       Object.assign(fixture.sessionManager, {
         [sessionManagerReadTranscriptBranch]: () => [{ type: "compaction", id: "compacted" }],
         getBoundaryCount: () => 1,
@@ -872,7 +868,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       );
       admitted.commit?.();
       await fixture.persist(userTurn);
-      // An inter-session turn renders without the task-suggestion grant.
       const sendTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const next = await sendTurn.prepareSystemPromptUpdate!("## Tooling\n- exec");
       expect(next.systemPrompt).toBe(admitted.systemPrompt);
@@ -906,7 +901,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       [Symbol.dispose]: () => {},
     }));
     for (const profile of ["alice", "bob", undefined]) {
-      // The series follows the session's selected human; the turn's sender class does not key it.
       fixture.input.attempt.sessionUserProfileId = profile;
       fixture.input.attempt.bootstrapUserProfileId = profile;
       const runtime = await fixture.prepare();
@@ -1065,7 +1059,6 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(first.update?.content).toBe(permissionNotice);
     expect(agentState.messages).toEqual([runtimeContext]);
 
-    // Failed replay admission never calls the returned projection's commit.
     const retry = await prepare(prompt);
     expect(retry.update?.content).toBe(permissionNotice);
     expectDefined(retry.commit, "in-history prompt commit")();
