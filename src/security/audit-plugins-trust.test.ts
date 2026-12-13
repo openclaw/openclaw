@@ -317,6 +317,8 @@ describe("security audit install metadata findings", () => {
 
     const noAllowlist = requireInstallFinding(findings, "plugins.extensions_no_allowlist");
     expect(noAllowlist.detail).toContain("Found 1 extension(s)");
+    expect(noAllowlist.remediation).toContain("also restricts bundled plugins");
+    expect(noAllowlist.remediation).toContain("openclaw plugins list --enabled --verbose");
 
     const toolsReachable = requireInstallFinding(
       findings,

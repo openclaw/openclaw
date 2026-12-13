@@ -23,7 +23,6 @@ export type PluginRecoveryCaptureInput = PluginRecoveryCopyInput & {
   storage: PluginSourceCaptureStorage;
   directory?: ReturnType<typeof pluginSourceCaptureDirectory.getStore>;
 };
-/** Sync forks and broker-owned async recovery use the same link and native admission policy. */
 export function* copyPluginRecoveryFiles(
   input: PluginRecoveryCopyInput,
   directory: string,
@@ -49,13 +48,15 @@ export function* copyPluginRecoveryFiles(
             const relative = path.isAbsolute(target)
               ? relativePluginPathInsideRootSync(boundaryRoot, target)
               : undefined;
-            if (relative !== undefined) {
-              // Windows junctions must stop pointing at the seed before it is retired.
+            const directoryLink = fs.statSync(from, { throwIfNoEntry: false })?.isDirectory();
+            if (relative !== undefined || directoryLink) {
               fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
               fs.symlinkSync(
-                path.relative(path.dirname(to), path.join(directory, relative)),
+                relative === undefined
+                  ? target
+                  : path.relative(path.dirname(to), path.join(directory, relative)),
                 to,
-                fs.statSync(from).isDirectory() ? "junction" : "file",
+                directoryLink ? "junction" : "file",
               );
               return false;
             }

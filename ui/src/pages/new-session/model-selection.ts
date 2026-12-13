@@ -44,12 +44,10 @@ function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): stri
   if (separator <= 0) {
     return model;
   }
-  // Older pickers saved the raw ID when it already began with its provider.
   const provider = model.slice(0, separator).toLowerCase();
   const legacy = catalog.find(
     (entry) => entry.id.trim() === model && entry.provider.trim().toLowerCase() === provider,
   );
-  // A valid current reference wins: the saved string cannot disambiguate a collision.
   const folded = model.toLowerCase();
   if (
     !legacy ||
@@ -62,7 +60,6 @@ function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): stri
   return buildQualifiedChatModelValue(legacy.id, legacy.provider);
 }
 
-/** Mutable intent belongs to this draft, separate from remembered defaults and catalog metadata. */
 export abstract class NewSessionModelSelection {
   abstract accessProgramForSubmission(): CyberAccessProgram | undefined;
   abstract resolveAgentRuntime(): ModelCatalogEntry["agentRuntime"];
@@ -98,10 +95,6 @@ export abstract class NewSessionModelSelection {
     return resolveDraftDevicePlacementUnsupportedReason(this.resolveAgentRuntime());
   }
 
-  // Worker-turn runtimes rank automatic placement by free worker slots;
-  // remote-exec runtimes select by eligible device order and must not be
-  // described as least-busy. Unresolved (auto/default) runtimes fall back to
-  // the worker-turn description, matching the server's default policy.
   autoPlacementSelectionMode(
     runtime = this.resolveAgentRuntime(),
   ): "least-busy" | "eligible-order" {
@@ -221,7 +214,6 @@ export abstract class NewSessionModelSelection {
   ): NewSessionPreference | null | undefined {
     const fastMode =
       this.fastModeSelected || preference === undefined ? this.fastMode : preference?.fastMode;
-    // Saved defaults seed a draft; only explicit intent is authoritative after that.
     if (this.selectionOrigin !== "none") {
       return {
         model: this.selected,
@@ -353,7 +345,6 @@ export abstract class NewSessionModelSelection {
         selection.agentRuntime,
       ) ?? resolveDraftDefaultModelTarget(options);
     if (catalogReady && target?.entry) {
-      // Remap from the normalized program this draft displays and would submit.
       const current = resolveDraftAccessProgram({
         ...options,
         model: effectiveModel,

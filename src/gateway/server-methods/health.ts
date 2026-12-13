@@ -37,7 +37,7 @@ const unpublishedHealth: HealthSummary = {
 };
 
 export const healthHandlers: GatewayRequestHandlers = {
-  health: async ({ respond, context, params, client }) => {
+  health: async ({ respond, context, params, client, signal }) => {
     const { getHealthCache, refreshHealthSnapshot, logHealth } = context;
     const includeSensitive = client?.connect.scopes?.includes(ADMIN_SCOPE) ?? false;
     const liveFields = (viability: ChildRuntimeViability) => ({
@@ -47,14 +47,32 @@ export const healthHandlers: GatewayRequestHandlers = {
       childRuntime: formatPublishedChildRuntime(viability, includeSensitive),
       recentCrashes: getGatewayRecentCrashes(),
     });
+    const getSessionWarnings = async () => {
+      if (params?.includeSessionMaintenanceWarnings !== true) {
+        return undefined;
+      }
+      const cfg = context.getRuntimeConfig();
+      if (cfg.session?.maintenance?.mode !== "warn") {
+        return undefined;
+      }
+      const { readSessionMaintenanceWarnings } =
+        await import("../../config/sessions/session-maintenance-warnings.js");
+      return readSessionMaintenanceWarnings(cfg, signal);
+    };
     if (params?.probe === true) {
       await respondUnavailableOnThrow(respond, async () => {
         const snap = await refreshHealthSnapshot({ probe: true, includeSensitive });
         const childRuntime = await prepareChildRuntimeViability();
-        respond(true, { ...snap, ...liveFields(childRuntime.publish()) });
+        const sessionMaintenanceWarnings = await getSessionWarnings();
+        respond(true, {
+          ...snap,
+          ...liveFields(childRuntime.publish()),
+          ...(sessionMaintenanceWarnings?.length ? { sessionMaintenanceWarnings } : {}),
+        });
       });
       return;
     }
+    const sessionMaintenanceWarnings = await getSessionWarnings();
     const snapshot = getHealthCache();
     const { eventLoop: _sampledEventLoop, ...sample } = snapshot ?? unpublishedHealth;
     const eventLoop = context.getEventLoopHealth?.();
@@ -63,6 +81,7 @@ export const healthHandlers: GatewayRequestHandlers = {
       true,
       {
         ...sample,
+        ...(sessionMaintenanceWarnings?.length ? { sessionMaintenanceWarnings } : {}),
         ...liveFields(getRecordedChildRuntimeViability()),
         ...(eventLoop ? { eventLoop } : {}),
         ...(hotReloadStatus ? { configReload: { hotReloadStatus } } : {}),

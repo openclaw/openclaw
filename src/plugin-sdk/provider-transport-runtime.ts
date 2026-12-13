@@ -6,9 +6,9 @@ export { applyAnthropicThinkingOptions } from "@openclaw/ai/internal/anthropic";
 /** @deprecated Bundled provider transport primitives; not a third-party SDK contract. */
 export { clampMaxTokensToModel, iterateSseFrames } from "@openclaw/ai/internal/shared";
 export {
+  prepareSystemPrompt,
   sortPromptCacheToolsByName,
   splitSystemPromptCacheBoundary,
-  splitSystemPromptRelocatableBoundary,
   stripSystemPromptCacheBoundary,
 } from "@openclaw/ai/internal/shared";
 export { transformTransportMessages } from "../agents/transport-message-transform.js";
@@ -21,7 +21,9 @@ export {
 } from "@openclaw/ai/internal/shared";
 export {
   buildGoogleGenerationConfig,
+  buildGooglePerUserQuotaRequest,
   buildGoogleSimpleThinking,
+  readGooglePlanErrorCode,
 } from "@openclaw/ai/internal/google";
 export {
   applyProviderPayloadHook,

@@ -10,10 +10,12 @@ import {
 } from "../agents/agent-scope-config.js";
 import { resolveExecDefaults } from "../agents/exec-defaults.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/config.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { SecurityAuditSuppression } from "../config/types.openclaw.js";
 import {
@@ -27,6 +29,7 @@ import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
 } from "../infra/exec-safe-bin-config.js";
+import { normalizeSafeBinProfileFixtures } from "../infra/exec-safe-bin-policy.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
@@ -45,6 +48,7 @@ import {
 } from "./audit-mcporter-registry.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
+import { collectGlobalAndAgentToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -443,26 +447,48 @@ function collectExecRuntimeFindings(
   const defaultHostIsExplicitSandbox = globalExecHost === "sandbox";
   const approvals = loadExecApprovals();
 
-  if (defaultHostIsExplicitSandbox && defaultSandboxMode === "off") {
+  const isMainSessionSandboxed = (agentId: string) =>
+    resolvePreparedSandboxRuntimeStatus({
+      cfg,
+      agentId,
+      sessionKey: resolveCanonicalMainSessionKey({
+        agentId,
+        mainKey: cfg.session?.mainKey,
+        sessionScope: cfg.session?.scope,
+      }),
+      preparedSessionEntry: null,
+    }).sandboxed;
+  const unsandboxedMainAgents = listAgentIds(cfg).filter(
+    (agentId) =>
+      (resolveAgentConfig(cfg, agentId)?.tools?.exec?.host ?? globalExecHost) === "sandbox" &&
+      !isMainSessionSandboxed(agentId),
+  );
+
+  if (
+    defaultHostIsExplicitSandbox &&
+    (defaultSandboxMode === "off" || unsandboxedMainAgents.length > 0)
+  ) {
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_defaults",
       severity: "warn",
-      title: "Exec host is sandbox but sandbox mode is off",
+      title:
+        defaultSandboxMode === "off"
+          ? "Exec host is sandbox but sandbox mode is off"
+          : "Exec host is sandbox but main sessions are not sandboxed",
       detail:
-        "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
-        "In this mode, exec fails closed because no sandbox runtime is available.",
+        defaultSandboxMode === "off"
+          ? "tools.exec.host is explicitly set to sandbox while agents.defaults.sandbox.mode=off. " +
+            "In this mode, exec fails closed because no sandbox runtime is available."
+          : `tools.exec.host is explicitly set to sandbox, but main sessions for ${unsandboxedMainAgents.join(", ")} ` +
+            "still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode (`agents.defaults.sandbox.mode="non-main"` or `"all"`) or set tools.exec.host to "gateway" with approvals.',
+        'Enable sandbox mode (`agents.defaults.sandbox.mode="all"`, and `agents.entries.*.sandbox.mode="all"` for overrides) or set tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
   const agents = listAgentEntries(cfg).filter((entry) => typeof entry.id === "string");
   const riskyAgents = agents
-    .filter(
-      (entry) =>
-        entry.tools?.exec?.host === "sandbox" &&
-        resolveSandboxConfigForAgent(cfg, entry.id).mode === "off",
-    )
+    .filter((entry) => entry.tools?.exec?.host === "sandbox" && !isMainSessionSandboxed(entry.id))
     .map((entry) => entry.id)
     .slice(0, 5);
 
@@ -470,12 +496,12 @@ function collectExecRuntimeFindings(
     findings.push({
       checkId: "tools.exec.host_sandbox_no_sandbox_agents",
       severity: "warn",
-      title: "Agent exec host uses sandbox while sandbox mode is off",
+      title: "Agent exec host uses sandbox but main sessions are not sandboxed",
       detail:
         `agents.entries.*.tools.exec.host is set to sandbox for: ${riskyAgents.join(", ")}. ` +
-        "With sandbox mode off, exec fails closed for those agents.",
+        "Their main sessions still fail closed because they are not sandboxed under their effective sandbox mode.",
       remediation:
-        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode`) or set their tools.exec.host to "gateway".',
+        'Enable sandbox mode for these agents (`agents.entries.*.sandbox.mode="all"`) or set their tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
     });
   }
 
@@ -487,8 +513,7 @@ function collectExecRuntimeFindings(
     const resolved = resolveExecDefaults({
       cfg,
       agentId,
-      // Non-main mode leaves each agent's main session on the host.
-      sandboxAvailable: resolveSandboxConfigForAgent(cfg, agentId).mode === "all",
+      sandboxAvailable: isMainSessionSandboxed(agentId),
       execApprovals: approvals,
     });
     // Explicit full trust or switched-off approvals is an operator choice worth a
@@ -497,7 +522,18 @@ function collectExecRuntimeFindings(
       (exec?.security ?? defaultsExec?.security) === "full" ||
       (exec?.mode ?? defaultsExec?.mode) === "full" ||
       (exec?.ask ?? defaultsExec?.ask) === "off";
-    return { id: agentId, security: resolved.security, host: resolved.host, configured };
+    const legacyPolicy =
+      exec?.mode === undefined &&
+      [defaultsExec, exec].some(
+        (policy) => policy?.security !== undefined || policy?.ask !== undefined,
+      );
+    return {
+      id: agentId,
+      security: resolved.security,
+      host: resolved.host,
+      configured,
+      legacyPolicy,
+    };
   });
   const fullExecScopes = effectiveExecScopes.filter((entry) => entry.security === "full");
   const execEnabledScopes = effectiveExecScopes.filter((entry) => entry.security !== "deny");
@@ -515,6 +551,9 @@ function collectExecRuntimeFindings(
           ? ` Open channel access was also detected at:\n${openExecSurfacePaths.map((entry) => `- ${entry}`).join("\n")}`
           : ""),
       remediation:
+        (configuredFullScopes.some((entry) => entry.legacyPolicy)
+          ? 'Run "openclaw doctor --fix" to migrate supported legacy tools.exec.security/ask settings, then change mode at the flagged scope. Remove any remaining security/ask keys from that exec object when setting mode. '
+          : "") +
         'Prefer tools.exec.mode="ask" or "allowlist", and reserve "full" for tightly scoped break-glass agents only.',
     });
   }
@@ -642,12 +681,20 @@ function collectExecRuntimeFindings(
 
   const interpreterHits: string[] = [];
   const riskySemanticSafeBinHits: string[] = [];
+  const unboundedSafeBinProfileHits: string[] = [];
   const collectSafeBinHits = (
     scopePath: string,
-    configuredBins: unknown,
+    exec: typeof globalExec,
     profiles: Parameters<typeof resolveMergedSafeBinProfileFixtures>[0],
   ) => {
-    const safeBins = normalizeConfiguredSafeBins(configuredBins);
+    for (const [bin, profile] of Object.entries(
+      normalizeSafeBinProfileFixtures(exec?.safeBinProfiles),
+    )) {
+      if (profile.maxPositional === undefined) {
+        unboundedSafeBinProfileHits.push(`- ${scopePath}.safeBinProfiles.${bin}`);
+      }
+    }
+    const safeBins = normalizeConfiguredSafeBins(exec?.safeBins);
     if (safeBins.length === 0) {
       return;
     }
@@ -660,10 +707,10 @@ function collectExecRuntimeFindings(
       riskySemanticSafeBinHits.push(`- ${scopePath}.safeBins: ${hit.bin} (${hit.warning})`);
     }
   };
-  collectSafeBinHits("tools.exec", globalExec?.safeBins, { global: globalExec });
+  collectSafeBinHits("tools.exec", globalExec, { global: globalExec });
   for (const entry of agents) {
     const agentExec = entry.tools?.exec;
-    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec?.safeBins, {
+    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec, {
       global: globalExec,
       local: agentExec,
     });
@@ -679,6 +726,19 @@ function collectExecRuntimeFindings(
         "These entries can turn safeBins into a broad execution surface when used with permissive argv profiles.",
       remediation:
         "Remove interpreter/runtime bins from safeBins (prefer allowlist entries) or define hardened tools.exec.safeBinProfiles.<bin> rules.",
+    });
+  }
+
+  if (unboundedSafeBinProfileHits.length > 0) {
+    findings.push({
+      checkId: "tools.exec.safe_bin_profiles_unbounded",
+      severity: "warn",
+      title: "Custom safe-bin profiles have no positional argument limit",
+      detail:
+        `Detected safeBinProfiles entries without maxPositional:\n${unboundedSafeBinProfileHits.join("\n")}\n` +
+        "When enabled in safeBins, these profiles can accept file operands without an approval prompt.",
+      remediation:
+        "Set tools.exec.safeBinProfiles.<bin>.maxPositional (or the per-agent equivalent); use { maxPositional: 0 } for stdin-only bins. Prefer explicit allowlist entries or approval-gated execution for file-oriented commands.",
     });
   }
 
@@ -1004,6 +1064,7 @@ export async function runSecurityAuditCore(
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
   findings.push(...collectElevatedFindings(cfg));
+  findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
   findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)

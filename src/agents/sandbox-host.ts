@@ -23,7 +23,6 @@ const SANDBOX_HOST_CSP_QUERY = "csp";
 const SANDBOX_HOST_CSP_MAX_JSON_BYTES = 5 * 1024;
 const SANDBOX_HOST_CSP_MAX_HEADER_BYTES = 6 * 1024;
 const SANDBOX_HOST_CSP_MAX_ENCODED_BYTES = Math.ceil(SANDBOX_HOST_CSP_MAX_JSON_BYTES / 3) * 4 + 4;
-// The complete policy keys immutable public URLs; shell code changes retire this process cache.
 const sandboxHostPaths = new LruCache<string>(64);
 
 function buildSandboxShortcutBridgeHtml(): string {
@@ -82,9 +81,6 @@ function buildSandboxShortcutBridgeHtml(): string {
 })();</script>`;
 }
 
-// Best-effort mitigation of the documented WebRTC residual, not a security
-// boundary. Board widgets remove same-realm constructors and the common APIs
-// that create descendant browsing realms with pristine constructors.
 function buildSandboxDocumentGuardHtml(blockDescendantFrames: boolean): string {
   if (!blockDescendantFrames) {
     return "";
@@ -178,8 +174,6 @@ function normalizeDomains(
     ) {
       return [];
     }
-    // URL parsing validates bracketed IPv6. MCP Apps additionally support one
-    // leading wildcard label, while board declarations arrive as exact hosts.
     return /^\[[0-9A-Fa-f:.]+\]$/u.test(parsed.hostname) ||
       /^(?:\*\.)?[A-Za-z0-9.-]+$/u.test(parsed.hostname)
       ? [parsed.origin]
@@ -232,7 +226,6 @@ export function buildSandboxHostPath(csp?: SandboxHostCsp): string {
   return pathname;
 }
 
-/** Version the public shell and its security headers together, never widget content. */
 export function buildSandboxHostDocument(csp?: SandboxHostCsp, frameAncestors?: readonly string[]) {
   const html = buildSandboxHostProxyHtml(csp);
   const headers = {
@@ -266,10 +259,6 @@ export function resolveSandboxHostPort(gatewayPort: number, configuredPort?: num
   return sandboxPort;
 }
 
-// Malformed input must throw: the gateway sandbox endpoint relies on it to fail
-// closed with 400 instead of serving proxy HTML under a default policy. That
-// includes valid JSON that is not a usable CSP — buildSandboxHostPath omits the query
-// param entirely in that case, so a present-but-empty value is never legitimate.
 export function decodeSandboxHostCsp(value: string | null): SandboxHostCsp | undefined {
   if (value === null) {
     return undefined;
@@ -287,12 +276,8 @@ export function decodeSandboxHostCsp(value: string | null): SandboxHostCsp | und
   return normalized;
 }
 
-/** Trusted outer document. Untrusted content is written only into its inner iframe. */
 export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   const blockDescendantFrames = csp?.blockDescendantFrames === true;
-  // Runtime insertion reaches existing saved widgets without changing their
-  // approved bytes. Capture listeners consume private host state before stored
-  // scripts, including older wrappers whose scroll bridge must stay nonce-less.
   const serializedDocumentGuard = JSON.stringify(
     buildSandboxDocumentGuardHtml(blockDescendantFrames) +
       buildSandboxShortcutBridgeHtml() +
@@ -452,7 +437,6 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
 </body>`;
 }
 
-/** HTTP response policy for the isolated proxy and its inner about:blank content. */
 function buildSandboxHostContentSecurityPolicy(
   csp?: SandboxHostCsp,
   frameAncestors?: readonly string[],
@@ -471,8 +455,6 @@ function buildSandboxHostContentSecurityPolicy(
     `media-src 'self' data: ${media.join(" ")}`.trim(),
     `connect-src ${sources(connections)}`,
     "webrtc 'block'",
-    // This policy belongs to the trusted outer document, so frame-src also
-    // governs replacement navigations of its untrusted inner browsing context.
     `frame-src ${sources(frames)}`,
     `base-uri ${bases.length > 0 ? bases.join(" ") : "'self'"}`,
     "object-src 'none'",

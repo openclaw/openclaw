@@ -1,4 +1,3 @@
-/** Test helpers for exercising generic daemon service orchestration. */
 import os from "node:os";
 import { vi } from "vitest";
 import type { GatewayService } from "./service.js";
@@ -16,12 +15,8 @@ export function pathLikeToString(pathname: unknown): string {
   return "";
 }
 
-// Keep OS-account fixtures out of the SDK-exposed spy barrel: node:os mock factories
-// import that barrel, so importing node:os there would deadlock test collection.
-/** Keep service policy real while giving isolated HOME scopes an OS account identity. */
 export function mockSystemAccountHome(): void {
   const account = os.userInfo();
-  // Native OS home APIs read the parent environment in Node worker threads.
   const homedir = () => process.env.HOME ?? account.homedir;
   vi.spyOn(os, "homedir").mockImplementation(homedir);
   vi.spyOn(os, "userInfo").mockImplementation(() => ({ ...account, homedir: homedir() }));
@@ -71,7 +66,6 @@ export function buildSystemdUnitPropertyOutput(
   ].join("\n");
 }
 
-/** Creates a mock gateway service implementation for daemon service tests. */
 export function createMockGatewayService(overrides: Partial<GatewayService> = {}): GatewayService {
   return {
     label: "LaunchAgent",

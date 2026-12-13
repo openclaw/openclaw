@@ -103,7 +103,6 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
     options: [...TAILSCALE_EXPOSURE_OPTIONS],
   });
 
-  // Persist the path so getTailnetHostname can reuse it for origin injection.
   let tailscaleBin: string | null = null;
   if (tailscaleMode !== "off") {
     tailscaleBin = await findTailscaleBinary();
@@ -113,8 +112,6 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
     note(TAILSCALE_DOCS_LINES.join("\n"), "Tailscale");
   }
 
-  // Disable incompatible exposure before it rewrites the selected auth or bind.
-  // Same-host proxies still require explicit loopback trust and consent.
   if (authMode === "trusted-proxy" && tailscaleMode !== "off") {
     note(
       "Trusted proxy auth is incompatible with Tailscale serve/funnel. Disabling Tailscale.",
@@ -239,8 +236,6 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
     const existingProxy =
       cfg.gateway?.auth?.mode === "trusted-proxy" ? cfg.gateway.auth.trustedProxy : undefined;
     let allowLoopback = existingProxy?.allowLoopback;
-    // The base covers subnets within loopback; representative peers cover ranges containing it.
-    // Use runtime matching too, including its mapped IPv4 and exact IPv6 zone semantics.
     if (
       trustedProxies.some((address) => {
         const base = parseIpAddressOrCidr(address)?.[0].toString();
@@ -262,7 +257,6 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
     }
 
     trustedProxyConfig = {
-      // Retain unprompted policy, including device enrollment, on same-mode reruns.
       ...existingProxy,
       userHeader: normalizeOptionalString(userHeader) ?? "",
       requiredHeaders: requiredHeaders.length > 0 ? requiredHeaders : undefined,

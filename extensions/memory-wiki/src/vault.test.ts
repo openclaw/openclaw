@@ -1,4 +1,3 @@
-// Memory Wiki tests cover vault plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

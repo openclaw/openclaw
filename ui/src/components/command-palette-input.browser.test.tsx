@@ -83,14 +83,12 @@ describe.skipIf(!hasBrowserLayout)("command palette input layout", () => {
   });
 
   it("preserves the prompt without remeasuring result navigation and measures again on reconnect", async () => {
-    // A fixed width/font makes reconnection cross a wrapping boundary.
     const { host, input, props, renderInput } = mountInput(
       "Keep this prompt and its caret while changing preferences.",
       {},
       "width: 740px; font-family: monospace;",
     );
     await document.fonts.ready;
-    // ResizeObserver's initial delivery schedules another layout frame.
     await threeFrames();
     const originalHeight = input.clientHeight;
     expect([host.clientWidth, originalHeight]).toEqual([
@@ -201,7 +199,6 @@ describe.skipIf(!hasBrowserLayout)("command palette input layout", () => {
       textScroll.getBoundingClientRect().right -
       Number.parseFloat(getComputedStyle(textScroll, "::after").right);
     expect(fadeRight).toBeLessThan(inputRect.right);
-    // Autofocus keeps an edited caret visible; explicitly inspect the top edge.
     for (const scrollTop of [0, input.scrollHeight, 0]) {
       input.scrollTop = scrollTop;
       input.dispatchEvent(new Event("scroll"));
@@ -225,7 +222,6 @@ describe.skipIf(!hasBrowserLayout)("command palette input layout", () => {
     const observer = new MutationObserver((records) => styleChanges.push(...records));
     observer.observe(input, { attributes: true, attributeFilter: ["style"] });
     try {
-      // ResizeObserver can enqueue more frames; require a quiet three-frame window.
       await vi.waitFor(
         async () => {
           styleChanges.length = 0;

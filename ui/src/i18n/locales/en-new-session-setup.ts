@@ -4,7 +4,6 @@ import { en } from "./en.ts";
 
 const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 
-// Session setup messages load with their consumers instead of every UI startup.
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",
@@ -86,7 +85,8 @@ const enNewSessionSetup = {
     gatewayNamed: "This computer · {name}",
     cloudWorker: "Cloud device · {profile}",
     cloudWorkerProvider: "Cloud provider: {provider}",
-    cloudRecoveryUnavailable: "This Gateway connection doesn’t support cloud session recovery.",
+    cloudRecoveryUnavailable:
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
     placementSyncsFolder: "Syncs {folder} to the selected device",
     placementClonesRepository:
       "Clones {folder} on the selected device. No checkout is created on this computer.",
@@ -128,7 +128,7 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t show the folder’s contents.",
+    browserLoadFailed: "Couldn’t show the folder’s contents. Enter the folder path again.",
     hiddenFolder: "Hidden folder",
     worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
@@ -227,7 +227,7 @@ const enNewSessionSetup = {
     agentsUnavailable:
       "No agents are available on this Gateway. Ask an admin to add one before starting a session.",
     loadingAgentDefaults: "Refreshing agent defaults…",
-    agentDefaultsUnavailable: "Couldn’t load the agent list.",
+    agentDefaultsUnavailable: "Couldn’t load the agent list. Reload this page to try again.",
     terminalHostUnavailable:
       "Native CLI unavailable on this device. Check that the CLI is installed and the device is connected with its fresh-start command approved, then try again.",
     terminalDisabled: "Enable CLI agents and terminals in Gateway settings to start a native CLI.",

@@ -38,7 +38,6 @@ export function observeLocalWorkspaceStoreSql() {
       const selectsProjection = (value: unknown) =>
         typeof value === "string" && value.includes("local_workspace_projections");
       expect(sql.queries.filter(selectsProjection)).toEqual([]);
-      // Schema probes can bind the table name instead of including it in SQL.
       expect(
         sql.calls.flatMap((call) => call.mock.calls).filter((args) => args.some(selectsProjection)),
       ).toEqual([]);

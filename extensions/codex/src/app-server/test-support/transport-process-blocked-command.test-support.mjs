@@ -39,7 +39,6 @@ try {
   const descriptorClosed = new Promise((resolve) => {
     closed = resolve;
   });
-  // A FIFO models a procfs kernel wait without blocking the Gateway's event loop.
   installProcfsFixture({
     open: async (file, ...args) => {
       if (file !== commandPath) {

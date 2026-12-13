@@ -60,7 +60,6 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // The aborted body still owns its child, store, and environment until cleanup joins.
     await fixture.cleanup();
     vi.unstubAllEnvs();
     delivery.afterTransition = undefined;
@@ -241,7 +240,6 @@ it("preserves admitted inventory after a refused native open but fences terminal
     async () => {
       claimOpenClawStateOwnership("gateway-supervisor");
       const databasePath = openOpenClawStateDatabase().path;
-      // The refused caller must take fresh admission, not the native handle cache.
       await closeOpenClawStateDatabaseByPathAsync(databasePath);
       const store = await createWorkerEnvironmentStore();
       try {
@@ -281,7 +279,6 @@ it("retires inventory when native admission discovers durable quarantine", async
     let intent: Awaited<ReturnType<typeof store.createIntent>>;
     try {
       intent = await createIntent(store, "quarantined-environment");
-      // A different verifier can publish this fact without notifying our process.
       seedOpenClawDatabaseQuarantine({
         kind: "state",
         path: databasePath,
@@ -295,7 +292,6 @@ it("retires inventory when native admission discovers durable quarantine", async
       await store.close();
     }
 
-    // Clearing the durable fact must not leave an unrelated process-local latch.
     expect(clearOpenClawDatabaseQuarantine(databasePath)).toBe(true);
     const reopened = await createWorkerEnvironmentStore();
     try {
@@ -316,7 +312,6 @@ it("serves committed inventory and performs guarded mutations without host SQLit
     provisionOperationId: "operation-a",
   };
   await store.createIntent(intent);
-  // Warm each query shape so cached native statements cannot hide synchronous reads.
   store.list();
   store.listForReconcile();
   store.get("worker-a");
@@ -586,8 +581,6 @@ it(
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
       const database = openOpenClawStateDatabase();
       const pathname = database.path;
-      // Bootstrap before acquiring the inventory. The resident inventory and its
-      // worker admission do not require a cached host-native SQLite connection.
       await closeOpenClawStateDatabaseAsync();
       const store = await createWorkerEnvironmentStore();
       let child: ReturnType<typeof spawn> | undefined;

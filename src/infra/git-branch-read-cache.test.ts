@@ -27,7 +27,6 @@ it.each(["selected folder", "intermediate ancestor"])(
         { type: "repository.branches", input: { repoRoot: selected } },
         { snapshot: true, onRefresh },
       );
-    // Observe the first completed read without racing the watch admission recheck.
     const initialRefresh = Promise.withResolvers<void>();
     await read(initialRefresh.resolve);
     await vi.waitFor(async () => {

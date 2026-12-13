@@ -1,4 +1,3 @@
-/** Convert bridge and transcript values into detached JSON-compatible data. */
 export function toToolSearchJsonSafe(
   value: unknown,
   replace?: (this: unknown, key: string, value: unknown) => unknown,

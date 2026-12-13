@@ -128,11 +128,6 @@ function assertPrivateAcl(pathname: string): void {
   }
 }
 
-/**
- * The private-directory boundary custody admits before it opens a credential file: a real
- * owner-only directory without ACL entries. Returns undefined when the directory is missing.
- * Refuses symlinks because lstat does not follow the immediate credential directory.
- */
 export function inspectClientCredentialDirectoryAdmission(directory: string): fs.Stats | undefined {
   const parent = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (
@@ -149,13 +144,6 @@ export function inspectClientCredentialDirectoryAdmission(directory: string): fs
   return parent;
 }
 
-/**
- * Read-only: whether opening the existing store for migration custody would refuse it (an
- * unsafe directory or file, a missing store, a wrong journal mode, schema or version, or
- * failed integrity), the checks the custody below runs before admitting it. When it would
- * admit, `inspect` decides from the same committed rows. Opens the file read-only and never
- * creates, locks for writing or changes it.
- */
 export function hasClientCredentialStoreMigrationWork(
   env: NodeJS.ProcessEnv,
   inspect: (database: DatabaseSync) => boolean,
@@ -211,7 +199,6 @@ type CredentialAdmissionStep = {
   admit(this: void): void;
 };
 
-/** One admitted handle retains SQLite exclusion across individual commits. */
 export function openClientCredentialCustody(
   ...args: Parameters<typeof openClientCredentialCustodySteps>
 ): ClientCredentialCustody | undefined {
@@ -228,7 +215,6 @@ export function openClientCredentialCustody(
   return step.value;
 }
 
-/** Doctor awaits generation admission before the same synchronous native transaction. */
 export async function openClientCredentialCustodyAsync(
   ...args: Parameters<typeof openClientCredentialCustodySteps>
 ): Promise<ClientCredentialCustody | undefined> {
@@ -250,7 +236,6 @@ export async function openClientCredentialCustodyAsync(
   return step.value;
 }
 
-/** Retain custody across its asynchronous observation and settle the native write synchronously. */
 export function runClientCredentialTransactionAsync<T>(
   owner: ClientCredentialCustody,
   operation: () => T,
@@ -270,7 +255,6 @@ function* openClientCredentialCustodySteps(
   options: {
     createIfMissing?: boolean;
     readOnly?: boolean;
-    /** Read committed rows under a shared lock on a read-only connection. */
     inspect?: boolean;
     migration?: boolean;
     timeoutMs?: number;
@@ -409,7 +393,6 @@ function* openClientCredentialCustodySteps(
       admit: () =>
         transaction(() => {
           if (!inspect) {
-            // Acquire custody before retaining locks so competing openers can release their shared locks.
             database.exec("PRAGMA locking_mode=EXCLUSIVE"); // sqlite-allow-raw -- Retain owner custody across operation commits.
           }
           if (
@@ -470,13 +453,11 @@ function* openClientCredentialCustodySteps(
             });
             needsMetadataUpgrade = receipt.sharedFile !== null && receipt.source === null;
           }
-          // Bounded callers join admission and row work in this same exclusive transaction.
           if (!initialized) {
             execute?.(database);
           }
         }),
     };
-    // First-use schema creation survives cancellation of the caller's row write.
     if (initialized && execute) {
       yield {
         database,
@@ -582,8 +563,6 @@ export function runClientCredentialOperation(
     );
     return owner ? result : missingClientCredentialResult(env, operation);
   } catch (error) {
-    // SQLITE_READONLY_ROLLBACK means a crashed writer left a hot journal. A live
-    // writer's journal can coexist with a shared read and needs no recovery.
     if (options.inspect && sqliteExtendedResultCode(error) === 776) {
       return runClientCredentialOperation(env, operation, {
         beforeCommit: options.beforeCommit,
@@ -594,7 +573,6 @@ export function runClientCredentialOperation(
   }
 }
 
-/** Doctor retains this native owner while awaiting attribution; runtime uses its worker adapter. */
 export async function runClientCredentialOperationForDoctor(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,
@@ -618,7 +596,6 @@ export async function runClientCredentialOperationForDoctor(
   return owner ? result : missingClientCredentialResult(env, operation);
 }
 
-/** A noncreating lookup can settle without opening any database. */
 function missingClientCredentialResult(
   env: NodeJS.ProcessEnv,
   operation: ClientCredentialOperation,

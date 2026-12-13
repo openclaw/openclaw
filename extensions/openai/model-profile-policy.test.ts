@@ -17,13 +17,24 @@ describe("model profile policy", () => {
     ).toEqual(["caller-class", "openclaw:openai-gpt-5"]);
   });
 
+  it.each(["gpt-6", "gpt-6.2-sol", "gpt-50"])("selects the OpenAI leaf for %s", (modelId) => {
+    expect(
+      resolveModelProfileClasses({
+        provider: "openai",
+        modelId,
+        runtime: "embedded",
+        task: "chat",
+        classes: ["caller-class"],
+      }),
+    ).toEqual(["caller-class", "openclaw:openai"]);
+  });
+
   it.each([
     ["openrouter", "gpt-5.4"],
     ["OpenAI", "gpt-5.4"],
     ["openai", " gpt-5.4"],
     ["openai", "vendor/gpt-5.4"],
-    ["openai", "gpt-50"],
-    ["openai", "gpt-6"],
+    ["openai", "gpt-4.1"],
   ])("keeps shared selection for %s/%s", (provider, modelId) => {
     expect(
       resolveModelProfileClasses({

@@ -7,7 +7,6 @@ import { canCallGatewayMethod } from "./gateway-methods.ts";
 type ProjectCatalogSnapshot = {
   result: ProjectsListResult | null;
   ready: boolean;
-  /** Set when the latest projects.list failed and the catalog has settled. */
   error: unknown;
 };
 export type ProjectCatalog = {
@@ -107,9 +106,6 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
           if (!connection.isCurrent(scope)) {
             return;
           }
-          // ready means a successful list. Preference restore treats that as
-          // the authoritative catalog and would drop a saved project if a
-          // failed first read were marked ready.
           snapshot = {
             result: snapshot.result,
             ready: snapshot.ready && snapshot.result !== null,
@@ -144,7 +140,6 @@ export function projectsForGateway(gateway: ApplicationGateway): ProjectCatalog 
     subscribe(listener) {
       listeners.add(listener);
       if (!unsubscribe) {
-        // Gateway receipts refresh the shared authorized project catalog for New Session and cold chat.
         const unsubscribeGateway = gateway.subscribe(() => {
           if (synchronize()) {
             notify();

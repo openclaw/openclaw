@@ -3,6 +3,7 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
+import { resolveVendorModelFacts } from "../agents/bundled-model-identity-facts.js";
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { asBoolean } from "../utils/boolean.js";
@@ -123,17 +124,9 @@ function isSafeLiveModelId(value: string): boolean {
   return true;
 }
 
-// Weak evidence only: a listed ID without capability fields that names a non-text family is
-// unlikely chat, never declared non-chat: a name alone must not block a listed chat model.
 const NON_TEXT_MODEL_ID_PATTERN =
   /(?:^|[/_:.-])(?:embed(?:ding)?|rerank(?:er)?|whisper|transcri(?:be|ption)|tts|speech|realtime|moderation|guard|(?:audio|image|video)(?!-text-to-text)|dall-e|flux|sdxl|stable-diffusion|imagen|veo|sora|babbage|davinci|gpt-3[.]5-turbo-instruct)(?:$|[/_:.-])/i;
 
-// Provider-declared model kinds: `type` (Together, Venice, Vercel, models.dev), LiteLLM `mode`,
-// Hugging Face `pipeline_tag`, oMLX/NVIDIA `model_type`, DeepInfra `metadata.tags` and the
-// Ollama `capabilities` list. Explicit non-chat values (LiteLLM `completion`, `embedding`, ...)
-// decide on their own. Together's `language` is also its completions type but means chat on
-// Vercel, so it is neither here; the listing-level pass in buildOpenAICompatibleLiveModels demotes
-// it. Ollama's `completion` capability means chat and is caught by the endpoint check first.
 const CHAT_MODEL_KIND =
   /^(?:chat|text|llm|vlm|text-generation|(?:image|audio|video)-text-to-text)$/;
 const NON_CHAT_MODEL_KIND =
@@ -187,7 +180,6 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
       value,
     ),
   );
-  // A declared non-chat kind beats text output: embedding and reranking rows list `text`.
   if (!chatKind && !chatEndpoint && kinds.some((kind) => NON_CHAT_MODEL_KIND.test(kind))) {
     return false;
   }
@@ -221,12 +213,6 @@ function findLiveModelTemplate(
   return bestScore >= 4 ? best : undefined;
 }
 
-function inferLiveModelReasoning(modelId: string): boolean {
-  return /(?:^|[/_:.-])(?:reason(?:er|ing)?|thinking|deepseek-r1|o[134](?:-mini)?|gpt-5)(?:$|[/_:.-])/i.test(
-    modelId,
-  );
-}
-
 function readLiveModelContextWindow(
   records: readonly (Record<string, unknown> | undefined)[],
 ): number | undefined {
@@ -240,14 +226,11 @@ function readLiveModelContextWindow(
     "max_context_length",
     "maxModelLen",
     "max_model_len",
-    // Anthropic names the context window by its input side. Appended so a
-    // provider already matching an earlier key keeps its current value.
     "max_input_tokens",
     "maxInputTokens",
   ]);
 }
 
-/** Chat stays true, so readers that predate `chatEvidence` keep treating the row as chat. */
 const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
 
 function buildOpenAICompatibleLiveModel(
@@ -271,7 +254,6 @@ function buildOpenAICompatibleLiveModel(
   if (readLiveModelCatalogBooleanField(record, ["archived", "deprecated"]) === true) {
     return undefined;
   }
-  // Retired rows can stay listed after shutdown, but every request to them fails.
   const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
   if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
     return undefined;
@@ -284,13 +266,9 @@ function buildOpenAICompatibleLiveModel(
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
   const exact = fallback.models.find((model) => model.id === id);
-  // The listing is evidence for its physical endpoint, not a model-level route override.
   if (metadataPolicy === "configured" && exact && !modelTransportRoutesMatch(fallback, exact)) {
     return exact;
   }
-  // Declared evidence decides: the row's own fields, then the catalog. Without it, weak
-  // evidence makes an unknown row unlikely chat; no evidence at all is unknown, which
-  // downstream treats as chat.
   const chat = advertisedChatCapability ?? exact?.inference?.chat ?? true;
   const unlikely =
     advertisedChatCapability === undefined &&
@@ -320,10 +298,8 @@ function buildOpenAICompatibleLiveModel(
     if (metadataPolicy !== "configured") {
       return classified;
     }
-    // Config can carry a sparse override (for example, just input), not a complete catalog row.
     configured = classified;
   }
-  // Only unknown ids need the provider's request-shaping gate.
   if (
     !exact &&
     advertisedChatCapability !== false &&
@@ -332,7 +308,6 @@ function buildOpenAICompatibleLiveModel(
   ) {
     return undefined;
   }
-  // Account metadata and authored overrides apply only to the exact model ID.
   const template =
     exact ?? (metadataPolicy ? undefined : findLiveModelTemplate(id, fallback.models));
   const inputModalities = readLiveModelStringArray(
@@ -354,9 +329,6 @@ function buildOpenAICompatibleLiveModel(
         "maxOutputTokens",
         "output_token_limit",
         "outputTokenLimit",
-        // Anthropic reports the output cap as max_tokens. Kept last so the
-        // unambiguous completion-specific names above still win where both
-        // appear, and no provider's existing resolution changes.
         "max_tokens",
         "maxTokens",
       ],
@@ -382,14 +354,13 @@ function buildOpenAICompatibleLiveModel(
     metadataPolicy === "account"
       ? readLiveModelCatalogBooleanField(capabilities?.thinking, "supported")
       : undefined;
-  // When the listing disagrees with itself, don't advertise a disabled feature.
   const reasoning =
     listedThinking !== false &&
     (explicitReasoning ??
       listedThinking ??
       (featureNames.some((feature) => /reason|think/.test(feature)) ||
         template?.reasoning === true ||
-        (metadataPolicy !== "account" && inferLiveModelReasoning(id))));
+        (metadataPolicy !== "account" && resolveVendorModelFacts({ id })?.reasoning === true)));
   const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
   const input: ModelDefinitionConfig["input"] =
     hasListedImage === true && listedImage !== false
@@ -436,14 +407,9 @@ export function buildOpenAICompatibleLiveModels(
   rows: readonly unknown[],
   fallback: ModelProviderConfig,
   acceptUnknownModel?: (params: { id: string; record: Record<string, unknown> }) => boolean,
-  /** Provider prior for uncatalogued rows without capability evidence. */
   unknownModelChatEvidence?: "unlikely",
-  /** Account metadata wins over exact fallbacks; configured overrides never template other IDs. */
   metadataPolicy?: "account" | "configured",
 ): ModelDefinitionConfig[] {
-  // The listing is closed-world for kinds: once a row names a chat kind in a field, rows that
-  // carry that field with another, unfamiliar value are unlikely chat (Together `language`).
-  // Rows without the field stay unknown.
   const listing = rows.map((row) => ({
     row,
     kinds: [...readLiveModelKinds(asOptionalRecord(row))].map(([field, values]) => ({
@@ -481,7 +447,6 @@ const UPSTREAM_PROVIDER_API_BY_PACKAGE = new Map<
   ["@ai-sdk/openai-compatible", "openai-completions"],
 ]);
 
-/** Projects authoritative provider-owned model metadata into its runtime transport and capabilities. */
 export function projectUpstreamProviderCatalogModel(params: {
   providerId: string;
   provider: UpstreamProviderCatalog;
@@ -519,8 +484,6 @@ export function projectUpstreamProviderCatalogModel(params: {
     (providerBaseUrl && URL.parse(providerBaseUrl)?.origin !== canonicalOrigin) ||
     (modelBaseUrl && URL.parse(modelBaseUrl)?.origin !== canonicalOrigin)
   ) {
-    // Metadata chooses transport, but must never redirect authenticated inference
-    // away from the provider endpoint trusted by its owner plugin.
     return undefined;
   }
   const upstreamBaseUrl = modelBaseUrl ?? providerBaseUrl;
@@ -544,7 +507,6 @@ export function projectUpstreamProviderCatalogModel(params: {
     const record = asOptionalRecord(option);
     return record?.type === "effort" && Array.isArray(record.values) ? [record.values] : [];
   });
-  // Upstream distinguishes absent controls from no controls and uses null for native "none".
   const reasoningEfforts =
     effortOptions?.length || reasoningOptions?.length === 0
       ? [

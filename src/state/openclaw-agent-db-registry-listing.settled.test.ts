@@ -143,7 +143,6 @@ it("returns registry unavailability only after the fixed native read and worker 
 it("never certifies a query failure after the transaction owner could not roll it back", () => {
   const options = createRegistry();
   const queryFailure = new Error("query failed");
-  // The transaction owner records this terminal failure even if native close later succeeds.
   const result = () =>
     readStateLocation(
       ({ db }) => {
