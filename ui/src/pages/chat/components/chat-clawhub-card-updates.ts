@@ -12,24 +12,23 @@ export function createTranscriptPluginCards(gateway: ApplicationGateway) {
   onSettled(() => () => stop?.());
   return {
     watch(installations: ReturnType<typeof pluginInstallOperations>) {
-      if (stop) {
-        return;
+      if (!stop) {
+        const stopUpdates = subscribeClawHubCardUpdates(gateway, document, () => entries.clear());
+        const stopInstallations = installations.subscribe(({ settled }) => {
+          if (settled) {
+            entries.clear();
+          }
+        });
+        stop = () => {
+          stopUpdates();
+          stopInstallations();
+        };
       }
-      const stopUpdates = subscribeClawHubCardUpdates(gateway, document, () => entries.clear());
-      const stopInstallations = installations.subscribe(({ settled }) => {
-        if (settled) {
-          entries.clear();
-        }
-      });
-      stop = () => {
-        stopUpdates();
-        stopInstallations();
-      };
     },
     admit(id: string, sessionKey: string, agentId: string, force: boolean) {
       const key = JSON.stringify([sessionKey, agentId, id]);
       const previous = entries.get(key);
-      const entry: { status?: CardStatus } = !force && previous?.status ? previous : {};
+      const entry = { status: force ? undefined : previous?.status };
       entries.delete(key);
       entries.set(key, entry);
       if (entries.size > maxPluginCards) {

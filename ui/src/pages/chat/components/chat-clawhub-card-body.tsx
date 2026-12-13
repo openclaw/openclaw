@@ -69,14 +69,16 @@ export function ChatClawHubCardBody(
   let active = true;
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const notify = () => active && setRevision((value) => value + 1);
-  const [statusRequest, setStatusRequest] = createSignal<StatusRead | Promise<StatusRead>>();
+  const [statusRequest, setStatusRequest] = createSignal<Promise<StatusRead>>();
   const status = createDeferred<StatusRead>(() => statusRequest() ?? { status: "empty" });
-  const statusPending = () => status().status === "empty" || isPending(() => status());
+  const [retained, setRetained] = createSignal<CardStatus>();
+  const pending = () => status().status === "empty" || isPending(() => status());
+  const statusPending = () => pending() && !retained();
   const readyStatus = () => {
     const current = status();
-    return !statusPending() && current.status === "ready" ? current.result : undefined;
+    return pending() ? retained() : current.status === "ready" ? current.result : undefined;
   };
-  const readFailed = () => !statusPending() && status().status === "failed";
+  const readFailed = () => !pending() && status().status === "failed";
   const state: {
     iconUrls: Record<string, string>;
     pluginIconUrls: Record<string, string>;
@@ -190,6 +192,7 @@ export function ChatClawHubCardBody(
     }
     previousArgs = args;
     admittedStatus = undefined;
+    setRetained(undefined);
     controller?.abort();
     const requestGeneration = ++generation;
     if (!scope || !card) {
@@ -200,13 +203,12 @@ export function ChatClawHubCardBody(
     const canRead = hasOperatorReadAccess(snapshot.hello?.auth ?? null);
     const entry =
       card.kind === "plugin" && props.sessionKey && agentId && canRead
-        ? cards?.admit(card.id, props.sessionKey, agentId, force)
+        ? cards?.admit(card.id, props.sessionKey, agentId, force || requestGeneration !== 1)
         : undefined;
     if (entry?.status) {
       admittedStatus = entry.status;
       presentCard(entry.status);
-      setStatusRequest({ status: "ready", result: entry.status });
-      return;
+      setRetained(entry.status);
     }
     const client = scope.client;
     controller = new AbortController();
@@ -314,13 +316,19 @@ export function ChatClawHubCardBody(
           if (result.iconUrl && !state.iconUrls[result.iconUrl]) {
             catalogIcons.invalidate(result.iconUrl);
           }
-          if (entry && !result.connection) {
-            entry.status = { ...result, inspection: undefined };
+          if (entry) {
+            entry.status =
+              result.installed && !result.connection
+                ? { ...result, install: undefined, inspection: undefined }
+                : undefined;
           }
           admittedStatus = result;
           presentCard(result);
           return { status: "ready", result };
         } catch (error) {
+          if (entry && current()) {
+            entry.status = undefined;
+          }
           return current() ? { status: "failed", error } : { status: "empty" };
         }
       })(),
@@ -339,7 +347,9 @@ export function ChatClawHubCardBody(
     }
   }
   onSettled(() => {
-    cards?.watch(installations);
+    if (props.recommendation?.kind === "plugin") {
+      cards?.watch(installations);
+    }
     const stop = subscribeClawHubCardUpdates(context.gateway, document, load);
     const stopInstallations = installations.subscribe(onInstallProgress);
     return () => {

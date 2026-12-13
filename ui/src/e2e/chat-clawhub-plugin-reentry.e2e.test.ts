@@ -6,7 +6,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Chat ClawHub plugin reentry" });
 
 suite.define(() => {
-  it("restores the installed plugin on the first visible frame without another catalog read", () =>
+  it("restores the installed plugin on the first visible frame while refreshing its listing", () =>
     suite.withPage({ viewport: { width: 820, height: 850 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
       const id = "ch_calendar";
@@ -77,6 +77,15 @@ suite.define(() => {
           : null;
       });
       expect(await first.jsonValue()).toEqual(["Trail Calendar", "Installed"]);
-      expect(await gateway.getRequests(method)).toHaveLength(1);
+      await card.getByRole("button", { name: "Manage" }).waitFor();
+      expect(await gateway.getRequests(method)).toHaveLength(2);
+      await gateway.resolveDeferred(method, {
+        plugin: {
+          id,
+          catalog: { name: "Summit Calendar", official: true },
+          local: { installed: true, action: "manage" },
+        },
+      });
+      await card.getByText("Summit Calendar", { exact: true }).waitFor();
     }));
 });
