@@ -111,6 +111,10 @@ extension OpenClawChatViewModel {
 /// The list of people to mention, above the composer.
 struct ChatMentionPickerList: View {
     let viewModel: OpenClawChatViewModel
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 44
+
+    /// Rows shown before the list scrolls inside its card.
+    static let visibleRows = 3
 
     var body: some View {
         let query = self.viewModel.composerMentionQuery
@@ -125,34 +129,46 @@ struct ChatMentionPickerList: View {
     @ViewBuilder
     private func list(_ candidates: [OpenClawChatMentionCandidate]) -> some View {
         if !candidates.isEmpty {
-            VStack(spacing: 0) {
-                ForEach(Array(candidates.prefix(5).enumerated()), id: \.element.id) { index, candidate in
-                    Button { self.viewModel.pickMention(candidate) } label: {
-                        HStack(spacing: 10) {
-                            OpenClawChatPersonInitials(
-                                name: candidate.displayName,
-                                hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
-                                size: 28)
-                            Text(verbatim: candidate.displayName).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(index == 0 ? Color.primary.opacity(0.06) : .clear)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat-mention-\(candidate.profileId)")
+            let shown = Array(candidates.prefix(5))
+            Group {
+                if shown.count > Self.visibleRows {
+                    // Half of the next row shows, so the list reads as one that scrolls.
+                    ScrollView { self.rows(shown) }
+                        .frame(height: self.rowHeight * (CGFloat(Self.visibleRows) + 0.5) + 4)
+                } else {
+                    self.rows(shown)
                 }
             }
-            .padding(.vertical, 4)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .chatComposerSuggestionSurface()
             .padding(.horizontal, 4)
             .padding(.bottom, 6)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("People to mention"))
             .accessibilityIdentifier("chat-mention-picker")
         }
+    }
+
+    private func rows(_ candidates: [OpenClawChatMentionCandidate]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(candidates) { candidate in
+                Button { self.viewModel.pickMention(candidate) } label: {
+                    HStack(spacing: 10) {
+                        OpenClawChatPersonInitials(
+                            name: candidate.displayName,
+                            hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
+                            size: 28)
+                        Text(verbatim: candidate.displayName).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: self.rowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat-mention-\(candidate.profileId)")
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 #endif
