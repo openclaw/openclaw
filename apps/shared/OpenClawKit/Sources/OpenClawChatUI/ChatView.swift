@@ -886,6 +886,7 @@ extension OpenClawChatView {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.scroll.releaseHistory()
+        self.scroll.highlightedReplyOriginal = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
         self.scroll.readingPosition.reset()
