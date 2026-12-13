@@ -155,7 +155,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     }
   });
 
-  // The base carries this policy unless it is identity-only (none) or empty (ring zero).
   it.each<[string, Partial<CodexThreadPromptContext>, number]>([
     ["full", {}, 0],
     ["minimal", { promptMode: "minimal" }, 0],
@@ -201,7 +200,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     });
     expect(openai).toContain("<execution_policy>");
     expect(openai).not.toContain("## Interaction Style");
-    // Only OpenAI-family threads read the OpenAI plugin's personality, as on the regular engine.
     expect(
       resolveCodexOpenClawBaseInstructions(supervised, {
         nativeModelProvider: "custom-native",

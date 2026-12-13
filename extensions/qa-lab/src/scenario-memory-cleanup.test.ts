@@ -22,7 +22,6 @@ const guarded = scenario.execution.flow!.steps[0]!.actions.find(
 if (!isRecord(guarded) || !isRecord(guarded.try)) {
   throw new Error("expected memory scenario cleanup boundary");
 }
-// Replace only the body, preserving the authored catch/finally cleanup boundary.
 const actions = [{ try: { ...guarded.try, actions: [{ call: "recall" }] } }];
 const errors = {
   scenario: new Error("wrong recalled preference"),

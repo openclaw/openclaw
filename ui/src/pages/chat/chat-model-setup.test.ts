@@ -165,7 +165,6 @@ it("offers Models for a rejected sign-in instead of setup or chat commands", () 
       modelProvider: "gemini",
     },
   }).modelUnavailableBanner;
-  // The failed turn's reply asks for a new sign-in; the banner must not point elsewhere.
   expect(banner?.text).not.toMatch(/\/models|\/help/u);
   expect(banner?.actionLabel).toBe("Open Models");
   banner?.onAction?.();

@@ -594,8 +594,6 @@ describe("requestCodexAppServerJson sandbox guard", () => {
   });
 });
 
-// Native ESM resolution is outside Vitest's module cache: exercise the request
-// owner in a subprocess so repeated import() work remains observable.
 it("reuses loaded request modules across warm requests", async ({ signal }) => {
   await promisify(execFile)(
     process.execPath,

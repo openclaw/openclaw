@@ -56,7 +56,6 @@ function createFixture(request: Parameters<typeof createTestGatewayClient>[0]) {
     void actions.onSelectFile("AGENTS.md");
     const previous = state.agentFileRead;
     const refreshing = files.load("main", true);
-    // The fixture inventory settles before the panel admits its content read.
     await Promise.resolve();
     const read = state.agentFileRead;
     if (!read || read === previous) {

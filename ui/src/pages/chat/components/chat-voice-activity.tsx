@@ -28,7 +28,6 @@ export function voiceStatusLabel(
   );
 }
 
-// Levels stay with the Talk owner; only status/source changes replace the canvas.
 export function MicrophoneActivity(props: {
   status?: RealtimeTalkStatus;
   inputLevel?: RealtimeTalkLevelSignal;
@@ -100,7 +99,6 @@ export function MicrophoneActivity(props: {
                 void startMeter().catch(() => undefined);
               }
             };
-            // The owner's subscription immediately supplies its current level.
             const stop = initialSource?.subscribe(setLevel);
             if (!initialSource) {
               setLevel(0);
@@ -127,7 +125,6 @@ export function MicrophoneActivity(props: {
 export function ChatVoiceStatus(props: {
   status?: RealtimeTalkStatus;
   detail?: string | null;
-  /** Defaults to warning for microphone access problems and danger otherwise. */
   tone?: "danger" | "warning";
   onDismissError?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
@@ -176,7 +173,6 @@ export function ChatVoiceStatus(props: {
   );
 }
 
-// The dictation phase view loads with the first dictation, outside the boot bundle.
 const ActiveDictationStatus = lazy(() => import("./composer-dictation-status.tsx"), {
   export: "ActiveDictationStatus",
 });

@@ -27,7 +27,6 @@ function summaryNotesMarkdown(markdown: string): string {
       keptFrom = line;
       transcript = false;
     }
-    // Preserve historical Markdown-only notes and fenced heading examples.
     if (token.tag === "h2" && tokens[index + 1]?.content.trim() === "Transcript") {
       notes.push(lines.slice(keptFrom, line).join("\n"));
       transcript = true;

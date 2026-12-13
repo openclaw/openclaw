@@ -160,7 +160,6 @@ describe("Telegram media acquisition through grammY and the media store", () => 
         if (mode === "shutdown") {
           abort.abort();
         } else {
-          // The caller's media budget ran out during the flood wait.
           budget.abort();
         }
         expect(await outcome).toMatchObject({ error: { code: "http_error", status: 429 } });

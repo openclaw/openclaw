@@ -144,8 +144,6 @@ export function createTelegramTextSender(config: {
         finalPart,
       );
       if (keyboardError !== undefined) {
-        // Finalization routes this through sender.fail(), which preserves the
-        // accepted message IDs in a partial-delivery error.
         throw keyboardError instanceof Error
           ? keyboardError
           : new Error(formatErrorMessage(keyboardError));
@@ -264,9 +262,6 @@ export function createTelegramTextSender(config: {
         ...(finalMeta ? { meta: finalMeta } : {}),
       };
     } catch (error) {
-      // Terminal/ambiguous failures escape chunk rejection before its invalidate
-      // branch; the projection cursor must not claim clean custody for pages
-      // that never landed (main's pre-centralization outer-catch contract).
       if (isChannelPartialDeliveryError(error) || !isTelegramEmptyContentError(error)) {
         opts.promptContextProjectionPlan?.cursor.invalidate();
       }

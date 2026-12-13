@@ -26,8 +26,6 @@ export async function prepareUsageCostPricing(
   config?: OpenClawConfig,
   agentDir?: string,
 ): Promise<CapturedModelCostPricing> {
-  // Catalog preparation can be shared and outlive this refresh; shutdown must
-  // release its usage lock without waiting for optional pricing metadata.
   return await racePromiseWithAbortSignal(
     () => captureModelCostPricing(config, agentDir),
     getAsyncWorkSignal(),
@@ -57,7 +55,6 @@ export async function createUsageCostResolver(
   };
 }
 
-/** Diagnostic readers prepare only when a record actually needs an estimate. */
 export async function parseUsageCostTranscriptEntryAsync(
   parsed: Record<string, unknown>,
   prepareCost: () => Promise<UsageCostResolver>,

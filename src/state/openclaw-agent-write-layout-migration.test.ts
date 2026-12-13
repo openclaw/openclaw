@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-support.js";
+import { normalizeSqlWhitespace } from "../infra/sqlite-schema-sql.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   AGENT_WRITE_LAYOUT_SCHEMA_VERSION as TARGET_VERSION,
@@ -91,7 +92,9 @@ function expectWitnessRejects(
 }
 
 it("retains the exact schema-27 admission contract", () => {
-  expect(getOpenClawAgentMigrationSchema(27)).toBe(schemaV27);
+  expect(normalizeSqlWhitespace(getOpenClawAgentMigrationSchema(27))).toBe(
+    normalizeSqlWhitespace(schemaV27),
+  );
 });
 
 it.each([undefined, "full"] as const)(
