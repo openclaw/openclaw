@@ -47,6 +47,30 @@ checkout. Then restart the Gateway.
 An installed build without the transport cannot enable OpenClaw ID remote access;
 the Gateway keeps running and other access methods remain available.
 
+## Upgrading OpenClaw ID invitation sign-in
+
+Upgrade the configured OpenClaw ID issuer before upgrading Gateways that publish
+invitation recipients. Apply the issuer’s database migrations and configure its
+trusted Discovery service. The issuer must accept a Gateway-signed
+`PUT /invite-recipients/<claw-id>` and return HTTP 204 only after the replacement
+recipient snapshot is durable. Confirm that behavior with a saved test invitation
+before rolling out the Gateway, then update the compatible loader after the
+Gateway has backfilled its saved invitations.
+
+The snapshot contains the signed invitation audience and expiry, indexed by the
+invite ID and proof-key hash. It does not contain the link secret or redemption
+proof key. The issuer uses this private information to check the intended
+recipient before account-creating sign-in. Membership, device admission,
+redemption, and owner approval remain authoritative at the Gateway.
+
+An older or unavailable issuer leaves a new invitation saved but not ready to
+share. In **People → Remote access**, use **Retry** to recover the same saved
+link; do not create another invitation just to retry publication. An unconfirmed
+registration is reconciled before the original signed request is sent again.
+The prepared link stays in that browser’s current page, so keep the page open
+until the link is ready and copied. Changing only `gateway.openclawId.issuerUrl`
+backfills the replacement issuer without restarting the tunnel.
+
 ## OpenClaw ID nodes (Labs)
 
 With **OpenClaw ID** enabled in Labs, headless nodes can reach a claw through its

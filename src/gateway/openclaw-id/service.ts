@@ -263,6 +263,7 @@ export function createOpenClawIdService(params: {
       sameSettings(runtime.settings, settings) &&
       appliedKey === appliedConfigKey(config)
     ) {
+      void inviteRecipients.sync();
       return;
     }
     await stopRuntime();
