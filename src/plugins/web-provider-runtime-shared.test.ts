@@ -344,6 +344,111 @@ describe("web-provider-runtime-shared", () => {
     });
   });
 
+  it.each<[string, string, Record<string, boolean>, string[], string[], string[][]]>([
+    [
+      "excluded prepared first owner and disabled allowed alternate",
+      "lazy-search",
+      { "prepared-search": true, "lazy-search": false },
+      [],
+      [],
+      [],
+    ],
+    [
+      "excluded prepared first owner and enabled allowed alternate",
+      "lazy-search",
+      { "prepared-search": true, "lazy-search": true },
+      ["lazy-search:shared-search"],
+      ["lazy-search:shared-search"],
+      [["lazy-search"], ["lazy-search"]],
+    ],
+    [
+      "allowed prepared first owner",
+      "prepared-search",
+      { "prepared-search": true, "lazy-search": true },
+      ["prepared-search:shared-search"],
+      ["prepared-search:shared-search"],
+      [],
+    ],
+  ])(
+    "keeps listing and explicit owner selection on the caller allowlist (%s)",
+    (_label, allowed, entries, listed, explicit, loads) => {
+      const caller: OpenClawConfig = { plugins: { allow: [allowed] } };
+      const generationRegistry = createEmptyPluginRegistry();
+      generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
+      generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
+      commitGeneration(generationRegistry, entries, {
+        "prepared-search": ["shared-search"],
+        "lazy-search": ["shared-search"],
+      });
+      loadSearchPlugins(() => "shared-search");
+      const deps = resolution({
+        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+          config: caller,
+          activationSourceConfig: caller,
+          autoEnabledReasons: {},
+          manifestRecords,
+        }),
+        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+          onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
+        mapRegistryProviders: listEntries,
+      });
+
+      withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+        expect(
+          resolvePluginWebProviders({ config: caller, includeUnloadedCandidates: true }, deps),
+        ).toEqual(listed);
+        expect(
+          resolvePluginWebProviders(
+            { config: caller, onlyPluginIds: ["prepared-search"], providerId: "shared-search" },
+            deps,
+          ),
+        ).toEqual(explicit);
+      });
+      expect(
+        mocks.loadOpenClawPlugins.mock.calls.map(
+          ([options]) => requireRecord(options).onlyPluginIds,
+        ),
+      ).toEqual(loads);
+    },
+  );
+
+  it("applies the caller allowlist to a registered alternate owner", () => {
+    const caller: OpenClawConfig = { plugins: { allow: ["lazy-search"] } };
+    const generationRegistry = createEmptyPluginRegistry();
+    generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
+    generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
+    commitGeneration(
+      generationRegistry,
+      { "lazy-search": false, "prepared-search": true },
+      { "lazy-search": ["shared-search"], "prepared-search": ["shared-search"] },
+    );
+    loadSearchPlugins(() => "shared-search");
+    const deps = resolution({
+      resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+        config: caller,
+        activationSourceConfig: caller,
+        autoEnabledReasons: {},
+        manifestRecords,
+      }),
+      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
+        onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
+      mapRegistryProviders: listEntries,
+    });
+
+    withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
+      expect(
+        resolvePluginWebProviders({ config: caller, includeUnloadedCandidates: true }, deps),
+      ).toEqual([]);
+      expect(
+        resolvePluginWebProviders(
+          { config: caller, onlyPluginIds: ["lazy-search"], providerId: "shared-search" },
+          deps,
+        ),
+      ).toEqual([]);
+    });
+    expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["off-search", { "off-search": false, "on-search": true }],
     ["on-search", { "on-search": true, "off-search": false }],

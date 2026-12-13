@@ -447,7 +447,7 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
           eligible(id)),
     );
     if (!owner) {
-      return undefined;
+      return owners.length ? { result: [] } : undefined;
     }
     candidates = [owner];
     scope = [owner];
