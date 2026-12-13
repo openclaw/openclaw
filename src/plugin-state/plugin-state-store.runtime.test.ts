@@ -10,7 +10,6 @@ import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as mutationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
-import * as workerStore from "../infra/sqlite-worker-store.js";
 import type { OpenClawConfig, OpenClawPluginToolContext } from "../plugin-sdk/plugin-entry.js";
 import { preparePluginStateRead } from "../plugin-sdk/plugin-state-runtime.js";
 import {
@@ -39,6 +38,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createVisitorAccessPluginConfig } from "../test-utils/visitor-access-config.test-support.js";
 import { resetPluginBlobStoreForTests } from "./plugin-blob-store.js";
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
@@ -494,19 +494,23 @@ describe("plugin-state-store.runtime", () => {
           void later.catch(() => {});
         }
       };
-      const createAdmission = workerStore.createSqliteWorkerWriteAdmission;
+      const runOperation = stateWorkerStore.runOpenClawStateWorkerOperation;
       const admission =
         kind === "blob"
           ? vi
-              .spyOn(workerStore, "createSqliteWorkerWriteAdmission")
-              .mockImplementation((assertCurrent, ...args) =>
-                createAdmission(
-                  (request) => {
-                    replace(request.stage);
-                    assertCurrent(request);
-                  },
-                  ...args,
-                ),
+              .spyOn(stateWorkerStore, "runOpenClawStateWorkerOperation")
+              .mockImplementation((context, operation, options) =>
+                runOperation(context, operation, {
+                  ...options,
+                  existingOnly: options?.existingOnly ?? false,
+                  createAdmission:
+                    options?.createAdmission &&
+                    ((owner) => {
+                      const created = options.createAdmission!(owner);
+                      created.admission.observeRequests((request) => replace(request.stage));
+                      return created;
+                    }),
+                }),
               )
           : probe.admission(mutationAdmission, (request, grant, admit) => {
               replace(request.stage);
