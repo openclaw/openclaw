@@ -180,6 +180,8 @@ export async function chargeContinuationChainFold(
       refusalReason = undefined;
       if (
         !current.sessionId ||
+        typeof current.continuationChainId !== "string" ||
+        current.continuationChainId.length === 0 ||
         (options?.expectedTarget && !targetMatchesEntry(current, options.expectedTarget))
       ) {
         refusedCohortIds = cohorts.map((cohort) => cohort.cohortId);
@@ -464,21 +466,24 @@ async function payClaimedCohorts(params: {
       }) &&
       classifyReceipt(entry.continuationChainFoldReceipts ?? [], entry, cohort) === "exact",
     );
-  // A skipped `paying` or `paid` cohort whose exact bound receipt is ALREADY on `sampledEntry`
-  // is reflected in `committedEntryTokens` — do not add its amount a second time in budget checks.
-  const skippedOwed = skipped.filter((cohort) => {
-    if (cohort.state === "held") {
-      return true;
-    }
-    if (cohort.state === "paying") {
-      return !isReceiptedOn(sampledEntry, cohort);
-    }
-    if (cohort.state === "paid") {
-      return settledAfterRead.includes(cohort) && !isReceiptedOn(sampledEntry, cohort);
-    }
-    return false;
-  });
+  // Compute `skippedOwed` from the same entry snapshot used for `committedEntryTokens` so a
+  // concurrent payment that landed before our commit is never counted both in committed tokens
+  // and in `skippedOwed`.
+  const computeSkippedOwed = (snapshot: SessionEntry | undefined) =>
+    skipped.filter((cohort) => {
+      if (cohort.state === "held") {
+        return true;
+      }
+      if (cohort.state === "paying") {
+        return !isReceiptedOn(snapshot, cohort);
+      }
+      if (cohort.state === "paid") {
+        return settledAfterRead.includes(cohort) && !isReceiptedOn(snapshot, cohort);
+      }
+      return false;
+    });
   if (cohorts.length === 0) {
+    const skippedOwed = computeSkippedOwed(sampledEntry);
     const committedEntryTokens = committedFrom(sampledEntry);
     return skippedOwed.length > 0 || committedEntryTokens !== undefined
       ? {
@@ -545,7 +550,7 @@ async function payClaimedCohorts(params: {
         return {
           charged: [],
           uncharged: cohorts,
-          skippedOwed,
+          skippedOwed: computeSkippedOwed(sampledEntry),
           addedTokens: 0,
           ...(committedEntryTokens !== undefined ? { committedEntryTokens } : {}),
         };
@@ -558,10 +563,11 @@ async function payClaimedCohorts(params: {
     freshCohortIds: allFresh,
     payer,
   });
-  const committedEntryTokens = committedFrom(entry ?? sampledEntry);
+  const finalSnapshot = entry ?? sampledEntry;
+  const committedEntryTokens = committedFrom(finalSnapshot);
   return {
     ...decided,
-    skippedOwed,
+    skippedOwed: computeSkippedOwed(finalSnapshot),
     ...(committedEntryTokens !== undefined ? { committedEntryTokens } : {}),
   };
 }
@@ -581,8 +587,29 @@ export async function reconcileContinuationFoldPayments(params: {
   const stale = (await listContinuationFoldCohorts({ states: ["paying"] })).filter(
     (cohort) => cohort.payer === undefined || !payersInFlight.has(cohort.payer),
   );
+  // Defense-in-depth: any interrupted `stale-carrier-hold*` paying row must finish transitioning
+  // to `held` and NEVER be treated as an ordinary dead payment to re-drive.
+  const interruptedStaleHolds = stale.filter((cohort) =>
+    cohort.payer?.startsWith("stale-carrier-hold"),
+  );
+  if (interruptedStaleHolds.length > 0) {
+    await releaseContinuationFoldPayment({
+      cohortIds: interruptedStaleHolds.map((cohort) => cohort.cohortId),
+      to: "held",
+      now: Date.now(),
+    });
+    totals.held += interruptedStaleHolds.length;
+    for (const cohort of interruptedStaleHolds) {
+      log.warn(
+        `[continuation:fold-cohort-held] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: finished interrupted stale-carrier hold without re-driving payment`,
+      );
+    }
+  }
   const byOwner = new Map<string, ContinuationFoldCohort[]>();
   for (const cohort of stale) {
+    if (cohort.payer?.startsWith("stale-carrier-hold")) {
+      continue;
+    }
     byOwner.set(cohort.ownerSessionKey, [...(byOwner.get(cohort.ownerSessionKey) ?? []), cohort]);
   }
   for (const [owner, cohorts] of byOwner) {
@@ -650,7 +677,7 @@ export async function reconcileContinuationFoldPayments(params: {
   }
 
   // Unpaid cohorts whose carriers all went stale (rewritten/terminalized by an older build)
-  // must be visibly HELD, never silently pruned unpaid.
+  // transition atomically `unpaid → held` in ONE commit — never pruned unpaid, never via `paying`.
   const staleUnpaid = (
     await listContinuationFoldCohorts({ states: ["unpaid"], staleUnpaidOnly: true })
   ).filter(
@@ -658,38 +685,22 @@ export async function reconcileContinuationFoldPayments(params: {
       params.unpaidCreatedAtOrBefore === undefined ||
       cohort.createdAt <= params.unpaidCreatedAtOrBefore,
   );
-  const staleByOwner = new Map<string, ContinuationFoldCohort[]>();
-  for (const cohort of staleUnpaid) {
-    staleByOwner.set(cohort.ownerSessionKey, [
-      ...(staleByOwner.get(cohort.ownerSessionKey) ?? []),
-      cohort,
-    ]);
-  }
-  for (const [owner, cohorts] of staleByOwner) {
-    const now = Date.now();
-    const holdPayer = `stale-carrier-hold-${crypto.randomUUID()}`;
-    const { claimed } = await claimContinuationFoldPayment({
-      ownerSessionKey: owner,
-      recordIds: [],
-      cohortIds: cohorts.map((cohort) => cohort.cohortId),
-      excludeCohortIds: [],
-      payer: holdPayer,
-      now,
-    });
-    if (claimed.length === 0) {
-      continue;
-    }
-    await releaseContinuationFoldPayment({
-      cohortIds: claimed.map((cohort) => cohort.cohortId),
-      payer: holdPayer,
+  if (staleUnpaid.length > 0) {
+    const { releasedCohortIds } = await releaseContinuationFoldPayment({
+      cohortIds: staleUnpaid.map((cohort) => cohort.cohortId),
+      from: "unpaid",
       to: "held",
-      now,
+      payer: "stale-carrier-hold",
+      now: Date.now(),
     });
-    totals.held += claimed.length;
-    for (const cohort of claimed) {
-      log.warn(
-        `[continuation:fold-cohort-held] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: every carrier row moved revision under an older writer; holding unpaid debt visibly instead of dropping it`,
-      );
+    const heldSet = new Set(releasedCohortIds);
+    totals.held += releasedCohortIds.length;
+    for (const cohort of staleUnpaid) {
+      if (heldSet.has(cohort.cohortId)) {
+        log.warn(
+          `[continuation:fold-cohort-held] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: every carrier row moved revision under an older writer; holding unpaid debt visibly instead of dropping it`,
+        );
+      }
     }
   }
   return totals;

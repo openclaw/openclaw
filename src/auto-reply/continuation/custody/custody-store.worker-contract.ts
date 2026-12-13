@@ -80,7 +80,13 @@ export type ContinuationCustodyWorkerOperations = {
     output: ContinuationFoldPaymentSettlement;
   };
   "continuationCustody.releaseFoldPayment": {
-    input: { cohortIds: string[]; payer?: string; to: "unpaid" | "held"; now: number };
+    input: {
+      cohortIds: string[];
+      payer?: string;
+      from?: "unpaid" | "paying";
+      to: "unpaid" | "held";
+      now: number;
+    };
     output: { releasedCohortIds: readonly string[] };
   };
   "continuationCustody.listFoldCohorts": {

@@ -519,7 +519,13 @@ export function settleContinuationFoldPayment(
 }
 
 export function releaseContinuationFoldPayment(
-  input: { cohortIds: readonly string[]; payer?: string; to: "unpaid" | "held"; now: number },
+  input: {
+    cohortIds: readonly string[];
+    payer?: string;
+    from?: "unpaid" | "paying";
+    to: "unpaid" | "held";
+    now: number;
+  },
   options?: ContinuationCustodyStoreOptions,
 ): Promise<{ releasedCohortIds: readonly string[] }> {
   return execute(

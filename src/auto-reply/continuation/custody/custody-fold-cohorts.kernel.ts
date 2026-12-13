@@ -243,21 +243,27 @@ export function annotateFoldCohortInDatabase(
   if (!Number.isSafeInteger(input.amount) || input.amount <= 0) {
     throw new Error(`invalid continuation fold amount ${input.amount}`);
   }
-  if (readCohort(db, input.cohortId)) {
-    return { outcome: "exists", cohortId: input.cohortId };
+  const existing = readCohort(db, input.cohortId);
+  if (existing) {
+    // Allow binding queued carrier rows onto an already-recorded `unpaid` intent (e.g. when
+    // direct accounting recorded its durable intent before a transient agent-DB write failure).
+    if (existing.state !== "unpaid" || input.records.length === 0) {
+      return { outcome: "exists", cohortId: input.cohortId };
+    }
+  } else {
+    insertCohort(
+      db,
+      {
+        cohortId: input.cohortId,
+        ownerSessionKey: input.ownerSessionKey,
+        amount: input.amount,
+        origin: "event",
+        ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
+        ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
+      },
+      input.now,
+    );
   }
-  insertCohort(
-    db,
-    {
-      cohortId: input.cohortId,
-      ownerSessionKey: input.ownerSessionKey,
-      amount: input.amount,
-      origin: "event",
-      ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
-      ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
-    },
-    input.now,
-  );
   const annotated: string[] = [];
   for (const { recordId, expectedRevision } of input.records) {
     const current = readRecord(db, recordId);
@@ -445,18 +451,28 @@ export function settleFoldPaymentInDatabase(
   return { settledCohortIds: settled, ...commitFacts(db, owners, []) };
 }
 
-/** End a payer's intent: back to claimable when provably not applied, else held. */
+/**
+ * End a payer's intent (`paying → unpaid|held`) or atomically hold a stale unpaid cohort
+ * (`unpaid → held` in one commit, with no intermediate `paying` state).
+ */
 export function releaseFoldPaymentInDatabase(
   db: EngineConnection,
-  input: { cohortIds: readonly string[]; payer?: string; to: "unpaid" | "held"; now: number },
+  input: {
+    cohortIds: readonly string[];
+    payer?: string;
+    from?: "unpaid" | "paying";
+    to: "unpaid" | "held";
+    now: number;
+  },
 ): { releasedCohortIds: readonly string[] } {
+  const expectedState = input.from ?? "paying";
   const released: string[] = [];
   for (const cohortId of input.cohortIds) {
     const cohort = readCohort(db, cohortId);
     if (
       !cohort ||
-      cohort.state !== "paying" ||
-      (input.payer !== undefined && cohort.payer !== input.payer)
+      cohort.state !== expectedState ||
+      (expectedState === "paying" && input.payer !== undefined && cohort.payer !== input.payer)
     ) {
       continue;
     }
@@ -473,9 +489,16 @@ export function releaseFoldPaymentInDatabase(
                 payer: null,
                 updated_at: input.now,
               }
-            : { state: "held", updated_at: input.now },
+            : expectedState === "unpaid"
+              ? {
+                  state: "held",
+                  payer: input.payer ?? "stale-carrier-hold",
+                  updated_at: input.now,
+                }
+              : { state: "held", updated_at: input.now },
         )
-        .where("cohort_id", "=", cohortId),
+        .where("cohort_id", "=", cohortId)
+        .where("state", "=", expectedState),
     );
     released.push(cohortId);
   }

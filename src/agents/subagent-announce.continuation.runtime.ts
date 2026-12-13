@@ -124,7 +124,8 @@ async function drainChildContinuationQueue(params: {
               entry.sessionId !== expectedSessionId ||
               !expectedChainId ||
               !entry.continuationChainId ||
-              entry.continuationChainId !== expectedChainId
+              entry.continuationChainId !== expectedChainId ||
+              (advanced.chainId !== undefined && advanced.chainId !== expectedChainId)
             ) {
               targetMismatch = true;
               return null;
