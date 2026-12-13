@@ -15,6 +15,42 @@ extension OpenClawSnapshotUITests {
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    func testSwarmWorkerOpensItsChatAndReturnsToParent() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone activity dock")
+        self.continueAfterFailure = false
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.activityTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-swarm-chat-fixture",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let pill = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@",
+                "chat-activity-pill-swarm-"))
+                .firstMatch
+            XCTAssertTrue(pill.waitForExistence(timeout: 8))
+            XCTAssertEqual(pill.label, "Swarm, research, 2 running · 1 failed")
+            self.attachScreenshot(named: "swarm-pill-\(appearance)")
+            pill.tap()
+            let log = app.staticTexts["Comparing labor, education, health, trust, and media signals."]
+            XCTAssertTrue(log.waitForExistence(timeout: 5))
+            let media = app.buttons["chat-swarm-worker-agent:main:subagent:media"]
+            XCTAssertTrue(media.isHittable)
+            XCTAssertTrue(media.label.contains("Media signals"))
+            XCTAssertTrue(media.label.contains("Failed"))
+            self.attachScreenshot(named: "swarm-sheet-\(appearance)")
+            media.tap()
+            let title = app.descendants(matching: .any)["chat-header-title"].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8))
+            XCTAssertEqual(title.label, "Media signals")
+            XCTAssertFalse(pill.exists)
+            self.attachScreenshot(named: "swarm-child-\(appearance)")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.002, dy: 0.55)).press(
+                forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.55)))
+            XCTAssertTrue(pill.waitForExistence(timeout: 6))
+            XCTAssertFalse(media.exists)
+        }
+    }
+
     func testSubagentSheetOpensExpandedAndRemainsResizable() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone sheet detents")
         self.launchApp(for: Self.activityTarget, additionalArguments: [

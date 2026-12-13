@@ -204,6 +204,7 @@ struct ChatActivityPlan {
 struct ChatActivityPill: Equatable, Identifiable {
     enum Kind: Hashable {
         case subagents
+        case swarm(String)
         case goal
         case progress
         case pullRequest(String)

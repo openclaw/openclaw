@@ -64,6 +64,14 @@ struct ChatActivityDock: View {
         return states
     }
 
+    static var usesSwarmPills: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     /// The Mac keeps its progress card; the phone shows the pills instead.
     static func replacesProgressCard(showsComposer: Bool) -> Bool {
         #if os(iOS)
@@ -83,7 +91,8 @@ struct ChatActivityDock: View {
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
         let hidden = ChatPRVisibility.shared.hidden(in: scope)
-        let allPills = ChatActivityRules.pills(input)
+        let swarms = Self.usesSwarmPills ? self.viewModel.activeSwarmGroups : []
+        let allPills = swarms.map(\.pill) + ChatActivityRules.pills(input)
         let pills = Self.visiblePills(
             allPills,
             hidden: hidden,
@@ -133,7 +142,7 @@ struct ChatActivityDock: View {
                 progressMenu: { self.progressMenu(hide: hideProgress) },
                 onOpen: { kind in
                     switch kind {
-                    case .subagents:
+                    case .subagents, .swarm:
                         // A child can be pushed from this sheet. Don't restore the parent's keyboard
                         // over its activity row after the child pops; the draft stays in the composer.
                         UIApplication.shared.sendAction(
@@ -141,7 +150,7 @@ struct ChatActivityDock: View {
                             to: nil,
                             from: nil,
                             for: nil)
-                        self.sheet = .subagents
+                        if case let .swarm(id) = kind { self.sheet = .swarm(id) } else { self.sheet = .subagents }
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
                     case let .pullRequest(id):
