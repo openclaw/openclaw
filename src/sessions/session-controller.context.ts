@@ -151,7 +151,9 @@ export function hasSessionControllerQueuedTurn(
     scope,
     identities,
     agentId,
-    (input) => input.source !== undefined || input.task === undefined || isTurn?.(input) === true,
+    (input) =>
+      input.phase !== "replying" &&
+      (input.source !== undefined || input.task === undefined || isTurn?.(input) === true),
   );
 }
 export function isCompetingSessionControllerWorkActive(

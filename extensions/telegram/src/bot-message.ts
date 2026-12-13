@@ -324,6 +324,7 @@ export const createTelegramMessageProcessor = (
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
+          releaseInputLane: turnContext.onTurnDeferred,
           onAdopted: async () => {
             if (adopted) {
               return;

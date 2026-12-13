@@ -128,6 +128,7 @@ type TurnAdoptionAdmission = "exclusive" | "cancel-only";
 export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
   originatingLeafEntryId?: string | null;
+  releaseInputLane?: () => void;
   onAdopted: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;
