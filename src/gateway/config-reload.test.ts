@@ -2387,7 +2387,6 @@ describe("startGatewayConfigReloader", () => {
     await flushWatcherChange(harness);
     expect(harness.onHotReload).toHaveBeenCalledOnce();
 
-    // The watcher published the rename before the writer delivered its receipt.
     drainOnRead = true;
     const application = createRuntimeConfigWriteApplication();
     harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));

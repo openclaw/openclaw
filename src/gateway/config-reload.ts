@@ -844,8 +844,6 @@ export function startGatewayConfigReloader(
         acceptedSourceSnapshot &&
         configSourceSnapshotsMatch(snapshot, acceptedSourceSnapshot)
       ) {
-        // Only a standalone watcher echo needs admission. A delayed writer
-        // already owns its reload and must be able to finish during drain.
         await runAcceptedTransaction(() =>
           acceptCurrentRuntimeEcho(
             transactionEpoch,

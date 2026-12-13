@@ -516,7 +516,6 @@ it("uses one reload root for an agent write already published by the watcher", a
     .mockImplementation(async (...args) => {
       await append(...args);
       if (args[0].record.event === "config.write") {
-        // The file is visible, but the writer has not delivered its notification.
         await withinTest(accepted.promise, signal);
       }
     });
@@ -525,7 +524,6 @@ it("uses one reload root for an agent write already published by the watcher", a
       agentId: id,
     });
     await matches(rpc("agents.list", {}), roster({ id }));
-    // Admission diagnostics group duplicate roots as "reload:config (2)".
     expect(holders.length).toBeGreaterThanOrEqual(2);
     for (const owners of holders) {
       expect(owners).toContain("reload:config");
