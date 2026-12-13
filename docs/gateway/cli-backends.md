@@ -379,14 +379,9 @@ The `openclaw agent` command uses the same turn deadline unless you pass `--time
 
 For channels that deliver one final reply per turn, a Claude Code Stop-hook
 rejection discards the rejected reply segment, including when Claude runs a tool
-before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary interactive replies
-still preserve substantive pre-tool text. For text-only replies, cron announcements
-and `openclaw agent exec` use Claude's result when it matches a new visible
-final message after a tool call. If Claude answers before the call and returns
-only `HEARTBEAT_OK` afterward, `agent exec` keeps the answer alongside the
-acknowledgement. Repeated answers stay intact, and replies with
-tool media keep the text that selects the attachments.
-For new turns, chat history keeps the accepted rewrite, not the rejected draft, even after the native CLI session rotates.
+before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
+still preserve substantive pre-tool text. For new turns, chat history keeps the
+accepted rewrite, not the rejected draft, even after the native CLI session rotates.
 If you stop the turn before Claude rewrites the answer, the rejected draft is not
 saved as an interrupted reply. A paused answer also stays in history unless a
 Stop hook rejects it. If the hook rejects prose after a tool call, the narration

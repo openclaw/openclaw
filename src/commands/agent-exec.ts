@@ -262,7 +262,6 @@ export async function agentExecCommand(
           cleanupMemoryOnRunEnd: Boolean(temporaryStateDir),
           cleanupCliLiveSessionOnRunEnd: true,
           oneShotCliRun: true,
-          preferFinalResult: true,
           operatorDirectRoot: true,
           abortSignal,
           onModelFallbackExhausted: () => {

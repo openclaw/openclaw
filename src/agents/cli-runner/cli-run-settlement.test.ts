@@ -254,8 +254,8 @@ it.each(["required", "result-required", "optional"] as const)(
 );
 
 it("keeps the image selected before a tool call when the final result matches", () => {
-  const context = replyContext("result-required");
-  context.params.preferFinalResult = true;
+  const context = replyContext("optional");
+  context.params.cronAnnouncement = true;
   const selected = "/tmp/selected.png";
   const result = testRunResult({
     context,

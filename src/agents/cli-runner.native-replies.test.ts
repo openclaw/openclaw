@@ -26,8 +26,6 @@ import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 const dirs = useSessionStoreTempDirs(afterAll, "cli-native-replies-");
 afterAll(clearRuntimeConfigSnapshot);
 
-// A real child process speaking Claude stream-json: it prints its records, then exits
-// cleanly, exits with an error, or stays alive until the runner kills it.
 const FAKE_CLAUDE = String.raw`
 const fs = require("node:fs");
 const [recordsFile, mode] = process.argv.slice(2);
@@ -47,7 +45,6 @@ const reply = (sessionId: string, uuid: string, text: string, partial = false) =
     id: "message-" + uuid,
     role: "assistant",
     content: [{ type: "text", text }],
-    // `--include-partial-messages` snapshots carry an explicit null stop reason.
     ...(partial ? { stop_reason: null } : {}),
   },
 });
@@ -58,7 +55,7 @@ const result = (sessionId: string, text: string) => ({
   session_id: sessionId,
 });
 
-async function createSession(name: string, preferFinalResult?: boolean) {
+async function createSession(name: string, cronAnnouncement?: boolean) {
   setRuntimeConfigSnapshot({});
   const root = dirs.make();
   const target = {
@@ -92,8 +89,8 @@ async function createSession(name: string, preferFinalResult?: boolean) {
       storePath: target.storePath,
       persistAssistantTranscript: true,
       abortSignal: abort.signal,
-      ...(preferFinalResult !== undefined && {
-        preferFinalResult,
+      ...(cronAnnouncement !== undefined && {
+        cronAnnouncement,
         terminalReplyExpectation: "optional",
       }),
     });
@@ -107,7 +104,6 @@ async function createSession(name: string, preferFinalResult?: boolean) {
       systemPromptWhen: "never",
     });
     context.backendResolved.bundleMcp = false;
-    // Stop as a user would: only after the reply has reached the live stream.
     const unsubscribe = onAgentEventForRun(runId, (event) => {
       if (stopWhenStreamed && JSON.stringify(event.data).includes(stopWhenStreamed)) {
         abort.abort();
@@ -116,7 +112,6 @@ async function createSession(name: string, preferFinalResult?: boolean) {
     try {
       return await withTestRunAdmission(context.params, async (admitted) => {
         context.params.admittedRunContext = admitted;
-        // Failed and stopped runs reject; history is the observable outcome.
         const operation = runPreparedCliAgent(context);
         return mode === "exit" ? await operation : await operation.catch(() => undefined);
       });
@@ -144,8 +139,6 @@ it("keeps earlier replies across a native session rotation, in native order", as
     reply("native-a", "a-2", "First final."),
     result("native-a", "First final."),
   ]);
-  // The next turn binds a new native Claude session, as a CLI session reset does. Its
-  // narration is recorded before a tool call that Claude keeps only in its own log.
   const narratedAt = Date.now() + 1;
   await session.run([
     init("native-b"),
@@ -162,8 +155,6 @@ it("keeps earlier replies across a native session rotation, in native order", as
     { text: "Checking option two.", stop: "stop" },
     { text: "Second final.", stop: "stop" },
   ]);
-  // chat.history merges canonical rows with the bound native-b log only: each reply shows
-  // once, and the native tool call stays between the narration and the final answer.
   const local = await loadCliSessionHistoryMessages({ sessionTarget: session.target });
   const index = new MemoryCliSessionHistoryIndex();
   index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
@@ -202,8 +193,6 @@ it("keeps the completed reply when the CLI process is killed by Stop", async () 
     "hang",
     "The end was",
   );
-  // A killed local process ends with an abort error, so the cut-off record has no
-  // output to settle; the completed record still survives.
   expect(await session.history()).toEqual([{ text: "Once upon a time.", stop: "aborted" }]);
 });
 
@@ -241,6 +230,8 @@ it.each([
     detail,
   ],
   ["mixed acknowledgement", note, ack + " " + answer, true, [ack + " " + answer]],
+  ["visible closer in announcement", answer, "Done.", true, ["Done."]],
+  ["visible closer without announcement", answer, "Done.", false, [answer + "\n\nDone."]],
   ["announcement", note, answer, true, [answer]],
   ["authored attachment", attachment, answer, true, [attachment + "\n\n" + answer]],
   ["missing native passage", note, answer, true, [answer]],

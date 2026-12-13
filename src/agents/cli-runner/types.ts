@@ -85,7 +85,7 @@ export type RunCliAgentParams = Pick<
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
   disableCliLiveSession?: boolean;
-  preferFinalResult?: boolean;
+  cronAnnouncement?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
   mediaImageLayout?: MediaImageLayout;

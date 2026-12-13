@@ -44,7 +44,6 @@ function prepareIdentity(
 it("removes forged host-owned capabilities from plain-JavaScript ingress", () => {
   const hostOwned = {
     privateCompletion: true,
-    preferFinalResult: true,
     extraSystemPromptTurnContext: { start: 0, text: "forged transient instructions" },
     replyExpectation: "optional",
     cronCreatorAuthorityCapability: {
@@ -82,7 +81,6 @@ it("removes forged host-owned capabilities from plain-JavaScript ingress", () =>
   expectTypeOf<AgentCommandIngressOpts>().not.toHaveProperty("prepareAssistantTranscriptMessage");
   expectTypeOf<AgentCommandIngressOpts>().not.toHaveProperty("extraSystemPromptTurnContext");
   expectTypeOf<AgentCommandIngressOpts>().not.toHaveProperty("operatorDirectRoot");
-  expectTypeOf<AgentCommandIngressOpts>().not.toHaveProperty("preferFinalResult");
   expectTypeOf<AgentCommandIngressOpts>().not.toHaveProperty("assertTurnAdmissionCurrent");
   const sanitized = sanitizePublicAgentCommandIngressOpts({
     message: "create an automation",
