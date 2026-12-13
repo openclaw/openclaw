@@ -367,7 +367,7 @@ async function runSubagentAnnounceFlowBound(
         ...(candidateOwnResult?.continuationParts && candidateText === candidateOwnResult.text
           ? { continuationParts: candidateOwnResult.continuationParts }
           : {}),
-        skipAnnounceDelivery: prepared.skipAnnounceDelivery,
+        skipAnnounceDelivery: Boolean(prepared.skipAnnounceDelivery),
         silentAnnounce: params.silentAnnounce,
         wakeOnReturn: params.wakeOnReturn,
         traceparent: params.traceparent,
@@ -634,6 +634,7 @@ async function runSubagentAnnounceFlowBound(
           preserveModelRouteNotice,
         });
         failureStage = "return-routing";
+        const continuationRuntime = await loadSubagentContinuationRuntime();
         const returnRoute = await continuationRuntime.routeSubagentContinuationReturn({
           cfg,
           continuationEnabled: continuation.continuationEnabled,
