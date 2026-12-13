@@ -25,9 +25,6 @@ export const CHAT_CHANNEL_ORDER = Object.freeze(
   BUNDLED_CHAT_CHANNEL_ENTRIES.map((entry) => entry.id),
 );
 
-/**
- * Alias retained for callers that still refer to chat channel ordering as channel ids.
- */
 export const CHANNEL_IDS = CHAT_CHANNEL_ORDER;
 
 const CHAT_CHANNEL_ALIASES: Record<string, ChatChannelId> = Object.fromEntries(
