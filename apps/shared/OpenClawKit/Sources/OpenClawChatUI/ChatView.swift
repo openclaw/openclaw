@@ -676,15 +676,15 @@ extension OpenClawChatView {
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
         }
-        .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
+        .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
-        .onChange(of: self.viewModel.timelineRevision) { [snapshot = self.readerHistorySnapshot] _, revision in
+        .modifier(ChatTimelineChange(viewModel: self.viewModel) { [snapshot = self.readerHistorySnapshot] _, revision in
             // Sending can release pinned history in the same update. Only navigate using the
             // displayed rows if they still belong to this reader and timeline revision.
             let stillDisplayed = snapshot == self.readerHistorySnapshot && revision == self.viewModel.timelineRevision
             self.handleTimelineChange(rows: stillDisplayed ? transcript.rows : self.transcriptPresentation.rows)
-        }
+        })
         #else
         .onChange(of: self.viewModel.timelineRevision) { _, _ in
             self.handleTimelineChange(rows: self.transcriptPresentation.rows)
@@ -807,7 +807,7 @@ extension OpenClawChatView {
             rows: transcript.rows,
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
+            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let ungroupedLiveCell = cells.last.flatMap { cell in

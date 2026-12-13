@@ -5,24 +5,40 @@ import OSLog
 
 private let cacheLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatTranscriptCache")
 
-/// Canonical gateway evidence must beat a user cancellation synchronously;
-/// actor hops would leave a window where an already-delivered row is hidden.
-private final class CanonicalMessageProofHub: @unchecked Sendable {
+struct CanonicalMessageKeys {
     private static let maxKeys = 512
-    private let lock = NSLock()
     private var keys: [String] = []
 
-    func observe(_ observed: Set<String>) {
+    mutating func observe(_ observed: Set<String>) {
         guard !observed.isEmpty else { return }
-        self.lock.lock()
-        for key in observed.sorted() {
-            self.keys.removeAll(where: { $0 == key })
-            self.keys.append(key)
+        let ordered = observed.sorted()
+        if observed.count <= 8 {
+            for key in ordered {
+                if let index = self.keys.lastIndex(of: key) { self.keys.remove(at: index) }
+            }
+        } else {
+            self.keys.removeAll(where: observed.contains)
         }
+        self.keys.append(contentsOf: ordered)
         if self.keys.count > Self.maxKeys {
             self.keys.removeFirst(self.keys.count - Self.maxKeys)
         }
-        self.lock.unlock()
+    }
+
+    func contains(_ key: String) -> Bool {
+        self.keys.contains(key)
+    }
+}
+
+/// Canonical gateway evidence must beat a user cancellation synchronously;
+/// actor hops would leave a window where an already-delivered row is hidden.
+private final class CanonicalMessageProofHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys = CanonicalMessageKeys()
+
+    func observe(_ observed: Set<String>) {
+        guard !observed.isEmpty else { return }
+        self.lock.withLock { self.keys.observe(observed) }
     }
 
     func lockProofDecision(for key: String) -> Bool {
