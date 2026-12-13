@@ -128,4 +128,15 @@ struct OpenClawToastScheduleTests {
         #expect(counter.runs == 1)
         #expect(presenter.current == nil)
     }
+
+    @Test func `a one-sentence toast reads without a closing period`() {
+        #expect(OpenClawToast.failure("Couldn’t send your message.").text == "Couldn’t send your message")
+        #expect(OpenClawToast.copied("Command copied").text == "Command copied")
+        #expect(OpenClawToast("Couldn’t use the camera.", kind: .error).text == "Couldn’t use the camera")
+        // An ellipsis and a message of more than one sentence keep their punctuation.
+        #expect(OpenClawToast("Saving...").text == "Saving...")
+        #expect(OpenClawToast("Saving…").text == "Saving…")
+        #expect(OpenClawToast.failure("Couldn’t connect. Check this host’s address.").text
+            == "Couldn’t connect. Check this host’s address.")
+    }
 }

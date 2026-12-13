@@ -47,11 +47,18 @@ public struct OpenClawToast {
         action: Action? = nil,
         announcement: String? = nil)
     {
-        self.text = text
+        self.text = Self.phrase(text)
         self.systemImage = systemImage
         self.kind = kind
         self.action = action
         self.announcement = announcement
+    }
+
+    /// A one-sentence toast reads as a phrase, like the status strip and the transcript's lines, so its closing
+    /// period goes. An ellipsis stays, and a message of more than one sentence keeps its punctuation.
+    static func phrase(_ text: String) -> String {
+        guard text.hasSuffix("."), !text.hasSuffix(".."), !text.dropLast().contains(". ") else { return text }
+        return String(text.dropLast())
     }
 
     public static func copied(_ text: String = String(localized: "Copied")) -> OpenClawToast {
