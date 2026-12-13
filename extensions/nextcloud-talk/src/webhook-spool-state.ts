@@ -252,17 +252,24 @@ const NextcloudTalkWebhookPayloadSchema = z.object({
  */
 function substituteUserMentionPlaceholders(
   text: string,
-  parameters: Record<string, unknown> | null,
+  parameters: Record<string, unknown> | Array<unknown> | null,
 ): string {
+  // Talk sends the rich-object parameters map in two shapes: `{key: {...}}`
+  // when the client used mentions, and an EMPTY `[]` array when the message was
+  // plain text. An array has no named keys, so it simply yields no mentions —
+  // but it must still count as a valid rich envelope, otherwise the decoded
+  // message text stays wrapped in JSON and text patterns can never match.
+  const lookupParameters = Array.isArray(parameters) ? null : parameters;
   return text.replace(/\{([^{}]+)\}/gu, (placeholder, key: string) => {
-    const parameter = parameters && Object.hasOwn(parameters, key) ? parameters[key] : undefined;
+    const parameter =
+      lookupParameters && Object.hasOwn(lookupParameters, key) ? lookupParameters[key] : undefined;
     return isRecord(parameter) && parameter.type === "user" && typeof parameter.name === "string"
       ? `@${parameter.name}`
       : placeholder;
   });
 }
 
-function resolveMentionTextFromContent(content: string): string | undefined {
+export function resolveMentionTextFromContent(content: string): string | undefined {
   if (!content.startsWith("{")) {
     return undefined;
   }
@@ -272,8 +279,9 @@ function resolveMentionTextFromContent(content: string): string | undefined {
   } catch {
     return undefined;
   }
-  const parameters = isRecord(contentRecord.parameters) ? contentRecord.parameters : null;
-  if (!parameters) {
+  const rawParameters = contentRecord.parameters;
+  const parameters = Array.isArray(rawParameters) || isRecord(rawParameters) ? rawParameters : null;
+  if (parameters === null) {
     return undefined;
   }
   const message = typeof contentRecord.message === "string" ? contentRecord.message : "";
