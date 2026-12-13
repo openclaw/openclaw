@@ -282,9 +282,19 @@ describe("prompt cache request observer", () => {
     expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
   });
 
-  it.each([false, true])(
-    "derives the same session total across Anthropic counter partitions (inclusive: %s)",
-    (inclusive) => {
+  const nullPrompt = {
+    input_tokens: null,
+    cache_read_input_tokens: null,
+    cache_creation_input_tokens: null,
+  };
+  it.each([
+    [false, {}],
+    [true, {}],
+    [false, nullPrompt],
+    [true, nullPrompt],
+  ] as const)(
+    "derives the same session total across Anthropic counter partitions (inclusive: %s, absent: %j)",
+    (inclusive, absent) => {
       const anthropicModel = { compat: { inputTokensIncludeCacheRead: inclusive } };
       const iteration = {
         input_tokens: inclusive ? 6050 : 50,
@@ -304,14 +314,19 @@ describe("prompt cache request observer", () => {
         );
         applyAnthropicMessageDeltaUsage(
           usage,
-          { ...delta, iterations: [iteration] },
+          { ...absent, ...delta, iterations: [iteration] },
           prompt,
           anthropicModel,
         );
         const total = () => deriveSessionTotalTokens({ lastCallUsage: normalizeUsage(usage) });
         expect(total(), `partition ${mask}`).toBe(6058);
         for (const output of [20, 20, 25]) {
-          applyAnthropicMessageDeltaUsage(usage, { output_tokens: output }, prompt, anthropicModel);
+          applyAnthropicMessageDeltaUsage(
+            usage,
+            { ...absent, output_tokens: output },
+            prompt,
+            anthropicModel,
+          );
           expect(total(), `partition ${mask}`).toBe(6050 + output);
         }
       }

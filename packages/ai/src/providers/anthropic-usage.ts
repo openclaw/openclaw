@@ -180,7 +180,7 @@ const streamUsage = new WeakMap<Usage, AnthropicStreamUsage>();
 
 function recordStreamCounters(stream: AnthropicStreamUsage, usage: AnthropicUsagePayload) {
   for (const [key, field] of STREAM_COUNTERS) {
-    if (usage[field] === undefined) {
+    if (usage[field] === undefined || (key !== "output" && usage[field] === null)) {
       continue;
     }
     const value = readAnthropicUsageTokenCount(usage[field]);

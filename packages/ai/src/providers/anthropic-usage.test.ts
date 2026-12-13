@@ -250,6 +250,7 @@ describe("Anthropic usage", () => {
     it.each([
       ["measured zero", 0, 70],
       ["omitted", undefined, 58],
+      ["null", null, 58],
       ["invalid", -1, 58],
     ] as const)(
       "distinguishes %s from a defaulted zero in a split iteration",
