@@ -169,32 +169,33 @@ export function resolveServiceEntrypoint(
   if (entrypointIndex === undefined) {
     return undefined;
   }
-  const entrypoint = command.programArguments[entrypointIndex];
+  let entrypoint = command.programArguments[entrypointIndex];
   if (!entrypoint) {
     return undefined;
   }
-  if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
-    // The release launcher starts the release its link selects, and so does a converted
-    // tree's entry, which forwards to that launcher.
-    return (
-      resolveGitReleaseEntrypointForLauncher(entrypoint) ??
-      resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??
-      entrypoint
-    );
+  if (!path.isAbsolute(entrypoint) && !path.win32.isAbsolute(entrypoint)) {
+    const cwd = command.workingDirectory?.trim();
+    if (cwd && path.isAbsolute(cwd)) {
+      entrypoint = path.resolve(cwd, entrypoint);
+    } else if (cwd && path.win32.isAbsolute(cwd)) {
+      entrypoint = path.win32.resolve(cwd, entrypoint);
+    } else {
+      return undefined;
+    }
   }
-  // Service managers resolve relative commands against their configured
-  // working directory; without an absolute base, ownership is ambiguous.
-  const workingDirectory = command.workingDirectory?.trim();
-  if (!workingDirectory) {
-    return undefined;
-  }
-  if (path.isAbsolute(workingDirectory)) {
-    return path.resolve(workingDirectory, entrypoint);
-  }
-  if (path.win32.isAbsolute(workingDirectory)) {
-    return path.win32.resolve(workingDirectory, entrypoint);
-  }
-  return undefined;
+  return (
+    resolveGitReleaseEntrypointForLauncher(entrypoint) ??
+    resolveGitReleaseEntrypointForForwardingTree(entrypoint) ??
+    entrypoint
+  );
+}
+
+export function resolveServiceRuntimeArguments(programArguments: string[]): string[] {
+  const index = resolveServiceEntrypointIndex(programArguments);
+  const entrypoint = resolveServiceEntrypoint({ programArguments });
+  return index !== undefined && entrypoint
+    ? programArguments.with(index, entrypoint)
+    : programArguments;
 }
 
 /** The physical program a service starts, not the release a resident launcher would select. */

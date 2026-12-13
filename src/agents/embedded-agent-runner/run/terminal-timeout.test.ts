@@ -114,7 +114,7 @@ beforeEach(() => vi.clearAllMocks());
 it.each(["compaction", "tool_execution"] as const)(
   "keeps an unfinished %s timeout out of successful command settlement",
   async (phase) => {
-    const explanation = phase === "compaction" ? "compaction" : "unknown outcome";
+    const explanation = phase === "compaction" ? "Check what already happened" : "unknown outcome";
     const { result } = await resolveTerminal({
       terminal: { kind: "timeout", phase, source: "runtime", aborted: true },
     });
@@ -162,6 +162,66 @@ it.each(["compaction", "tool_execution"] as const)(
     expect(result.meta.providerStarted).toBeUndefined();
     expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
     expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a completed answer from masking a final tool-execution timeout", async () => {
+  const text = "The command is done.";
+  const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
+  const { result } = await resolveTerminal({
+    terminal: { ...timeoutTerminal, source: "run_budget" },
+    promptTimeoutOutcome: { replayInvalid: true },
+    assistantTexts: [text],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+  });
+
+  expect(result.meta).toMatchObject({
+    timeoutPhase: "tool_execution",
+    replayInvalid: true,
+    error: { kind: "incomplete_turn", fallbackSafe: false },
+  });
+  expect(result.payloads).toContainEqual({
+    text: expect.stringContaining("Tool execution timed out"),
+    isError: true,
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+  expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+});
+
+it("reports a final compaction timeout even when a child owes a completion", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { ...timeoutTerminal, phase: "compaction", source: "run_budget" },
+    promptTimeoutOutcome: { replayInvalid: true },
+    acceptedSessionSpawns: [child(true)],
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+  expect(result.meta.timeoutPhase).toBeUndefined();
+});
+
+it.each([true, false])(
+  "keeps compaction retry guidance consistent with replayInvalid=%s",
+  async (replayInvalid) => {
+    const { result } = await resolveTerminal({
+      terminal: { ...timeoutTerminal, phase: "compaction", source: "run_budget" },
+      promptTimeoutOutcome: { replayInvalid },
+    });
+    const text = result.payloads?.find((payload) => payload.isError)?.text;
+    expect(text).toBe(
+      replayInvalid
+        ? "This request timed out. Check what already happened before trying again."
+        : "Context compaction timed out before a response was generated. Please try again.",
+    );
+    expect(result.meta).toMatchObject({
+      replayInvalid,
+      error: { message: text, fallbackSafe: false },
+    });
+    expect(result.meta.timeoutPhase).toBeUndefined();
   },
 );
 

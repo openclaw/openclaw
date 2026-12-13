@@ -48,7 +48,7 @@ function createWorkerGitView(workspaceRoot, admittedBase, viewParent, origin) {
 }
 `;
 
-export const WORKER_GIT_INSPECTION_JS = String.raw`const os = require("node:os");
+const WORKER_GIT_INSPECTION_JS = String.raw`const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const [root, baseCommit, operation] = process.argv.slice(1);
 ${WORKER_STANDALONE_GIT_VIEW_JS}

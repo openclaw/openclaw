@@ -225,20 +225,42 @@ it.each([
   ]);
 });
 
-it.each([{ args: [] }, { args: ["--owner"] }])(
-  "preserves an existing owner without printing a bootstrap hint (flags: $args)",
-  async ({ args }) => {
+it.each([
+  { name: "without --owner", args: [], existingOwner: "discord:999", suggestedOwners: null },
+  {
+    name: "with an owner on another channel",
+    args: ["--owner"],
+    existingOwner: "discord:999",
+    suggestedOwners: '["discord:999","telegram:123"]',
+  },
+  {
+    name: "with an owner on another account",
+    args: ["--owner", "--account", "personal"],
+    existingOwner: "account:telegram:work:111",
+    suggestedOwners: '["account:telegram:work:111","account:telegram:personal:123"]',
+  },
+])(
+  "preserves the configured owners and reports the approval $name",
+  async ({ args, existingOwner, suggestedOwners }) => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const snapshot = configSnapshot(["discord:999"]);
-    readConfigFileSnapshotForWrite.mockResolvedValueOnce(snapshot);
-    mocks.readRuntimeConfig.mockResolvedValueOnce(snapshot.snapshot.sourceConfig);
+    const snapshot = configSnapshot([existingOwner]);
+    readConfigFileSnapshotForWrite.mockResolvedValue(snapshot);
+    mocks.readRuntimeConfig.mockResolvedValue(snapshot.snapshot.sourceConfig);
 
     await runPairing("approve", "telegram", "ABCDEFGH", ...args);
 
     expect(replaceConfigFile).not.toHaveBeenCalled();
-    expect(log.mock.calls).toEqual([
-      [`${theme.success("Approved")} ${theme.muted("telegram")} sender ${theme.command("123")}.`],
-    ]);
+    const lines = [
+      `${theme.success("Approved")} ${theme.muted("telegram")} sender ${theme.command("123")}.`,
+    ];
+    if (suggestedOwners) {
+      lines.push(
+        "No command owner added because one is already configured. Ask the operator to run `openclaw config set commands.ownerAllowFrom '" +
+          suggestedOwners +
+          "'` in a terminal to make this sender a command owner.",
+      );
+    }
+    expect(log.mock.calls).toEqual(lines.map((line) => [line]));
   },
 );
 

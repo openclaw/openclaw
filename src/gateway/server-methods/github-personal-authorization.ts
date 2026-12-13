@@ -11,7 +11,10 @@ import {
   prepareGitHubPublicationSession,
 } from "../github-publication-availability.js";
 import { GitHubPublicationSessionChangedError } from "../github-publication-failure.js";
-import { prepareGitHubPublicationRequesterV2 } from "../github-publication-requester.js";
+import {
+  admitGitHubPublicationRequester,
+  type GitHubPublicationRequestOptions,
+} from "../github-publication-requester.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import type { SessionMutationTarget } from "../session-mutation-authorization-error.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -329,7 +332,7 @@ async function bindPersonalGitHubSessionAction(
 
 /** Retain the authenticated policy owner for worker commits as well as immediate effects. */
 export async function preparePersonalGitHubSessionActionV2(
-  options: Request & Parameters<typeof prepareGitHubPublicationRequesterV2>[0],
+  options: Request & GitHubPublicationRequestOptions,
   target: SessionMutationTarget,
 ): Promise<{ action: PersonalGitHubSessionActionV2; release: () => void }> {
   const personal = await preparePersonalProfileAction(options, "operator.write");
@@ -340,7 +343,7 @@ export async function preparePersonalGitHubSessionActionV2(
   );
   const { action } = bound;
   try {
-    const admitted = await prepareGitHubPublicationRequesterV2(options, action);
+    const admitted = await admitGitHubPublicationRequester(action, { request: options });
     try {
       action.assertCurrent();
       return {

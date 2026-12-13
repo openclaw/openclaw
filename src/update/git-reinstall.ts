@@ -87,16 +87,20 @@ async function prepare() {
       "Could not check which release the saved Gateway will start. Run openclaw gateway status --deep, then retry.",
     );
   }
-  const root = service.layout?.packageRootReal;
   if (service.targetRole === "diagnostic-only" || !stopped(service) || !service.command) {
     return undefined;
   }
-  if (!root) {
+  let layout = service.layout;
+  if (!layout?.packageRootReal && layout?.entrypoint?.endsWith(`/${GIT_RELEASE_LAUNCHER}`)) {
+    const { summarizeGatewayServiceLayout } = await import("../daemon/service-layout.js");
+    layout = await summarizeGatewayServiceLayout(service.command);
+  }
+  if (!layout?.packageRootReal) {
     throw new Error(
       "Could not find the release directory for the saved Gateway. Run openclaw gateway status --deep and check the saved command before retrying.",
     );
   }
-  const entry = service.layout?.entrypoint;
+  const { entrypoint: entry, packageRootReal: root } = layout;
   if (
     !entry ||
     !service.command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER)
