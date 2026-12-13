@@ -3569,6 +3569,12 @@ CLI
       EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > profile.log || { cat profile.log; exit 1; }
       test -s prepared
       test ! -e wrong-state
+      rm prepared "$prefix/releases/.trial"
+      cp service-env.json matching-profile.json
+      node -e 'const env=require("./service-env.json"); delete env.OPENCLAW_PROFILE; require("fs").writeFileSync("service-env.json",JSON.stringify(env))'
+      EXPECT_PROFILE=1 prepare_stopped_git_gateway node "$PWD/linked"
+      test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
+      mv matching-profile.json service-env.json
       rm "$release/src/update/git-reinstall.ts"
       mkdir -p "$release/dist"
       cp linked/dist/entry.js "$release/dist/entry.js"
@@ -3579,7 +3585,7 @@ CLI
       grep -Fxq "$release/dist/entry.js update" runtime-calls
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       grep -Fq "Skipping gateway health check" fallback.log
-      printf '{"commit":"%s"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
+      printf '{"commit":"%s","buildId":"selected-build"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
       cat > "$release/dist/entry.js" <<'CLI'
 import fs from "node:fs";
 fs.writeFileSync("maintenance", "");
@@ -3591,6 +3597,15 @@ CLI
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked"
+      printf '{"pending":false,"attempts":1,"previous":"%s","target":"%s","buildId":"selected-build"}' "$HOME/former-package" "$release" > "$prefix/releases/.trial"
+      cp "$prefix/releases/.trial" saved-trial
+      prepare_stopped_git_gateway node "$PWD/linked" || { echo "refused selected legacy build"; exit 1; }
+      cp "$project/src/update/git-reinstall.ts" "$release/src/update/"
+      prepare_stopped_git_gateway node "$PWD/linked" || { echo "refused selected build with update helper"; exit 1; }
+      rm "$release/src/update/git-reinstall.ts"
+      cmp saved-trial "$prefix/releases/.trial"
+      sed 's/selected-build/stale-build/' saved-trial > "$prefix/releases/.trial"
+      if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       node -e 'const s=require("./status.json");s.service.command.workingDirectory=process.argv[1];s.service.command.programArguments[1]="./openclaw-launcher.mjs";s.service.layout={entrypoint:process.argv[1]+"/openclaw-launcher.mjs"};require("fs").writeFileSync("status.json",JSON.stringify(s))' "$prefix"
       printf '{"pending":true,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1

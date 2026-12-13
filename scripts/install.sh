@@ -4081,10 +4081,11 @@ prepare_stopped_git_gateway() {
                 if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected === revision;
                 if (!trial.buildId || !trial.target) return false;
                 let base = prefix;
-                if (!trial.phase && trial.pending && trial.previous) {
+                if (!trial.phase && trial.previous) {
                     if (!fs.existsSync(path.join(prefix, "openclaw"))) base = path.join(prefix, "lib/node_modules");
                     const link = fs.readlinkSync(path.join(base, "openclaw"));
-                    if (path.resolve(base, link) !== path.resolve(base, trial.previous)) return false;
+                    const expected = trial.pending ? trial.previous : trial.target;
+                    if (trial.restoring || trial.attempts >= 2 || path.resolve(base, link) !== path.resolve(base, expected)) return false;
                 } else if (trial.phase !== "pending") return false;
                 const next = build(path.resolve(base, trial.target));
                 return next?.commit === revision && next.buildId === trial.buildId;
