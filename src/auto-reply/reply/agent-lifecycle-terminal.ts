@@ -22,6 +22,7 @@ import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
+import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -230,6 +231,18 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
+      if (terminalPhase === "error" && isFailoverError(terminalValue)) {
+        const observation = isRecord(data.errorObservation) ? data.errorObservation : {};
+        const rateLimitResetAt = resolveCronRateLimitResetAt(terminalValue);
+        if (rateLimitResetAt !== undefined || observation.rateLimitResetAt !== undefined) {
+          data.errorObservation = {
+            ...observation,
+            provider: terminalValue.provider ?? observation.provider,
+            failoverReason: terminalValue.reason,
+            rateLimitResetAt,
+          };
+        }
+      }
       // Admission also has a run ID. Only the backend start identifies an executing attempt at shutdown.
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;

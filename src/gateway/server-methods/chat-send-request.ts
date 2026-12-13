@@ -19,6 +19,7 @@ import type {
   ChatSendParamsSchema,
   QueueMode,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
@@ -27,7 +28,6 @@ import {
   formatChatWorkContext,
   type AttachedChatWorkContext,
 } from "../../chat/work-context.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import { captureSessionWorkTarget } from "../../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
@@ -49,7 +49,6 @@ import {
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
 import { gatewayInputOriginScopeError } from "../operator-refusal.js";
-import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
@@ -60,7 +59,6 @@ import {
 } from "./chat-origin-routing.js";
 import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
-import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 // TypeBox validates these string enums narrowly but infers them as string.
@@ -90,7 +88,10 @@ export type NormalizedChatSendRequest = {
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  goalOperation?: SessionGoalOperation & { action: "start" | "resume" };
+  goalStart?: Pick<SessionGoal, "objective"> & {
+    expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
+  };
+  goalContinuation?: true;
   chatSendReceivedAtMs: number;
   clientInfo?: GatewayClientInfo;
   supportsTaskSuggestions: boolean;
@@ -139,7 +140,7 @@ export function applyChatSendParticipation(
 ): NormalizeChatSendRequestResult {
   const { p } = request;
   if (
-    request.goalOperation ||
+    request.goalContinuation ||
     p.intent ||
     request.providerReviewAcknowledgment ||
     p.deliver === true ||
@@ -177,7 +178,7 @@ export function normalizeChatSendRequest(params: {
     "consultThinkingLevel" | "consultFastMode"
   >;
   activeSteer?: { runId: string; profileId: string };
-  goalResume?: SessionGoalOperation & { action: "resume" };
+  goalContinuation?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
 }): NormalizeChatSendRequestResult | Promise<NormalizeChatSendRequestResult> {
   const chatSendReceivedAtMs = performance.now();
@@ -307,7 +308,7 @@ export function normalizeChatSendRequest(params: {
     return systemReceiptResult;
   }
 
-  const hasGoalOperation = params.goalResume !== undefined || p.intent !== undefined;
+  const hasGoalOperation = params.goalContinuation === true || p.intent !== undefined;
   const commandInterpretationSuppressed =
     suppressCommandInterpretation ||
     widgetPromptSuppression ||
@@ -316,7 +317,7 @@ export function normalizeChatSendRequest(params: {
     params.activeSteer !== undefined;
   // This text comes from the current provider review, not a browser-supplied command.
   const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
-  const systemInputProvenance = params.goalResume
+  const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
   if (!params.trustedSystemInput && isProgressCardRefreshInputProvenance(systemInputProvenance)) {
@@ -445,7 +446,17 @@ export function normalizeChatSendRequest(params: {
     ...(params.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: params.providerReviewAcknowledgment }
       : {}),
-    ...(params.goalResume ? { goalOperation: params.goalResume } : {}),
+    ...(params.goalContinuation ? { goalContinuation: true } : {}),
+    ...(p.intent && !params.goalContinuation
+      ? {
+          goalStart: {
+            objective: p.message,
+            ...(p.intent.expectedCompletedGoal
+              ? { expectedCompletedGoal: p.intent.expectedCompletedGoal }
+              : {}),
+          },
+        }
+      : {}),
     explicitOrigin: explicitOriginResult.value,
     inboundMessage: modelMessage,
     ...(workContext ? { workContext } : {}),
@@ -487,23 +498,6 @@ export function normalizeChatSendRequest(params: {
     const request: NormalizedChatSendRequest = key
       ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
       : value;
-    if (p.intent && !params.goalResume) {
-      const goalStart = {
-        action: "start" as const,
-        operationId: p.idempotencyKey,
-        issuedAtMs: p.intent.issuedAtMs,
-        objective: p.message,
-        ...(p.intent.expectedCompletedGoal
-          ? { expectedCompletedGoal: p.intent.expectedCompletedGoal }
-          : {}),
-      };
-      return fingerprintSessionGoalRequest([p, hasGatewayAdminScope(client)]).then(
-        (requestFingerprint) => ({
-          ok: true,
-          value: { ...request, goalOperation: { ...goalStart, requestFingerprint } },
-        }),
-      );
-    }
     return { ok: true as const, value: request };
   });
 }

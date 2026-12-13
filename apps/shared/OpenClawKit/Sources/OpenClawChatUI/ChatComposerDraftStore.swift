@@ -49,7 +49,7 @@ enum OpenClawChatOutboxMoveResult: Equatable, Sendable {
 /// the stored attachments it carried.
 struct OpenClawChatComposerDraftConsumption: Equatable, Sendable {
     let draftKey: String
-    let revision: UInt64
+    let revision: UInt64?
     let attachmentPositions: [Int]
 }
 
@@ -171,6 +171,18 @@ extension OpenClawChatSQLiteTranscriptCache {
                     updated_at = excluded.updated_at
                 """,
                 arguments: [gatewayID, key, text, Int64(bitPattern: revision), Date().timeIntervalSince1970])
+            try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
+        }
+    }
+
+    func retireSubmittedDraftText(_ text: String, key: String, revision: UInt64) async {
+        await self.writeComposerDraft("retire submitted text") { db, gatewayID in
+            try db.execute(
+                sql: """
+                UPDATE composer_drafts SET text = '', updated_at = ?
+                WHERE gateway_id = ? AND draft_key = ? AND revision = ? AND text = ?
+                """,
+                arguments: [Date().timeIntervalSince1970, gatewayID, key, Int64(bitPattern: revision), text])
             try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
         }
     }
@@ -352,17 +364,14 @@ extension OpenClawChatSQLiteTranscriptCache {
                 """,
                 arguments: [gatewayID, consumption.draftKey, position])
         }
-        try db.execute(
-            sql: """
-            UPDATE composer_drafts SET text = '', updated_at = ?
-            WHERE gateway_id = ? AND draft_key = ? AND revision <= ?
-            """,
-            arguments: [
-                Date().timeIntervalSince1970,
-                gatewayID,
-                consumption.draftKey,
-                Int64(bitPattern: consumption.revision),
-            ])
+        if let revision = consumption.revision {
+            try db.execute(
+                sql: """
+                UPDATE composer_drafts SET text = '', updated_at = ?
+                WHERE gateway_id = ? AND draft_key = ? AND revision <= ?
+                """,
+                arguments: [Date().timeIntervalSince1970, gatewayID, consumption.draftKey, Int64(bitPattern: revision)])
+        }
         try self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: consumption.draftKey)
     }
 

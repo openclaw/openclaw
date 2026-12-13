@@ -560,7 +560,7 @@ export class GatewayProtocolClient<TPlan> {
     if (!isGatewayResponseFrame(parsed)) {
       return;
     }
-    this.opts.onActivity?.();
+    this.opts.onActivity?.(parsed.id);
     this.requests.handleResponse(parsed);
   }
 

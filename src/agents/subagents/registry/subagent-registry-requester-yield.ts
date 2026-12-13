@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { promoteGoalContinuationYield } from "../../../auto-reply/reply/goal-continuation-return.js";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -279,6 +278,40 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     });
   }
   return children.toSorted((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+}
+
+/**
+ * Requester runs that spawned the children a yield of this session waits on, read from that
+ * roster. Once the spawning turn yields, its run moves from each child to the frozen batch
+ * wake. Undefined when a child has no recorded spawning run or no completion owner. A child
+ * paused for a message resumes nothing until one arrives, so it awaits no spawning run.
+ */
+export function listAwaitedSubagentSpawningRunIds(params: {
+  requesterSessionKey: string;
+  requesterAgentId: string;
+}): ReadonlySet<string> | undefined {
+  const runIds = new Set<string>();
+  for (const child of listUnsettledRequesterChildrenInRuns({ ...params, runs: subagentRuns })) {
+    // A retired member can still resume its wake to report failure: it stays in the roster.
+    const entry = subagentRuns.get(child.runId);
+    if (!entry || subagentRuns.isCompletionAuthorityRetired(entry)) {
+      return undefined;
+    }
+    if (child.state === "paused") {
+      continue;
+    }
+    const wake = entry.requesterSettleWake;
+    const runId =
+      entry.requesterTurnRunId ??
+      (wake?.requesterYieldBatch === true && wake.batchRunIds?.includes(entry.runId)
+        ? wake.requesterRunId
+        : undefined);
+    if (!runId) {
+      return undefined;
+    }
+    runIds.add(runId);
+  }
+  return runIds;
 }
 
 /** Completion children that a requester turn still claims. */
@@ -621,7 +654,6 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       const entries = children(members);
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });
-      promoteGoalContinuationYield({ requesterTurnRunId, entries, rearmGeneration });
       promoteRequesterCronAuthority({ requesterTurnRunId, batch: entries, rearmGeneration });
       if (rearmGeneration !== undefined && params.requesterAgentId) {
         promoteRequesterFinalAttachment({

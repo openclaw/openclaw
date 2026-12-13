@@ -30,6 +30,7 @@ import {
   bindGatewayConnectOperatorAccess,
   prepareGatewayConnectOperatorAccess,
 } from "./connect-operator-access.js";
+import { isPersonalCredentialUi } from "./connect-policy.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
@@ -199,7 +200,9 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       handler: Pick<GatewayConnectPhaseContext["handler"], "connId" | "logWsControl">;
     };
   state: Pick<DeviceAuthorizedGatewayConnect, "authResult" | "role" | "authMethod"> &
-    Partial<Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat">>;
+    Partial<
+      Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat" | "isNativeAppUi">
+    >;
   ownerProfileExpected: boolean;
   /** Effective connection scopes; hello publishes the activity viewer they imply. */
   connectionScopes: readonly string[];
@@ -253,11 +256,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
   }
   const profileRequired =
     Boolean(state.authResult.delegation) ||
-    Boolean(
-      state.role === "operator" &&
-      (state.isBrowserOperatorUi || state.isWebchat) &&
-      authenticatedUserId,
-    ) ||
+    Boolean(state.role === "operator" && isPersonalCredentialUi(state) && authenticatedUserId) ||
     isNamedOperatorRoleEnforcementEnabled(context.configSnapshot) ||
     Boolean(context.configSnapshot.gateway?.openclawId?.enabled) ||
     hasGatewayOperatorAccessPolicies(context.configSnapshot, {

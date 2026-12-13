@@ -3281,6 +3281,8 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.10",
+                  "releases/2026.12.9",
                   "releases/2026.12.8",
                   "releases/2026.12.7",
                   "releases/2026.12.6",

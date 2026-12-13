@@ -14,6 +14,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
+  resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
 import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
@@ -77,7 +78,7 @@ async function selectIrohArtifact(
   }
   return {};
 }
-/** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
+/** One deadline includes fetch, dependencies and the runtime build, including opt-in iroh. */
 export async function prepareGit(params: {
   checkout: string;
   runningRoot: string;
@@ -91,7 +92,7 @@ export async function prepareGit(params: {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
   const env = {
-    ...process.env,
+    ...resolveGitUpdateCommandEnv(process.env),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.

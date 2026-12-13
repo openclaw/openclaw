@@ -421,10 +421,14 @@ export async function extractStructuredWithModel(params: ExtractStructuredWithMo
 }
 
 export async function describeVideoFile(
-  params: DescribeVideoFileParams,
+  params: DescribeVideoFileParams & Pick<MediaRequestOverrides, "resolveModelRequest">,
   execution?: MediaExecutionContext,
 ): Promise<RunMediaUnderstandingFileResult> {
-  return await runFile({ ...params, capability: "video" }, {}, execution);
+  return await runFile(
+    { ...params, capability: "video" },
+    { resolveModelRequest: params.resolveModelRequest },
+    execution,
+  );
 }
 
 /** Prepares the largest input that any configured transcription fallback can accept. */

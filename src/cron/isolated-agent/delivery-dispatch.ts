@@ -26,7 +26,10 @@ import type {
   DispatchCronDeliveryParams,
   DispatchCronDeliveryState,
 } from "./delivery-dispatch-types.js";
-import { normalizeDirectCronDeliveryPayloads } from "./delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "./delivery-payload-normalization.js";
 import { requiresExternalCronDelivery } from "./delivery-target.js";
 import { pickSummaryFromOutput } from "./helpers.js";
 import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
@@ -198,7 +201,9 @@ export async function dispatchCronDelivery(
         synthesizedText,
       });
       if (normalized.kind === "deliver") {
-        const error = await commitExecutionResult(normalized.payload);
+        const error = await commitExecutionResult(
+          labelCronDeliveryPayloads(normalized.payload, params.job),
+        );
         if (error) {
           return finish({ kind: "error", error });
         }
@@ -345,6 +350,7 @@ export async function dispatchCronDelivery(
         cfg: params.cfgWithAgentDefaults,
         agentId: params.agentId,
         jobId: params.job.id,
+        jobName: params.job.name,
         target: {
           ...params.resolvedDelivery,
           sessionKey: params.runSessionKey,
@@ -387,6 +393,7 @@ export async function dispatchCronDelivery(
       });
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
+        diagnostics = mergeCronRunDiagnostics(diagnostics, sent.diagnostics);
       }
       record(
         sent.status === "sent"
@@ -472,7 +479,7 @@ export async function dispatchCronDelivery(
         jobId: params.job.id,
         runStartedAt: params.runStartedAt,
         conversation,
-        payloads: deliveryPayloads,
+        payloads: labelCronDeliveryPayloads(deliveryPayloads, params.job),
         signal: params.abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });

@@ -23,7 +23,8 @@ extension OpenClawChatViewModel {
     }
 
     public var canSend: Bool {
-        !self.usesWebConversation &&
+        if self.usesSuggestionComposer { return self.canSubmitSuggestion }
+        return !self.usesWebConversation &&
             !isSubmittingDraft &&
             !isSending &&
             self.composerPreparationAllowsSend &&
@@ -41,7 +42,7 @@ extension OpenClawChatViewModel {
     }
 
     var canChooseSendMode: Bool {
-        self.hasBlockingRunActivity && self.canSend &&
+        !self.usesSuggestionComposer && self.hasBlockingRunActivity && self.canSend &&
             !Self.isSlashCommandDraft(self.input.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -97,6 +98,7 @@ extension OpenClawChatViewModel {
     @discardableResult
     public func send(queueMode: OpenClawChatQueueMode? = nil) -> Task<Void, Never>? {
         guard !self.usesWebConversation else { return nil }
+        if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.
         guard let draft = captureSendDraft(queueMode: queueMode) else { return nil }
@@ -352,6 +354,7 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        var isRecalled = false
         /// People picked in the composer; spans are found in the text that is actually sent.
         var isImageComment = false
         var imageSourceMessageID: String?
@@ -566,6 +569,7 @@ extension OpenClawChatViewModel {
             composerRevision: composerRevision(for: sessionKey),
             optimisticMessageID: localSessionCommands.contains(trimmed.lowercased()) ? nil : UUID(),
             isDraftStored: composerDraftKey != nil)
+        draft.isRecalled = self.inputHistoriesBySession[draft.composerSessionKey]?.isRecalling == true
         draft.mentionPicks = Self.isSlashCommandDraft(trimmed) ? [] : self.composerMentionPicks
         return draft
     }
@@ -656,7 +660,7 @@ extension OpenClawChatViewModel {
             id: draft.sendID,
             text: draft.outgoingMessageText,
             draftInput: draft.isImageComment ? nil : draft.input,
-            draftRevision: draft.composerRevision,
+            draftRevision: draft.isRecalled ? nil : draft.composerRevision,
             draftComposerKey: draft.composerSessionKey,
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
@@ -976,7 +980,7 @@ extension OpenClawChatViewModel {
         self.recordSuccessfulInput(
             draft.trimmed,
             transcriptEcho: draft.outgoingMessageText,
-            submittedRevision: draft.composerRevision,
+            submittedRevision: draft.isRecalled ? nil : draft.composerRevision,
             sessionKey: draft.composerSessionKey)
         self.consumeReplyTarget(draft.replyTarget, sessionKey: draft.composerSessionKey)
     }

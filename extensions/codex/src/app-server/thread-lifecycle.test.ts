@@ -2628,7 +2628,47 @@ describe("resolveCodexAppServerReasoningEffort (#71946)", () => {
   });
 });
 
-describe("native Codex Ultra turn mapping", () => {
+describe("native Codex turn modes", () => {
+  it("does not silently replace a withdrawn Persistent selection", () => {
+    expect(() =>
+      resolveCodexAppServerReasoningEffort({
+        modelId: "gpt-6.3-astra",
+        thinkLevel: "persistent",
+        supportedReasoningEfforts: ["medium", "high"],
+      }),
+    ).toThrow(/does not list Persistent/);
+  });
+  it.each(["xhigh", "max", "ultra", "persistent"] as const)(
+    "passes Astra's resolved %s to both turn settings",
+    async (thinkLevel) => {
+      const modelId = "gpt-6.3-astra";
+      const params = createAttemptParams({ provider: "openai", modelId });
+      params.thinkLevel = thinkLevel;
+      params.model = {
+        ...createCodexTestModel("openai"),
+        id: modelId,
+        compat: {
+          supportedReasoningEfforts: [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+          ],
+        },
+      };
+      const request = await buildTurnStartParams(params, {
+        threadId: "thread-astra",
+        cwd: "/repo",
+        appServer: createAppServerOptions() as never,
+      });
+      expect(request.effort).toBe(thinkLevel);
+      expect(request.collaborationMode?.settings.reasoning_effort).toBe(thinkLevel);
+    },
+  );
+
   it("preserves resolved ultra for gpt-5.6-sol with direct OpenAI API metadata", async () => {
     const modelId = "gpt-5.6-sol";
     const params = createAttemptParams({

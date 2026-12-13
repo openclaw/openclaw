@@ -18,6 +18,7 @@ import {
   type OperatorRoleSubject,
 } from "../../operator-role-enforcement.js";
 import type { GatewayWsClient } from "../ws-types.js";
+import { isPersonalCredentialUi } from "./connect-policy.js";
 import type {
   GatewayConnectPhaseContext,
   AuthenticatedGatewayConnect,
@@ -29,6 +30,7 @@ type DeviceTokenInputs = Pick<
   | "role"
   | "device"
   | "isBrowserOperatorUi"
+  | "isNativeAppUi"
   | "isControlUi"
   | "isWebchat"
   | "trustedProxyAuthOk"
@@ -197,8 +199,7 @@ export function createGatewayConnectDeviceTokenPreparation(
       role === "operator" &&
       authResult.openclawId?.kind !== "owner" &&
       Boolean(
-        authResult.deviceTokenPerson ||
-        ((state.isBrowserOperatorUi || state.isWebchat) && authResult.user?.trim()),
+        authResult.deviceTokenPerson || (isPersonalCredentialUi(state) && authResult.user?.trim()),
       );
     const tokenless = Boolean(
       state.remoteIngressPrincipal ||

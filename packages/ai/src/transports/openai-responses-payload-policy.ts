@@ -79,14 +79,15 @@ export function isOpenAIResponsesApi(api: string | null | undefined): boolean {
   return api != null && OPENAI_RESPONSES_APIS.has(api);
 }
 
-function readCompatPayloadBoolean(
+export function readCompatPayloadBoolean(
   compat: unknown,
   key:
     | "cachesInstructions"
     | "supportsInstructions"
     | "supportsPromptCacheKey"
     | "supportsResponsesContinuation"
-    | "supportsStore",
+    | "supportsStore"
+    | "supportsTopP",
 ): boolean | undefined {
   if (!compat || typeof compat !== "object") {
     return undefined;
@@ -193,6 +194,16 @@ function resolveOpenAIRequestedServiceTier(
         : explicitTier
           ? "default"
           : undefined;
+}
+
+/** The service tier a request asks for on this route, before model tier restrictions apply. */
+export function resolveOpenAIResponsesRequestServiceTier(
+  model: OpenAIResponsesPayloadModel,
+  extraParams?: Record<string, unknown>,
+): OpenAIServiceTier | undefined {
+  return resolveOpenAIResponsesPayloadCapabilities(model).allowsOpenAIServiceTier
+    ? resolveOpenAIRequestedServiceTier(extraParams)
+    : undefined;
 }
 
 /** Resolve the same speed-override-before-default-tier precedence used at request egress. */

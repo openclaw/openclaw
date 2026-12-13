@@ -160,6 +160,13 @@ export type OutboundPayloadDeliveryOutcome =
       deliveryKind?: OutboundPayloadDeliveryKind;
     };
 
+export function hasMissingDeliveryIdentity(outcome: OutboundPayloadDeliveryOutcome): boolean {
+  return (
+    (outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity") ||
+    (outcome.status === "sent" && outcome.incompleteReason === "adapter_returned_no_identity")
+  );
+}
+
 /** Every reported payload intentionally omitted delivery; missing evidence stays unknown. */
 export function areOutboundPayloadsIntentionallySuppressed(
   outcomes: readonly OutboundPayloadDeliveryOutcome[],
