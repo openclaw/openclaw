@@ -534,7 +534,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
         policyTargetVersion: binding.package.version,
         requiredJobs: coverage.requiredJobs,
       },
-      // Recovery must enumerate every historical attempt, including long rerun chains.
       { deadlineMs: Date.now() + 10 * 60_000, waiverPolicy },
     );
     const child = {
