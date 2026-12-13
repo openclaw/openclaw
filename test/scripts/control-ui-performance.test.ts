@@ -56,7 +56,7 @@ function compileFixture(root: string, entry: string[], options: Parameters<typeo
     dts: false,
     clean: false,
     treeshake: false,
-    deps: { neverBundle: ["pako", "libdeflate", "@openclaw/fs-safe"] },
+    deps: { neverBundle: ["acorn", "pako", "libdeflate", "@openclaw/fs-safe"] },
     outExtensions: () => ({ js: ".js" }),
     outputOptions: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },
     logLevel: "silent",
@@ -135,16 +135,17 @@ describe("Control UI performance budgets", () => {
   function createCliFixture(startupCssGzipBytes = 15, deferredCssGzipBytes = 15) {
     const rootDir = tempDirs.make("openclaw-control-ui-budget-cli-");
     fs.mkdirSync(path.join(rootDir, "node_modules"));
-    fs.symlinkSync(
-      fs.realpathSync(path.resolve("ui/node_modules/pako")),
-      path.join(rootDir, "node_modules/pako"),
-      "junction",
-    );
-    fs.symlinkSync(
-      fs.realpathSync(path.resolve("ui/node_modules/libdeflate")),
-      path.join(rootDir, "node_modules/libdeflate"),
-      "junction",
-    );
+    for (const dependency of [
+      "node_modules/acorn",
+      "ui/node_modules/pako",
+      "ui/node_modules/libdeflate",
+    ]) {
+      fs.symlinkSync(
+        fs.realpathSync(path.resolve(dependency)),
+        path.join(rootDir, "node_modules", path.basename(dependency)),
+        "junction",
+      );
+    }
     const baselinePath = path.join(rootDir, baselineName);
     fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
     const { distDir, writeAsset, writeHtml } = createDistFixture(
@@ -319,7 +320,10 @@ describe("Control UI performance budgets", () => {
       expect(revised.brotliBytes).toBe(original.brotliBytes);
       expect(revised.servedGzipBytes).not.toBe(original.servedGzipBytes);
     }
+    const sample = `{pluginId:"example",entry:"plugins/example/${digest}/index.mjs",styles:[],settingsViews:[]}`;
     for (const extra of [
+      `const doc=\`${sample}\`;`,
+      `/* ${sample} */`,
       `const text="${digest}";`,
       `const text="plugins/manual/${digest}/data.json";`,
       `const text="plugins/example/${digest}/index.mjs";`,
@@ -1009,7 +1013,7 @@ export default {
           return [name, `link:${owner ? "../" : ""}${vendor}`] as const;
         }),
       );
-    const rootTools = toolLinks("", ["tsx", "@openclaw/fs-safe", "pako", "tar", "yaml"]);
+    const rootTools = toolLinks("", ["acorn", "tsx", "@openclaw/fs-safe", "pako", "tar", "yaml"]);
     const rootManifest = (version: string, dependencies: Record<string, string> = {}) =>
       manifest("package.json", {
         name: "ui-budget-proof",
@@ -1125,11 +1129,10 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     write("packages/workspace-value/index.js", 'export const message = "candidate workspace";');
 
     diagnostics.stage("compile");
-    const { bundles } = await compileFixture(
-      root,
-      [...cliNames.map((name) => `scripts/${name}.mts`), "ui/vite.config.ts"],
-      { deps: { neverBundle: ["pako", "libdeflate", "@openclaw/fs-safe"] } },
-    );
+    const { bundles } = await compileFixture(root, [
+      ...cliNames.map((name) => `scripts/${name}.mts`),
+      "ui/vite.config.ts",
+    ]);
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();
     }

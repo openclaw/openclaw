@@ -18,39 +18,6 @@ export function shouldPrecompressControlUiAsset(file: string, bytes: number, boo
   return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
-const literal = /["'`][^"'`{}]+["'`]/u.source;
-const assetValue = String.raw`(?:${literal}|new URL\(${literal},import\.meta\.url\)\.href)`;
-const pluginDistribution = new RegExp(
-  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)/u
-    .source +
-    String.raw`(${assetValue},styles:\[(?:${assetValue}(?:,${assetValue})*)?\])(?=,(?:imports|settingsViews):)`,
-  "gu",
-);
-const pluginAsset =
-  /(["'`](?:(?:(?:https?:)?\/\/[^/"'`?#]+)?\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
-const normalizedRevision = "0".repeat(64);
-
-function normalizePluginDistribution(
-  record: string,
-  metadata: string,
-  id: string,
-  revision: string | undefined,
-  assets: string,
-) {
-  const encodedId = encodeURIComponent(id);
-  const urls = assets.replace(
-    pluginAsset,
-    (url, prefix: string, pluginId: string, digest: string) =>
-      pluginId === encodedId && (!revision || revision === digest)
-        ? prefix + normalizedRevision
-        : url,
-  );
-  if (urls === assets) {
-    return record;
-  }
-  return metadata.replace(/(?<=revision:["'`])[a-f0-9]{64}/u, normalizedRevision) + urls;
-}
-
 /** Keep asset identities, but remove generated hashes from budget compression. */
 export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
   const names = new Map<string, string>();
@@ -60,10 +27,7 @@ export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
       names.set(name, normalized);
     }
   }
-  return (source: string) =>
-    source
-      .replace(pluginDistribution, normalizePluginDistribution)
-      .replace(/[\w.-]+/gu, (name) => names.get(name) ?? name);
+  return (source: string) => source.replace(/[\w.-]+/gu, (name) => names.get(name) ?? name);
 }
 
 export function measureControlUiBudgetAsset(
