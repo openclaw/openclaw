@@ -211,6 +211,8 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   const referenceRoot = tempDirs.make("worktree-sandbox-reference-");
   const droppedBindRoot = tempDirs.make("worktree-sandbox-dropped-bind-");
   const droppedBind = await initRepo(droppedBindRoot);
+  const isolatedSkillBindRoot = tempDirs.make("worktree-sandbox-none-skill-bind-");
+  const isolatedSkillBind = await initRepo(isolatedSkillBindRoot);
   const remoteRoot = tempDirs.make("worktree-sandbox-ssh-");
   const remote = await initRepo(remoteRoot);
   const config = {
@@ -252,6 +254,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             mode: "all" as const,
             workspaceAccess: "none" as const,
             workspaceRoot: isolatedRoot,
+            docker: { binds: [`${isolatedSkillBindRoot}:/workspace/skills:rw`] },
           },
         },
         remote: {
@@ -279,6 +282,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
     protectedSkill,
     hidden,
     droppedBind,
+    isolatedSkillBind,
   };
   for (const [name, repo] of Object.entries(repos)) {
     await insertRegistryWorktree(env, makeWorktreeRecord(repo, name));
@@ -323,6 +327,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(protectedSkill)).toBeLessThan(before.protectedSkill);
   expect(await packs(hidden)).toBeLessThan(before.hidden);
   expect(await packs(droppedBind)).toBeLessThan(before.droppedBind);
+  expect(await packs(isolatedSkillBind)).toBeLessThan(before.isolatedSkillBind);
 
   const requested = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ progress: requested });

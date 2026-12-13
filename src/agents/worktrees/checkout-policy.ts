@@ -31,7 +31,7 @@ async function sandboxHostLayouts(
     { isLocalSandboxWorkspaceBackend, resolveSandboxConfigForAgent },
     { resolveSandboxFsMount },
     { isSandboxRuntimeWorkspaceSlug },
-    { resolveSandboxMountSelection, resolveSandboxTmpfsMounts },
+    { resolveSandboxMountSelection, resolveSandboxTmpfsMounts, resolveWorkspaceSkillMountTargets },
   ] = await Promise.all([
     import("../agent-scope-config.js"),
     import("../sandbox/config.js"),
@@ -65,26 +65,27 @@ async function sandboxHostLayouts(
     const containerOnlyMounts = resolveSandboxTmpfsMounts(sandbox.docker.tmpfs).map(
       (mount) => mount.containerPath,
     );
+    const select = (workspaceDir: string) => {
+      const params = {
+        workspaceDir,
+        agentWorkspaceDir,
+        workdir: sandbox.docker.workdir,
+        workspaceAccess: sandbox.workspaceAccess,
+      };
+      return resolveSandboxMountSelection({
+        ...params,
+        binds: sandbox.docker.binds,
+        ...(sandbox.workspaceAccess === "none"
+          ? { readOnlyWorkspaceSkillMounts: resolveWorkspaceSkillMountTargets(params) }
+          : {}),
+      }).mounts;
+    };
     const selections = workspaceDirs.size
-      ? [...workspaceDirs].map(
-          (workspaceDir) =>
-            resolveSandboxMountSelection({
-              workspaceDir,
-              agentWorkspaceDir,
-              workdir: sandbox.docker.workdir,
-              workspaceAccess: sandbox.workspaceAccess,
-              binds: sandbox.docker.binds,
-            }).mounts,
-        )
+      ? [...workspaceDirs].map(select)
       : [
-          resolveSandboxMountSelection({
-            workspaceDir: agentWorkspaceDir,
-            agentWorkspaceDir,
-            workdir: sandbox.docker.workdir,
-            workspaceAccess: sandbox.workspaceAccess,
-            binds: sandbox.docker.binds,
-            readOnlyWorkspaceSkillMounts: [],
-          }).mounts.filter((mount) => mount.source === "bind"),
+          select(await physicalPath(resolveUserPath(sandbox.workspaceRoot, env))).filter(
+            (mount) => mount.source !== "workspace" && mount.source !== "agent",
+          ),
         ];
     for (const selected of selections) {
       layouts.push({
