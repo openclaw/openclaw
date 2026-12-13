@@ -86,8 +86,6 @@ export const nodePairingOperations = {
           throw new Error("node pairing requires a paired device");
         }
         requestDevicePairingMutationAdmission({ kind: "node-surface", nodeId });
-        // A connect snapshot can become stale before this transaction: upgrades
-        // remain interactive even when that connect thought this was the first surface.
         const request = { ...req, nodeId, silent: req.silent && !device.nodeSurface };
         const existing = device.pendingNodeSurface;
         const created = !existing || !samePendingApprovalSurface(existing, request);
@@ -151,7 +149,6 @@ export const nodePairingOperations = {
           (entry) => entry.pendingNodeSurface?.requestId === requestId,
         );
         const pending = device?.pendingNodeSurface;
-        // Initial auto-approval cannot widen a surface approved by a concurrent connect.
         if (!device || !pending || (input.initialOnly && device.nodeSurface)) {
           return { value: null, persist: false };
         }
