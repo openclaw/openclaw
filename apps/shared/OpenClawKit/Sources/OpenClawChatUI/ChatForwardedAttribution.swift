@@ -71,28 +71,27 @@ struct ChatForwardedAttributionLine: View {
                 Image(systemName: self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
                     .font(OpenClawChatTypography.footnoteSemiBold)
                     .imageScale(.small)
-                    .foregroundStyle(OpenClawChatTheme.muted)
                     .accessibilityHidden(true)
                 self.sourceTitle(title, canOpen: canOpen)
                     .font(OpenClawChatTypography.footnote)
-                    .foregroundStyle(OpenClawChatTheme.placeholder)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if canOpen {
                     Image(systemName: "chevron.forward")
                         .font(OpenClawChatTypography.caption)
                         .imageScale(.small)
-                        .foregroundStyle(OpenClawChatTheme.muted)
                         .accessibilityHidden(true)
                 }
             }
-            .frame(minHeight: 44, alignment: .bottomLeading)
+            .foregroundStyle(OpenClawChatTheme.placeholder)
             Group {
                 if canOpen, let link = source.link, let open {
                     Button { open(link) } label: {
                         label
                             .accessibilityHidden(true)
+                            .padding(.vertical, 13)
                             .contentShape(Rectangle())
+                            .padding(.vertical, -13)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: title))
