@@ -613,3 +613,43 @@ it("does not carry older running work across a scope change or a denial", async 
   expect(controller.result).toBeUndefined();
   expect(controller.denied).toBe(true);
 });
+
+it("rechecks running work that ages out of Recent on a passive refresh", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const week = 7 * 24 * 60 * 60_000;
+  vi.setSystemTime(dayAt(11, 13, 12));
+  const ageing = {
+    ...active,
+    key: "agent:work:ageing",
+    sessionId: "ageing",
+    lastActivityAt: Date.now() - week + 60_000,
+  };
+  const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
+  let stillRunning = [ageing];
+  const running = vi.fn(() => Promise.resolve(sessionActivityListing(stillRunning)));
+  routeRunningReads(client, request, running);
+  request.mockImplementation((_method, params) => {
+    const cutoff = Date.now() - (params as { activeMinutes: number }).activeMinutes * 60_000;
+    const rows = [ageing, { ...other, lastActivityAt: Date.now() }];
+    return Promise.resolve(
+      sessionActivityListing(
+        rows.filter((row) => row.lastActivityAt >= cutoff),
+        { hasMore: false },
+      ),
+    );
+  });
+  await controller.load(client, filters);
+  expect(controller.result?.sessions.map((row) => row.key)).toContain(ageing.key);
+  expect(controller.runningExtras.size).toBe(0);
+  vi.setSystemTime(Date.now() + 2 * 60_000);
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.map((row) => row.key)).toContain(ageing.key);
+  expect([...controller.runningExtras]).toEqual([JSON.stringify(["work", ageing.key])]);
+  expect(running).toHaveBeenCalledTimes(2);
+  stillRunning = [];
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key]);
+  expect(controller.runningExtras.size).toBe(0);
+  await controller.load(client, filters, "refresh");
+  expect(running).toHaveBeenCalledTimes(3);
+});

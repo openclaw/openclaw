@@ -121,7 +121,10 @@ export function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string |
 export function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolean; idle: string }) {
   const state = createMemo(() => {
     const row = props.row;
-    if (row.status === "queued" || isSessionRunStateActive(row)) {
+    if (row.status === "queued") {
+      return "queued" as const;
+    }
+    if (isSessionRunStateActive(row)) {
       return "running" as const;
     }
     if (row.status === "failed" || row.status === "timeout") {
@@ -137,6 +140,9 @@ export function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolea
           role="img"
           aria-label={t("sessionsView.statusRunning")}
         />
+      </Show>
+      <Show when={state() === "queued"}>
+        <span class="session-row__time">{t("sessionsView.statusQueued")}</span>
       </Show>
       <Show when={state() === "failed"}>
         <span class="session-row__error" role="img" aria-label={t("sessionsView.statusFailed")}>

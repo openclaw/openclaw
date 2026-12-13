@@ -451,10 +451,7 @@ export function createSessionActivity(notify: () => void) {
         const carried =
           reason === "refresh" && sameQuery
             ? (currentResult?.sessions ?? []).filter(
-                (row) =>
-                  row.hasActiveRun === true &&
-                  runningExtras.has(activityRowIdentity(row)) &&
-                  !listed.has(activityRowIdentity(row)),
+                (row) => row.hasActiveRun === true && !listed.has(activityRowIdentity(row)),
               )
             : [];
         if (reason !== "refresh") {

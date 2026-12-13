@@ -153,7 +153,11 @@ export function withActiveSessions(
     (row) => row.hasActiveRun === true && !held.has(activityRowIdentity(row)),
   );
   return missing.length
-    ? { ...history, sessions: [...missing, ...history.sessions].toSorted(compareSessionActivity) }
+    ? {
+        ...history,
+        totalCount: history.totalCount ?? history.sessions.length,
+        sessions: [...missing, ...history.sessions].toSorted(compareSessionActivity),
+      }
     : history;
 }
 

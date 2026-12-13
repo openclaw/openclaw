@@ -2,6 +2,10 @@ import path from "node:path";
 import type { ElementHandle, Page } from "playwright";
 import { expect, it } from "vitest";
 import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
   pauseVirtualClock,
   waitForControlUiRoute,
   type MockGatewayControls,
@@ -84,6 +88,79 @@ async function openTitleSearch(page: Page) {
 }
 
 suite.define(() => {
+  it("shows running and queued work from the Gateway on entry and reconnect without events", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },
+      async ({ page }) => {
+        const now = Date.now();
+        const migration = {
+          ...historyRow("agent:main:week-long-migration", "Week-long migration"),
+          lastActivityAt: now - 8 * 24 * 60 * 60_000,
+          updatedAt: now - 8 * 24 * 60 * 60_000,
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: ["migration-run"],
+        };
+        const queued = {
+          ...historyRow("agent:main:waiting-import", "Waiting import"),
+          lastActivityAt: now - 60_000,
+          status: "queued",
+          hasActiveRun: true,
+          activeRunIds: ["import-run"],
+        };
+        const notes = {
+          ...historyRow("agent:main:release-notes", "Release notes"),
+          status: "done",
+        };
+        const state = { active: [migration, queued], history: [queued, notes] };
+        const gateway = await installMockGateway(
+          page,
+          {},
+          {
+            requestHandlers: {
+              "sessions.list": (params) =>
+                chatSessionListResponse(
+                  requireRecord(params).activeOnly === true ? state.active : state.history,
+                ),
+            },
+          },
+        );
+        const runningReads = async () =>
+          (await gateway.getRequests("sessions.list", { activeOnly: true })).length;
+        await page.goto(`${suite.server.baseUrl}activity`);
+        await waitForControlUiRoute(page, { routeId: "activity", search: "" });
+        const groups = page.locator(".activity-feed__day");
+        const row = (key: string) => page.locator(`[data-activity-session="${key}"]`);
+        const slot = (key: string) => row(key).locator(".session-row__state");
+        await expectText(groups.first().locator("h3")).toBe("Running");
+        await expectCount(groups.first().locator("[data-activity-session]")).toBe(2);
+        expect(await slot(migration.key).getByRole("img", { name: "Running" }).count()).toBe(1);
+        await expectText(slot(queued.key)).toBe("Queued");
+        expect(await slot(queued.key).getByRole("img", { name: "Running" }).count()).toBe(0);
+        expect(await row(notes.key).count()).toBe(1);
+        expect(await runningReads()).toBe(1);
+        expect(await page.locator(".activity-feed__footer").count()).toBe(0);
+        await captureUiProof(suite, page, "running-queued", "entry.png");
+
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        const started = { ...queued, status: "running" };
+        state.active = [started];
+        state.history = [started, notes];
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        await expect.poll(runningReads).toBe(2);
+        await expectCount(row(migration.key)).toBe(0);
+        await expect
+          .poll(() => slot(queued.key).getByRole("img", { name: "Running" }).count())
+          .toBe(1);
+        expect(await slot(queued.key).textContent()).not.toContain("Queued");
+        await expectCount(groups.first().locator("[data-activity-session]")).toBe(1);
+        await captureUiProof(suite, page, "running-queued", "reconnect.png");
+      },
+    );
+  });
+
   it("updates History from certified row events without refetching the list", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
       const key = "agent:main:activity-row-delta";
