@@ -584,14 +584,25 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
       <div class="login-gate__card" data-mode={feedback()?.placement ?? "form"}>
         <header class="login-gate__brand">
           {brandIcon() === "claw" ? (
-            <img
-              class="login-gate__logo"
-              src={controlUiPublicAssetPath(
-                "favicon.svg",
-                normalizeBasePath(model().resourceBasePath),
-              )}
-              alt=""
-            />
+            <picture>
+              {/* SMIL inside <img> ignores CSS motion preferences; let the browser
+                  pick the still artwork natively, including live preference changes. */}
+              <source
+                media="(prefers-reduced-motion: reduce)"
+                srcset={controlUiPublicAssetPath(
+                  "favicon-still.svg",
+                  normalizeBasePath(model().resourceBasePath),
+                )}
+              />
+              <img
+                class="login-gate__logo"
+                src={controlUiPublicAssetPath(
+                  "favicon.svg",
+                  normalizeBasePath(model().resourceBasePath),
+                )}
+                alt=""
+              />
+            </picture>
           ) : (
             <span class="login-gate__logo login-gate__logo--neutral" aria-hidden="true">
               {branding().brandIcon !== "claw" && branding().brandIcon !== "mark" ? (
