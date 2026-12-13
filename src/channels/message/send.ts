@@ -271,6 +271,7 @@ async function withMessageSendContext<T>(
           ...deliveryParams,
           conversationDeliveryTarget,
           onDeliveryBatch: undefined,
+          validateSingleTextPost: undefined,
           sessionGeneration: undefined,
           cronRunReceipt: undefined,
           payloads: rendered.payloads,
@@ -370,12 +371,13 @@ export async function sendDurableMessageBatchCore(
   admittedReasoning?: true,
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
   cronRunReceipt?: CronRunDeliveryReceipt,
+  validateSingleTextPost?: (text: string) => void,
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,
     (delivery) =>
       deliverOutboundPayloadsInternal(
-        { ...delivery, sessionGeneration, cronRunReceipt, onDeliveryBatch },
+        { ...delivery, sessionGeneration, cronRunReceipt, onDeliveryBatch, validateSingleTextPost },
         queueContext,
         admittedReasoning,
       ),

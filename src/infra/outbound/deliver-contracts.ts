@@ -152,7 +152,7 @@ type OutboundChannelContext = {
   channel: string;
   to: string;
   accountId?: string;
-  formatting?: OutboundDeliveryFormattingOptions & { requireSingleText?: boolean };
+  formatting?: OutboundDeliveryFormattingOptions;
   threadId?: string | number | null;
   identity?: OutboundIdentity;
   deps?: OutboundSendDeps;
@@ -273,6 +273,7 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   "deliveryQueueOwner"
 > & {
   deliveryQueueOwner?: QueuedDeliveryOwner;
+  validateSingleTextPost?: (text: string) => void;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
   sessionGeneration?: ChatRef;

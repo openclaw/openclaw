@@ -32,7 +32,10 @@ import {
   resolveOutboundDurableFinalDeliverySupport,
   type OutboundDeliveryResult,
 } from "./deliver.js";
-import type { ConversationDeliveryTarget } from "./delivery-completion.js";
+import {
+  resolveConfirmedDeliveryEvidence,
+  type ConversationDeliveryTarget,
+} from "./delivery-completion.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
   isUnsettledGatewayRequestTimeout,
@@ -103,7 +106,7 @@ type MessageSendParams = Pick<
     | "requesterSenderE164"
   > & {
     content: string;
-    requireSingleText?: boolean;
+    singleTextPost?: { validate: (text: string) => void; confirm: () => void };
     requesterSessionKey?: string;
     session?: OutboundSessionContext;
     channel?: string;
@@ -378,11 +381,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         signal: params.abortSignal,
         silent: params.silent,
         mediaAccess: params.mediaAccess,
-        formatting: params.requireSingleText
-          ? { requireSingleText: true, parseMode: params.parseMode }
-          : params.parseMode
-            ? { parseMode: params.parseMode }
-            : undefined,
+        formatting: params.parseMode ? { parseMode: params.parseMode } : undefined,
         preparedMessageId: params.preparedMessageId,
         deliveryIntentId: params.deliveryIntentId ?? params.idempotencyKey,
         deliveryCompletion: params.deliveryCompletion,
@@ -406,7 +405,27 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         ...(params.onDeliveredPayload ? { onDeliveredPayload: params.onDeliveredPayload } : {}),
       },
       params.conversationDeliveryTarget,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      params.singleTextPost?.validate,
     );
+    if (params.singleTextPost && send.status === "sent") {
+      const [outcome] = send.payloadOutcomes ?? [];
+      if (
+        send.payloadOutcomes?.length === 1 &&
+        outcome?.status === "sent" &&
+        send.results.length === 1 &&
+        resolveConfirmedDeliveryEvidence(
+          { results: send.results, payloadCount: 1, payloadOutcomes: [outcome] },
+          { channel, to: params.to },
+        )
+      ) {
+        params.singleTextPost.confirm();
+      }
+    }
     const sendMayHaveReachedRecipient = durableMessageBatchMayHaveReachedRecipient(send);
     const handoffRejection =
       send.status === "failed" && !sendMayHaveReachedRecipient
@@ -450,7 +469,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     };
   }
 
-  if (params.requireSingleText) {
+  if (params.singleTextPost) {
     rejectUnsupportedTextPost();
   }
   return await callMessageGateway<{ messageId: string }>({

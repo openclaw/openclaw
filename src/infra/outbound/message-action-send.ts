@@ -447,7 +447,8 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     ) {
       throw new Error("Run requires a single text post to an unthreaded account destination.");
     }
-    await input.beforeTextSend({ channel, accountId, target: to, message: sendPayload.message });
+    input.beforeTextSend.validate(sendPayload.message);
+    await input.beforeTextSend.bind({ channel, accountId, target: to });
     throwIfAborted(abortSignal);
   }
   const outboundRoute =

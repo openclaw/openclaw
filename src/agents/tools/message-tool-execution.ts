@@ -563,26 +563,28 @@ function* createMessageToolSteps(
           );
         }
         caller.assertToolAllowed("sessions_send");
-        beforeTextSend = async ({ channel, accountId: selectedAccount, target, message }) => {
-          readSessionsSendContent({ message });
-          const address = { channel, accountId: selectedAccount, target };
-          const binding = await resolveCurrentConversationByDelivery(
-            await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
-            address,
-          );
-          const room = binding.ambiguous ? undefined : binding.conversation;
-          if (
-            !room?.sessionKey ||
-            room.role !== "primary" ||
-            room.threadId ||
-            room.sessionKey === caller.sessionKey ||
-            room.sessionKey === options?.agentSessionKey
-          ) {
-            throw new Error(
-              "Run needs a different, already bound conversation. Nothing was posted.",
+        beforeTextSend = {
+          validate: (message) => readSessionsSendContent({ message }),
+          bind: async ({ channel, accountId: selectedAccount, target }) => {
+            const address = { channel, accountId: selectedAccount, target };
+            const binding = await resolveCurrentConversationByDelivery(
+              await prepareConversationRegistryScope({ agentId: resolvedAgentId, config: cfg }),
+              address,
             );
-          }
-          runTarget = { ...address, sessionKey: room.sessionKey };
+            const room = binding.ambiguous ? undefined : binding.conversation;
+            if (
+              !room?.sessionKey ||
+              room.role !== "primary" ||
+              room.threadId ||
+              room.sessionKey === caller.sessionKey ||
+              room.sessionKey === options?.agentSessionKey
+            ) {
+              throw new Error(
+                "Run needs a different, already bound conversation. Nothing was posted.",
+              );
+            }
+            runTarget = { ...address, sessionKey: room.sessionKey };
+          },
         };
       }
       const pollVoteEchoRoute = resolvePollVoteEchoRoute({
@@ -964,7 +966,7 @@ function* createMessageToolSteps(
               runNotice = "Post unconfirmed. Check the destination before retrying.";
             } else if (!message) {
               runNotice =
-                "No final delivered text was available. Check the destination; do not resend the post.";
+                "The destination or final text could not be verified. Inspect the post; do not resend it.";
             } else if (session !== "accepted") {
               runNotice =
                 session === "not_started"

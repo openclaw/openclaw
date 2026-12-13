@@ -287,11 +287,22 @@ export async function executeSendAction(params: SendActionParams): Promise<{
       ? materializeMessagePresentationFallback({ payload: corePayload, text: params.message })
       : params.message;
   const deliveredPayloads: NormalizedOutboundPayload[] = [];
+  const textPost = params.ctx.input.beforeTextSend;
+  let placementConfirmed = !textPost;
   const result = await sendMessage({
     cfg: params.ctx.cfg,
     to: params.to,
     content: message,
-    ...(params.ctx.input.beforeTextSend ? { requireSingleText: true } : {}),
+    ...(textPost
+      ? {
+          singleTextPost: {
+            validate: textPost.validate,
+            confirm: () => {
+              placementConfirmed = true;
+            },
+          },
+        }
+      : {}),
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
@@ -345,6 +356,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     onDeliveredPayload: (payload) => deliveredPayloads.push(payload),
   });
   const deliveredText =
+    placementConfirmed &&
     result.deliveryStatus === "sent" &&
     deliveredPayloads.every(
       (payload) => payload.mediaUrls.length === 0 && payload.audioAsVoice !== true,

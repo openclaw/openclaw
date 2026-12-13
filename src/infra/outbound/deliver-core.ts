@@ -15,8 +15,16 @@ import {
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import { createChannelHandler } from "./deliver-channel.js";
-import type { ChannelHandler, DeliverOutboundPayloadsCoreParams } from "./deliver-contracts.js";
-import { assertOutboundHandoffCurrent, rejectUnsupportedTextPost } from "./deliver-handoff.js";
+import type {
+  ChannelHandler,
+  DeliverOutboundPayloadsCoreParams,
+  InternalDeliverOutboundPayloadsParams,
+} from "./deliver-contracts.js";
+import {
+  assertOutboundHandoffCurrent,
+  OutboundHandoffRejectedError,
+  rejectUnsupportedTextPost,
+} from "./deliver-handoff.js";
 import {
   normalizeEmptyPayloadForDelivery,
   stripInternalRuntimeScaffoldingFromPayload,
@@ -59,7 +67,8 @@ function normalizePlatformIds(values: Array<string | undefined>): string[] {
 }
 
 export async function deliverOutboundPayloadsCore(
-  params: DeliverOutboundPayloadsCoreParams,
+  params: DeliverOutboundPayloadsCoreParams &
+    Pick<InternalDeliverOutboundPayloadsParams, "validateSingleTextPost">,
 ): Promise<OutboundDeliveryResult[]> {
   const { cfg, channel, to } = params;
   const preparedBatch = params.preparedBatch;
@@ -270,7 +279,7 @@ export async function deliverOutboundPayloadsCore(
     reply,
   });
 
-  const singleText = params.formatting?.requireSingleText;
+  const singleText = params.validateSingleTextPost;
   const sendTextChunks = async (
     sendHandler: ChannelHandler,
     text: string,
@@ -287,8 +296,15 @@ export async function deliverOutboundPayloadsCore(
       formatting: params.formatting,
       consumeReplyTo: applyReplyToConsumption,
     });
-    if (singleText && (units.length !== 1 || units[0]?.text !== text)) {
-      rejectUnsupportedTextPost();
+    if (singleText) {
+      if (units.length !== 1 || units[0]?.text !== text) {
+        rejectUnsupportedTextPost();
+      }
+      try {
+        singleText(text);
+      } catch (error) {
+        throw new OutboundHandoffRejectedError(error);
+      }
     }
     for (const unit of units) {
       throwIfAborted(abortSignal);

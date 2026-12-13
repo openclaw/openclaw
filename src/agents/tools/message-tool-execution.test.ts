@@ -32,6 +32,10 @@ import {
   workspaceConfig,
   workspaceTestPlugin,
 } from "../../infra/outbound/message-action-runner.test-support.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
 import type { HookResult } from "../../plugins/hook-runner-types.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
@@ -414,7 +418,13 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
     const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
       nextcloudTalkPlugin: ChannelPlugin;
     }>({ pluginId: channel, artifactBasename: "api.js" });
-    const post = vi.fn(async () => ({ channel, messageId: "1" }));
+    const post = vi.fn(
+      async (): Promise<{ channel: string; messageId: string; roomId?: string }> => ({
+        channel,
+        messageId: "1",
+        roomId: "reviewroom",
+      }),
+    );
     registerMessageChannel({
       ...createChannelTestPluginBase({
         id: channel,
@@ -476,6 +486,18 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
             message: args.message + " [[audio_as_voice]]",
           }),
         ).rejects.toThrow("single text post");
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([
+            { hookName: "message_sending", handler: () => ({ content: "x".repeat(281) }) },
+          ]),
+        );
+        try {
+          await expect(tool.execute("expanded", { ...args, run: true })).rejects.toThrow(
+            "description",
+          );
+        } finally {
+          resetGlobalHookRunner();
+        }
         expect(post).toHaveBeenCalledOnce();
         const result = await tool.execute("opt-in", {
           ...args,
@@ -489,6 +511,18 @@ it("runs the bound session only after a settled, opted-in send", async ({ onTest
           { sessionKey, message: args.message, timeoutSeconds: 0 },
         ]);
         expect(post).toHaveBeenCalledBefore(sessionsSend);
+        post.mockResolvedValueOnce({ channel, messageId: "2", roomId: "differentroom" });
+        const mismatch = await tool.execute("mismatch", {
+          ...args,
+          run: true,
+          message: "No turn for this receipt.",
+        });
+        expect(mismatch.details).toMatchObject({
+          post: "confirmed",
+          session: "not_started",
+          notice: expect.stringContaining("do not resend"),
+        });
+        expect(sessionsSend).toHaveBeenCalledOnce();
         post.mockResolvedValueOnce({ channel, messageId: "unknown" });
         const unconfirmed = await tool.execute("unknown", {
           ...args,

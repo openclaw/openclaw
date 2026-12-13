@@ -127,7 +127,7 @@ describe("runMessageAction core send routing", () => {
             clientName: GATEWAY_CLIENT_NAMES.CLI,
             mode: GATEWAY_CLIENT_MODES.CLI,
           },
-          beforeTextSend: vi.fn().mockResolvedValue(undefined),
+          beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
         }),
       ).rejects.toThrow("direct text delivery");
       expect(handleAction).not.toHaveBeenCalled();
@@ -137,7 +137,7 @@ describe("runMessageAction core send routing", () => {
   );
 
   it("lets the send owner prepare direct text but rejects a split run before posting", async () => {
-    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
     const handleAction = vi.fn();
     registerTestChatPlugin(
       {
@@ -154,7 +154,7 @@ describe("runMessageAction core send routing", () => {
         },
       },
     );
-    const beforeTextSend = vi.fn().mockResolvedValue(undefined);
+    const beforeTextSend = { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() };
     const params = { message: "abcdef", accountId: "default" };
     await expect(runMessageAction({ params, beforeTextSend })).rejects.toThrow("in one post");
     expect(sendText).not.toHaveBeenCalled();
@@ -168,7 +168,7 @@ describe("runMessageAction core send routing", () => {
   });
 
   it("keeps the run post text-only when automatic speech is enabled", async () => {
-    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
     const sendMedia = vi.fn();
     registerTestChatPlugin({ deliveryMode: "direct", sendText, sendMedia });
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
@@ -178,7 +178,7 @@ describe("runMessageAction core send routing", () => {
     const result = await runMessageAction({
       cfg: { channels: { testchat: { enabled: true } }, tts: { auto: "always" } } as OpenClawConfig,
       params: { message: "Please review the prepared agenda.", accountId: "default" },
-      beforeTextSend: vi.fn().mockResolvedValue(undefined),
+      beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
     });
     expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
     expect(sendMedia).not.toHaveBeenCalled();
