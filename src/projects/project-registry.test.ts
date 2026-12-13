@@ -117,7 +117,6 @@ describe("project registry persistence", () => {
     const methods = ["existsSync", "statSync"] as const;
     const probe = vi.spyOn(fs, "rm").mockImplementation(async (file, removeOptions) => {
       if (String(file).endsWith("/multi-pack-index") && !sql) {
-        // Both real leases are held at this pack-maintenance boundary.
         sql = observeMainThreadSql();
         filesystem = methods.map((method) => vi.spyOn(nativeFs, method));
         syncBuiltinESMExports();
@@ -157,7 +156,6 @@ describe("project registry persistence", () => {
       const source = await initializeRepository(root, "clone-origin");
       const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "clone-state") };
       const clone = cloneRuntime.cloneProjectCheckout;
-      // Keep the actual clone/registration flow; replace only the remote fixture transport.
       using transport = vi
         .spyOn(cloneRuntime, "cloneProjectCheckout")
         .mockImplementation((input, cloneOptions) =>
@@ -200,7 +198,6 @@ describe("project registry persistence", () => {
     async (mode) => {
       const { source, target } = await cloneFixture();
       if (mode !== "new") {
-        // Existing clones from before repository-local maintenance ownership.
         await git(target, "config", "maintenance.auto", "true");
         await git(target, "config", "gc.auto", "6700");
         const originUrl = mode === "refreshed" ? source : "https://github.com/example/project.git";
@@ -211,7 +208,6 @@ describe("project registry persistence", () => {
           await refreshProjectClone(project, options);
         }
       }
-      // Force the pack-count trigger without a large fixture or detached children.
       await git(target, "config", "gc.autoPackLimit", "1");
       await git(target, "config", "gc.autoDetach", "false");
       await git(target, "config", "maintenance.autoDetach", "false");
@@ -465,7 +461,6 @@ describe("project registry persistence", () => {
     }
     const cfg: OpenClawConfig = { agents: { entries } };
     const before = await list(cfg);
-    // Listing every workspace must not re-read each preceding agent for every point lookup.
     expect(reads).toBeLessThanOrEqual(ids.length * 4);
     expect(before.map((project) => project.id)).toEqual(ids.map((id) => `workspace:${id}`));
     const editedId = ids[0]!;
@@ -571,8 +566,6 @@ describe("project registry persistence", () => {
     const before = new Set(await fs.readdir(packs));
     const commit = await commitFile(source, "later.txt", "keep this blob lazy\n");
 
-    // A missing pinned SHA must use negotiated transport, not cat-file's lazy
-    // fetch of the whole commit ancestry. Caller environment cannot enable it.
     await ensureProjectCheckoutCommit(
       { url, target, commit },
       { env: { ...process.env, GIT_NO_LAZY_FETCH: "0" } },
@@ -644,7 +637,6 @@ describe("project registry persistence", () => {
         await git(source, "branch", "-m", branch);
       }
       const commit = await commitFile(source, "later.txt", "new default\n");
-      // Local transport rewrites cannot redirect the registry's canonical URL.
       await git(target, "config", `url.${path.join(root, "unavailable")}.insteadOf`, source);
       const expected = { baseRef: `origin/${branch}`, baseCommit: commit };
       expect(await prepareProjectCheckoutDefaultBase({ url: source, target }, {})).toEqual(
@@ -671,7 +663,6 @@ describe("project registry persistence", () => {
   ] as const)("refreshes %s refs atomically (truncated: %s)", async (inventory, truncated) => {
     const { source, target } = await cloneFixture();
     const commit = await gitText(target, "rev-parse", "HEAD");
-    // Each record is 128 bytes, so truncation can leave only complete records.
     const names = Array.from({ length: truncated ? 65_537 : 7_850 }, (_, index) =>
       String(index).padStart(65, "0"),
     );
@@ -792,7 +783,6 @@ describe("project registry persistence", () => {
           connectionClosed = true;
         });
         requested.resolve();
-        // Hold the transport open: only cancellation, not a successful fetch, can finish.
       });
       const fixtureUrl = `${await listen(server)}/fixture.git`;
       await git(checkout, "remote", "add", "origin", fixtureUrl);
