@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
 import {
@@ -74,7 +74,6 @@ import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Owns input custody and ACK timing through the detached dispatch handoff. */
 export async function handleChatSendWithStorage(
   handlerOptions: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
@@ -85,7 +84,6 @@ export async function handleChatSendWithStorage(
   const { req, respond, context, client, hasCurrentClientAuthority, sessionMutationCommitGuard } =
     handlerOptions;
   const { sessionMutationAuthorization } = handlerOptions;
-  // Prepared sharing facts keep their original source after the submitting turn closes.
   const releaseOperatorSource = client?.internal?.operatorRunAuthority?.retain?.();
   const releaseSharing =
     sessionMutationAuthorization?.takeRelease?.() ?? sessionMutationAuthorization?.release;
@@ -162,7 +160,6 @@ export async function handleChatSendWithStorage(
     }
     return true;
   };
-  // Attachment preparation can suspend; settle cancellation before the synchronous ACK path.
   if (settleInterruptedPreparation()) {
     return;
   }
@@ -188,8 +185,6 @@ export async function handleChatSendWithStorage(
       request.suppressCommandInterpretation || request.systemProvenanceReceipt !== undefined,
     turnKind: request.turnKind,
   };
-  // Participation disables slash commands on human input. It is not a system message
-  // and must not erase that speaker’s personal edit grant. Keep dashboard read admission separate.
   const plainParticipantInput =
     request.participating &&
     !request.p.suppressCommandInterpretation &&
@@ -262,7 +257,6 @@ export async function handleChatSendWithStorage(
       mentionInbox: context.mentionInbox,
       assertOriginalInputCommit: composeSessionSourceAssertion([
         assertInputAdmissionCurrent,
-        // Ordinary chat can bind a session created after request authorization.
         commitInitialInput ? sessionMutationAuthorization?.assertCurrent : undefined,
       ]),
     });
@@ -315,7 +309,6 @@ export async function handleChatSendWithStorage(
       userTurn,
     });
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
-    // Retained inputs need queue custody even after the resume run has finished.
     commitFreshInput =
       !readQueuedChatInputAdmission(clientRunId) &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
@@ -372,7 +365,6 @@ export async function handleChatSendWithStorage(
     phase?.mark("persist");
     let goalResult: SessionGoalOperationResult | undefined;
     if (request.goalStart && !admission.initialSessionEntry?.goal) {
-      // Start is idempotent by goal id, so a retried goal-mode send reuses its goal.
       const started = await mutateSessionGoal({
         agentId: session.agentId,
         sessionKey,
@@ -412,7 +404,6 @@ export async function handleChatSendWithStorage(
       !commitFreshInput,
     );
     if (stageInput) {
-      // ACK transfers input custody. Persist approved source bytes before dispatch.
       inputAdmissionAttempted = true;
       using stagePhase = diagnostics.scope("detail.persist.stage");
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
@@ -433,8 +424,6 @@ export async function handleChatSendWithStorage(
       if (!staged) {
         throw new Error("Chat input was not durably admitted; refresh and retry.");
       }
-      // Committed input keeps its destination and cancellation fences, not the
-      // submitting invocation's permission or transport checks.
       assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
       admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
       approvedInput = userTurnRecorder.getPendingInputMessage?.();
@@ -447,7 +436,6 @@ export async function handleChatSendWithStorage(
     if (commitFreshInput) {
       inputAdmissionAttempted = true;
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
-      // Accepted plain input must survive a crash during hooks, before runtime start.
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn
           ? undefined
@@ -507,7 +495,6 @@ export async function handleChatSendWithStorage(
         return;
       }
     }
-    // Steering and queued input never reach agent preparation; existing entries record here.
     await recordSessionOperatorSource({
       agentId: session.agentId,
       sessionKey,
@@ -515,8 +502,6 @@ export async function handleChatSendWithStorage(
       authority: admission.operatorAuthority,
       log: context.logGateway,
     });
-    // Input the runtime commits later still resolves here, so its voice
-    // transcript reaches the prompt before dispatch builds it.
     const agentInput = approvedInput ?? (await userTurnRecorder.resolveMessage());
     if (agentInput) {
       preparedUserTurn.applyApprovedText(
@@ -617,7 +602,6 @@ export async function handleChatSendWithStorage(
       clientRunId,
       ...(chatSendTiming ? { chatSendTiming } : {}),
     });
-    // Only the recorder can attest transcript placement; custody and a started ACK cannot.
     const receipt = userTurnRecorder.getAdmissionReceipt?.();
     const ackPayload = {
       ...goalResult,
@@ -628,9 +612,6 @@ export async function handleChatSendWithStorage(
       ...(serverTiming ? { serverTiming } : {}),
     };
     emitDiagnosticsTimelineEvent(ackReadyEvent(ackPayload.status), { config: cfg });
-    // After the ACK, dispatch owns the turn: its error lifecycle persists the
-    // user transcript (which references the media) on every path, so a
-    // post-ACK cleanupAdmittedRun must not race that persist with a discard.
     assertInputAdmissionCurrent();
     admission.setDiscardAbandonedPreparedMedia(undefined);
     phase?.mark("response");
@@ -646,7 +627,6 @@ export async function handleChatSendWithStorage(
     using dispatchHandoff = diagnostics.scope("detail.dispatch.accepted_handoff");
     context.recordClientActivity?.(client);
     const chatSendAckedAtMs = chatSendTiming?.ackedAtMs ?? performance.now();
-    // Dispatch owns execution from this point, including deferred and collected turns.
     releaseBeforeDispatch = undefined;
     const dispatch: StartChatDispatchParams = {
       ...setup,
@@ -693,8 +673,6 @@ export async function handleChatSendWithStorage(
         persistBestEffort: persistGatewayUserTurnTranscriptBestEffort,
       },
     };
-    // Accepted input owns source authority, not the spawning turn's finite plugin lease.
-    // Preserve the admitting Gateway while the child establishes its own runtime custody.
     void runOutsidePreparedModelRuntimePluginGenerationScope(() =>
       withoutGatewayToolCallerIdentity(() =>
         runOutsideOperatorToolGatewayAuthority(() => startChatDispatch(dispatch)),

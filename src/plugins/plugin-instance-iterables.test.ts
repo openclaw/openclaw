@@ -489,7 +489,6 @@ it.each(
       expect(instance.ordinaryCallCount).toBe(custody === "finite scope" ? 1 : 0);
       origin.release();
       if (custody === "finite scope") {
-        // The stream's own in-flight lease outlives its released admitting scope.
         if (operation === "iterator") {
           expect(open()).toBe(iterator);
         }

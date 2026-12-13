@@ -8,6 +8,7 @@ import type { ImageLightboxItem } from "../../../components/image-lightbox.types
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
@@ -44,35 +45,9 @@ beforeEach(() => {
   container = document.body.appendChild(document.createElement("div"));
   onMediaChange = vi.fn();
   disconnectMedia = new Set();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class implements IntersectionObserver {
-      readonly root = null;
-      readonly rootMargin = "240px 0px";
-      readonly scrollMargin = "0px";
-      readonly thresholds = [0];
-      private readonly targets = new Set<Element>();
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(target: Element) {
-        this.targets.add(target);
-        intersections.push(() => {
-          if (this.targets.has(target)) {
-            // SAFETY: The viewport owner reads only target and isIntersecting.
-            this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
-          }
-        });
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-      takeRecords() {
-        return [];
-      }
-    },
-  );
+  stubManualIntersectionObserver((_, notify) => {
+    intersections.push(() => notify(true));
+  });
   stubObjectUrls();
 });
 

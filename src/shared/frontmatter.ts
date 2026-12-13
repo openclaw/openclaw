@@ -1,4 +1,3 @@
-// Shared frontmatter helpers parse Markdown frontmatter blocks and body text.
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -11,7 +10,6 @@ import { parseBooleanValue } from "../utils/boolean.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import type { Requirements } from "./requirements.js";
 
-/** Reads a frontmatter field only when it is represented as a string value. */
 export function getFrontmatterString(
   frontmatter: Record<string, unknown>,
   key: string,
@@ -19,13 +17,11 @@ export function getFrontmatterString(
   return readStringValue(frontmatter[key]);
 }
 
-/** Parses boolean frontmatter strings while preserving the caller's default for missing values. */
 export function parseFrontmatterBool(value: string | undefined, fallback: boolean): boolean {
   const parsed = parseBooleanValue(value);
   return parsed === undefined ? fallback : parsed;
 }
 
-/** Parses the JSON5 OpenClaw manifest block embedded inside a string frontmatter field. */
 export function resolveOpenClawManifestBlock(params: {
   frontmatter: Record<string, unknown>;
 }): Record<string, unknown> | undefined {
@@ -46,7 +42,6 @@ export function resolveOpenClawManifestBlock(params: {
   }
 }
 
-/** Extracts normalized runtime requirement lists from an OpenClaw manifest block. */
 export function resolveOpenClawManifestRequires(
   metadataObj: Record<string, unknown>,
 ): Omit<Requirements, "os"> | undefined {
@@ -62,7 +57,6 @@ export function resolveOpenClawManifestRequires(
   };
 }
 
-/** Parses manifest install entries with a caller-owned parser and drops unsupported specs. */
 export function resolveOpenClawManifestInstall<T>(
   metadataObj: Record<string, unknown>,
   parseInstallSpec: (input: unknown) => T | undefined,
@@ -73,25 +67,18 @@ export function resolveOpenClawManifestInstall<T>(
     .filter((entry): entry is T => Boolean(entry));
 }
 
-/** Extracts normalized OS allowlist entries from an OpenClaw manifest block. */
 export function resolveOpenClawManifestOs(metadataObj: Record<string, unknown>): string[] {
   return normalizeCsvOrLooseStringList(metadataObj.os);
 }
 
 type ParsedOpenClawManifestInstallBase = {
-  /** Original install entry for caller-specific parsing. */
   raw: Record<string, unknown>;
-  /** Normalized install kind accepted by the caller. */
   kind: string;
-  /** Optional stable package/tool id from the manifest entry. */
   id?: string;
-  /** Optional human-facing package/tool label. */
   label?: string;
-  /** Optional binaries expected after installation. */
   bins?: string[];
 };
 
-/** Parses kind/type plus common install fields shared by package-manager install specs. */
 export function parseOpenClawManifestInstallBase(
   input: unknown,
   allowedKinds: readonly string[],
@@ -115,7 +102,6 @@ export function parseOpenClawManifestInstallBase(
   return { raw, kind, ...common, ...(bins.length > 0 ? { bins } : {}) };
 }
 
-/** Copies optional common install fields onto a caller-specific install spec object. */
 export function applyOpenClawManifestInstallCommonFields<
   T extends { id?: string; label?: string; bins?: string[] },
 >(spec: T, parsed: Pick<ParsedOpenClawManifestInstallBase, "id" | "label" | "bins">): T {

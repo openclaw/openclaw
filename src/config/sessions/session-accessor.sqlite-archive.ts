@@ -159,7 +159,6 @@ function spawnSqliteTranscriptArchiveWorkerOperation<Result>(
         "timeout",
       );
       createSubsystemLogger("session-sqlite").warn(workerError.message);
-      // Termination is a request, not proof that a blocked native operation stopped.
       watchSqliteWorkerSettlement(
         new Promise<void>((done) => {
           worker.once("exit", () => done());
@@ -173,8 +172,6 @@ function spawnSqliteTranscriptArchiveWorkerOperation<Result>(
       }
     });
     worker.once("error", (error) => {
-      // An uncaught Worker error is followed by exit. Wait for that event so
-      // callers never race the Worker's SQLite/file handles on Windows.
       workerError ??= toStringifiedError(error);
     });
     worker.once("exit", (code) => {
@@ -319,10 +316,11 @@ export function prepareSqliteColdArchiveBatch(
   input: Extract<SqliteArchiveOperation, { operation: "cold-prepare" }>["input"],
   assertCurrent: () => void,
   signal: AbortSignal,
+  commitGate: SharedArrayBuffer,
 ) {
   return withSqliteTranscriptArchiveSession(input.databaseOptions, async () => {
     const result = await runScopedSqliteArchiveOperation(
-      { operation: "cold-prepare", input },
+      { operation: "cold-prepare", input, commitGate },
       createSqliteTranscriptArchiveWorker,
       (run) =>
         runExclusiveSqliteTranscriptArchiveWorker(() => {
@@ -378,7 +376,6 @@ export function runSqliteTranscriptArchivePublishWorker(
   });
 }
 
-/** Probe pending publication without creating a writable database or archive schema. */
 export async function readPendingSqliteTranscriptArchivesInWorker(
   plan: {
     agentId: string;
@@ -424,14 +421,10 @@ export async function runSqliteTranscriptArchivePageWorker(
   return result.results;
 }
 
-// Reads and encodes one consistent generation outside SQLite write transactions
-// and off the gateway event loop. The lifecycle Worker queue and per-call
-// dedupe prevent concurrent whole-buffer spikes within this path.
 export async function materializeSessionStateDeletePlans(
   plans: readonly SessionStateDeletePlan[],
 ): Promise<MaterializedSessionStateDeletePlan[]> {
   const deduped = dedupeSqliteSessionStateDeletePlans(plans);
-  // Empty snapshots have no archive bytes; the deletion transaction still rejects later appends.
   const workerPlans = deduped.filter(
     (plan) => plan.archiveTranscript && plan.snapshot.lastSeq !== null,
   );
@@ -451,7 +444,6 @@ export async function materializeSessionStateDeletePlans(
   });
 }
 
-/** Plan and stage the selected history in the archive worker's existing read snapshot. */
 export async function materializeSessionHistoryEvictionPlan(
   input: SessionHistoryEvictionArchivePlan,
 ): Promise<MaterializedSessionStateDeletePlan | null> {
@@ -486,8 +478,6 @@ function materializedSessionStateDeletePlan(
   return Object.assign({}, plan, { archive: result.archive, archivedTranscript });
 }
 
-// Multiple removed entries can point at one transcript session. If any owner
-// asked to keep an archive, the shared row gets exported once.
 function dedupeSqliteSessionStateDeletePlans(
   plans: readonly SessionStateDeletePlan[],
 ): SessionStateDeletePlan[] {

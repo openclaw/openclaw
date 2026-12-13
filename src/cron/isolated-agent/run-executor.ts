@@ -1,5 +1,4 @@
 import { openExecYieldResume } from "../../agents/bash-tools.exec-notify.js";
-/** Executes isolated cron prompts with model fallbacks. */
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -17,10 +16,6 @@ import { createCronPromptExecutor } from "./run-prompt-executor.js";
 import { syncCronSessionLiveSelection } from "./run-session-state.js";
 import type { CronCompletedPromptRun, CronExecutionResult } from "./run.types.js";
 
-/**
- * Executes an isolated cron prompt, including live model-switch retries. A turn that yields on this
- * run's wake-armed commands resumes here, in the same operation, with their exit result.
- */
 export async function executeCronRun(params: CronRunExecutionParams): Promise<CronExecutionResult> {
   return await withSessionTurn(
     {
@@ -103,8 +98,6 @@ async function executeCronRunOwned(params: CronRunExecutionParams): Promise<Cron
         liveSelection: params.liveSelection,
       });
       try {
-        // Persist the switched model before retrying so later delivery/session
-        // metadata agrees with the model that actually handled the run.
         await params.persistSessionEntry();
         await params.persistRunContinuationSession?.();
       } catch (persistErr) {

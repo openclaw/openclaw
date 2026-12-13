@@ -37,7 +37,6 @@ for (const mode of ["head", "combined-head", "tail", "combined-tail"] as const) 
       onOutputChunk(chunk, stream) {
         assert.equal(stream, "stdout");
         if (bytes < cap || mode.endsWith("tail")) {
-          // The retained boundary copy must not keep unrelated pool bytes alive.
           advancePool();
           pool = new WeakRef(Buffer.from("unrelated-pool-marker").buffer);
         }
@@ -61,7 +60,6 @@ for (const mode of ["head", "combined-head", "tail", "combined-tail"] as const) 
     assert.ok(clipped, "The child must emit a buffer crossing the capture boundary");
     assert.ok(pool);
     advancePool();
-    // Dereferencing during collection would keep the target alive for that job.
     for (let pass = 0; pass < 8; pass += 1) {
       await setImmediate();
       gc();

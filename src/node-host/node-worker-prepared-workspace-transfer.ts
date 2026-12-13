@@ -31,7 +31,6 @@ export type NodeWorkerPreparedWorkspaceTransfer = {
   store: NodeWorkerPreparedWorkspaceStore;
 };
 
-/** Download only the eligible delta; absolute build paths and ignored output stay in place. */
 export async function prepareNodeWorkerWorkspaceOverlay(params: {
   prepared: NodeWorkerPreparedWorkspaceTransfer;
   manifest: WorkerWorkspaceManifest;
@@ -92,8 +91,6 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
       ) {
         throw new Error("Prepared checkpoint source file differs from its immutable baseline");
       }
-      // Checkpoints carry C-vs-B blobs only. If setup changed B into P and the
-      // session restored B, recover those bytes locally without expanding its download token.
       const result = await withNodeWorkerFilesystemCommands(
         {
           isolation: params.isolation,
@@ -144,8 +141,6 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
     },
     apply: async (stagingRoot: string): Promise<string> => {
       params.signal?.throwIfAborted();
-      // The normal workspace fence holds throughout. After a crash this row is
-      // cleanup-only: no in-memory permit survives to resurrect a partial tree.
       const mutation = await store.beginMutation(row, {
         assertCurrent: () => params.signal?.throwIfAborted(),
       });
@@ -182,8 +177,6 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
         );
         params.signal?.throwIfAborted();
         await mutation.complete();
-        // Acknowledge the accepted Gateway baseline; its next three-way reconciliation
-        // independently captures setup output retained in the verified remote target.
         return params.manifestRef;
       } catch (error) {
         if (
