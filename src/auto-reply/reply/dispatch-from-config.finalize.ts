@@ -530,15 +530,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         markInboundDedupeReplayUnsafe();
         const fallbackSend = turnLedger.sendQueued("final", fallbackPayload);
         if (fallbackSend.queued) {
-          // Settlement decides the flag: a beforeDeliver hook can still cancel
-          // the admitted fallback, and a cancelled fallback must keep the
-          // eligibility flag alive for channel-level recovery. The bounded
-          // abort-aware wait keeps a wedged transport from blocking
-          // finalization; on abort/timeout (and for untracked dispatchers)
-          // admission stays the strongest fact so channels cannot double-send.
           const fallbackSettle = await turnLedger.settleQueued(getDispatchAbortSignal());
+          const outcome = fallbackSettle === "settled" ? await fallbackSend.outcome : undefined;
           throwIfDispatchOperationAborted();
-          if (fallbackSettle !== "settled" || turnLedger.mayHaveDelivered()) {
+          if (outcome === undefined || outcome === "delivered" || outcome === "failed-deliver") {
             queuedFinal = true;
             noVisibleReplyFallbackDelivered = true;
             // Re-snapshot so the delivered fallback is reflected in reported counts,
@@ -623,11 +618,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       : {}),
     ...(getObservedReplyDelivery() ? { observedReplyDelivery: true } : {}),
     ...(replyAdmission?.status === "accepted" ? { deferredToActiveRun: replyAdmission.mode } : {}),
-    // Eligibility keys off settled visible delivery: a suppressed or cancelled
-    // final (including the core fallback itself) leaves channel-level recovery
-    // eligible, while any settled visible delivery clears it. An aborted or
-    // timed-out settle leaves delivery unresolved, and a fallback reported as
-    // delivered must not stay recoverable — either could double-send.
     ...(completion.outcome === "missing" &&
     missingReplyNoticeAllowed &&
     queuedSettleResult === "settled" &&
