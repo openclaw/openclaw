@@ -2437,6 +2437,54 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     },
   );
 
+  it("shares a tight replay allowance between a short summary and an oversized newest message", async () => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([
+      {
+        type: "compaction",
+        id: "missed-0",
+        firstKeptEntryId: "missed-1",
+        summary: "SHORT-SUMMARY of earlier work",
+        tokensBefore: 100,
+        timestamp: new Date(2).toISOString(),
+      },
+      { role: "user", content: `${"n".repeat(20_000)} NEW-TAIL`, timestamp: 3 },
+    ]);
+    await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 1_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 1_000);
+    expect(text).toContain("SHORT-SUMMARY of earlier work");
+    expect(replayParts(text).at(-1)).toMatch(
+      /^\[User\]: \[Message excerpt[^\n]*\]\nn{300,} NEW-TAIL$/u,
+    );
+  });
+
+  it("sends a restored document whole whenever it fits without the attachment notice", async () => {
+    const block = (body: string) => `<file name="doc.txt">\n${body}\n</file>`;
+    const run = async (docText: string | undefined, limit: number) => {
+      streamMock.consume.mockClear();
+      const input = makeInput({ contextTokenBudget: 1_000_000 });
+      input.hostCapabilities = {
+        ...input.hostCapabilities,
+        prepareBoundedSeed: async () => [{ role: "user", content: "doc turn", timestamp: 1 }],
+        prepareContextMedia: async () => ({ ...(docText ? { text: docText } : {}), images: [] }),
+      };
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);
+      return sent();
+    };
+    const baseline = Buffer.byteLength(await run(undefined, 1_000_000));
+    for (let extra = 0; extra <= 120; extra += 8) {
+      const doc = block(`DOC ${"d".repeat(400 + extra)} END`);
+      const limit = baseline + Buffer.byteLength(`\n\nEarlier attachment context:\n${doc}`) + 60;
+      for (const slack of [0, 20, 59]) {
+        const text = await run(doc, limit - slack);
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(limit - slack);
+        expect(text).toContain(doc);
+      }
+    }
+  });
+
   it("reclaims the attachment notice space when restored history has no attachments", async () => {
     const fixed = await fixedPromptBytes();
     const runtime = missed([

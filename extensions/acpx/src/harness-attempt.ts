@@ -221,18 +221,17 @@ function boundReplayContext(
   };
   const newest = replay.turns.at(-1);
   const latest = replay.summaries.at(-1);
+  const floor = Math.min(MIN_EXCERPT_BYTES, Math.floor(maxBytes / 2));
   const summaryFloor =
-    latest && Buffer.byteLength(latest.summary) > MIN_EXCERPT_BYTES
-      ? clipSummary(latest, MIN_EXCERPT_BYTES)
+    latest && Buffer.byteLength(latest.summary) > floor
+      ? clipSummary(latest, floor)
       : replay.summary;
   const newestWhole =
     newest !== undefined &&
     fits(join(HISTORY_OMITTED, newest.text)) &&
-    (Buffer.byteLength(newest.text) <= MIN_EXCERPT_BYTES ||
+    (Buffer.byteLength(newest.text) <= floor ||
       fits(join(summaryFloor, HISTORY_OMITTED, newest.text)));
-  const reserved = newestWhole
-    ? newest.text
-    : clipTurn(newest, HISTORY_OMITTED, "", MIN_EXCERPT_BYTES);
+  const reserved = newestWhole ? newest.text : clipTurn(newest, HISTORY_OMITTED, "", floor);
   const summaryFits = (size: number) =>
     latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
   const summary = fits(join(replay.summary, HISTORY_OMITTED, reserved))
@@ -811,7 +810,15 @@ export async function runAcpHarnessAttempt(params: {
           0,
         );
         const imageTokens = Math.ceil(imageSize / 4);
-        const imagesFit = imageSize <= remainingBytes && imageTokens <= remainingTokens;
+        const wholeText = media.text ? `${mediaHeader}${media.text}` : undefined;
+        const wholeTextSize = wholeText ? Buffer.byteLength(wholeText) + separatorBytes : 0;
+        const wholeTextTokens = wholeText ? estimateTextTokens(`${PART_SEPARATOR}${wholeText}`) : 0;
+        const wholeFits =
+          imageSize + wholeTextSize <= remainingBytes + reservedWindowBytes &&
+          wholeTextSize <= textBytes + reservedTextBytes &&
+          imageTokens + wholeTextTokens <= remainingTokens + reservedTokens;
+        const imagesFit =
+          wholeFits || (imageSize <= remainingBytes && imageTokens <= remainingTokens);
         if (media.images.length && !imagesFit) {
           mediaOmitted = true;
         }
@@ -820,8 +827,8 @@ export async function runAcpHarnessAttempt(params: {
         const textFits = (candidate: string) =>
           Buffer.byteLength(candidate) + separatorBytes <= textByteRoom &&
           estimateTextTokens(`${PART_SEPARATOR}${candidate}`) <= textTokenRoom;
-        let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
-        if (media.text && mediaText && !textFits(mediaText)) {
+        let mediaText = wholeText;
+        if (!wholeFits && media.text && mediaText && !textFits(mediaText)) {
           const sourceText = media.text;
           const body = (size: number) =>
             completeFileBlocksPrefix(truncateUtf8Prefix(sourceText, size)).trimEnd();
