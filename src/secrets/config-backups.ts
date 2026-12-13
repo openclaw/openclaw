@@ -287,7 +287,7 @@ function scrubSecretsConfigBackupSource(
         continue;
       }
       if (target.restorePath) {
-        changed = deletePathStrict(config, target.sourcePath) || changed;
+        deletePathStrict(config, target.sourcePath);
         setPathCreateStrict(config, target.restorePath, ref);
         changed = true;
       } else {

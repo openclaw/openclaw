@@ -31,6 +31,7 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { normalizeCompatibilityConfigValues } from "../commands/doctor/shared/legacy-config-core-migrate.js";
 import { migrateLegacyConfigForTest } from "../commands/doctor/shared/legacy-config-migrate.apply.test-support.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
@@ -380,7 +381,7 @@ describe("secrets apply", () => {
 
       const raw = await readJsonFile(backup);
       expect(await readText(backup)).not.toContain("synthetic-old-google");
-      const restored = migrateLegacyConfigForTest(raw).config ?? raw;
+      const restored = (await normalizeCompatibilityConfigValues(raw)).config;
       expect(restored).toHaveProperty(
         target.path,
         mode === "canonical-ref" ? otherRef : target.ref,
