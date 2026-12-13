@@ -33,6 +33,8 @@ public enum GatewayConnectAuthDetailCode: String, Sendable {
     case authTokenMismatch = "AUTH_TOKEN_MISMATCH"
     case authBootstrapTokenInvalid = "AUTH_BOOTSTRAP_TOKEN_INVALID"
     case authDeviceTokenMismatch = "AUTH_DEVICE_TOKEN_MISMATCH"
+    case authDeviceTokenStale = "AUTH_DEVICE_TOKEN_STALE"
+    case authDeviceTokenLegacy = "AUTH_DEVICE_TOKEN_LEGACY"
     case authScopeMismatch = "AUTH_SCOPE_MISMATCH"
     case authTokenMissing = "AUTH_TOKEN_MISSING"
     case authTokenNotConfigured = "AUTH_TOKEN_NOT_CONFIGURED"
@@ -168,6 +170,8 @@ public struct GatewayConnectAuthError: LocalizedError, Sendable {
              .authPasswordNotConfigured,
              .authRateLimited,
              .authScopeMismatch,
+             .authDeviceTokenStale,
+             .authDeviceTokenLegacy,
              .authVerifiedUserRequired,
              .pairingRequired,
              .protocolMismatch,

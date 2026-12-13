@@ -25,7 +25,6 @@ export type SessionPatchPreview = {
   claims: Array<readonly [Pick<MetadataFieldOwner, "settle"> | ArchiveOwner, symbol | null]>;
 };
 
-/** Retiring an unsent intent is part of synchronous queue coalescing. */
 export function releaseSessionPatchPreview(preview: SessionPatchPreview) {
   for (const [owner, token] of preview.claims) {
     if (token) {
@@ -99,7 +98,6 @@ export function deferSessionPatch(
     return null;
   };
   const archiveToken = archiveClaim();
-  // Install newer tokens before coalescing releases their predecessors.
   for (const field of ["label", "icon", "color", "category"] as const) {
     if (patchParams[field] !== undefined) {
       const owner = metadataFields[field];
@@ -133,7 +131,6 @@ export function deferSessionPatch(
     prepared.discard();
     return null;
   }
-  // A superseded delete exposes its retained row during admission.
   if (!archiveToken) {
     archiveClaim();
   }

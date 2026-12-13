@@ -324,7 +324,7 @@ async function readPayload(repository, artifact, workflowSha, deps, mode, provid
 }
 
 // authenticatedPayloads is accepted only after the recovery reader authenticates
-// the original successful seal. Admission omits it and verifies every payload byte.
+// the original successful seal. Admission omits it and verifies retained payloads.
 export async function verifyOriginalReceiptQualification(requestValue, dependencies = {}) {
   const request = validateReceiptRecoveryRequest(requestValue);
   const client = dependencies.client ?? createReleaseEvidenceClient(request.repository);
@@ -534,7 +534,6 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
         policyTargetVersion: binding.package.version,
         requiredJobs: coverage.requiredJobs,
       },
-      // Recovery must enumerate every historical attempt, including long rerun chains.
       { deadlineMs: Date.now() + 10 * 60_000, waiverPolicy },
     );
     const child = {
@@ -626,7 +625,7 @@ export async function verifyOriginalReceiptQualification(requestValue, dependenc
     {
       verifyPayloads: true,
       ...(authenticatedPayloads ? { authenticatedPayloads } : {}),
-      // Stream large Docker archives within the recovery job budget without extending metadata requests.
+      recoverDockerFromUploadProof: true,
       dockerArchiveTimeoutMs: 10 * 60_000,
       expectedPackage: {
         fileName: binding.package.fileName,
@@ -1090,6 +1089,12 @@ async function main() {
       }),
     );
     const source = receiptRecoverySourceRequest(verified.admission, producer);
+    // Admission reads the authenticated candidate tree as Git objects, not as executable code.
+    execFileSync(
+      "git",
+      ["fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", source.candidateSha],
+      { cwd: env.GITHUB_WORKSPACE, stdio: "inherit", timeout: 180_000 },
+    );
     writeFileSync(join(directory, "source-request.json"), JSON.stringify(source));
     const result = execFileSync(
       process.execPath,

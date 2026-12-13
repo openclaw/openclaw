@@ -316,7 +316,6 @@ it.each(["evidence write", "settlement write", "alias retarget"] as const)(
       openOpenClawAgentDatabase({ agentId: "main", path: physical });
       fs.symlinkSync(physical, alias);
       const subject = await configuredPlacement({ session: { store: alias } });
-      // A fixed shared store is selected only for agents with persisted scoped rows.
       writeSession({ ...sessionIdentity("anchor"), storePath: physical });
       const replacement = state.statePath("replacement.sqlite");
       if (change === "alias retarget") {

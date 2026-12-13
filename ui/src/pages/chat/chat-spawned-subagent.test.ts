@@ -119,7 +119,6 @@ describe("a launched subagent", () => {
   it("is named by its launch and finds its session from the result", () => {
     const finished = { key: story.key, listed: true, running: false, runtimeMs: 42_000 };
     const roster = [child("other", { label: "Other" }), story];
-    // History keeps the result as text; a live result still carries details.
     for (const result of [
       { outputText: accepted(story.key) },
       { outputText: accepted(story.key), details: { sessionKey: story.key } },
@@ -127,7 +126,6 @@ describe("a launched subagent", () => {
     ]) {
       expect(resolveSpawnedSubagent(launch(result), roster)).toEqual({ label, session: finished });
     }
-    // Still at work, including while it waits on subagents of its own.
     for (const active of [running, { hasActiveSubagentRun: true }]) {
       expect(
         resolveSpawnedSubagent(launch({ outputText: accepted(story.key) }), [
@@ -139,7 +137,6 @@ describe("a launched subagent", () => {
 
   it("leaves a launch that opened a session in its own right an ordinary operation", () => {
     const opened = child("opened", { key: "agent:main:dashboard:opened" });
-    // Asked for with `visible`, or answered with a session that is not a subagent.
     const asked = launch({ callId: "asked", args: { label, task: "Write it.", visible: true } });
     const answered = launch({ callId: "answered", outputText: accepted(opened.key) });
     for (const card of [asked, answered]) {
@@ -148,7 +145,6 @@ describe("a launched subagent", () => {
     expect(ownSessionLaunchCalls([asked, answered, launch(), { ...asked, name: "exec" }])).toEqual(
       new Set(["asked", "answered"]),
     );
-    // A subagent on the ACP runtime is a subagent before and after its result.
     const coder = child("coder", { key: "agent:main:acp:coder" });
     const acp = { label, task: "Write it.", runtime: "acp" };
     expect(resolveSpawnedSubagent(launch({ args: acp }), [coder])).toEqual({ label });
@@ -160,7 +156,6 @@ describe("a launched subagent", () => {
 
   it("keeps subagent and child-chat launches as standalone activity", async () => {
     const { container, render } = harness();
-    // The live run prepares activity for both launches; a catalog alias is the same launch.
     const activity = ["story", "opened"].map((id): AgentActivityItem => ({
       itemId: `tool:${id}`,
       toolCallId: id,
@@ -223,7 +218,6 @@ describe("a launched subagent", () => {
     const row = await mount([story]);
     const link = row.querySelector<HTMLButtonElement>(".chat-tool-row__subagent-link")!;
     expect(link.textContent?.trim()).toBe(label);
-    // The assignment and launch settings are detail, not the row's text.
     expect(row.querySelector(".chat-tool-disclosure__content")?.textContent).not.toMatch(
       /Reply with the result|demo-mini-story|180/u,
     );
@@ -240,16 +234,13 @@ describe("a launched subagent", () => {
       .click();
     expect(onToggleExpanded).toHaveBeenCalledOnce();
 
-    // Later worker state never rewrites the historical launch row.
     const live = await mount([{ ...story, ...running }]);
     expect(live.querySelector(".chat-tool-row__subagent-state")).toBeNull();
-    // A confirmed child key can open directly before roster hydration.
     const unlisted = await mount([]);
     unlisted.querySelector<HTMLButtonElement>(".chat-tool-row__subagent-link")!.click();
     expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(story.key);
-    // An incomplete raw card uses the recorded launch outcome.
     for (const [status, expected] of [
-      [undefined, "Subagent launch outcome unknown"],
+      [undefined, "Subagent start not confirmed"],
       ["failed", "Couldn't launch subagent"],
     ] as const) {
       const activity: AgentActivityItem = {
@@ -286,10 +277,9 @@ describe("a launched subagent", () => {
         label: resolveToolOperationLabel,
       }),
     ).toMatchObject({
-      title: `Subagent launch outcome unknown ${label}`,
+      title: `Subagent start not confirmed ${label}`,
       name: "sessions_spawn",
     });
-    // A session opened in its own right is not named like a subagent.
     const opened = launch({ args: { ...(card.args as object), visible: true } });
     expect(
       selectActivityHeadline([item], {
@@ -329,9 +319,7 @@ describe("a launched subagent", () => {
     };
     const send = { sessionKey: c.key, message: "Hi" };
     expect(headline("sessions_send", send, "Send to session")).toBe(`Sending message to ${label}`);
-    // Before the roster holds it, the action stands in; the key never does.
     expect(headline("sessions_send", send, "Send to session", [])).toBe("Send to session");
-    // Through the catalog dispatcher, and for history reads and steering.
     const dispatch = { id: "sessions_send", args: send };
     expect(headline("dispatch_action", dispatch, "Send to session")).toBe(
       `Sending message to ${label}`,
@@ -342,14 +330,12 @@ describe("a launched subagent", () => {
     );
     const steer = { action: "steer", target: c.key };
     expect(headline("subagents", steer, "Send to subagent", [])).toBe("Send to subagent");
-    // A wait is never named after one of the runs it waits on.
     const completed = [{ runId: "run", sessionKey: c.key, label }];
     const waiting = [{ ...c, activeRunIds: ["run"] }];
     const waited = { details: { completed, pending: [] } };
     expect(headline("agents_wait", { ids: ["run"] }, "Wait for Agents", waiting, waited)).toBe(
       "Waiting for subagents",
     );
-    // An unlabeled launch is named by the session its result names.
     const spawn = { outputText: accepted(c.key) };
     const unlabeled = (rows: GatewaySessionRow[]) =>
       headline("sessions_spawn", { task: "Write" }, "Start subagent", rows, spawn);
@@ -363,7 +349,6 @@ it("coalesces adjacent active and confirmed lifecycle calls without changing the
   const opened = new Map<string, boolean>();
   const call = (id: string, completed = true, args: Block = { label: "Cinder", task: "Work" }) =>
     pair(id, "sessions_spawn", args, completed ? accepted("agent:main:subagent:" + id) : undefined);
-  // Each pair is one tool call and its optional result, streamed as its own message.
   const render = (pairs: Block[][]) =>
     draw(
       [
@@ -396,7 +381,6 @@ it("coalesces adjacent active and confirmed lifecycle calls without changing the
   ]);
   expect(await render([call("a"), call("b")])).toEqual(["Launched Cinder and Cinder"]);
   expect(document.activeElement).toBe(toggle);
-  // Each coalesced child keeps its own disclosure state.
   toggle.click();
   await render([call("a"), call("b")]);
   const childToggles = [...container.querySelectorAll<HTMLElement>(".chat-tool-msg-summary")]
@@ -406,7 +390,6 @@ it("coalesces adjacent active and confirmed lifecycle calls without changing the
   await render([call("a"), call("b")]);
   expect(childToggles.map((row) => row.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
   opened.clear();
-  // A hidden wait still separates runs of launches; a failure is never merged.
   const wait = pair("wait", "agents_wait", { ids: ["a"] }, '{"completed":[],"pending":[]}');
   const denied = pair("failed", "sessions_spawn", { label: "Cinder" }, "Launch denied", {
     isError: true,
@@ -425,7 +408,6 @@ it("coalesces adjacent active and confirmed lifecycle calls without changing the
       JSON.stringify({ ok: true, abortedRunId: "run-" + id, status: "aborted" }),
     );
   expect(await render([stop("a"), stop("b")])).toEqual(["Stopped A and B"]);
-  // Unnamed lifecycle events are counted by identity.
   const unnamed = ["x", "y", "z"];
   expect(await render(unnamed.map((id) => call(id, true, { task: "Work" })))).toEqual([
     "Launched 3 agents",
@@ -493,9 +475,7 @@ it("names a stop from the roster or its recorded launch, keeping its outcome", a
   const positionedStop = at(stop, "stop-result", 35);
   for (const [current, history, expected, roster = []] of [
     [failed, [], "Stop subagent Cinderfailed", [worker]],
-    // After the child leaves the roster, only its recorded launch names the stop.
     [stop, [prior, stop], "Stopped Cinder"],
-    // Another child run, a later launch or another parent run never names it; transcript positions outrank array order.
     [stop, [olderRun, stop], "Stopped an agent"],
     [stop, [stop, prior], "Stopped an agent"],
     [positionedStop, [at(prior, "future-launch", 40), positionedStop], "Stopped an agent"],
@@ -508,7 +488,6 @@ it("names a stop from the roster or its recorded launch, keeping its outcome", a
     const group = createToolGroup("stop", [createMessageEntry("stop-entry", current)]);
     expect(await render([group], { subagents })).toEqual([expected]);
   }
-  // The stopped name opens the session its stop receipt recorded.
   const onOpenSession = vi.fn();
   await render([createToolGroup("stop", [createMessageEntry("stop-entry", stop)])], {
     subagents: { recordedStopNames: indexRecordedSubagentStopNames([prior, stop]), onOpenSession },

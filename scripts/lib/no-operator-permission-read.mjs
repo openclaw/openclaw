@@ -34,7 +34,7 @@ export const ADMISSION_FILES = new Map([
   ["src/gateway/control-ui-session-pr-read.ts", 4],
   ["src/gateway/factory-github-proof.ts", 2],
   ["src/gateway/github-publication-inspect-reader.ts", 2],
-  ["src/gateway/github-publication-requester.ts", 3],
+  ["src/gateway/github-publication-requester.ts", 2],
   ["src/gateway/http-auth-user-profile.ts", 5],
   ["src/gateway/human-mention-policy.ts", 7],
   ["src/gateway/ios-approval-push-authority.ts", 2],

@@ -52,11 +52,7 @@ export function checkPublishedStableCarry(
     toolingRoot,
   });
   const record = notes.record ?? notes.section;
-  if (frozenStableBaseline(tag, record) !== previous) {
-    throw new Error(
-      `The contribution record does not name ${previous}, the stable observed at publication. Refresh the record before promotion.`,
-    );
-  }
+  frozenStableBaseline(tag, record, previous);
   for (const warning of validateStableCarry({
     rootDir: historyRoot,
     tag,

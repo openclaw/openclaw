@@ -108,7 +108,7 @@ it("renders backup outcomes and namespace-owned schedules, probing storage only 
   const probe = createDeferred<{ state: "ok"; freeBytes: number }>();
   request.mockReturnValueOnce(probe.promise);
   const check = clickSettings(page, "Check offsite");
-  await waitForSolid(() => expect(check.disabled).toBe(true));
+  await waitForSolid(() => expect(check.getAttribute("aria-disabled")).toBe("true"));
   probe.resolve({ state: "ok", freeBytes: 1024 ** 3 });
   await waitText(page, "1 GB free");
   expect(page.querySelector('[role="status"]')?.textContent).toContain("Available");

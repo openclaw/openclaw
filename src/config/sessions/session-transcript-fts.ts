@@ -38,7 +38,6 @@ export type SessionTranscriptFtsSourceRow = {
   timestamp: number | string | null;
 };
 
-/** Shared PG allocation: content consumes returned identities, never sibling-table reads. */
 export function withPostgresSessionTranscriptFtsRows(
   db: EngineConnection,
   sessionId: string,
@@ -51,10 +50,6 @@ export function withPostgresSessionTranscriptFtsRows(
   );
 }
 
-/**
- * One statement writes a bounded batch for callers that run on an asynchronous PostgreSQL
- * connection (the offline port). Identities and content share the transcript owner's allocation.
- */
 export function compilePostgresSessionTranscriptFtsBatch(
   sessionId: string,
   entries: readonly TranscriptFtsEntry[],
@@ -86,7 +81,6 @@ function buildPostgresSessionTranscriptFtsRows(
       (query) =>
         query
           .selectFrom("entries")
-          // Allocate exactly once per entry, independent of evaluation order.
           .select((eb) =>
             eb
               .fn<number>("nextval", [
@@ -128,7 +122,6 @@ function buildPostgresSessionTranscriptFtsRows(
             "ordered_ids.rn",
             "ordered_entries.rn",
           )
-          // Recent-search ties and cold export use IDs as chronology.
           .selectAll("ordered_entries")
           .select("ordered_ids.id"),
     )
@@ -166,7 +159,6 @@ function buildPostgresSessionTranscriptFtsRows(
     );
 }
 
-/** Insert both projection records in the caller's synchronous write transaction. */
 export function createSessionTranscriptFtsInserter(
   db: EngineConnection,
   sessionId: string,
@@ -211,8 +203,6 @@ export function createSessionTranscriptFtsInserter(
             .selectFrom("entries")
             .crossJoin("allocated")
             .select((eb) => [
-              // Below INT64_MAX, SQLite allocates consecutive IDs. Capture before FTS5
-              // changes last_insert_rowid; all 64-bit arithmetic stays in SQLite.
               eb(
                 eb("allocated.last_id", "-", sql.lit(count - 1)),
                 "+",
@@ -281,7 +271,6 @@ export function createSessionTranscriptFtsInserter(
   };
 }
 
-/** Indexed identities select the work; their delete trigger removes the matching FTS rows. */
 export function deleteSessionTranscriptFtsRowsInTransaction(
   db: EngineConnection,
   sessionIds: string | readonly string[],
@@ -323,7 +312,6 @@ export function deleteSessionTranscriptFtsRowsInTransaction(
   );
 }
 
-/** Stream only one session's FTS content without scanning other sessions' payloads. */
 export function selectSessionTranscriptFtsRows(db: EngineConnection, sessionId: string) {
   const kysely = getNodeSqliteKysely<TranscriptFtsDatabase>(db);
   return kysely

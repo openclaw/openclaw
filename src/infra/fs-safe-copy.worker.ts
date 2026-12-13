@@ -71,11 +71,9 @@ async function cloneRefsDirectory(
         assertBeforeMutation: options.assertCurrent,
       });
       options.assertCurrent();
-      // Let cancellation and allocation-lease renewal run between native file clones.
       await setImmediate();
     }
   }
-  // Populate writable directories before restoring their source permissions.
   options.assertCurrent();
   await fs.chmod(destination, stats.mode & 0o777);
 }
@@ -102,7 +100,6 @@ function readCloneWriteBytes(): number | undefined {
     const value = readFileSync("/proc/self/io", "utf8").match(/^write_bytes: (\d+)$/m)?.[1];
     return value === undefined ? undefined : Number(value);
   } catch {
-    // IO accounting is optional; missing procfs must not disable native cloning.
     return undefined;
   }
 }
@@ -112,8 +109,6 @@ function prepareOwnedDirectoryRemoval(directory: string): void {
   if (!stats.isDirectory()) {
     return;
   }
-  // Retired templates and captures have no writers. Repair their directories,
-  // including excluded outputs, without changing files or following symlinks.
   if ((stats.mode & 0o700) !== 0o700) {
     chmodSync(directory, (stats.mode & 0o7777) | 0o700);
   }
@@ -127,8 +122,6 @@ function prepareOwnedDirectoryRemoval(directory: string): void {
 normalizeFsSafeNativeEnv();
 
 if (parentPort) {
-  // This isolate uses the library's default and explicit operator environment.
-  // Shared worker plumbing may load Gateway defaults; keep those in the host.
   const nativeConfig = getFsSafeNativeConfig();
   const { assertSandboxStateOwnerPathCurrent } =
     await import("../agents/sandbox/state-owner-path.js");
@@ -191,18 +184,6 @@ if (parentPort) {
             );
             return { type: "exec-scratch", directory };
           });
-        case "exec-state-paths":
-          return await control.runNativeSection(async () => {
-            const { resolvePathViaExistingAncestorSync } = await import("./boundary-path.js");
-            const { isPathInside } = await import("./path-guards.js");
-            // A symlink outside the state directory can still lead into it.
-            const state = resolvePathViaExistingAncestorSync(command.stateDir);
-            const inside = command.targets.some((target) => {
-              const canonical = resolvePathViaExistingAncestorSync(target);
-              return canonical === state || isPathInside(state, canonical);
-            });
-            return { type: "exec-state-paths", inside };
-          });
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");
@@ -218,6 +199,28 @@ if (parentPort) {
             walkScratchTree(command, control.throwIfCancelled, async (next) => {
               progress = next;
               checkpoint();
+            }),
+          );
+        }
+        case "publish-guarded-media-buffer": {
+          if (!channel) {
+            throw new Error("Guarded media publication requires its live host channel");
+          }
+          const assertCurrent = workerMutationAssertion(
+            command.decision,
+            () => channel.notify("authority"),
+            control.throwIfCancelled,
+          );
+          return await control.runNativeSection(() =>
+            withWorkerFsSafeNativeMode(command.nativeMode, async () => {
+              const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
+              await writeReadScopeMediaBuffer({
+                dir: command.dir,
+                id: command.id,
+                bytes: command.bytes,
+                assertCommitAllowed: assertCurrent,
+              });
+              return { type: "written" as const };
             }),
           );
         }
@@ -377,7 +380,6 @@ if (parentPort) {
         break;
       }
       case "remove":
-        // Node's synchronous remover walks natively, outside the Gateway's JS heap.
         try {
           rmSync(command.destination, { recursive: true, force: true });
         } catch (error) {

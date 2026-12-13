@@ -9,8 +9,6 @@ import {
 export type DirtyDirectoryWatch = ReturnType<typeof createDirtyDirectoryWatch>;
 
 const WATCH_RETRY_MS = 5_000;
-// Poll mode (Bun, or an FSEvents fallback) rescans the tree every second on the main
-// thread. Without catalog readers that work is pure idle cost, so retire the watch.
 const POLL_WATCH_IDLE_CLOSE_MS = 60_000;
 
 export function createDirtyDirectoryWatch(directory: string, depth = 2) {
@@ -33,7 +31,6 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
         scheduleIdleClose(POLL_WATCH_IDLE_CLOSE_MS - idleMs);
         return;
       }
-      // The next read rescans everything and re-arms the watch immediately.
       const retired = subscription;
       subscription = undefined;
       dirty = "all";
@@ -43,12 +40,10 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
     idleTimer.unref?.();
   };
   const start = () => {
-    // The idle timer belongs to one subscription; a replacement may not poll.
     clearTimeout(idleTimer);
     starting = (async () => {
       await subscription?.close();
       subscription = undefined;
-      // Catalog reads already trust a configured projects root through a symlink.
       const canonical = await fs.realpath(directory);
       const authority = await admitObservationRoot(canonical, "allow");
       const scope = path.relative(authority.rootDir, canonical) || ".";
@@ -99,7 +94,6 @@ export function createDirtyDirectoryWatch(directory: string, depth = 2) {
   };
   start();
   return {
-    /** Direct-child names to re-read, or "all" when coverage is uncertain. */
     takeDirty(this: void): "all" | Set<string> {
       lastReadAt = performance.now();
       const state = subscription?.health().state;

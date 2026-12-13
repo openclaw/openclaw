@@ -271,7 +271,6 @@ describe("ClawHub chat recommendations", () => {
     });
     vi.mocked(context.navigate).mockClear();
 
-    // A second click before the config queue admits the first must not install twice.
     part(card, "install")!.click();
     part(card, "install")!.click();
     await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
@@ -296,7 +295,6 @@ describe("ClawHub chat recommendations", () => {
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
 
-    // The Gateway asks for a review that only the plugin page presents.
     const warned = mount(async (method) => {
       if (method === "plugins.install") {
         throw new GatewayRequestError({
@@ -373,7 +371,6 @@ describe("ClawHub chat recommendations", () => {
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.textContent).toBe("Reopen authorization");
     expect([...card.querySelectorAll(".chat-clawhub-card__actions .primary")]).toEqual([link]);
-    // A provider that needs a pasted callback still gets the interactive wizard.
     prompt.resolve({
       done: false,
       status: "running",
@@ -384,7 +381,6 @@ describe("ClawHub chat recommendations", () => {
     );
   });
 
-  // A saved pending authorization is not a live one: the card must still offer sign-in.
   it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
     "offers sign-in for an installed plugin until its account is connected (%s)",
     async (unauthorized) => {
@@ -406,7 +402,6 @@ describe("ClawHub chat recommendations", () => {
         recommendation,
         "research",
       );
-      // Without the sign-in method there is nowhere to send the operator.
       await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
       expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
 
@@ -459,6 +454,47 @@ describe("ClawHub chat recommendations", () => {
     },
   );
 
+  it.each([
+    [true, "Sign-in session ended"],
+    [false, "Couldn’t finish sign-in"],
+  ])(
+    "describes a stopped sign-in without reporting a lost connection (missing=%s)",
+    async (missing, label) => {
+      vi.spyOn(window, "open").mockReturnValue(null);
+      const { card, harness, client } = mount(async (method) => {
+        if (method === "plugins.inspect") {
+          return createInspectResult({
+            mcpAuth: [{ serverName: "fixture-calendar", state: "pending-authorization" }],
+          });
+        }
+        if (method === "mcp.authLogin") {
+          return { done: false, status: "running" };
+        }
+        if (method === "wizard.next") {
+          if (missing) {
+            throw new GatewayRequestError({
+              code: "INVALID_REQUEST",
+              message: "Fictional wizard is no longer present",
+              details: { code: "WIZARD_NOT_FOUND" },
+            });
+          }
+          return { done: true, status: "error", error: "Fictional wizard failed" };
+        }
+        return detail(true, {}, { pluginId: "fixture-calendar" });
+      });
+      harness.emit(client, false);
+      harness.emit(client, true, {
+        hello: gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin", "wizard.next"]),
+      });
+      await vi.waitFor(() => expect(part(card, "sign-in")?.textContent?.trim()).toBe("Sign in"));
+      part(card, "sign-in")!.click();
+      await vi.waitFor(() => expect(part(card, "retry")?.textContent?.trim()).toBe("Retry"));
+      expect(part(card, "status")?.textContent?.trim()).toBe(label);
+      expect(part(card, "details")?.textContent?.trim()).toBe("Details");
+      expect(part(card, "manage")).toBeNull();
+    },
+  );
+
   it.each(["install", "unavailable"])(
     "only offers community installation when the catalog allows it (%s)",
     async (action) => {
@@ -467,11 +503,11 @@ describe("ClawHub chat recommendations", () => {
       const { card, context, request } = mount(async () => result);
       await vi.waitFor(() =>
         expect(part(card, action === "install" ? "install" : "status")?.textContent?.trim()).toBe(
-          action === "install" ? "Install" : "Unavailable",
+          action === "install" ? "Install" : "Not available to install",
         ),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe(
-        action === "install" ? "Ready to install" : "Unavailable",
+        action === "install" ? "Ready to install" : "Not available to install",
       );
       expect(card.querySelector(".plugin-official-badge")).toBeNull();
       expect(part(card, "dismiss")).toBeNull();
@@ -525,7 +561,6 @@ describe("ClawHub chat recommendations", () => {
       part(card, "install")!.click();
       if (recovery === "install") {
         await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
-        // Another chat or the Plugins page may consume this shared retry receipt.
         const retry = pluginInstallOperations(context.gateway).progress.get(
           "install:" + recommendation.id,
         )?.retry;

@@ -33,6 +33,7 @@ import {
 } from "../state/openclaw-state-worker-error.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { ignoreMissingPath } from "./errno.js";
+import { boundedJsonUtf16Length } from "./json-utf8-bytes.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
 import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
@@ -164,7 +165,6 @@ export function prepareUsageCostWorker(params: {
     const database = { agentId: options.agentId, path: resolveOpenClawAgentSqlitePath(options) };
     add(options);
     stores.set(key, { agentId: target.agentId, storePath: target.storePath, database });
-    // Scanners use physical markers; preserve the logical agent when the store is shared.
     stores.set(JSON.stringify([target.agentId, database.path]), {
       agentId: target.agentId,
       storePath: database.path,
@@ -176,7 +176,6 @@ export function prepareUsageCostWorker(params: {
       agentId,
       databasePath,
       storePath,
-      // Windows preparation uses a Proxy; transfer data needs its resolved root in a plain snapshot.
       env: { ...env, OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR },
     },
     config: params.config,
@@ -223,7 +222,6 @@ function restoreWorkerFailure(error: unknown, hostErrors: Set<Error>): unknown {
         : [],
     ),
   );
-  // Cancellation can retire the worker before an accepted write returns its failure.
   for (const failure of hostErrors) {
     if (!restoredErrors.has(failure)) {
       result = withSqliteWorkerCleanupFailure(failure, result);
@@ -290,8 +288,6 @@ async function runPreparedUsageCostWorker(
         }
       }
       if (allDatabasesAbsent) {
-        // An absent database has neither rollups to prune nor SQLite transcripts to scan.
-        // File-backed archives still need the normal refresh even without a database.
         const entries = await fs
           .readdir(
             capturedOperation.sessionsDir ?? resolveSessionArtifactDirectory(location.storePath),
@@ -343,7 +339,10 @@ async function runPreparedUsageCostWorker(
     }
     const inputBytes =
       2 *
-      JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores }).length;
+      boundedJsonUtf16Length(
+        { location, operation: workerOperation, archiveStorePaths, stores },
+        4 * 1024 * 1024,
+      );
     if (inputBytes > 8 * 1024 * 1024) {
       throw new WorkerTaskError(
         "Usage request is too large. Try narrowing the request.",
@@ -394,7 +393,11 @@ async function runPreparedUsageCostWorker(
                   uncommittedSessionFiles.add(request.input.sessionFile);
                   break;
                 case "pricing":
-                  resolveCost ??= await createUsageCostResolver(prepared);
+                  resolveCost ??= await createUsageCostResolver(
+                    prepared,
+                    undefined,
+                    workerOperation.kind !== "logs" && workerOperation.kind !== "timeseries",
+                  );
                   output = request.input.map(resolveCost);
                   break;
                 case "prune-rows":

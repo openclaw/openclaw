@@ -13,7 +13,6 @@ const [entry, rawPort] = process.argv.slice(2);
 assert(entry && rawPort, "Gateway handoff fixture needs the built CLI entry and port");
 const port = Number(rawPort);
 assert(Number.isInteger(port) && port > 0, "Gateway handoff fixture needs a valid port");
-// Resolve the child from the isolated built package, while this parent remains a CLI one-shot.
 process.argv = [process.execPath, entry, "onboard"];
 installDatabaseProcessRole("cli-oneshot");
 installCliSignalExitHandlers();
@@ -26,7 +25,6 @@ const [{ startOnboardingGatewayProcess }, { waitForGatewayReachable }] = await P
   import("./onboard-helpers.js"),
 ]);
 const gateway = await startOnboardingGatewayProcess({ port });
-// The real CLI also holds a gate until the foreground command has finished.
 const releaseCommandGate = registerSignalExitGate(gateway.wait.catch(() => {}));
 try {
   const reachable = await Promise.race([

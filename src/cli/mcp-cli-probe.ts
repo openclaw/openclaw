@@ -89,7 +89,6 @@ export async function probeMcpServers(
   } finally {
     try {
       await runtime.dispose();
-      // Disposal is best effort; joining exposes any unconfirmed closure.
       await runtime.joinCleanup?.();
     } catch (err) {
       cleanupError = `${formatErrorMessage(err)}. Rerun this command; if local cleanup still fails, restart the process that owns the MCP connection.`;
@@ -121,7 +120,6 @@ export function resolveMcpProbeIssue(params: {
   return [probeIssue, cleanupIssue].filter((line) => line !== undefined);
 }
 
-/** Sanitize each issue as its own value: only this formatter supplies the line breaks. */
 export function formatMcpProbeIssues(lines: readonly string[]): string {
   return lines.map((line) => terminalText`${line}`).join("\n");
 }

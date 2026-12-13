@@ -25,7 +25,6 @@ export function currentWorkIdentity(session: {
 }): string {
   const identity = resolveUiConversationIdentity({}, session.key, session.agentId ?? undefined);
   const agentId = session.agentId ?? identity.agentId;
-  // A raw global in one agent and a literal agent:<id>:global are different sessions.
   return JSON.stringify([
     agentId ? normalizeAgentId(agentId) : null,
     identity.sessionKey,
@@ -64,7 +63,6 @@ export function readCurrentWorkChanges(payload: unknown): CurrentWorkChange[] {
   return snapshots.flatMap((snapshot) => {
     const change = readCurrentWorkChange(snapshot);
     if (change?.snapshot) {
-      // Flattened ancestors retain the original event's coverage, including grandparents.
       change.ancestorSnapshots = snapshots;
     }
     return change ? [change] : [];
@@ -86,8 +84,6 @@ export function reconcileCurrentWork(
   changes: readonly CurrentWorkChange[],
   source: "list" | "event",
 ) {
-  // Only an already published window has normalized membership and order. A single
-  // receipt for a held generation cannot change any other row in that window.
   const singleIdentity =
     source === "event" && changes.length === 1 ? currentWorkIdentity(changes[0]!) : undefined;
   const heldIndex = singleIdentity
@@ -105,7 +101,6 @@ export function reconcileCurrentWork(
   for (const change of changes) {
     const identity = singleIdentity ?? currentWorkIdentity(change);
     const state = rows.get(identity);
-    // A stale read can seed a retired child whose lineage still identifies held parents.
     const lineage =
       state?.row ??
       (!singleIdentity
@@ -143,7 +138,6 @@ export function reconcileCurrentWork(
         continue;
       }
       if (change.isAncestorReference) {
-        // An unchanged reference for an entirely unheld target changes no query membership.
         continue;
       }
       if (
@@ -198,7 +192,6 @@ export function reconcileCurrentWork(
       next.hasActiveRun = true;
       next.status = activeStatus ?? (row.status === "queued" ? "queued" : "running");
       if (change.activeRunIds !== undefined) {
-        // Null explicitly retires a previously exact set when only liveness is known.
         next.activeRunIds = change.activeRunIds ?? undefined;
       } else if (change.runId && !row.activeRunIds?.includes(change.runId)) {
         next.activeRunIds = undefined;
@@ -210,7 +203,6 @@ export function reconcileCurrentWork(
         change.runId &&
         !row.activeRunIds?.includes(change.runId)
       ) {
-        // A single old run cannot retire a replacement or an unidentified active run.
         state.requiresRefresh = true;
         continue;
       }

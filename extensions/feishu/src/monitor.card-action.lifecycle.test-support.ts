@@ -1,6 +1,6 @@
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import {
   getFeishuLifecycleTestMocks,
@@ -186,7 +186,6 @@ describe("Feishu event reply lifecycle", () => {
     });
     setRoute("acct-acp", "agent:main:feishu:group:oc_group_topic");
     mocks.resolveConfiguredBindingRouteMock.mockReturnValue({
-      // Readiness rejects before binding contents can be consumed.
       bindingResolution: {},
       route: {
         agentId: "codex",

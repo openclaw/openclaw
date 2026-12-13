@@ -15,8 +15,6 @@ const PNG = Buffer.from(
   "base64",
 );
 
-// Owns upload -> actual tool -> registered adapter -> HTTP -> saved output proof.
-// Text-only generation and adapter rejection paths live in the provider suite.
 it("edits an inbound PNG with the exact OpenAI model and router credential, then persists output", async () => {
   const inventory = {
     version: "clawrouter.client-catalog.v1",
@@ -204,7 +202,6 @@ it("uses the same request key for inferred and explicit Google edit resolution",
     });
     expect(tool).not.toBeNull();
     const png = encodePngRgba(Buffer.alloc(3200 * 1800 * 4), 3200, 1800);
-    // A data URL keeps the source dimensions through the media loader.
     const image = "data:image/png;base64," + png.toString("base64");
     const taskStatus = await import("../media-generation-task-status.js");
     const lookup = vi

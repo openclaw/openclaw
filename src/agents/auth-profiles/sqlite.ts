@@ -1,8 +1,3 @@
-/**
- * SQLite persistence adapter for auth profile secrets and runtime state.
- * The public helpers expose raw JSON payloads so normalization stays in the
- * store/state layers that own compatibility rules.
- */
 import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
@@ -109,8 +104,6 @@ export function resolveAuthProfileStoreOwner(
   if (prepared) {
     return prepared;
   }
-  // A supplied shared connection already names its owner; ambient discovery can
-  // select another database (or fail on it) before this connection is ever used.
   if (!("agentId" in database)) {
     return {
       databasePath: database.path,
@@ -154,8 +147,6 @@ function inferAgentIdFromDir(agentDir: string): string {
   return `custom-${sha256HexPrefixCore(normalized, 12)}`;
 }
 
-// The auth database lives in the agent dir and shares the openclaw-agent schema
-// so auth store/state can move with the rest of agent-local durable state.
 function resolveAuthProfileDatabaseOptions(
   agentDir?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -178,14 +169,12 @@ function resolveAuthProfileDatabaseOptions(
   };
 }
 
-/** Filename-only consumers do not need reverse agent ownership discovery. */
 export function resolveAuthProfileDatabasePath(agentDir: string): string {
   return agentDir
     ? path.join(resolveUserPath(agentDir), "openclaw-agent.sqlite")
     : resolveSharedAuthStorePath();
 }
 
-/** Resolves the durable agent owner expected for an auth-profile database. */
 export function resolveAuthProfileDatabaseOwnerId(agentDir: string): string {
   const target = resolveAuthProfileDatabaseOptions(agentDir);
   if (target.kind !== "agent") {
@@ -199,13 +188,10 @@ export async function resolveAuthProfileDatabaseOwnerIdAsync(agentDir: string): 
   return (await resolveRegisteredAgentIdForDirAsync(directory)) ?? inferAgentIdFromDir(directory);
 }
 
-/** Resolves the SQLite database and sidecar paths used by auth profiles. */
 export function resolveAuthProfileDatabaseFilePaths(agentDir: string): string[] {
   return resolveSqliteDatabaseFilePaths(resolveAuthProfileDatabasePath(agentDir));
 }
 
-// Read-only probes must tolerate old/corrupt/missing rows. Coercion happens
-// above this layer; this layer only returns raw JSON-ish payloads.
 function parseJsonCell(raw: string | null | undefined): unknown {
   if (!raw) {
     return null;
@@ -226,7 +212,6 @@ function resolveAuthProfileDatabaseKind(
   return resolveAuthProfileDatabaseOptions(agentDir).kind;
 }
 
-/** Validate selected-agent ownership without requiring a current session schema. */
 export function assertAuthProfileStoreAgentOwner(agentDir: string, agentId: string): void {
   const pathname = resolveAuthProfileDatabasePath(agentDir);
   if (getDatabaseEngineInput("agent")) {
@@ -339,7 +324,6 @@ export function readPersistedAuthProfileRows(
   });
 }
 
-/** Doctor retains opaque rotation-state bytes while repairing independently readable credentials. */
 export function readAuthProfileStateJsonTextReadOnly(
   target: Pick<AuthProfileDatabaseTarget, "kind" | "path"> & { env?: NodeJS.ProcessEnv },
 ): string | undefined {
@@ -380,7 +364,6 @@ function inspectPersistedAuthProfileCell(
   return inspectAuthProfileJsonCellReadOnly(resolveAuthProfileDatabaseOptions(agentDir), target);
 }
 
-/** Distinguishes an absent auth row from a present store that could not be read. */
 export function inspectPersistedAuthProfileStoreRaw(
   agentDir?: string,
   database?: Pick<AuthProfileDatabase, "db">,
@@ -388,7 +371,6 @@ export function inspectPersistedAuthProfileStoreRaw(
   return inspectPersistedAuthProfileCell("store", agentDir, database);
 }
 
-/** Distinguishes an absent auth-state row from state that could not be read. */
 export function inspectPersistedAuthProfileStateRaw(
   agentDir?: string,
   database?: Pick<AuthProfileDatabase, "db">,
@@ -396,7 +378,6 @@ export function inspectPersistedAuthProfileStateRaw(
   return inspectPersistedAuthProfileCell("state", agentDir, database);
 }
 
-/** Inspect the shared store for an explicit state root without projecting it to an agent dir. */
 export function inspectPersistedSharedAuthProfileStoreRaw(
   env: NodeJS.ProcessEnv,
 ): PersistedAuthProfileStoreInspection {
@@ -406,7 +387,6 @@ export function inspectPersistedSharedAuthProfileStoreRaw(
   );
 }
 
-/** Inspect shared runtime state for an explicit state root. */
 export function inspectPersistedSharedAuthProfileStateRaw(
   env: NodeJS.ProcessEnv,
 ): PersistedAuthProfileStoreInspection {
@@ -434,7 +414,6 @@ function readPersistedAuthProfileCell(
   return result.status === "readable" ? result.raw : null;
 }
 
-/** Reads the raw persisted secrets-store payload without coercing the schema. */
 export function readPersistedAuthProfileStoreRaw(
   agentDir?: string,
   database?: AuthProfileDatabase,
@@ -442,7 +421,6 @@ export function readPersistedAuthProfileStoreRaw(
   return readPersistedAuthProfileCell("store", agentDir, database);
 }
 
-/** Reads the raw persisted runtime-state payload without coercing the schema. */
 export function readPersistedAuthProfileStateRaw(
   agentDir?: string,
   database?: AuthProfileDatabase,
@@ -450,19 +428,16 @@ export function readPersistedAuthProfileStateRaw(
   return readPersistedAuthProfileCell("state", agentDir, database);
 }
 
-/** Read the shared credential row for an explicit state root. */
 export function readPersistedSharedAuthProfileStoreRaw(env: NodeJS.ProcessEnv): unknown {
   const result = inspectPersistedSharedAuthProfileStoreRaw(env);
   return result.status === "readable" ? result.raw : null;
 }
 
-/** Read the shared runtime-state row for an explicit state root. */
 export function readPersistedSharedAuthProfileStateRaw(env: NodeJS.ProcessEnv): unknown {
   const result = inspectPersistedSharedAuthProfileStateRaw(env);
   return result.status === "readable" ? result.raw : null;
 }
 
-/** Writes the raw persisted secrets-store payload inside the auth database. */
 export function writePersistedAuthProfileStoreRaw(
   payload: unknown,
   agentDir?: string,
@@ -471,7 +446,6 @@ export function writePersistedAuthProfileStoreRaw(
   mutateAuthProfileCell("store", payload, agentDir, database);
 }
 
-/** Deletes the persisted secrets-store row while leaving runtime state intact. */
 export function deletePersistedAuthProfileStoreRaw(
   agentDir?: string,
   database?: AuthProfileDatabase,
@@ -479,7 +453,6 @@ export function deletePersistedAuthProfileStoreRaw(
   mutateAuthProfileCell("store", undefined, agentDir, database, true);
 }
 
-/** Writes or deletes the persisted runtime-state payload. */
 export function writePersistedAuthProfileStateRaw(
   payload: unknown,
   agentDir?: string,
@@ -506,7 +479,6 @@ function mutateAuthProfileCell(
       }
       const raw = previous.status === "readable" ? previous.raw : undefined;
       if (remove && Object.keys(readAuthProfileAuthorizationLifetimes(raw)).length) {
-        // Preserve enrolled selection tombstones through credential removal.
         next = { version: AUTH_STORE_VERSION, profiles: {} };
         remove = false;
       }
@@ -518,7 +490,6 @@ function mutateAuthProfileCell(
     const fenceAuthorization = () => {
       settleAuthorization ??= fenceAuthProfileAuthorizationWrite(owner.path);
     };
-    // Autocommit has no later prepareCommit phase; fence before its native effect.
     if (target === "store" && !owner.db.isTransaction) {
       fenceAuthorization();
     }
@@ -533,8 +504,6 @@ function mutateAuthProfileCell(
           publishAuthProfileAuthorization(owner.path, remove ? undefined : next);
           settleAuthorization?.(true);
         };
-        // The supplied connection retains its outer transaction/savepoint owner. Unknown
-        // settlement must invalidate facts even when post-commit notifications are discarded.
         if (
           !stageSqliteTransactionState(owner.db, {
             stage() {},
@@ -590,7 +559,6 @@ export function prepareAuthProfileWriteEnvironment(
   return env;
 }
 
-/** Released synchronous SDK writes and Doctor one-shots retain their native preparation. */
 export function prepareAuthProfileWriteTransaction(
   agentDir: string | undefined,
   options: AuthProfileWriteOptions,
@@ -605,7 +573,6 @@ export function prepareAuthProfileWriteTransaction(
     sharedStoreWrite ? undefined : agentDir,
     env,
   );
-  // Shared-owner discovery may inspect another database; complete it before BEGIN.
   return { databaseTarget, sharedOwner: prepareAuthProfileSharedOwner(env) };
 }
 
@@ -631,7 +598,6 @@ export async function prepareAuthProfileWriteTransactionAsync(
   return { databaseTarget, sharedOwner: prepareAuthProfileSharedOwner(env) };
 }
 
-/** An open connection can retain custody beyond the preceding SDK call. */
 function getCachedAuthProfileWriteConnection(
   agentDir: string | undefined,
   options: AuthProfileWriteOptions,
@@ -650,7 +616,6 @@ function getCachedAuthProfileWriteConnection(
     })
   ) {
     const ownership = getPreparedSharedAuthStoreOwnership(env);
-    // A retained shared-root lease also admits cold ownership discovery.
     if (!ownership || ownership.location === "state-db") {
       return openClawStateDatabaseCache.peekOpenClawStateDatabaseConnection(
         resolveOpenClawStateSqlitePath(env),
@@ -665,7 +630,6 @@ function getCachedAuthProfileWriteConnection(
   )?.db;
 }
 
-/** Runs an auth-profile database write transaction for store/state updates. */
 export function runAuthProfileWriteTransaction<T>(
   agentDir: string | undefined,
   operation: (database: AuthProfileDatabase, owner: PreparedAuthProfileStoreOwner) => T,

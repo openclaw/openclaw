@@ -62,7 +62,7 @@ it("says the Composio sign-in and Gmail link are checked by each run, and follow
 
 it("blocks starting until the Composio plugin is installed and on", () => {
   const dialog = open("missing");
-  expect(dialog.textContent).toContain("Needs the Composio plugin, which isn’t installed");
+  expect(dialog.textContent).toContain("The Composio plugin isn’t installed");
   expect(buttonNamed(dialog, "Start").disabled).toBe(true);
   const assign = vi.fn();
   vi.stubGlobal("location", { assign });

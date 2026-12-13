@@ -76,7 +76,6 @@ function traceNextSheetAction(trigger: Element) {
           ".oc-sheet__panel",
         ].find((selector) => target?.closest(selector)) ?? "other");
     if (event.type === "click" && clear) {
-      // A DOM click can reach the button without invoking Solid's delegated handler.
       const handler = clear[delegatedClick];
       if (typeof handler !== "function") {
         facts.clearHandlerEntered = null;
@@ -156,6 +155,80 @@ async function expectDetailRequests(gateway: Gateway) {
 }
 
 suite.define(() => {
+  it.each([
+    ["browser Back", true],
+    ["Back to library", true],
+    ["Back to library on the first page", false],
+  ])("restores a deep meeting row after %s", (back, useNextPage) =>
+    suite.withPage(desktop, async ({ page }) => {
+      const cursor = "next-design-reviews";
+      const sessions = Array.from({ length: 24 }, (_, index) => ({
+        ...meeting,
+        selector: `2026-08-12/design-review-${index}`,
+        sessionId: `design-review-${index}`,
+        title: `Design review ${index}`,
+      }));
+      const selected = sessions[20]!;
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "transcripts.list": {
+            cases: [
+              { match: { cursor }, response: { sessions, nextCursor: null } },
+              {
+                match: {},
+                response: { sessions: useNextPage ? [meeting] : sessions, nextCursor: cursor },
+              },
+            ],
+          },
+          "transcripts.get": { ...detail, session: selected },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "meetings?query=Design");
+      if (useNextPage) {
+        await page.getByRole("button", { name: "Next page" }).click();
+      }
+      const row = page.getByRole("link", { name: /^Design review 20 Discord/u });
+      const following = page.getByRole("link", { name: /^Design review 21 Discord/u });
+      await row.focus();
+      const listUrl = page.url();
+      const top = () => row.evaluate((element) => element.getBoundingClientRect().top);
+      const departure = await top();
+      expect(
+        await page.locator("#control-ui-main").evaluate((element) => element.scrollTop),
+      ).toBeGreaterThan(1000);
+      await page.keyboard.press("Enter");
+      await page.getByRole("heading", { name: selected.title, exact: true }).waitFor();
+      expect((await gateway.getRequests("transcripts.get"))[0]?.params).toEqual({
+        selector: selected.selector,
+      });
+      const beforeReturn = (await gateway.getRequests("transcripts.list")).length;
+      if (back === "browser Back") {
+        await page.goBack();
+      } else {
+        await page.getByRole("link", { name: "Back to library" }).click();
+      }
+      await expect
+        .poll(() =>
+          row.evaluate(
+            (element, y) =>
+              element === document.activeElement &&
+              Math.abs(element.getBoundingClientRect().top - y) <= 1,
+            departure,
+          ),
+        )
+        .toBe(true);
+      expect(page.url()).toBe(listUrl);
+      expect(
+        (await gateway.getRequests("transcripts.list")).slice(beforeReturn).at(-1)?.params,
+      ).toEqual({
+        query: "Design",
+        ...(useNextPage ? { cursor } : {}),
+        limit: 50,
+      });
+      await page.keyboard.press("Tab");
+      expect(await following.evaluate((element) => element === document.activeElement)).toBe(true);
+    }),
+  );
   it("keeps a fallback speaker ID compact beside the timestamp", () =>
     suite.withPage(
       { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
@@ -550,7 +623,6 @@ suite.define(() => {
 
       await trigger.click();
       await panel.waitFor();
-      // The modal backdrop must also intercept taps at the outer edge of its trigger.
       await expect
         .poll(() =>
           trigger.evaluate((button) => {
@@ -586,7 +658,6 @@ suite.define(() => {
       }
 
       const listRequests = (await gateway.getRequests("transcripts.list")).length;
-      // The floating header hosts the page's actions outside the page element.
       const more = page.getByRole("button", { name: "More actions", exact: true });
       await more.click();
       await page.getByRole("menuitem", { name: "Refresh", exact: true }).click();

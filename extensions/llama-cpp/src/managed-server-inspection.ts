@@ -9,6 +9,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 async function fetchEndpoint(
   url: string,
   accept: "json" | "text",
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; value?: unknown }> {
   try {
     const configuredLocalOriginBaseUrl = new URL(url).origin;
@@ -16,6 +17,7 @@ async function fetchEndpoint(
       url,
       configuredLocalOriginBaseUrl,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(configuredLocalOriginBaseUrl),
+      signal,
       timeoutMs: 2_500,
       auditContext: "llama-server-inspect",
     });
@@ -36,6 +38,23 @@ async function fetchEndpoint(
   }
 }
 
+function findModel(value: unknown, modelId: string) {
+  const rows = asOptionalRecord(value)?.data;
+  return Array.isArray(rows)
+    ? rows.map(asOptionalRecord).find((row) => row?.id === modelId)
+    : undefined;
+}
+
+export async function hasLlamaServerModelLoadFailed(
+  origin: string,
+  modelId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const models = await fetchEndpoint(`${origin}/models`, "json", signal);
+  signal?.throwIfAborted();
+  return asOptionalRecord(findModel(models.value, modelId)?.status)?.failed === true;
+}
+
 export async function inspectLlamaServerRuntime(params: {
   baseUrl: string;
   modelId: string;
@@ -51,11 +70,7 @@ export async function inspectLlamaServerRuntime(params: {
   ]);
   const propsRecord = asOptionalRecord(props.value);
   const modalities = asOptionalRecord(propsRecord?.modalities);
-  const modelsRecord = asOptionalRecord(models.value);
-  const modelRows = Array.isArray(modelsRecord?.data) ? modelsRecord.data : [];
-  const selected = modelRows
-    .map((row) => asOptionalRecord(row))
-    .find((row) => row?.id === params.modelId);
+  const selected = findModel(models.value, params.modelId);
   const pathValue =
     typeof propsRecord?.model_path === "string"
       ? propsRecord.model_path
@@ -73,7 +88,6 @@ export async function inspectLlamaServerRuntime(params: {
     model: { id: params.modelId, ...(pathValue ? { path: pathValue } : {}) },
     capabilities: {
       vision: modalities?.vision === true,
-      // OpenClaw does not configure a draft model in the managed preset.
       draft: false,
     },
     endpoints: {

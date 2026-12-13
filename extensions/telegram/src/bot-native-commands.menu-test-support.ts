@@ -1,4 +1,3 @@
-// Telegram plugin module implements bot native commands.menu test support behavior.
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { expect, vi } from "vitest";
 import type { OpenClawConfig } from "../runtime-api.js";
@@ -96,7 +95,6 @@ vi.mock("./send-runtime.js", async (importOriginal) => ({
   }),
 }));
 
-// Vitest hoists this factory before static imports are initialized.
 vi.mock("./bot/delivery.js", async () => ({
   ...(await import("./bot/delivery.hooks.js")),
   deliverReplies,

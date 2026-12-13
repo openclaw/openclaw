@@ -1,5 +1,3 @@
-// A session read captures its database receipt, then dispatches to a worker. If an owner revokes
-// the receipt in between, the worker's refusal names that owner.
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -32,7 +30,6 @@ it("names the owner that revoked a receipt between capture and dispatch", async 
       { agentId: "main", path: target.storePath, prepareRead },
       (owner) => owner.readEntryPresence(scope),
     );
-  // Warm read: the next read takes the retained lane that borrows the writer's receipt.
   await expect(read()).resolves.toBe(true);
   await expect(
     read((captured) => {

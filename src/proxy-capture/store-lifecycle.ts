@@ -3,8 +3,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { registerListener } from "../shared/listeners.js";
 import type { AsyncDebugProxyCaptureWriter } from "./store.types.js";
 
-// Capture sessions must settle while their exact store is still writable.
-// This registry avoids a runtime/store import cycle and never acquires a store.
 const finalizers = new WeakMap<object, Set<() => void>>();
 const closed = new WeakSet<object>();
 
@@ -86,7 +84,6 @@ export function finalizeCaptureStoreAsync(
       completion.resolve();
     }
   });
-  // Finalizers may also be driven from callback-owned teardown; preserve their rejection.
   void completion.promise.catch(() => undefined);
   return completion.promise;
 }
