@@ -224,7 +224,10 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   contents: string,
   inheritedEnvironment: GatewayServiceEnv,
   selectedEnvironment: GatewayServiceEnv,
-  options: { effectiveEnvironment?: GatewayServiceEnv } = {},
+  options: {
+    effectiveEnvironment?: GatewayServiceEnv;
+    allowUnresolvedEnvironment?: boolean;
+  } = {},
 ): Promise<Marker | null> {
   const environment = options.effectiveEnvironment ?? {
     ...inheritedEnvironment,
@@ -232,7 +235,11 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   };
   const { commands, hasEnvironmentFiles, hasUnsetEnvironment, workingDirectory } =
     readSystemdExecutionDefinition(contents);
-  if (!options.effectiveEnvironment && (hasEnvironmentFiles || hasUnsetEnvironment)) {
+  if (
+    !options.effectiveEnvironment &&
+    !options.allowUnresolvedEnvironment &&
+    (hasEnvironmentFiles || hasUnsetEnvironment)
+  ) {
     return null;
   }
   const markers = await Promise.all(
@@ -240,7 +247,11 @@ export async function detectSelectedSystemdGatewayServiceMarker(
   );
   const marker =
     markers.length > 0 && markers.every((value) => value !== null) ? markers[0]! : null;
-  if (!marker || options.effectiveEnvironment) {
+  if (
+    !marker ||
+    options.effectiveEnvironment ||
+    (options.allowUnresolvedEnvironment && (hasEnvironmentFiles || hasUnsetEnvironment))
+  ) {
     return marker;
   }
   return (

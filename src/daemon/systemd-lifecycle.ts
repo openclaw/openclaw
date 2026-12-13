@@ -455,16 +455,29 @@ export async function uninstallLegacySystemdUnits({
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
-    const command =
-      unit.definition && !unit.backupOnly
-        ? await readSystemdServiceExecStart(
-            { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
-            {
-              requireEffective: true,
-              systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
-            },
-          )
-        : null;
+    const preliminaryOwned =
+      unit.definition !== undefined &&
+      Boolean(
+        await detectSelectedSystemdGatewayServiceMarker(
+          unit.definition,
+          inheritedEnvironment,
+          env,
+          { allowUnresolvedEnvironment: !unit.backupOnly },
+        ),
+      );
+    if (!preliminaryOwned) {
+      await assertLegacySystemdRuntimeQuiescent(env, unitName);
+      continue;
+    }
+    const command = !unit.backupOnly
+      ? await readSystemdServiceExecStart(
+          { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
+          {
+            requireEffective: true,
+            systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
+          },
+        )
+      : null;
     const effectiveEnvironment = { ...inheritedEnvironment, ...command?.environment };
     const owned =
       unit.definition !== undefined &&
