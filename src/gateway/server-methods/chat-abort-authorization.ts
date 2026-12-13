@@ -37,28 +37,23 @@ export type ChatAbortRequester = {
   deviceId?: string;
   isAdmin: boolean;
   participationOnly?: boolean;
-  /** Current personal requester, independently authorized for this exact session. */
   personalAuthority?: {
     profileId: string;
     target: NonNullable<SessionMutationAuthorization["admittedTarget"]>;
     assertCurrent: () => void;
   };
-  /** Host-only tool authority for the exact session admitted by the router. */
   sessionAuthority?: {
     target: NonNullable<SessionMutationAuthorization["admittedTarget"]>;
     assertCurrent: () => void;
   };
-  /** Whether the caller created or administers a loaded session; Stop binds it once per plan. */
   managesSession?: (snapshot: {
     cfg: OpenClawConfig;
     canonicalKey: string;
     entry: SessionEntry;
   }) => boolean;
-  /** The caller created or administers the session this Stop loaded and selects work from. */
   managesLoadedSession?: true;
 };
 
-/** Bind the session-wide Stop's loaded session when the caller may manage it. */
 export function bindChatAbortManagedSession(
   requester: ChatAbortRequester,
   session: ChatAbortSessionSnapshot | undefined,
@@ -183,7 +178,6 @@ export function resolveChatAbortRequester(
   };
 }
 
-/** Both Stop RPCs capture the same requester identity, current guard and session scope. */
 export function captureChatAbortAuthority(options: GatewayRequestHandlerOptions) {
   const { client, sessionMutationAuthorization } = options;
   const authority = readGatewayRequestMutationAuthority(options);
@@ -207,7 +201,6 @@ export type ChatRunAbortAuthority = {
   initiatingPersonalOperator?: RpcSourceAdapter["initiatingPersonalOperator"];
 };
 
-/** Initiating-person evidence on the captured source; selection already placed it in the chat. */
 export function getChatRunAbortAuthority(source: RpcSourceRef): ChatRunAbortAuthority {
   return {
     requester: source.adapter.requester,
@@ -215,7 +208,6 @@ export function getChatRunAbortAuthority(source: RpcSourceRef): ChatRunAbortAuth
   };
 }
 
-/** A Goal turn's starter is recorded per Goal; any other input carries its own on its adapter. */
 export function inputStartedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
   const goal = input.source?.goalContinuation;
   const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
@@ -224,10 +216,6 @@ export function inputStartedBy(input: SessionControllerInput, adapter = input.so
     : adapter?.initiatingPersonalOperator;
 }
 
-/**
- * Callers select work by membership in the chat the request was admitted for, so the
- * work's own key, transcript id and agent are not compared again here.
- */
 export function canRequesterAbortChatRun(
   entry: ChatRunAbortAuthority,
   requester: ChatAbortRequester,
@@ -245,8 +233,6 @@ export function canRequesterAbortChatRun(
   if (personal && initiator) {
     assertAdmittedRunOperatorAuthority(initiator);
     personal.assertCurrent();
-    // The initiating socket may have closed. Its captured identity is a fact;
-    // the new request's current access authorizes the effect.
     if (initiator.profileId === personal.profileId) {
       return true;
     }
@@ -257,9 +243,6 @@ export function canRequesterAbortChatRun(
   const ownerDeviceId = normalizeOptionalString(entry.requester?.deviceId);
   const ownerConnId = normalizeOptionalString(entry.requester?.connectionId);
   if (!ownerDeviceId && !ownerConnId) {
-    // Work no connection owns (scheduled, channel and hook turns) belongs to its session:
-    // only that session's creator or an administrator stops it, never another member. The
-    // Stop already selected this work by the loaded session's key and scope.
     return !options.requireOwnerMatch && requester.managesLoadedSession === true;
   }
   return Boolean(
@@ -268,7 +251,6 @@ export function canRequesterAbortChatRun(
   );
 }
 
-/** Bind explicit physical targets and scoped callers before cancellation selects work. */
 export function resolveChatAbortSessionRestriction(params: {
   requestedSessionId?: string;
   runId?: string;
@@ -356,7 +338,6 @@ export function writePreRegisteredChatAbort(params: {
   });
   params.context.chatRunState.getOrCreate(params.runId).abortMarker =
     createChatAbortMarker(endedAt);
-  // Eviction removes the reservation, not the admission's immutable input identity.
   const requestIdentity = pendingEntry ? pendingEntry.requestIdentity : params.requestIdentity;
   params.context.dedupe.delete(pendingKey);
   setGatewayDedupeEntry({
@@ -374,7 +355,6 @@ export function writePreRegisteredChatAbort(params: {
 
 type AuthorizedRpcSourceRun = { runId: string; entry: RpcSourceRef };
 
-/** Splits the chat's selected sources by the requester's stop authority. */
 export function selectAuthorizedRpcSourceRuns(
   entries: ReadonlyArray<{ runId: string; entry: RpcSourceRef }>,
   params: {
@@ -402,7 +382,6 @@ export function selectAuthorizedRpcSourceRuns(
       (adapter.controlUiVisible === false ||
         (params.preserveSideRuns && adapter.turnKind === "btw"))
     ) {
-      // Lifecycle cleanup still checks ownership of hidden and preserved work.
       authorization.hasProtectedRuns = true;
       authorization.hasUnauthorizedProtectedRuns ||= !requesterCanAbort;
     } else if (requesterCanAbort) {
@@ -418,7 +397,6 @@ export function selectAuthorizedRpcSourceRuns(
   };
 }
 
-/** Competing active, pending, or queued Gateway owner for an exact session. */
 export function hasGatewaySessionAbortOwner(params: {
   context: GatewayRequestContext;
   storePath: string;

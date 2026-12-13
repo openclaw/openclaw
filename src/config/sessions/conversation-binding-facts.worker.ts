@@ -10,7 +10,6 @@ import type { ConversationBindingSnapshot } from "./conversation-binding-facts.t
 import { isBindableConversationAddress } from "./conversation-record-policy.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 
-/** Keep every candidate: deleting the winner can expose an older association. */
 export function selectConversationBindingFacts(
   database: Pick<OpenClawAgentDatabase, "db">,
   conversationRefs: readonly string[],

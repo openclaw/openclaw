@@ -1,4 +1,3 @@
-// Register shared transport controls before the real pool and scope owners.
 // oxfmt-ignore
 import { input, nativePosts, observed, type NativeWorker } from "./session-transcript-worker-lanes.test-support.js";
 import { Worker } from "node:worker_threads";

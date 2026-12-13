@@ -371,7 +371,6 @@ describe("chat run registration lifecycle", () => {
         chatRunState.registry.remove(runId, runId);
       }
 
-      // Drain pending persistence or legacy grace after the dispatch owner's action.
       await vi.runAllTimersAsync();
 
       const terminals = chatBroadcastCalls(broadcast);

@@ -106,8 +106,6 @@ const colorByPct = (label: string, pct: number | null, rich: boolean) => {
   return theme.muted(label);
 };
 
-// Matches `openclaw status` semantics: show the recorded total whenever one
-// exists, and withhold only the percentage when freshness provenance is missing.
 const formatTokensCell = (
   total: number | undefined,
   freshTotal: number | undefined,
@@ -158,7 +156,6 @@ function stripChannelRecipientPrefix(
   if (!raw.toLowerCase().startsWith(prefix)) {
     return raw;
   }
-  // Topic scope is routing detail, not the peer id used by runtime-policy display.
   return resolveBaseConversationId(normalizedChannel, raw.slice(prefix.length));
 }
 
@@ -255,16 +252,12 @@ export async function sessionsCommand(
     sessionEntries.map(async ({ acpSessionKey, agentId, entry, row }, index) => {
       const acpMeta = acpSessionMetadata[index];
       const acpRuntime = acpMeta != null;
-      // ACP rows need stored-key metadata before model/runtime resolution so
-      // bridge sessions and true ACP runtime sessions display differently.
       let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
-      /** True ACP sessions use the child runtime's model, not the configured fallback. */
       if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
         const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
         modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
       }
       if (!modelRef) {
-        // No stored and no configured model leaves nothing model-derived to show.
         return Object.assign(row, {
           agentId,
           acpRuntime,
@@ -297,7 +290,6 @@ export async function sessionsCommand(
             readOnly: true,
             providerDiscoveryProviderIds: [modelRef.provider],
           }).catch(() => undefined);
-        // The agent catalog cannot supply another spawned workspace's capacity.
         const useGatewayCatalog =
           gatewayOwner &&
           (!entry.spawnedWorkspaceDir ||
@@ -399,8 +391,6 @@ export async function sessionsCommand(
           stripChannelRecipientPrefix(to, channel) ??
           stripChannelRecipientPrefix(from, channel);
 
-        // Direct-message runtime policy can route by native user id, stripped
-        // recipient, or sender; expose the derived key when it differs from the row.
         const resolvedPolicySessionKey = resolveRuntimePolicySessionKey({
           agentId,
           cfg,

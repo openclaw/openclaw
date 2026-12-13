@@ -448,7 +448,6 @@ describe("confirmed visible message ownership", () => {
         accountId: "default",
         peer: { kind: "direct", id: "alice" },
       });
-      // IRC's admitted DM supplies a nick and hostmask, but no conversation.routePeer.
       const ctx = buildChannelInboundEventContext({
         channel: "irc",
         accountId: inboundRoute.accountId,
@@ -469,8 +468,6 @@ describe("confirmed visible message ownership", () => {
       expect(await recoverText(cfg, target, "shared-main-dm")).toEqual([]);
       await expectHistory(home, "shared-main-dm");
 
-      // An isolating binding anywhere on IRC rules out the best-effort alias, even if
-      // the current nick happens to route to Home.
       const isolated: OpenClawConfig = {
         ...cfg,
         bindings: [
@@ -684,8 +681,6 @@ describe("confirmed visible message ownership", () => {
       await expectHistory(general, "first-general", "second-general");
       await expectHistory(home);
 
-      // Unlike a stale DM participant, a second primary (e.g. an earlier groupScope:
-      // main session) really does claim this group. Recovery must not pick either.
       await replaceSessionEntry(home, { ...sharedDmEntry(target.to), chatType: "group", delivery });
       expect(await recoverText(cfg, target, "ambiguous-group")).toEqual([
         expect.stringMatching(/ambiguous|multiple current destinations/i),
@@ -718,7 +713,6 @@ describe("confirmed visible message ownership", () => {
       for (const address of [...topics.map(([to]) => to), legacyDm, alias, latest]) {
         await replaceSessionEntry(home, sharedDmEntry(address));
       }
-      // General already uses the chat address plus a separate thread. The DM topic is new.
       const general = { sessionKey: topics[0][1], storePath };
       const delivery = normalizeSessionDeliveryState({
         context: { channel: "telegram", to: "telegram:-100123", threadId: 1 },
@@ -755,13 +749,11 @@ describe("confirmed visible message ownership", () => {
           ]);
         }
         expect(loadSessionEntryReadOnly(general)?.delivery).toEqual(delivery);
-        // No exact route for an alias. An explicit null also rules out discovery for numeric IDs.
         for (const target of [{ to: alias }, { to: legacyDm, route: null }]) {
           expect(await commitConfirmedVisibleMessage({ ...send, ...target })).toMatchObject({
             skipped: true,
           });
         }
-        // Legacy DM, no ingress observation: the numeric route confirms Home without rebinding it.
         await commitConfirmedVisibleMessage({
           ...send,
           to: legacyDm,
@@ -791,7 +783,6 @@ describe("confirmed visible message ownership", () => {
         }),
       ).toMatchObject({ ok: true });
       await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
-      // Ingress still owns this participant. Today's per-peer default would choose another key.
       for (const carriedRoute of [undefined, null]) {
         const result = await commitConfirmedVisibleMessage({
           ...params,
@@ -821,7 +812,6 @@ describe("confirmed visible message ownership", () => {
         route: { channel: "telegram", target: { to: "dm:shared" } },
         origin: { provider: "telegram", to: "dm:shared" },
       };
-      // Two current conversations bind the same address, so lookup alone is ambiguous.
       for (const [sessionKey, sessionId] of [
         ["agent:main:main", "main-session"],
         ["agent:main:telegram:direct:shared", "requester-session"],
@@ -867,7 +857,6 @@ describe("confirmed visible message ownership", () => {
           }),
         },
       );
-      // The gateway `agent` request stores its channel/to hint as the isolated session's route.
       await replaceSessionEntry(
         { sessionKey: isolatedKey, storePath },
         {
@@ -992,7 +981,6 @@ describe("confirmed visible message ownership", () => {
             model: "automation-result",
           }),
         ]);
-        // The DM's model is told which conversation sent the message.
         expect(annotateCrossSessionMessages(rows as AgentMessage[])[0]).toMatchObject({
           role: "user",
           content: [

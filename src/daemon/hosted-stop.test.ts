@@ -214,7 +214,6 @@ it.each(["refused", "uncertain"] as const)(
       outcome: disposition,
       detail: expect.stringContaining("native fault"),
     });
-    // Reopening after refusal requires another current-identity check.
     expect(execSystemctl).toHaveBeenCalledTimes(disposition === "refused" ? 4 : 3);
     await stop.dispose();
   },
@@ -253,7 +252,6 @@ it.each([true, false])("checks the exact macOS job before bootout (owned=%s)", a
   processOwner.supervisor = "launchd";
   vi.mocked(probeLaunchAgentState).mockResolvedValue({
     state: "running",
-    // Nested coalition state is not the job's canonical running state.
     runtime: { pid: owned ? process.pid : 999999, state: owned ? "active" : "running" },
   });
   if (!owned) {

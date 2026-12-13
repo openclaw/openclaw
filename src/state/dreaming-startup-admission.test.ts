@@ -257,7 +257,6 @@ it.for(["inspection", "preparation"] as const)(
               return preparation;
             });
             const startup = fixture.start();
-            // Startup returns while background cleanup waits for database preparation.
             await withinTest(startup, signal);
             await withinTest(joining.promise, signal);
             const prepared = wait("main", { env: state.env });
@@ -361,7 +360,6 @@ it("does not warn when fresh agent stores are created during dreaming startup cl
         }
         expect(fs.existsSync(state.agentDir(params.agentId))).toBe(false);
         const pending = cleanup(params);
-        // First creation races after the real cleanup captures the absent source.
         createStore(params.agentId);
         startedAgents.push(params.agentId);
         if (startedAgents.length === agentIds.length) {
@@ -448,7 +446,6 @@ it.for([
     );
     const runtime = (getPluginOriginalValue(registeredRuntime, instance) ??
       registeredRuntime) as typeof registeredRuntime;
-    // Service restarts reopen indexes only after a manager has run in this process.
     const earlier = await runtime.getMemorySearchManager({ cfg: config, agentId: "main" });
     assert(earlier.manager, earlier.error ?? "Expected an earlier memory manager");
     await runtime.closeAllMemorySearchManagers?.();
@@ -477,7 +474,6 @@ it.for([
           });
           owner.bindGateway();
           try {
-            // Gateway releases preparationReady only after plugin services return.
             await withinTest(Promise.resolve(service.start(context)), signal);
             await withinTest(Promise.race([joined.promise, acquired.promise]), signal);
             expect(joinedPreparation).toBe(true);

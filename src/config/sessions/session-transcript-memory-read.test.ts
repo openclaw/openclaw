@@ -156,7 +156,6 @@ describe("memory transcript read adapters", () => {
     const result = await runWithSessionActorStorage(binding, () =>
       runWithSessionTranscriptReadFence(receipt, read),
     );
-    // The admitted turn stays readable by ID; the abandoned branch does not revive.
     expect(result).toMatchObject([
       { entryId: "root", message: { content: "Root" }, carriers: [{ content: "Root facts" }] },
       { entryId: "current", message: { content: "Current input" }, carriers: [] },

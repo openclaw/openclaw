@@ -103,7 +103,6 @@ describe("transport host installation and registry", () => {
   });
 
   it("shares default runtime registrations across duplicated module instances", async () => {
-    // File URLs preserve the query through Vitest project shards.
     const duplicate = (await import(
       /* @vite-ignore */ new URL("./internal/default-runtime.ts?duplicate-runtime", import.meta.url)
         .href
@@ -273,7 +272,6 @@ describe("runtime-owned transport host", () => {
       await gate.promise;
       return resolveSecret(value);
     });
-    // Construct before installation: ordinary runtimes must not snapshot inert policy.
     const ordinary = createLlmRuntime(registry);
     const native = createNodeLlmRuntime(registry);
     const other = createNodeLlmRuntime(registry, host("other:"));

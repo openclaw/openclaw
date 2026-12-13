@@ -1,4 +1,3 @@
-// Verifies config IO warning caches stay bounded across process lifetime.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loggedConfigWarningFingerprints,

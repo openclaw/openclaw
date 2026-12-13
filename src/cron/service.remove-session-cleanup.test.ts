@@ -113,7 +113,6 @@ describe("CronService.remove session cleanup", () => {
   let cleanupInFlight: Promise<unknown> | undefined;
 
   afterEach(async () => {
-    // This nested hook drains writes before the parent closes SQLite and deletes stores.
     if (cleanupInFlight) {
       await Promise.allSettled([cleanupInFlight]);
       cleanupInFlight = undefined;

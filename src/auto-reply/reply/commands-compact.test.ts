@@ -276,7 +276,6 @@ describe("handleCompactCommand", () => {
   });
 
   it("forwards the routed account id from the command context", async () => {
-    // Group session keys lack account identity; forward the prompt preparation account.
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: false });
     const params = compactParams({
       provider: "anthropic",

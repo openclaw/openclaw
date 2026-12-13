@@ -1,4 +1,3 @@
-// Gateway-first agent CLI implementation with explicit --local embedded execution.
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -188,7 +187,6 @@ async function loadRemoteGatewayRosterWithShellEnvFallback(
   }
 }
 
-/** Only an explicit --timeout travels; the Gateway resolves the run's default deadline. */
 function parseTimeoutSeconds(timeout: string | undefined) {
   if (timeout === undefined) {
     return undefined;
@@ -281,8 +279,6 @@ async function normalizeSessionKeyOptsForDispatch(
       usesRemoteGateway(cfg) &&
       classifySessionKeyShape(rawSessionKey) !== "agent"
     ) {
-      // The remote gateway owns its roster and durable session-store metadata. Forward bare keys
-      // unchanged, even with an explicit agent, so stale local state cannot rewrite the target.
       return normalizedOpts;
     }
   }
@@ -337,16 +333,12 @@ async function normalizeSessionKeyOptsForDispatch(
     const implicitAgentSelection = implicitSoleAgent || implicitCompatibilityDefault;
     agentIdRaw = implicitAgentSelection && unscopedSession ? undefined : selectedAgentId;
     if (!remoteGatewayRoster && implicitCompatibilityDefault) {
-      // The retained owner lives on the migrated config sidecar, so carry it past
-      // normalization rather than re-deriving ownership from the raw dispatch config.
       normalizedOpts = {
         ...normalizedOpts,
         localGatewayCompatibilityAgentId: selectedAgentId,
       };
     }
     if (agentIdRaw && implicitCompatibilityDefault && !rawSessionKey && !rawTo) {
-      // Legacy multi-agent owners stay implicit, but a bare per-sender turn still
-      // needs their canonical main session to reach gateway dispatch.
       normalizedOpts = {
         ...normalizedOpts,
         sessionKey: buildAgentMainSessionKey({
@@ -372,8 +364,6 @@ async function normalizeSessionKeyOptsForDispatch(
       ? resolvePersistedSessionStoreOwnerForKey(cfg, rawSessionKey)
       : undefined;
   if (persistedBareOwner?.kind === "configured" || isUnscopedSessionKeySentinel(rawSessionKey)) {
-    // Fixed-store rows and sentinels keep their logical key. Request-time resolution validates
-    // the selected owner separately without changing storage or placement identity.
     return normalizedOpts;
   }
   const sessionKey = scopeLegacySessionKeyToAgent({
@@ -457,8 +447,6 @@ async function agentViaGatewayCommand(
     );
   }
 
-  // Scoped gateway turns need core agent/session/gateway fields only. The
-  // running gateway owns plugin validation and plugin metadata freshness.
   const agentIdRaw = opts.agent?.trim();
   const agentId = agentIdRaw ? normalizeAgentId(agentIdRaw) : undefined;
   if (agentId) {
@@ -481,7 +469,6 @@ async function agentViaGatewayCommand(
     opts.to?.trim() &&
     classifySessionKeyShape(opts.to) !== "agent",
   );
-  // The Gateway owns session metadata even when it shares this CLI's filesystem.
   const deferSessionId = Boolean(opts.sessionId?.trim() && !explicitSessionKey);
   const deferRemoteBareSessionKey = Boolean(
     remoteGateway && explicitSessionKey && classifySessionKeyShape(explicitSessionKey) !== "agent",
@@ -615,8 +602,6 @@ async function agentViaGatewayCommand(
             idempotencyKey,
           },
           expectFinal: true,
-          // The Gateway owns per-attempt deadlines and bounded cleanup across fallbacks.
-          // Keep connection startup bounded, then wait for its final outcome or cancellation.
           timeoutMs: null,
           config: activeCfg,
           signal: signalBridge.signal,
@@ -624,7 +609,6 @@ async function agentViaGatewayCommand(
             runContext.accepted = readAcceptedRunContext(payload);
           },
           onSignalAbort: async (request) => {
-            // A yielded turn already ended; stopping the wait leaves its subagents running.
             if (follower.following) {
               return;
             }
@@ -642,7 +626,6 @@ async function agentViaGatewayCommand(
               gatewayRunId: turn.runId,
               sessionKey: runContext.accepted?.sessionKey,
               connection,
-              // agent.wait owns the deadline; a Stop probe reads only the committed snapshot.
               readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
               printTurnReply: async () => await printGatewayAgentReply(turn, {}, runtime),
               progress,
@@ -659,7 +642,6 @@ async function agentViaGatewayCommand(
       response = await dispatchGatewayAgentCall(cfg);
       break;
     } catch (err) {
-      // The turn already answered; only the wait for its subagents ended early.
       if (follower.following) {
         response = followedResponse;
         break;
@@ -700,7 +682,6 @@ async function agentViaGatewayCommand(
         response = { ...payload, status: "cancelled" };
         break;
       }
-      // Only Gateway responses establish provenance; the idempotency fallback is cancellation-only.
       recordCliGatewayRunFailure(
         err,
         normalizeOptionalString(payload?.runId) ?? runContext.accepted?.runId,
@@ -725,7 +706,6 @@ async function agentViaGatewayCommandWithTransientRetries(
   runtime: RuntimeEnv,
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
-  // Retries reuse one idempotency key, so retain acceptance across connection attempts.
   const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
   for (const [attempt, retryDelayMs] of [
     ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
@@ -751,7 +731,6 @@ async function agentViaGatewayCommandWithTransientRetries(
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
-  // A present blank selector must not become an omitted target during normalization.
   for (const [flag, value] of [
     ["--agent", opts.agent],
     ["--session-id", opts.sessionId],
@@ -779,10 +758,6 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       `Missing message. Use ${formatCliCommand('openclaw agent --message "..." --agent <id>')} or ${formatCliCommand("openclaw agent --message-file <path> --agent <id>")}.`,
     );
   }
-  // `/compact` cannot run as a plain CLI agent turn: the slash-command handler
-  // rejects CLI-originated senders, so the message would fall through to a
-  // normal turn and exit 0 without compacting anything.
-  // Fail loudly and point at the first-class command instead of no-opping.
   if (isCompactControlCommand(message)) {
     throwExpectedCliError(
       "Slash commands cannot be executed via --message from the CLI. Use: openclaw sessions compact <key>",
@@ -831,12 +806,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
     } catch (err) {
       if (!isAbortError(err) && isGatewayTransportError(err)) {
-        // callGateway's wrapper timer gives this CLI path typed transport errors.
-        // Legacy request-timeout strings belong to lower-level and in-process callers.
         const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
-        // Transport loss is ambiguous: the Gateway may have accepted and may still
-        // finish this turn. Recommending a blind retry or --local here could
-        // double-execute the message, so point at verification first.
         const acceptedRun = readCliGatewayRunFailure(err);
         const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
         const diagnosticMessage =

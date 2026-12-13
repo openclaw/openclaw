@@ -17,7 +17,6 @@ import {
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { ProviderCatalogContext, ProviderCatalogResult, ProviderPlugin } from "./types.js";
 
-/** Finds a provider catalog template entry by normalized provider and template id. */
 export function findCatalogTemplate(params: {
   entries: ReadonlyArray<{ provider: string; id: string }>;
   providerId: string;
@@ -35,7 +34,6 @@ export function findCatalogTemplate(params: {
   return selected;
 }
 
-/** Selects one complete auth result in caller-defined order, including unresolved secret markers. */
 export function resolveFirstProviderCatalogAuth(
   resolveProviderApiKey: ProviderCatalogContext["resolveProviderApiKey"],
   providerIds: readonly string[],
@@ -49,7 +47,6 @@ export function resolveFirstProviderCatalogAuth(
   return undefined;
 }
 
-/** Builds a provider catalog result for providers that share one API key. */
 export async function buildSingleProviderApiKeyCatalog(params: {
   ctx: ProviderCatalogContext;
   providerId: string;
@@ -85,7 +82,6 @@ function countRawManifestCatalogModels(catalog: unknown): number | undefined {
   return Array.isArray(models) ? models.length : undefined;
 }
 
-/** Reads a provider's normalized manifest default as a fully qualified model ref. */
 export function readManifestProviderDefaultModelRef(
   manifest: unknown,
   providerId: string,
@@ -164,13 +160,8 @@ function buildManifestCatalogModel(
   };
 }
 
-/**
- * Converts a plugin manifest modelCatalog provider into runtime provider config.
- */
 export function buildManifestModelProviderConfig(params: {
-  /** Provider id that owns the manifest catalog rows. */
   providerId: string;
-  /** Raw manifest modelCatalog provider block to normalize into runtime config. */
   catalog: unknown;
 }): ModelProviderConfig {
   const catalog = normalizeModelCatalog(
@@ -200,7 +191,6 @@ export function buildManifestModelProviderConfig(params: {
   };
 }
 
-/** Builds runtime provider config from planner-normalized manifest rows. */
 export function buildEffectiveManifestProviderConfig(
   rows: readonly NormalizedModelCatalogRow[],
 ): ModelProviderConfig | undefined {
@@ -230,7 +220,6 @@ export type ManifestProviderCatalogEntry = {
   buildProvider: () => ModelProviderConfig;
 };
 
-/** Projects an ordered family of manifest catalogs into static provider and model surfaces. */
 export function buildManifestProviderCatalogFamily(params: {
   surfaces: readonly ManifestProviderCatalogSurface[];
   docsPath?: string;

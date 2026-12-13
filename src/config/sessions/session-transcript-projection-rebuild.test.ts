@@ -88,7 +88,6 @@ it("preserves exact 64-bit identities, duplicates and cold rows through deletion
 
   expect(() =>
     runSqliteImmediateTransactionSync(db, () => {
-      // Exercise the schema-owned delete independently of the runtime delete helper.
       db.exec(`DELETE FROM session_transcript_fts_rows
         WHERE id = (SELECT MIN(id) FROM session_transcript_fts_rows WHERE session_id = 'session')`);
       expect(read()).toEqual(before.slice(1));
@@ -161,7 +160,6 @@ function projectionFixture(seed = true) {
   return db;
 }
 
-// Cost budget: six messages, less than 1 MiB total text, one in-memory production rebuild.
 it("bounds rebuild FTS batches by UTF-8 bytes without dropping oversized rows", () => {
   const db = projectionFixture(false);
   const texts = [

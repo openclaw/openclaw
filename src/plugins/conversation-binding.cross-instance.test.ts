@@ -104,7 +104,6 @@ async function createRegistryRuntimeFixture() {
     openKeyedStoreV2: <T>(options: TelegramStoreOptions) => {
       openedStore.options = options;
       const store = runtimeState.openKeyedStoreV2<T>(options);
-      // Telegram reopens its store on writes; arm only after the seed write.
       if (gate.armed) {
         gate.armed = false;
         const register = store.register.bind(store);
@@ -123,7 +122,6 @@ async function createRegistryRuntimeFixture() {
     },
   });
 
-  // The manager starts inside Telegram's instance, as channel startup does.
   const manager = await telegram.run(async () => {
     facade.setTelegramRuntime(gatedRuntime);
     return await facade.createTelegramThreadBindingManager({
@@ -141,7 +139,6 @@ async function createRegistryRuntimeFixture() {
   const observer = createPluginStateKeyedStoreV2ForTests<StoredBinding>(
     "telegram",
     expectDefined(openedStore.options, "Telegram registry binding store options"),
-    // Only the observer bypasses authority; Telegram's runtime store checks the real owner.
     { assertCurrent() {} },
   );
   const snapshot = expectDefined(await readStoredTarget(observer), "seeded Telegram binding");
@@ -230,7 +227,6 @@ const discordIdentity = {
   pluginName: "Codex",
   pluginRoot: "/plugins/codex-a",
 };
-// A Discord DM binds the user conversation itself; no thread/channel lookup is needed.
 const discordConversation = {
   channel: "discord",
   accountId: "default",
@@ -260,7 +256,6 @@ describe("Discord thread binding ownership across plugin instances", () => {
       await state.cleanup();
     });
 
-    // The manager is created by Discord's plugin instance, as channel startup does.
     const { createPluginRuntime } = await import("./runtime/index.js");
     const builder = createTestPluginRegistry(createPluginRuntime());
     const record = createPluginRecord({ id: "discord", origin: "bundled" });
@@ -304,7 +299,6 @@ describe("Discord thread binding ownership across plugin instances", () => {
     ]);
 
     const restart = async () => {
-      // A Gateway restart drops process memory; the state store keeps the durable rows.
       await resetThreadBindingsForTests();
       return await discord.run(() => createDiscordManager());
     };

@@ -115,7 +115,6 @@ it.each(["startup", "current"] as const)(
     expect(fs.existsSync(obsolete)).toBe(false);
     expect(cfg.plugins?.entries?.codex?.config).toEqual({ appServer: { command } });
     expect(log.warn).not.toHaveBeenCalled();
-    // A later Gateway without the reference may reclaim the old generation.
     setRuntimeConfigSnapshot({});
     await cleanup(log);
     expect(fs.existsSync(project)).toBe(false);
@@ -193,7 +192,6 @@ it.each(["project", "legacy"] as const)(
       await markRetained(packageDir);
     }
     expect(loadInstalledPluginIndexInstallRecordsSync()["obsolete"]?.installPath).toBe(obsolete);
-    // Advance the durable ledger without publishing the install-record cache.
     replaceIndexField("installRecords", installRecord("desired", desired));
     await withoutParentSqlite(() => cleanup(log, startupInstallPaths));
 

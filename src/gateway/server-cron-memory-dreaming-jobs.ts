@@ -53,7 +53,6 @@ export async function reconcileOrphanedMemoryDreamingJobs(params: {
     }
   };
   for (const job of jobs) {
-    // Match memory-core's disabled branch; historical and authored look-alikes are not ours.
     if (job.declarationKey !== "memory-core:memory-dreaming-promotion") {
       continue;
     }
