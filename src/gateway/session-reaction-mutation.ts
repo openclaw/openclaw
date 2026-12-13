@@ -6,7 +6,6 @@ import type { SessionCollaborationScope } from "../config/sessions/session-colla
 import { setSessionReactionAsync } from "../config/sessions/session-reaction-store.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** The shared local commit/event path. Transport mirroring belongs to the caller. */
 export async function commitSessionReaction(params: {
   scope: SessionCollaborationScope;
   sessionKey: string;
@@ -16,7 +15,6 @@ export async function commitSessionReaction(params: {
   emoji: string;
   remove?: boolean;
   actor: SessionReactionEvent["actor"];
-  /** Agent slots are namespaced independently of editable human profile IDs. */
   identityId?: string;
   sessionKeys?: readonly string[];
   assertCurrent: () => void;

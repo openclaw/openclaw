@@ -57,7 +57,6 @@ export async function runCommand(
     const servicePath = env?.PATH;
     let childEnv: NodeJS.ProcessEnv | undefined = env;
     const [shell, flag, script] = argv;
-    // OpenClaw's generated shell envelope carries its script outside argv; only the
     if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
       const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
       const carried =

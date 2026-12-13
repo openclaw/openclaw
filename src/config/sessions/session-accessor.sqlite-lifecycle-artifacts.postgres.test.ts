@@ -36,7 +36,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", 
       runOpenClawAgentWriteTransaction((writer) => {
         for (const id of ["marked", "fresh", "unrelated"]) {
           const sessionKey = `agent:main:${id}`;
-          // Public rollover retains lineage; seed genuinely unreferenced history.
           writeSessionEntry(writer, sessionKey, { sessionId: id, updatedAt: old });
           appendTranscriptEventsInTransaction(writer, { ...options, sessionKey, sessionId: id }, [
             {
@@ -70,7 +69,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL lifecycle artifact cleanup", 
       const markerSql = markerReads.mock.calls
         .map(([, query]) => query.compile().sql)
         .find((sql) => sql.includes('group by "session_id"'));
-      // The PostgreSQL bridge buffers a statement's rows; payloads must stay in SQL.
       expect(markerSql).toMatch(/^select distinct "session_id" from "transcript_events"/);
       expect(markerSql).toContain("and strpos(");
     } finally {
@@ -102,7 +100,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !mixedAgentConnection)(
     `${engine} canonical session-key artifact repair`,
     () => {
-      // Doctor owns offline, one-shot SQL admission. Runtime replacements still use their worker.
       beforeAll(() => installDatabaseProcessRole("cli-oneshot"));
       const pair = useMixedAgentPair("sqlite", engine);
 

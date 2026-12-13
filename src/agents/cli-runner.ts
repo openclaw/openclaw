@@ -91,7 +91,6 @@ import {
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-// A turn that ends without a final answer cannot authorize replaying the tool effects it completed.
 function stopFallbackAfterToolEffects(
   error: unknown,
   output: Pick<CliOutput, "toolSummary" | "acceptedSessionSpawns">,
@@ -103,7 +102,6 @@ function stopFallbackAfterToolEffects(
   }
 }
 
-/** Checks whether a Claude CLI session binding has reached its transcript file. */
 export async function isCliBindingFlushed(
   sessionId: string | undefined,
   provider: string | undefined,
@@ -116,8 +114,6 @@ export async function isCliBindingFlushed(
   if (!sessionId) {
     return false;
   }
-  // Warm-stdin sessions keep continuity in the managed stdio child and do not
-  // write native transcripts. Probing them would always clear a valid binding.
   if (options?.skipTranscriptProbe) {
     return true;
   }
@@ -141,8 +137,6 @@ async function runCliAgentInternal(
   diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
 ): Promise<EmbeddedAgentRunResult> {
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration!);
-  // The hook gate must fire before prepareCliRunContext — that call allocates
-  // backend resources released only by runPreparedCliAgent's try…finally.
   await params.onExecutionStarted?.();
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration!);
   let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
@@ -200,17 +194,10 @@ async function runCliAgentInternal(
       await settleCliPreparationError(error, runParams);
       throw error;
     }
-    // Preparation resolves the execution owner and effective capture config;
-    // publish both before commentary can arrive from the prepared run. The
-    // captured prompt is published by execution, which composes what the CLI
-    // actually receives (history reseed, input transforms, context, images).
     diagnosticLifecycle?.setExecutionContext(context.params);
     diagnosticLifecycle?.publishCapturedContent({
       userPrompt: context.params.prompt,
     });
-    // Settlement owns post-commit tolerance: an authority loss after the final
-    // reply commits records a warning and stays successful; authority
-    // checks live at the protected effect boundaries in the run params instead.
     return await runPreparedCliAgent(context, diagnosticLifecycle);
   } finally {
     generation?.release();
@@ -323,7 +310,6 @@ async function runPreparedCliAgentOwned(
   } as const;
 
   context.beforeModelRequest = createCliRunModelRequestGate({
-    // A session fork runs no turn hooks; its request passes the final model request policy.
     hookRunner: params.controlOperation === "fork" ? getGlobalHookRunner() : hookRunner,
     hookContext: buildAgentHookContext(hookContext),
     run: params,
@@ -372,12 +358,6 @@ async function runPreparedCliAgentOwned(
   };
 
   let userTurnHandled = false;
-  // A directly stopped first turn rethrows its abort unsettled: no transcript, hooks,
-  // or replay. Its flushed native session is the chat's only continuity, so bind
-  // it into the still-empty binding. A first turn whose stream was refused as
-  // unparseable is kept the same way so the fallback retry resumes it.
-  // Superseded, restarted, resumed, and forked runs keep their abort guards
-  // and bind nothing here.
   const persistStoppedFirstCliSession = async (
     error: unknown,
     output: CliOutput,
@@ -448,7 +428,6 @@ async function runPreparedCliAgentOwned(
             },
           };
     diagnosticLifecycle?.setPhase("send");
-    // Control operations and isolated completions write no transcript, so they collect none.
     const nativeReplies = collectCliNativeReplies(
       params,
       context.modelId,
@@ -498,7 +477,6 @@ async function runPreparedCliAgentOwned(
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }
-    // Test facades and non-instrumented executors may not signal the boundary.
     diagnosticLifecycle?.setPhase("resolve");
     const preparedReply = prepareCliRunTerminalReply(
       context,
@@ -521,7 +499,6 @@ async function runPreparedCliAgentOwned(
           resolveSourceReplyDelivery(output) === "missing" &&
           !output.toolMediaUrls?.length &&
           !hasCompletionMessageSessionSpawn(output.acceptedSessionSpawns) &&
-          // Strict isolated completion owns valid-empty output after reasoning is removed.
           !(isolatedCompletion && params.outputTextPolicy === "strict-visible")))
     ) {
       const process = output.diagnostics?.process;
@@ -643,7 +620,6 @@ async function runPreparedCliAgentOwned(
       try {
         const terminalInterruption = output.terminalInterruption;
         const effectiveCliSessionId = output.sessionId ?? fallbackCliSessionId;
-        // Native continuity must be resolved before the final transcript commit.
         const bindingFlushOk = sessionBindingDisabled
           ? true
           : await isCliBindingFlushed(
@@ -669,8 +645,6 @@ async function runPreparedCliAgentOwned(
           context.backendResolved.id === "claude-cli" &&
           output.toolSummary?.tools.some(isClaudeForegroundAgentToolName)
         ) {
-          // A raw/node receipt cannot authorize a local read. A reported Agent call still
-          // means the parent-only amount need not be the whole turn.
           childUsage = { calls: [], incomplete: true };
         }
         const pricedUsage = await buildCliAssistantTranscriptUsage({
@@ -699,7 +673,6 @@ async function runPreparedCliAgentOwned(
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
         });
-        // Delivered-failure settlement also consumes this decision if finalization throws.
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
         }
@@ -843,7 +816,6 @@ async function runPreparedCliAgentOwned(
 
   try {
     const result = await executeRun();
-    // Publish captured content before backend and session cleanup can throw.
     diagnosticLifecycle?.publishResultContent(result);
     return result;
   } catch (error) {

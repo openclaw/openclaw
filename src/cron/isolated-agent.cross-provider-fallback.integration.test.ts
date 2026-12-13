@@ -207,7 +207,6 @@ it.each(["removed", "signed out"] as const)(
   "ignores an older recorded account that was %s and selects like a chat turn",
   async (change) => {
     await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
-      // Only the recorded binding names the account; the job has no `model@profile` of its own.
       const job = await reload(legacyPinnedJob(`primary-${change}`, {}));
       expect(await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] })).toBe(
         true,

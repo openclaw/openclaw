@@ -61,7 +61,6 @@ export type PreparedAgentOnboarding = {
   assertCurrent: () => void;
 };
 
-/** Verify the primary route before the creation owner writes any agent state. */
 export async function prepareAgentOnboarding(
   options: GatewayRequestHandlerOptions,
   agentId: string,
@@ -95,7 +94,6 @@ export async function prepareAgentOnboarding(
       "Gateway settings are saved but not active yet. Wait for application to finish, then retry creation.",
     );
   }
-  // Match creation's prospective model/workspace without publishing its roster entry.
   const candidate = applyAgentConfig(runtimeConfig, {
     agentId,
     ...(params.model ? { model: params.model } : {}),
@@ -121,7 +119,6 @@ export async function prepareAgentOnboarding(
   };
 }
 
-/** Creation has committed; session preparation failure must retain that agent's receipt. */
 export async function completeAgentOnboarding(
   options: GatewayRequestHandlerOptions,
   agentId: string,
@@ -176,8 +173,6 @@ export async function completeAgentOnboarding(
         ...(prePublication?.templateInitialization
           ? { templateInitialization: prePublication.templateInitialization }
           : {}),
-        // Add owns the prospective config and revalidates it before publishing. The
-        // session owner prepares only this private target; it never activates a roster.
         ...(!prePublication ? { getCurrentConfig: options.context.getRuntimeConfig } : {}),
         agentId,
         key: sessionKey,
@@ -190,7 +185,6 @@ export async function completeAgentOnboarding(
         ...(!prePublication
           ? {
               initialAssistantMessage: {
-                // This is saved conversation, not model output or a delivery-only mirror.
                 message: {
                   ...buildAssistantMessage({
                     model: {
@@ -243,8 +237,6 @@ export async function completeAgentOnboarding(
     return {
       sessionKey,
       status: "completed",
-      // Cleanup owns only this unpublished incarnation, not a saved approval. Once
-      // Add publishes the agent, it discards this cleanup and keeps the session.
       rollback: Object.assign(
         () => (prePublication.recover ? Promise.resolve() : rollbackPreparedAgentSession(session)),
         prePublication.initializationPending
@@ -293,8 +285,6 @@ export async function completeAgentOnboarding(
         let session = preparation.committed;
         if (!session) {
           const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
-          // This operation's receipt is committed atomically with the row. Reconcile
-          // the original destination; absence never settles an unknown writer outcome.
           const stored = await readSessionCreationReceiptInWorker(
             { agentId, storePath },
             operation.digest,
@@ -354,16 +344,13 @@ async function rollbackPreparedAgentSession(session: CreatedGatewaySession): Pro
   }
 }
 
-/** Start the first real agent turn after the create receipt has reached the UI. */
 export async function startAgentOnboardingConversation(
   options: GatewayRequestHandlerOptions,
   agentId: string,
   sessionKey: string,
   opening: "new-agent" | "template" = "new-agent",
-  /** Chat-based Template Add only: the caller has built the one setup opening. */
   templateSetupPrompt?: string,
   onStarted?: () => void,
-  /** Chat-based Template Add only: the opening turn has sent its first model request. */
   onModelRequested?: () => void,
 ): Promise<void> {
   const releaseAuthorization = options.sessionMutationAuthorization?.retain?.();
@@ -411,7 +398,6 @@ export async function startAgentOnboardingConversation(
           respond: (...args) => {
             if (!response) {
               response = args;
-              // The ordinary source owns its run/queue admission before revealing chat.
               if (args[0]) {
                 onStarted?.();
               }
@@ -421,8 +407,6 @@ export async function startAgentOnboardingConversation(
         undefined,
         {
           transcript: { display: false },
-          // An empty runtime allowlist removes every tool. The setup turn needs the
-          // agent's own tool policy, so that turn passes no runtime allowlist at all.
           ...(setup ? { templateSetup: true as const } : { toolsAllow: [] }),
           ...(opening === "template" ? { deferWorkspaceBootstrap: true as const } : {}),
         },
@@ -432,8 +416,6 @@ export async function startAgentOnboardingConversation(
       throw new Error(formatErrorMessage(response[2]));
     }
     if (opening === "template") {
-      // Wait for this source's settled publication, not admission or progress sends.
-      // Setup follows the ordinary runtime deadline plus publication grace.
       const terminal = await runOutsideAsyncWorkScope(() =>
         waitForAgentJob({
           runId,
@@ -464,7 +446,6 @@ export async function startAgentOnboardingConversation(
   }
 }
 
-/** Install outcomes are delivered as a new hidden turn, after the opening settles. */
 export async function startTemplateDependencyConversation(
   options: GatewayRequestHandlerOptions,
   agent: { agentId: string; sessionKey: string },

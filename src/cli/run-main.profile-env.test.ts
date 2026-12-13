@@ -1,4 +1,3 @@
-// Run-main profile env tests cover profile environment handling in the CLI entrypoint.
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -202,7 +201,6 @@ describe("runCli environment and passive startup", () => {
       }
     }
 
-    // Omitted options and explicit undefined both select the full fleet.
     expect(
       startup.prepareDoctorDatabasePreflight.mock.calls.map(([options]) => options?.scope),
     ).toEqual([undefined]);
@@ -254,7 +252,6 @@ describe("runCli environment and passive startup", () => {
   });
 
   it("leaves a profile-prefixed pairing code to the container's own CLI", async () => {
-    // Bypass stops before docker/podman; the host must not select the code's profile first.
     setTestEnvValue("OPENCLAW_CLI_CONTAINER_BYPASS", "1");
     await runCli(["node", "openclaw", "--container", "demo", "pair", "work:ABCD-EFGH"]);
     expect(process.env.OPENCLAW_PROFILE).toBeUndefined();

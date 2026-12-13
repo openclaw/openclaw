@@ -198,8 +198,6 @@ it(
       await fixture.writeConfig(config);
       const result = await runCliProcessChild({
         env: fixture.env,
-        // Match the source SDK's native ESM loader; the full tsx CJS hook
-        // rewrites import-only dependencies when bundled plugins load.
         nodeArgs: [
           "--import",
           path.resolve("scripts/tsx.mjs"),

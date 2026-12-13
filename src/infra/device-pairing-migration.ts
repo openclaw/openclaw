@@ -1,11 +1,3 @@
-// One-time import of the retired devices/*.json pairing store into SQLite.
-// Older gateways kept paired devices, pending requests, and bootstrap tokens
-// in <state>/devices/{paired,pending,bootstrap}.json; the store now lives in
-// the shared state DB (device_pairing_* / device_bootstrap_tokens tables).
-// Doctor runs this before the node-surface fold, which writes onto the
-// imported device records. Pending requests (5 min TTL) and bootstrap tokens
-// (10 min TTL) are transients and are not imported; devices re-request and
-// setup codes are reissued.
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -68,14 +60,6 @@ function normalizeLegacyPairedDevice(
   return { device, omittedFields };
 }
 
-/**
- * Import legacy devices/paired.json records into the SQLite pairing store,
- * then archive the legacy files. Existing SQLite records win over legacy rows
- * for the same device id. Idempotent: after the first run the files carry a
- * `.migrated` suffix and the function returns null immediately. Throws on an
- * unreadable paired.json so a failed import leaves the files for a retry
- * instead of silently dropping approved pairings.
- */
 export async function migrateLegacyDevicePairingStore(params?: {
   baseDir?: string;
   cfg?: OpenClawConfig;

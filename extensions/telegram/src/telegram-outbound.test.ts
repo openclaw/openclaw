@@ -1,4 +1,3 @@
-// Telegram tests cover telegram outbound plugin behavior.
 import { describe, expect, it } from "vitest";
 import { telegramOutbound } from "./outbound-adapter.js";
 import { clearTelegramRuntimeForTest as clearTelegramRuntime } from "./runtime.test-support.js";

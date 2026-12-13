@@ -100,7 +100,6 @@ export function hasScheduledNextRunAtMs(value: unknown): value is number {
   return isFiniteTimestamp(value) && value > 0;
 }
 
-/** Rejects outcome-generated schedule timestamps before they can persist or arm a timer. */
 export function resolveNextRunAtMsOrDisable(params: {
   state: CronJobPolicyContext;
   job: CronJob;
