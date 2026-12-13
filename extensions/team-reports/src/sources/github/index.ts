@@ -111,13 +111,10 @@ async function* search<T>(
   ): AsyncGenerator<T> {
     let page = initial ?? (await client.get(searchPath(query, org, start, end)));
     let result = parse(schema, page.data);
-    // The parsed page owns the useful fields; release bodies stripped by the schema,
-    // including the caller's reused probe, before descending into split searches.
     page.data = undefined;
     if (result.total_count >= 1000 && start < end) {
       result.items = [];
       client.status.stats.searchSplits = Number(client.status.stats.searchSplits) + 1;
-      // Search ranges are inclusive at second precision; disjoint children avoid cap-boundary duplicates.
       const mid = Math.floor((start + end) / 2);
       yield* range(start, mid);
       yield* range(mid + 1, end);
@@ -287,8 +284,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
       };
       const active = new Set<string>();
       const updatedRepos = new Set<string>();
-      // updated_at is an item's LAST update, so a later edit would hide in-window comments during
-      // historical regeneration; bound discovery by now and let the comment endpoints filter events.
       const discoveryWindow: ActivityWindow = {
         sinceMs: window.sinceMs,
         untilMs: Math.max(window.untilMs, Date.now()),
@@ -352,7 +347,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
         if (orgRepos.length === 0) {
           continue;
         }
-        // pushed_at also discovers commit-only repos; do not require issue activity to scan commits.
         const candidates = orgRepos.filter(
           (repo) => !repo.pushed_at || Date.parse(repo.pushed_at) >= window.sinceMs,
         );
@@ -388,7 +382,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               if (seenIssues.has(key)) {
                 continue;
               }
-              // Deduplicate event searches before emitting events or looking up the merger.
               seenIssues.add(key);
               active.add(repo.full_name.toLowerCase());
               const common = {
@@ -464,7 +457,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
           continue;
         }
         if (candidates.length === 1) {
-          // A single REST list costs no more requests and avoids the smaller search quota.
           strategies.add("per-repo");
           await collectRepoCommits(candidates);
         } else {
@@ -480,7 +472,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               z.object({ total_count: z.number().int().nonnegative() }),
               first.data,
             ).total_count;
-            // Reuse the probe when search is cheaper; prefer repo lists when estimated search pages exceed repo count.
             if (Math.ceil(count / 100) > candidates.length) {
               strategies.add("per-repo");
               await collectRepoCommits(candidates);
@@ -559,7 +550,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               advisorySchema,
               flush,
             )) {
-              // Newest-first updates let us stop before fetching any older pages.
               if (advisory.updated_at && Date.parse(advisory.updated_at) < window.sinceMs) {
                 break;
               }

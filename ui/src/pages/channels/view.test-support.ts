@@ -125,7 +125,6 @@ const mountedViews = new Map<
   }
 >();
 
-/** Keep the same component mounted while replacing its caller-owned props. */
 export function renderChannelView<T extends object>(
   component: (props: T) => JSX.Element,
   props: T,

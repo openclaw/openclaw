@@ -1,8 +1,3 @@
-/* The console's one checkbox (components/solid/checkbox.tsx). Markdown task
-   lists render plain HTML, so they share the drawing through their own class;
-   text.css keeps only their placement. The doubled class outranks field and
-   surface input rules (`.field input`) wherever the box sits; only the margin
-   reset stays weak, so a surface can still nudge the box onto its text line. */
 :where(input.oc-checkbox) {
   margin: 0;
 }
@@ -18,7 +13,6 @@ input.oc-checkbox.oc-checkbox,
   block-size: 16px;
   padding: 0;
   border: 1px solid color-mix(in srgb, var(--text) 22%, var(--border-hover));
-  /* Keep this 16px control box-shaped without rounding off square themes. */
   border-radius: min(3px, var(--radius-sm));
   background: var(--field-bg);
   box-shadow: none;
@@ -59,7 +53,6 @@ input.oc-checkbox.oc-checkbox:not(:checked, :indeterminate, :disabled):hover {
   border-color: color-mix(in srgb, var(--text) 50%, var(--border-hover));
 }
 
-/* Focus keeps the console-wide :focus-visible ring (base.css). */
 input.oc-checkbox.oc-checkbox:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

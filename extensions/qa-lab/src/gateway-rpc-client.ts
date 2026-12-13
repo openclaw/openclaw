@@ -36,7 +36,6 @@ const QA_GATEWAY_RPC_TIMEOUT_MS = 20_000;
 
 function createQaGatewayConnectionGate() {
   const { promise, resolve, reject } = createDeferred<void>();
-  // A terminal reconnect error can arrive without an active request waiter.
   void promise.catch(() => {});
   return { connected: false, promise, reject, resolve };
 }
@@ -90,7 +89,6 @@ export async function startQaGatewayRpcClient(params: {
     requestTimeoutMs: QA_GATEWAY_RPC_TIMEOUT_MS,
     clientName: "gateway-client",
     deviceIdentity: params.deviceIdentity ?? null,
-    // Ephemeral observers must not persist hello tokens into shared client state.
     ...(params.deviceIdentity ? { sharedStateMode: "read-only" as const } : {}),
     mode: "backend",
     scopes: params.scopes ?? ["operator.admin"],
@@ -162,7 +160,6 @@ export async function startQaGatewayRpcClient(params: {
         if (remainingMs <= 0) {
           throw qaGatewayDeadlineError();
         }
-        // A disconnect during dispatch fails this request; never replay a possible mutation.
         return await client.request(method, rpcParams ?? {}, {
           expectFinal: opts?.expectFinal,
           timeoutMs: remainingMs,

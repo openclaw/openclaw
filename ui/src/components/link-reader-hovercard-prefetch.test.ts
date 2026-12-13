@@ -92,7 +92,6 @@ describe("GitHub hovercard prefetch subscriptions", () => {
     observations.length = 0;
     await hover(replacement);
     expect(hovercard()).not.toBeNull();
-    // Plugin intent reuses inline invalidation rather than adding another href observer.
     expect(observations.some((options) => options?.attributeFilter?.includes("href"))).toBe(false);
     replacement.href = "https://example.com/changed";
     await vi.advanceTimersByTimeAsync(0);

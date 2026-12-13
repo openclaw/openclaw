@@ -1,4 +1,3 @@
-/* The mobile host owns the scroll container, its conditional fades and the surrounding dock. */
 .chat-details-mobile-root {
   display: flex;
   flex-direction: column;
@@ -145,7 +144,6 @@
   font-size: 11px;
 }
 
-/* The section heading owns the title; the card is only the current step or note. */
 .chat-details-mobile-root__entry[data-details-destination="task-progress"]
   .chat-details-mobile-root__label {
   overflow: hidden;
@@ -176,7 +174,6 @@
   color: var(--ok);
 }
 
-/* The full Subagents listing and desktop colors stay with the Subagents presenter. */
 .chat-details-mobile-root .chat-details-subagents--mobile {
   --details-subagent-surface: var(--mobile-list-surface);
   border-radius: var(--mobile-list-radius);
@@ -217,7 +214,6 @@
   min-width: 0;
 }
 
-/* Root rows supplied by native owners share the same mobile list geometry. */
 .chat-details-mobile-root
   :is(
     .chat-pr-mobile__row,
@@ -309,7 +305,6 @@
   color: var(--muted);
 }
 
-/* The count already says how many; one glyph keeps the label on the shared axis. */
 .chat-details-mobile-root .chat-details-subagents__stack {
   flex: 0 0 var(--mobile-list-lead);
   width: var(--mobile-list-lead);

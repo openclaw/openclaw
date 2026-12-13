@@ -51,7 +51,6 @@ export type WizardViewProps = {
   doneAction?: { label: string; disabled?: boolean; onClick: () => void };
   cancellationNotice?: string | null;
   cancellationFeedback?: JSX.Element;
-  /** The selected account is known to use browser OAuth before its first wizard step arrives. */
   browserSignIn?: boolean;
   signInIcon?: JSX.Element;
   value: unknown;
@@ -59,7 +58,6 @@ export type WizardViewProps = {
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
-  /** Provider sign-in recovery for a typed failure; without it the error offers only Close. */
   recovery?: { onRetry: () => void; onOpenSettings: () => void };
 };
 
@@ -78,7 +76,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       )[0] ?? null;
   const displayPhase = () =>
     props.admissionPending && props.state.phase === "idle" ? "starting" : props.state.phase;
-  // Focus the committed wizard step after its identity or completion actions change.
   createPendingFocus(
     () => [
       props.state.phase === "step"
@@ -98,7 +95,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   const copy = () => WIZARD_COPY[props.mode];
   const canCancel = () => displayPhase() === "starting" || displayPhase() === "step";
   const stepState = () => (props.state.phase === "step" ? props.state : undefined);
-  // Cancel sits beside a primary action. Alone in a footer it would only repeat the close button.
   const stepHasPrimary = () => {
     const current = stepState();
     if (!current) {
@@ -114,7 +110,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       (type === "select" && (options?.length ?? 0) <= 2)
     );
   };
-  // A retiring step still renders action settlement before its controls dispose.
   const retainedStep = createMemo(
     (previous: ReturnType<typeof stepState>) => stepState() ?? previous,
   );
@@ -125,14 +120,12 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       (displayPhase() === "starting" || (step?.type === "progress" && step.executor === "gateway"))
     );
   };
-  // Browser sign-in steps carry their own provider heading and corner cancel control.
   const signInStep = () => {
     const step = stepState()?.step;
     return browserHandoff() || Boolean(step && (step.externalUrl || step.deviceCode));
   };
   const errorState = () =>
     props.state.phase === "error" || props.state.phase === "cancelled" ? props.state : undefined;
-  // Core owns the recovery for each typed sign-in failure; the dialog shows its one action.
   const recovery = () => {
     const reason = props.state.phase === "error" ? props.state.reason : undefined;
     return props.recovery && isProviderAuthFailureReason(reason)
@@ -157,7 +150,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             },
           ]}
         >
-          {/* The modal adopts this container; replace completion contents inside its stable parent. */}
+          {}
           <Show when={displayPhase() === "done" ? "done" : "active"} keyed>
             <Show when={signInStep()}>
               <button
@@ -275,9 +268,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 <Match when={displayPhase() === "step"}>
                   <Show when={retainedStep()}>
                     {(state) => {
-                      // A rejected answer, else why the open sign-in has not finished yet (a
-                      // browser refusal or a busy callback port). The waiting sign-in shows
-                      // that reason itself.
                       const fieldError = () =>
                         state().validationError ??
                         (state().step.reason &&
@@ -287,7 +277,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                           : null);
                       return (
                         <>
-                          {/* A pasted-address sign-in shows its error under the field. */}
+                          {}
                           <Show when={!state().externalAuthInput && fieldError()}>
                             <InlineAlert
                               tone="danger"

@@ -1,4 +1,3 @@
-// Packed Plugin Sdk Type Smoke script supports OpenClaw repository automation.
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import "./packed-plugin-sdk-setup-consumer.js";
 type PublicPluginSdkModules = [

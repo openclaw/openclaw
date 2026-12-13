@@ -68,8 +68,6 @@ export function statusFromProducerEntries(params: {
       status: "fail",
     };
   }
-  // Check the child's schedule before containment projects only the outer
-  // attempt. Allowing terminal blocked checks never authorizes unfinished work.
   const unresolved = scenarioOutcomes?.find((outcome) => outcome.status === null);
   if (unresolved) {
     return {
@@ -168,7 +166,6 @@ export async function readScriptProducerEvidence(params: {
       if (evidence.schemaVersion === 3) {
         artifact.path = toRepoArtifactPath(params.repoRoot, absolutePath);
       } else {
-        // External v2 artifacts stay absolute rather than exposing traversal segments.
         const relativePath = toRepoRelativePath(params.repoRoot, absolutePath);
         artifact.path = isRepoRootRelativeRef(relativePath)
           ? relativePath

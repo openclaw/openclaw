@@ -1,4 +1,3 @@
-/** Public TTS runtime barrel exposed to core callers and plugin SDK facades. */
 import { setTtsMachinePrefsPathResolver } from "./runtime-api.js";
 import { persistTtsAudioToMediaStore } from "./tts-audio-store.js";
 import { maybeApplyTtsToPayloadCore } from "./tts-payload.js";
