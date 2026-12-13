@@ -665,7 +665,6 @@
 ["extensions/qa-lab/src/cli.runtime.test.ts","./docker-up.runtime.js","82fc60c941542ee02274daeb5a3e09d59d65191c686fd7d6873690b30241efdf",1]
 ["extensions/qa-lab/src/cli.runtime.test.ts","./lab-server.js","125e9d66e20ff7e78036afb73f88182144d522204aa83456e3654fa4b1a6f05b",1]
 ["extensions/qa-lab/src/cli.runtime.test.ts","./live-transports/telegram/adapter.runtime.js","b9d43b647fff10fa0a010417f28c9359b5d96744dddbeb6c17594d0002bffe2e",1]
-["extensions/qa-lab/src/cli.runtime.test.ts","./mantis/cli.runtime.js","913c351eeafddae0ee5d334dca7a58694d7bfbfc3aa5c4a6cbd167a204583d70",1]
 ["extensions/qa-lab/src/cli.runtime.test.ts","./manual-lane.runtime.js","51c4453ddbe987085505da33044671463767fc8bfa3b281aca86867264f456ce",1]
 ["extensions/qa-lab/src/cli.runtime.test.ts","./multipass.runtime.js","5bb008d92357082a3bdbe787d8b1b1f6f6dd22532c769f0d1dbc7e06dde45d96",1]
 ["extensions/qa-lab/src/cli.test.ts","./live-transports/telegram/cli.runtime.js","350f2b1a7045ded8b12d8a7214f6685104adea9a926f318bc16906bcf9a2214d",1]
