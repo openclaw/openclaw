@@ -11,6 +11,7 @@ import {
   closeDiagnosticEmbeddedRunOwner,
 } from "../../logging/diagnostic-run-activity.js";
 import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
+import { CommandLane } from "../../process/lanes.js";
 import {
   LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
@@ -36,6 +37,8 @@ import {
   type ClaudeCliRunDiagnosticLifecycle,
 } from "./run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
+
+const MAIN_LANE: string = CommandLane.Main;
 
 /** Prepares and runs one CLI-backed agent turn. */
 export async function runWithCliTurn(
@@ -127,8 +130,17 @@ export async function runWithCliTurn(
                 : run(admittedParams),
             ),
         );
+        const implicitManual =
+          !params.trigger &&
+          !params.inputProvenance &&
+          !params.controlOperation &&
+          !params.trustedInternalHandoff &&
+          params.promptOrigin !== "host" &&
+          params.executionMode !== "side-question" &&
+          params.bootstrapContextRunKind !== "cron" &&
+          (!params.lane || params.lane === MAIN_LANE);
         recordAgentReplyHealth(
-          params,
+          implicitManual ? { ...params, trigger: "manual" } : params,
           result,
           signal.aborted && isSignalTimeoutReason(signal.reason),
         );

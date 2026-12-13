@@ -172,6 +172,36 @@ describe("Claude CLI run diagnostics", () => {
         outcome: "completed",
         durationMs,
       });
+    it("counts an untagged manual CLI reply, but not untagged utility or background work", async () => {
+      const untagged = {
+        trigger: undefined,
+        inputProvenance: undefined,
+        messageChannel: undefined,
+      };
+      for (const [id, source] of [
+        ["utility", { executionMode: "side-question" }],
+        ["compact", { controlOperation: "compact" }],
+        ["background", { lane: "background" }],
+        ["peer", { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } }],
+      ] as const) {
+        await run(id, async () => success("not a manual reply", 120_000), undefined, {
+          ...untagged,
+          ...source,
+        });
+      }
+      await run(
+        "manual",
+        async (params) => {
+          expect(params.trigger).toBeUndefined();
+          return success("operator reply", 42);
+        },
+        undefined,
+        untagged,
+      );
+      await waitForDiagnosticEventsDrained();
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });
+    });
+
     it("excludes sessions_send on a chat session but counts a channel-less operator command", async () => {
       await run("peer", async () => success("agent answer", 180_000), undefined, {
         sessionKey: "agent:main:telegram:direct:42",
