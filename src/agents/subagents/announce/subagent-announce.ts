@@ -451,6 +451,14 @@ async function runSubagentAnnounceFlowBound(
         if (preWakeContinuation.continuation.bracketElectionResolved) {
           continuationCoordinated = true;
           params.onContinuationElectionResolved?.();
+        } else if (
+          params.hasPendingContinuationElection &&
+          !preWakeRawHasDelegateBracket &&
+          Boolean(preWakePreparedReply.ownResult?.continuationParts?.length) &&
+          !preWakePreparedReply.ownResult?.authoritativeSourceUnavailable
+        ) {
+          continuationCoordinated = true;
+          params.onContinuationElectionResolved?.();
         } else if (mustResolveBeforeWake) {
           shouldDeleteChildSession = false;
           await params.onContinuationElectionUnresolved?.();
@@ -541,16 +549,17 @@ async function runSubagentAnnounceFlowBound(
       } else if (
         params.hasPendingContinuationElection &&
         !ownRawHasDelegateBracket &&
-        ownResult &&
-        !ownResult.authoritativeSourceUnavailable
+        Boolean(ownResult?.continuationParts?.length) &&
+        !ownResult?.authoritativeSourceUnavailable
       ) {
-        // Authoritative raw transcript is readable and verified bracket-free; clear a
-        // transient-miss pending marker rather than retrying every 15s indefinitely.
+        // Authoritative raw assistant parts (never a display/delivery mirror) are readable
+        // and verified bracket-free; clear a transient-miss pending marker rather than looping.
         continuationCoordinated = true;
         params.onContinuationElectionResolved?.();
       } else if (
         params.hasPendingContinuationElection ||
-        (ownRawHasDelegateBracket && !continuation.continuationEnabled)
+        (ownRawHasDelegateBracket &&
+          (!continuation.continuationEnabled || suppressPostCompletionAnnounce))
       ) {
         shouldDeleteChildSession = false;
         await params.onContinuationElectionUnresolved?.();
