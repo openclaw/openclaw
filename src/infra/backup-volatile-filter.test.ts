@@ -4,6 +4,7 @@ import {
   isChromiumCacheBackupPath,
   isTransientSqliteBackupPath,
   isVolatileBackupPath,
+  resolveChromiumCacheRootPath,
 } from "./backup-volatile-filter.js";
 
 const stateDir = "/opt/openclaw/state";
@@ -24,6 +25,25 @@ it.each([
   [`${stateDir}/agents/main/notes.txt`, false],
 ])("recognizes %s as inside a pruned Chromium cache tree=%s", (p, expected) => {
   expect(isChromiumCacheBackupPath(p, plan)).toBe(expected);
+});
+
+it.each([
+  [
+    `${stateDir}/browser/openclaw/user-data/Default/Cache/project/notes.txt`,
+    `${stateDir}/browser/openclaw/user-data/Default/Cache`,
+  ],
+  [
+    `${stateDir}/browser/openclaw/user-data/Default/Code Cache`,
+    `${stateDir}/browser/openclaw/user-data/Default/Code Cache`,
+  ],
+  // No pruned root above a cache-shaped profile root, a process-wide shader cache, or
+  // ordinary profile data.
+  [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, null],
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, null],
+  [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, null],
+  [`${stateDir}/agents/main/notes.txt`, null],
+])("resolves the pruned cache root of %s", (p, expected) => {
+  expect(resolveChromiumCacheRootPath(p, plan)).toBe(expected);
 });
 
 it.each([

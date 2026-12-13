@@ -792,6 +792,64 @@ describe("createBackupArchive", () => {
     );
   });
 
+  it("keeps a user-data root redirected onto a cache path", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-redirected-user-data-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+        });
+        await fs.mkdir(outputDir, { recursive: true });
+        // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and
+        // Chromium honors the last switch, so a cache position can hold a redirected
+        // user-data root. Chromium writes `Local State` there; a disk cache never has it.
+        const redirected = "browser/openclaw/user-data/Default/Cache";
+        await state.writeText(`${redirected}/Local State`, "local state\n");
+        await state.writeText(`${redirected}/Default/Bookmarks`, "bookmarks\n");
+        await state.writeText(`${redirected}/Default/Preferences`, "preferences\n");
+        // A normal cache sitting beside it is still pruned.
+        await state.writeText(
+          "browser/openclaw/user-data/Default/Code Cache/js/index.bin",
+          "code cache\n",
+        );
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: false,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        expectArchivePath(entries, `/state/${redirected}/Local State`, true);
+        expectArchivePath(entries, `/state/${redirected}/Default/Bookmarks`, true);
+        expectArchivePath(entries, `/state/${redirected}/Default/Preferences`, true);
+        expectArchivePath(
+          entries,
+          "/state/browser/openclaw/user-data/Default/Code Cache/js/index.bin",
+          false,
+        );
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const bookmarksEntry = expectDefined(
+          entries.find((entry) => entry.endsWith(`${redirected}/Default/Bookmarks`)),
+          "redirected bookmarks",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, bookmarksEntry), "utf8")).toBe(
+          "bookmarks\n",
+        );
+      },
+    );
+  });
+
   it("prunes Chromium disk caches from a managed browser profile while keeping restorable data", async () => {
     await withOpenClawTestState(
       {

@@ -84,10 +84,50 @@ function relativePathParts(filePosix: string, root: string): string[] {
 }
 
 /**
- * True for a Chromium per-profile cache root and everything below it. Only the
- * `<user-data>/<profileDir>/<cache>` position is matched; see the note above on why
+ * Returns the pruned cache root that contains a path, or `null`. Only the
+ * `<user-data>/<profileDir>/<cache>` position is recognized; see the note above on why
  * the same names at the user-data root stay archived.
+ *
+ * The root is returned rather than a boolean because callers must inspect the directory
+ * before pruning it. `browser.extraArgs` is appended after OpenClaw's own
+ * `--user-data-dir`, and Chromium honors the last switch, so an operator can point the
+ * browser's user-data root at a path that occupies a cache position. Reading the
+ * directory is the only way to tell a cache from a redirected data root.
  */
+export function resolveChromiumCacheRootPath(
+  absolutePath: string,
+  plan: VolatileFilterPlan,
+): string | null {
+  if (!absolutePath) {
+    return null;
+  }
+  const filePosix = normalizePosix(absolutePath);
+  for (const stateDir of plan.stateDirs) {
+    if (!stateDir) {
+      continue;
+    }
+    const stateDirPosix = normalizePosix(stateDir);
+    const browserParts = relativePathParts(filePosix, path.posix.join(stateDirPosix, "browser"));
+    // [profileName, "user-data", profileDir, cache, ...rest]
+    if (browserParts[1] !== "user-data" || browserParts.length < 4) {
+      continue;
+    }
+    const cacheDirectory = browserParts[3];
+    if (!cacheDirectory || !CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(cacheDirectory)) {
+      continue;
+    }
+    return path.posix.join(
+      stateDirPosix,
+      "browser",
+      browserParts[0] ?? "",
+      "user-data",
+      browserParts[2] ?? "",
+      cacheDirectory,
+    );
+  }
+  return null;
+}
+
 function isChromiumCacheBackupPathAt(filePosix: string, stateDirPosix: string): boolean {
   const browserParts = relativePathParts(filePosix, path.posix.join(stateDirPosix, "browser"));
   if (browserParts[1] !== "user-data") {

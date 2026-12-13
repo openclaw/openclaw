@@ -7,9 +7,9 @@ import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-policy.js";
 import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import {
-  isChromiumCacheBackupPath,
   isTransientBackupPath,
   isVolatileBackupPath,
+  resolveChromiumCacheRootPath,
 } from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
@@ -346,6 +346,27 @@ function createBackupPathPolicy({
     return segments.includes("node_modules");
   };
   const volatilePlan = { stateDirs: [stateDir] };
+  // Chromium honors the last `--user-data-dir`, and `browser.extraArgs` is appended after
+  // OpenClaw's own flag, so a cache position can hold an operator's redirected user-data
+  // root. Chromium always writes `Local State` there and never inside a disk cache, so the
+  // directory itself decides. Memoized because the walk asks once per entry.
+  const redirectedUserDataRoots = new Map<string, boolean>();
+  const isRedirectedUserDataRoot = (cacheRoot: string): boolean => {
+    const cached = redirectedUserDataRoots.get(cacheRoot);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const verdict = (() => {
+      try {
+        statSync(path.join(cacheRoot, "Local State"));
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    redirectedUserDataRoots.set(cacheRoot, verdict);
+    return verdict;
+  };
   const isVolatile = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
     // State-specific rules do not apply inside explicit owners. Transient names
@@ -360,8 +381,11 @@ function createBackupPathPolicy({
     const ancestorOfProtectedPath = protectedPaths.some((protectedPath) =>
       isPathInside(candidate, protectedPath),
     );
-    const ancestorOfCacheOwner =
-      ancestorOfProtectedPath && isChromiumCacheBackupPath(candidate, volatilePlan);
+    const cacheRoot = resolveChromiumCacheRootPath(candidate, volatilePlan);
+    if (cacheRoot && isRedirectedUserDataRoot(cacheRoot)) {
+      return false;
+    }
+    const ancestorOfCacheOwner = ancestorOfProtectedPath && cacheRoot !== null;
     return (
       (candidate !== stateDir && !ancestorOfProtectedPath && isTransientBackupPath(candidate)) ||
       (!ownedPath && !ancestorOfCacheOwner && isVolatileBackupPath(candidate, volatilePlan))
