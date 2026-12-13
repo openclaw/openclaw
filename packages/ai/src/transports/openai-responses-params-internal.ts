@@ -1,6 +1,8 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
+import { getAiTransportHost } from "../host.js";
+import { preparedRequestSuffix } from "../provider-options.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
@@ -29,6 +31,7 @@ import {
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
+import { projectedJsonEqual } from "./openai-responses-json-projection.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
   readCompatPayloadBoolean,
@@ -38,6 +41,7 @@ import {
   buildResponsesInputMessage,
   convertResponsesMessages,
 } from "./openai-responses-replay-internal.js";
+import { cloneResponsesInputForPayloadHook } from "./openai-responses-replay-messages-internal.js";
 import { getCompat } from "./openai-transport-params.js";
 import { resolvePromptCacheKey } from "./openai-transport-shared.js";
 
@@ -118,6 +122,80 @@ function relocateResponsesRuntimeFacts(
   return relocation.remainingPrompt;
 }
 
+function responsesInputOptions(
+  model: Model,
+  options: OpenAIResponsesOptions | undefined,
+  payloadPolicy = resolveOpenAIResponsesPayloadPolicy(model, { storeMode: "transport-default" }),
+) {
+  const policyAllowsReplayIds =
+    payloadPolicy.explicitStore !== false && !payloadPolicy.shouldStripStore;
+  const replayResponsesItemIds =
+    !usesNativeOpenAICodexResponsesBackend(model) &&
+    (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
+  return {
+    includeSystemPrompt: !payloadPolicy.usesInstructionsField,
+    replayResponsesItemIds,
+    authProfileId: options?.authProfileId,
+    mutableInput: hasMutableModelPayloadHook(options?.onPayload),
+    markCompletedReplies: options?.missingCompactedDeadline !== undefined,
+    sessionId: options?.sessionId,
+  };
+}
+
+export type TakeCompactedInput = (
+  model: Model,
+  context: Context,
+  options: ReturnType<typeof responsesInputOptions>,
+  onItemRecovery?: () => void,
+) => ResponseInput | undefined;
+
+export function prepareCompactedInput(
+  model: Model,
+  context: Context,
+  options: OpenAIResponsesOptions,
+) {
+  const conversion = responsesInputOptions(model, options);
+  const host = getAiTransportHost();
+  const source = context.messages.map((message) =>
+    host.immutableData?.isDeeplyFrozenPlainData(message)
+      ? message
+      : cloneResponsesInputForPayloadHook(message),
+  );
+  const prompt = context.systemPrompt;
+  const prepared = context.preparedSystemPrompt;
+  let recovered = false;
+  const input = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+    ...conversion,
+    onItemRecovery: () => {
+      recovered = true;
+    },
+  });
+  let taken = false;
+  const take: TakeCompactedInput = (target, next, actual, onItemRecovery) => {
+    if (taken) {
+      return undefined;
+    }
+    taken = true;
+    if (
+      target !== model ||
+      next !== context ||
+      host !== getAiTransportHost() ||
+      preparedRequestSuffix.has(next) ||
+      prompt !== next.systemPrompt ||
+      prepared !== next.preparedSystemPrompt ||
+      !projectedJsonEqual(source, next.messages) ||
+      !projectedJsonEqual(conversion, actual)
+    ) {
+      return undefined;
+    }
+    if (recovered) {
+      onItemRecovery?.();
+    }
+    return input;
+  };
+  return { input, take };
+}
+
 export function buildOpenAIResponsesParams(
   model: Model,
   context: Context,
@@ -129,27 +207,16 @@ export function buildOpenAIResponsesParams(
   const payloadPolicy = resolveOpenAIResponsesPayloadPolicy(model, {
     storeMode: "transport-default",
   });
-  const policyAllowsReplayIds =
-    payloadPolicy.explicitStore !== false && !payloadPolicy.shouldStripStore;
-  const replayResponsesItemIds =
-    !usesNativeOpenAICodexResponsesBackend(model) &&
-    (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
-  const conversion = {
-    includeSystemPrompt: !payloadPolicy.usesInstructionsField,
-    replayResponsesItemIds,
-    authProfileId: options?.authProfileId,
-    mutableInput: hasMutableModelPayloadHook(options?.onPayload),
-    markCompletedReplies: options?.missingCompactedDeadline !== undefined,
-    sessionId: options?.sessionId,
-    replayMode,
-    onItemRecovery,
-  };
-  const messages = convertResponsesMessages(
-    model,
-    context,
-    OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
-    conversion,
-  );
+  const conversion = responsesInputOptions(model, options, payloadPolicy);
+  const messages =
+    (replayMode
+      ? undefined
+      : options?.takeCompactedInput?.(model, context, conversion, onItemRecovery)) ??
+    convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+      ...conversion,
+      replayMode,
+      onItemRecovery,
+    });
   if (messages.length === 0 && context.systemPrompt) {
     const text = buildOpenAIResponsesInstructionsText(context);
     if (!text) {

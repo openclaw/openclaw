@@ -14,6 +14,7 @@ import {
 import {
   RESPONSES_COMPLETED_REPLY,
   type OpenAIResponsesRequestParams,
+  type OpenAIResponsesOptions,
 } from "./openai-responses-contracts.js";
 import {
   isTimingItem,
@@ -27,7 +28,10 @@ import {
   projectJsonPair,
   projectJsonValue,
 } from "./openai-responses-json-projection.js";
-import { buildOpenAIResponsesParams } from "./openai-responses-params-internal.js";
+import {
+  prepareCompactedInput,
+  type TakeCompactedInput,
+} from "./openai-responses-params-internal.js";
 import {
   canReferenceResponsesReasoningHistory,
   replayResponsesReasoningUpdates,
@@ -737,8 +741,8 @@ function persistentTransitionIndex(
   let reply: "completed" | "other" | undefined;
   for (const [index, item] of input.entries()) {
     if ("role" in item && item.role === "user") {
-      if (reply && !timed) {
-        start = !requireCompletedReply || reply === "completed" ? index : undefined;
+      if (reply && !timed && (!requireCompletedReply || reply === "completed")) {
+        start = index;
       }
       timed = false;
       reply = undefined;
@@ -763,7 +767,9 @@ export class PersistentResponsesTurn {
     context: Context,
     sessionId: string,
     readHistory: Parameters<typeof restoreCompactedResponsesDeadline>[3],
+    options: OpenAIResponsesOptions,
   ) {
+    let takeCompactedInput: TakeCompactedInput | undefined;
     let missingDeadline: ReadonlySet<string> | undefined;
     const restored = restoreCompactedResponsesDeadline(
       context,
@@ -771,20 +777,20 @@ export class PersistentResponsesTurn {
       sessionId,
       readHistory,
       (ids) => {
-        if (
-          !this.#discardsTiming(
-            buildOpenAIResponsesParams(model, context, { sessionId, missingCompactedDeadline: ids })
-              .input,
-            ids,
-          )
-        ) {
+        const prepared = prepareCompactedInput(model, context, {
+          ...options,
+          sessionId,
+          missingCompactedDeadline: ids,
+        });
+        if (!this.#discardsTiming(prepared.input, ids)) {
           return false;
         }
+        takeCompactedInput = prepared.take;
         missingDeadline = ids;
         return true;
       },
     );
-    return { context: restored, missingDeadline };
+    return { context: restored, missingDeadline, takeCompactedInput };
   }
 
   #discardsTiming(

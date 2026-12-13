@@ -81,6 +81,7 @@ import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import { responsesInputFingerprint } from "./openai-responses-input-replay.js";
 
 const initialHost = getAiTransportHost();
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-responses-transcript-");
@@ -351,6 +352,11 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply before return",
     "fixed reply removed from request",
     "fixed reply truncated",
+    "fixed reply followed by truncation",
+    "fixed reply with late reminder",
+    "fixed reply removed by adapter",
+    "fixed reply truncated by adapter",
+    "fixed reply reordered after user",
     "other turn",
     "yield and failed wakes",
     "wrong yield result",
@@ -537,6 +543,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       };
       messages.push(userMessage(text), rejected);
     }
+    const host = getAiTransportHost();
+    const convert = vi.fn(host.transformTransportMessages);
+    configureAiTransportHost({ ...host, transformTransportMessages: convert });
     if (scenario.startsWith("fixed reply")) {
       const { openclawResponsesInputReplay: _timing, ...fixed } = last;
       if (scenario === "fixed reply removed from request") {
@@ -553,10 +562,54 @@ describe("native OpenAI Responses SSE continuation", () => {
         stopReason: scenario === "fixed reply truncated" ? "length" : "stop",
         content: [{ type: "text", text: "Fixed-effort reply." }],
       });
+      if (scenario === "fixed reply followed by truncation") {
+        messages.push(userMessage("another question"), {
+          ...fixed,
+          responseId: "later",
+          stopReason: "length",
+          content: [{ type: "text", text: "Partial answer." }],
+        });
+      }
     }
     messages.push(userMessage("continue"));
+    if (scenario === "fixed reply with late reminder") {
+      messages.push({ ...first, responseId: "later" });
+    } else if (scenario === "fixed reply reordered after user") {
+      const deferred = {
+        ...last,
+        responseId: "fixed",
+        stopReason: "length" as const,
+        openclawResponsesInputReplay: {
+          afterResponseId: "two",
+          before: [
+            responsesInputFingerprint({
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: "continue" }],
+            }),
+          ],
+          after: [],
+        },
+      };
+      messages.push(deferred);
+    }
     sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
-    const transport = vi.fn(createOpenAIResponsesTransportStreamFn());
+    const native = createOpenAIResponsesTransportStreamFn();
+    const transport = vi.fn<typeof native>((targetModel, context, options) => {
+      if (scenario === "fixed reply removed by adapter") {
+        context.messages = context.messages.filter(
+          (message) => message.role !== "assistant" || message.responseId !== "fixed",
+        );
+      }
+      if (scenario === "fixed reply truncated by adapter") {
+        for (const message of context.messages) {
+          if (message.role === "assistant" && message.responseId === "fixed") {
+            message.stopReason = "length";
+          }
+        }
+      }
+      return native(targetModel, context, options);
+    });
     const stream = wrapStreamFnWithProviderPromptState({
       streamFn: transport,
       state: {},
@@ -588,9 +641,14 @@ describe("native OpenAI Responses SSE continuation", () => {
       "already retained",
       "yield and failed wakes",
       "fixed reply before return",
+      "fixed reply followed by truncation",
     ].includes(scenario);
     if (!succeeds) {
-      if (scenario === "fixed reply removed from request") {
+      if (
+        scenario === "fixed reply removed from request" ||
+        scenario === "fixed reply removed by adapter" ||
+        scenario === "fixed reply truncated by adapter"
+      ) {
         const rejected = await send();
         expect(rejected.stopReason).toBe("error");
         expect(rejected.errorMessage).toContain("Persistent lost the response chain");
@@ -608,7 +666,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
     }
-    if (scenario === "fixed reply before return") {
+    expect(convert).toHaveBeenCalledTimes(1);
+    if (scenario.startsWith("fixed reply")) {
       expect(input.slice(-3)).toMatchObject([
         { role: "assistant" },
         { type: "configuration_update" },

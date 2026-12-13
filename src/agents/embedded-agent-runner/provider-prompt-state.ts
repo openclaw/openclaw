@@ -367,21 +367,9 @@ export function wrapStreamFnWithProviderPromptState(params: {
       params.persistent && !summary
         ? (state.persistentReasoning ??= new PersistentResponsesTurn())
         : undefined;
-    const replay =
-      persistentReasoning && readBranch && options?.sessionId
-        ? persistentReasoning.restoreCompactedContext(model, context, options.sessionId, (id) =>
-            readCompactedToolHistory(readBranch(), id),
-          )
-        : undefined;
     const originalOnPayload = options?.onPayload;
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
-      ...(persistentReasoning
-        ? {
-            persistentReasoning,
-            missingCompactedDeadline: replay?.missingDeadline,
-          }
-        : {}),
       onPayload: async (payload, payloadModel) => {
         const replacement = await originalOnPayload?.(payload, payloadModel);
         const preparedPayload = replacement === undefined ? payload : replacement;
@@ -476,6 +464,23 @@ export function wrapStreamFnWithProviderPromptState(params: {
       promptObservation = observation;
       params.recordEvent?.("provider.prompt.observed", { ...observation });
     });
+    const replay =
+      persistentReasoning && readBranch && options?.sessionId
+        ? persistentReasoning.restoreCompactedContext(
+            model,
+            context,
+            options.sessionId,
+            (id) => readCompactedToolHistory(readBranch(), id),
+            observedOptions,
+          )
+        : undefined;
+    if (persistentReasoning) {
+      Object.assign(observedOptions, {
+        persistentReasoning,
+        missingCompactedDeadline: replay?.missingDeadline,
+        takeCompactedInput: replay?.takeCompactedInput,
+      });
+    }
     return params.streamFn(model, replay?.context ?? context, observedOptions);
   };
 }

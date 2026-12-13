@@ -163,6 +163,7 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
   persistentReasoning?: import("./openai-responses-continuation.js").PersistentResponsesTurn;
   missingCompactedDeadline?: ReadonlySet<string>;
+  takeCompactedInput?: import("./openai-responses-params-internal.js").TakeCompactedInput;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;
