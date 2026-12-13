@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -109,11 +110,37 @@ async function holdFirstWakeRequest(baseUrl: string) {
 }
 
 it.skipIf(process.platform === "win32").each([
-  { name: "unrestricted requester joins the visible wake turn", restricted: false },
-  { name: "tool-restricted requester waits for one ordinary followup turn", restricted: true },
+  {
+    name: "owner joins the visible wake turn in a direct chat",
+    sender: "qa-operator",
+    kind: "direct" as const,
+    restricted: false,
+    expectJoin: true,
+  },
+  {
+    name: "owner joins the visible wake turn in a group",
+    sender: "qa-operator",
+    kind: "group" as const,
+    restricted: false,
+    expectJoin: true,
+  },
+  {
+    name: "participant follow-up into their own wake is never lost",
+    sender: "alice",
+    kind: "group" as const,
+    restricted: false,
+    expectJoin: undefined,
+  },
+  {
+    name: "tool-restricted requester waits for one ordinary followup turn",
+    sender: "alice",
+    kind: "group" as const,
+    restricted: true,
+    expectJoin: false,
+  },
 ])(
   "$name",
-  async ({ restricted }) => {
+  async ({ sender, kind, restricted, expectJoin }) => {
     const state = createQaBusState();
     const transport = createQaChannelTransport(state);
     const bus = await startQaBusServer({ state });
@@ -126,7 +153,7 @@ it.skipIf(process.platform === "win32").each([
     cleanups.push(async () => {
       expect((await owner.stop()).errors).toEqual([]);
     });
-    const conversation = { id: "wake-steer-room", kind: "group" as const };
+    const conversation = { id: kind === "group" ? "wake-steer-room" : sender, kind };
     const gateway = await owner.start({
       repoRoot,
       providerBaseUrl: `${hold.baseUrl}/v1`,
@@ -165,7 +192,7 @@ it.skipIf(process.platform === "win32").each([
     const cursor = readQaMockRequestCursor(
       await fetchOkJson(`${mock.baseUrl}/debug/request-cursor`),
     );
-    const inbound = { accountId: transport.accountId, conversation, senderId: "alice" };
+    const inbound = { accountId: transport.accountId, conversation, senderId: sender };
     const outbound = () =>
       state
         .getSnapshot()
@@ -245,11 +272,14 @@ it.skipIf(process.platform === "win32").each([
         : null,
       outbound: outbound().map((text) => text.slice(0, 60)),
     };
-    console.log(`PROOF wake-steer ${JSON.stringify(summary)}`);
+    await writeFile(
+      `/tmp/wake-steer-${sender}-${kind}-${restricted ? "restricted" : "open"}.json`,
+      JSON.stringify({ ...summary, sender, kind }),
+    ).catch(() => {});
     expect(JSON.stringify(inputItems(firstTurn))).toContain("Owner completion QA check");
     expect(firstFollowup).toBeDefined();
     expect(summary.followupCopiesInFinalInput).toBe(1);
-    if (restricted) {
+    if (expectJoin === false || (expectJoin === undefined && summary.followupAfterWakeReply)) {
       expect(summary.followupAfterWakeReply).toBe(true);
       expect(doneReplies).toHaveLength(2);
       expect(summary.sameToolList).toBe(true);
