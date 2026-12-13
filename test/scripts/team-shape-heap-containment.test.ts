@@ -6,7 +6,10 @@ import {
   hasLinuxMemoryContainment,
   readProcessCgroupV2Snapshot,
 } from "../../scripts/lib/process-memory.mts";
-import { requireDedicatedHeapBoundary } from "../../scripts/perf/team-shape-heap-containment.ts";
+import {
+  measurementMemoryScope,
+  requireDedicatedHeapBoundary,
+} from "../../scripts/perf/team-shape-heap-containment.ts";
 
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 vi.mock("node:fs", () => ({ readFileSync: vi.fn(), statfsSync: vi.fn() }));
@@ -40,7 +43,10 @@ function manager(delta: Partial<typeof fields> = {}) {
   });
 }
 beforeEach(() => {
-  vi.stubEnv("OPENCLAW_MANAGED_MEMORY_SCOPE", JSON.stringify({ unit, maxBytes: 268435456 }));
+  vi.stubEnv(
+    "OPENCLAW_MANAGED_MEMORY_SCOPE",
+    JSON.stringify({ unit, maxBytes: 268435456, measurementPid: process.ppid }),
+  );
   vi.mocked(hasLinuxMemoryContainment).mockReturnValue(true);
   vi.mocked(readProcessCgroupV2Snapshot).mockReturnValue([
     { directory: root + group, counters: {} },
@@ -65,6 +71,22 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+});
+it("hands a scope only from the direct launcher to the measurement and its Gateway", () => {
+  const receipt = { unit, maxBytes: 268435456, launcherPid: process.ppid };
+  vi.stubEnv("OPENCLAW_MANAGED_MEMORY_SCOPE", JSON.stringify(receipt));
+  expect(JSON.parse(measurementMemoryScope()!)).toEqual({
+    ...receipt,
+    measurementPid: process.pid,
+  });
+  for (const stale of [
+    { ...receipt, launcherPid: process.pid },
+    { ...receipt, measurementPid: process.ppid },
+    { unit, maxBytes: 268435456 },
+  ]) {
+    vi.stubEnv("OPENCLAW_MANAGED_MEMORY_SCOPE", JSON.stringify(stale));
+    expect(measurementMemoryScope()).toBeUndefined();
+  }
 });
 it.runIf(process.platform === "linux")(
   "accepts the externally owned scope without a PID-namespace census",
@@ -93,6 +115,8 @@ it
   .runIf(process.platform === "linux")
   .each([
     "missing receipt",
+    "enclosing job receipt",
+    "other measurement",
     "wrong kernel scope",
     "hidden ancestor",
     "tight ancestor",
@@ -101,6 +125,16 @@ it
     "non-kernel mount",
   ])("refuses %s before the preload can retain memory", (reason) => {
   if (reason === "missing receipt") vi.stubEnv("OPENCLAW_MANAGED_MEMORY_SCOPE", "");
+  if (reason === "enclosing job receipt")
+    vi.stubEnv(
+      "OPENCLAW_MANAGED_MEMORY_SCOPE",
+      JSON.stringify({ unit, maxBytes: 268435456, launcherPid: process.ppid }),
+    );
+  if (reason === "other measurement")
+    vi.stubEnv(
+      "OPENCLAW_MANAGED_MEMORY_SCOPE",
+      JSON.stringify({ unit, maxBytes: 268435456, measurementPid: process.pid }),
+    );
   if (reason === "wrong kernel scope") files["/proc/self/cgroup"] = "0::/shared\n";
   if (reason === "hidden ancestor") files[root + "/cgroup.type"] = "domain";
   if (reason === "tight ancestor") {

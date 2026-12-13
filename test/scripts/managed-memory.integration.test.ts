@@ -25,9 +25,15 @@ it.runIf(available).for([false, true])(
     ].join("\n");
     const driver = [
       "const {spawn}=await import('node:child_process');",
+      "const {measurementMemoryScope}=await import(" +
+        JSON.stringify(
+          new URL("../../scripts/perf/team-shape-heap-containment.ts", import.meta.url).href,
+        ) +
+        ");",
+      "const env={...process.env,OPENCLAW_MANAGED_MEMORY_SCOPE:measurementMemoryScope()};",
       "const child=spawn(process.execPath,['--input-type=module','-e'," +
         JSON.stringify(leaf) +
-        "],{stdio:['ignore','inherit','inherit','ipc']});",
+        "],{env,stdio:['ignore','inherit','inherit','ipc']});",
       "child.on('message',m=>{if(m!=='started')process.exitCode=3;console.log('ipc-contained');" +
         (cancel ? "" : "child.send('stop');") +
         "});",
@@ -60,6 +66,44 @@ it.runIf(available).for([false, true])(
       timeout: 5_000,
     });
     expect(state.stdout).toContain("LoadState=not-found");
+  },
+);
+
+it.runIf(available)(
+  "refuses a nested standalone measurement's enclosing scope without allocating",
+  { timeout: 20_000 },
+  async ({ signal }) => {
+    const measurement = [
+      "const {measurementMemoryScope}=await import(" +
+        JSON.stringify(
+          new URL("../../scripts/perf/team-shape-heap-containment.ts", import.meta.url).href,
+        ) +
+        ");",
+      "if(measurementMemoryScope()!==undefined)process.exitCode=3;else console.log('enclosing-scope-refused');",
+    ].join("\n");
+    const wrapper = [
+      "const {spawn}=await import('node:child_process');",
+      "spawn(process.execPath,['--input-type=module','-e'," +
+        JSON.stringify(measurement) +
+        "],{stdio:'inherit'}).once('exit',code=>{process.exitCode=code??1});",
+    ].join("\n");
+    let output = "";
+    expect(
+      await runManagedCommand({
+        bin: process.execPath,
+        args: ["--input-type=module", "-e", wrapper],
+        memoryLimitBytes: 256 * 1024 ** 2,
+        timeoutMs: 10_000,
+        signal,
+        stdio: ["ignore", "pipe", "pipe"],
+        onReady(child) {
+          child.stdout!.on("data", (chunk) => {
+            output += String(chunk);
+          });
+        },
+      }),
+    ).toBe(0);
+    expect(output).toContain("enclosing-scope-refused");
   },
 );
 

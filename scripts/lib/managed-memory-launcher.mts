@@ -20,7 +20,11 @@ if (
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_OPTIONS: process.env.OPENCLAW_MANAGED_NODE_OPTIONS ?? "",
-    OPENCLAW_MANAGED_MEMORY_SCOPE: JSON.stringify({ unit: scope, maxBytes }),
+    OPENCLAW_MANAGED_MEMORY_SCOPE: JSON.stringify({
+      unit: scope,
+      maxBytes,
+      launcherPid: process.pid,
+    }),
   };
   delete env.OPENCLAW_MANAGED_NODE_OPTIONS;
   const child = spawn(bin, args, { env, stdio: "inherit", shell: shell === "true" });

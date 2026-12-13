@@ -178,6 +178,28 @@ it("requires error bodies even on optional roster clients", () => {
   }
 });
 
+it.each([{ content: [] }, { content: "" }, { content: [{ type: "text", text: "" }] }])(
+  "requires structural error bodies even with empty content: %j",
+  ({ content }) => {
+    const message = { role: "toolResult", toolName: "read", isError: true, content };
+    const envelope = {
+      sessionKey: "parent",
+      messageId: "empty-error",
+      session: { hasActiveRun: true },
+    };
+    for (const delivered of [false, true]) {
+      const receipts = createTeamStressFanoutReceipts(2, [], {
+        optionalRosterClient: (i) => i === 1,
+        requiresBody: (i) => i === 0,
+      });
+      receipts.trackForeground(["parent"], false);
+      receipts.observe(0, "session.message", { ...envelope, message });
+      receipts.observe(1, "session.message", { ...envelope, ...(delivered ? { message } : {}) });
+      if (delivered) expect(() => receipts.assertComplete()).not.toThrow();
+      else expect(() => receipts.assertComplete()).toThrow("required message body lost");
+    }
+  },
+);
 it("checks empty projections and optional-only delivery without trusting client zero", () => {
   const real = {
     role: "toolResult",
@@ -388,6 +410,30 @@ it("refuses an unaudited method before creating any client", async () => {
     ).rejects.toThrow(/unaudited requested scopes|audited read-only method/);
   }
   expect(createClient).not.toHaveBeenCalled();
+});
+
+it("rejects a connection that omits a requested replay scope before issuing calls", async () => {
+  const methods: string[] = [];
+  const monitor = await startSreFaultModes({
+    storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden", connections: "1" }),
+    connectParams: {},
+    paramsFor: () => ({}),
+    createClient: () => ({
+      close: () => {},
+      waitOpen: async () => {},
+      request: async (method) => {
+        methods.push(method);
+        return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
+      },
+    }),
+  });
+  await monitor.stop();
+  expect((await monitor.summarize(0)).storm).toMatchObject({
+    valid: false,
+    invalidReason: "unverified or unexpected connection privileges",
+  });
+  expect(methods).toEqual(["connect"]);
+  await monitor.dispose();
 });
 
 it("rejects overflowing timer intervals before connecting", async () => {
@@ -758,6 +804,8 @@ it("withholds comparative output for missing or mismatched fault evidence", () =
   expect(comparisonProblem(run, { ...storm, connections: 27 })).toContain("specification");
   for (const evidence of [
     { ...valid, valid: false },
+    { ...valid, grantedScopes: [] },
+    { ...valid, grantedScopes: ["operator.sessions.read", "operator.read"] },
     { ...valid, window: undefined },
     { ...valid, window: { start: 0, end: 1 } },
     { ...valid, calls: 0 },
@@ -827,6 +875,20 @@ it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns"
       arm,
     ),
   ).toThrow("--sre-baseline");
+  const longer = { ...current, options: { ...options, durationMs: 1_800_000 } };
+  const longerSource = {
+    ...source,
+    ...longer,
+    runs: [{ ...source.runs[0], workloadWindow: { start: 1, end: 1_800_001 } }],
+  };
+  expect(() => selectSreBaseline(longerSource, longer, arm)).toThrow("--sre-baseline");
+  expect(
+    selectSreBaseline(
+      { ...longerSource, runs: [{ ...longerSource.runs[0], durationMs: 1_800_000 }] },
+      longer,
+      arm,
+    ),
+  ).toMatchObject(m);
   for (const invalid of [
     { ...source, hostFingerprint: undefined },
     { ...source, runs: [{ ...source.runs[0], workloadWindow: undefined }] },

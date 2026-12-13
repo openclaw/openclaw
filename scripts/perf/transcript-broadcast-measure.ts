@@ -71,6 +71,7 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
+import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
 import { resolveRefusedCallStormOptions, startSreFaultModes } from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
@@ -3475,7 +3476,7 @@ if (values["default-state-dir"] && path.basename(root) !== ".openclaw") {
 }
 const env = {
   ...createGatewayBenchEnv(path.join(root, "home"), configPath, { startupTrace: false }),
-  OPENCLAW_MANAGED_MEMORY_SCOPE: process.env.OPENCLAW_MANAGED_MEMORY_SCOPE,
+  OPENCLAW_MANAGED_MEMORY_SCOPE: measurementMemoryScope(),
   ...(values["default-state-dir"]
     ? { OPENCLAW_HOME: path.dirname(root), OPENCLAW_STATE_DIR: undefined }
     : { OPENCLAW_STATE_DIR: root }),

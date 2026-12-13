@@ -466,7 +466,8 @@ export async function startSreFaultModes(params: {
       const observeScopes = (scopes: string[] | null) => {
         if (
           !scopes ||
-          scopes.some((scope) => !allowedGrants.has(scope) || !storm.scopes.includes(scope))
+          scopes.some((scope) => !allowedGrants.has(scope) || !storm.scopes.includes(scope)) ||
+          storm.scopes.some((scope) => !scopes.includes(scope))
         ) {
           invalidReason ??= "unverified or unexpected connection privileges";
           stopController.abort();
@@ -791,6 +792,8 @@ export function stormEvidenceProblem(
     new Set(methods).size !== methods.length ||
     !Array.isArray(grantedScopes) ||
     !grantedScopes.every((scope) => typeof scope === "string") ||
+    grantedScopes.some((scope) => !requested.scopes.includes(scope)) ||
+    requested.scopes.some((scope) => !grantedScopes.includes(scope)) ||
     grantedScopes.includes("operator.read") ||
     grantedScopes.includes("operator.admin")
   ) {

@@ -129,6 +129,7 @@ export function createTeamStressFanoutReceipts(
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalToolBodies = new Map<string, number[]>();
   const nonemptyRequiredBodies = new Map<string, Map<string, number[]>>();
+  const bodyReceipts = new Map<string, number[]>();
   const missingRequiredBody = new Set<string>();
   const requiredBodyIdentities = new Set<string>();
   const messageIdentities = new Set<string>();
@@ -196,7 +197,10 @@ export function createTeamStressFanoutReceipts(
           messageIdentities.add(identity);
           const body = messageBody(payload);
           if (body === "required") requiredBodyIdentities.add(identity);
-          if (body !== "missing") witnessedBodies.add(identity);
+          if (body !== "missing") {
+            witnessedBodies.add(identity);
+            record(bodyReceipts, identity, client);
+          }
           if (options.requiresBody?.(client, sessionKey) && body === "missing") {
             missingRequiredBody.add(sessionKey);
           }
@@ -262,6 +266,12 @@ export function createTeamStressFanoutReceipts(
           if (messageIdentities.has(identity) && !witnessedBodies.has(identity)) {
             throw new Error("incomplete foreground fanout: message body eligibility unverified");
           }
+          if (requiredBodyIdentities.has(identity)) {
+            const bodies = bodyReceipts.get(identity);
+            if (!bodies || bodies.some((count) => count !== Math.max(...counts))) {
+              throw new Error("incomplete foreground fanout: required message body lost");
+            }
+          }
           for (const bodyCounts of projections?.values() ?? []) {
             const requiredCounts = bodyCounts.filter(
               (_, i) =>
@@ -308,6 +318,7 @@ export function createTeamStressFanoutReceipts(
       sessionReceipts.clear();
       optionalToolBodies.clear();
       nonemptyRequiredBodies.clear();
+      bodyReceipts.clear();
       missingRequiredBody.clear();
       requiredBodyIdentities.clear();
       messageIdentities.clear();

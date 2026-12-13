@@ -6,6 +6,23 @@ import { hasLinuxMemoryContainment, readProcessCgroupV2Snapshot } from "../lib/p
 
 const decimal = (s: string) => (/^\d+$/u.test(s.trim()) ? Number(s.trim()) : NaN);
 
+export function measurementMemoryScope(): string | undefined {
+  try {
+    const receipt: unknown = JSON.parse(process.env.OPENCLAW_MANAGED_MEMORY_SCOPE ?? "null");
+    if (
+      !receipt ||
+      typeof receipt !== "object" ||
+      !("launcherPid" in receipt) ||
+      receipt.launcherPid !== process.ppid ||
+      "measurementPid" in receipt
+    )
+      return undefined;
+    return JSON.stringify({ ...receipt, measurementPid: process.pid });
+  } catch {
+    return undefined;
+  }
+}
+
 export function requireDedicatedHeapBoundary(): void {
   try {
     const receipt: unknown = JSON.parse(process.env.OPENCLAW_MANAGED_MEMORY_SCOPE ?? "null");
@@ -13,6 +30,8 @@ export function requireDedicatedHeapBoundary(): void {
       process.platform !== "linux" ||
       !receipt ||
       typeof receipt !== "object" ||
+      !("measurementPid" in receipt) ||
+      receipt.measurementPid !== process.ppid ||
       !("unit" in receipt) ||
       typeof receipt.unit !== "string" ||
       !/^openclaw-check-[0-9a-f-]{36}\.scope$/u.test(receipt.unit) ||

@@ -367,6 +367,7 @@ export function selectSreBaseline(
     typeof run.workloadWindow.end !== "number" ||
     run.workloadWindow.start <= 0 ||
     typeof options.durationMs !== "number" ||
+    run.durationMs < options.durationMs ||
     run.workloadWindow.end - run.workloadWindow.start < options.durationMs
   ) {
     return reject("expected one completed non-smoke run for this mode, pair, side and control");
