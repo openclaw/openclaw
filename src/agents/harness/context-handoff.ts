@@ -5,6 +5,11 @@ import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-limit.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  isImageMediaFact,
+  readPersistedMediaFacts,
+  readRuntimePromptMediaFacts,
+} from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
@@ -326,13 +331,21 @@ export function selectHandoff<T>(input: {
 
 /**
  * Replayed size of one message on a direct provider request. Unlike `handoffMessageBytes`,
- * thinking and images are sent again, so they count.
+ * thinking and images are sent again, so they count, including images the request restores
+ * from a user turn's media facts.
  */
 function replayMessageBytes(message: AgentMessage): number {
   const content = Reflect.get(message, "content");
-  const images = Array.isArray(content)
+  const inlineImages = Array.isArray(content)
     ? content.filter((part) => part && typeof part === "object" && part.type === "image").length
     : 0;
+  const imageFacts =
+    message.role === "user"
+      ? (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? []).filter(
+          isImageMediaFact,
+        ).length
+      : 0;
+  const images = Math.max(inlineImages, imageFacts);
   const thinking = Array.isArray(content)
     ? content.reduce(
         (sum, part) =>

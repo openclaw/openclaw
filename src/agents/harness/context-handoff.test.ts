@@ -480,6 +480,20 @@ it("measures a user turn's recorded model prompt, not its shorter visible text",
   expect(view?.switched).toBe(true);
 });
 
+it("charges images a request restores from a user turn's media facts", () => {
+  const captioned = (index: number): AgentMessage =>
+    Object.assign(userTurn(`photo ${index}`), {
+      __openclaw: { media: [{ path: `/tmp/photo-${index}.png`, contentType: "image/png" }] },
+    });
+  const history = Array.from({ length: 4 }, (_, index) => [
+    captioned(index),
+    reply(A, `seen ${index}`),
+  ]).flat();
+  // The captions fit 20 KB; the four restored images do not.
+  const view = viewOf(history, B);
+  expect(view?.switched).toBe(true);
+});
+
 it("shares the whole-or-bounded decision with maintenance", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   const backOnA = [...history, ...exchange(B, 40), ...exchange(A, 41)];
