@@ -17,6 +17,8 @@ import { publishSidebarSessionList, type SidebarContinuation } from "./session-d
 import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
+export { RosterLoadMore as default } from "./app-sidebar-session-pagination.tsx";
+
 export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<void> {
   if (host.sessionData.sessionsLoading) {
     return;
@@ -147,6 +149,19 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     pendingLineage,
     scope,
     error: snapshot.error,
+    synchronize() {
+      const connection = owner.context.gateway.snapshot;
+      if (connection.phase !== "connected") {
+        return;
+      }
+      if (!supportsWorkerKeyFilter(connection)) {
+        entry.dispose();
+        entry.publish();
+      } else if (scope.excludeCron === owner.sessionsShowCron) {
+        entry.dispose();
+        void pageSidebarSessions(owner, "rebind");
+      }
+    },
     publish() {
       if (canonical) {
         if (sessions.presentation.agentId === query.agentId) {
@@ -196,6 +211,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       return (snapshot.pagination ?? snapshot.result)?.hasMore === true;
     },
     dispose() {
+      if (owner.sidebarContinuation === entry) {
+        owner.sidebarContinuation = undefined;
+      }
       for (const lookup of workers.values()) {
         lookup.controller.abort();
       }

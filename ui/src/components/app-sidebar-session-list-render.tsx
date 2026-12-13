@@ -28,13 +28,7 @@ import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 import { loadSidebarPagination } from "./session-data-events.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 
-const RosterLoadMore = lazy(async () => {
-  const [{ RosterLoadMore: Button }] = await Promise.all([
-    import("./app-sidebar-session-pagination.tsx"),
-    loadSidebarPagination(),
-  ]);
-  return { default: Button };
-});
+const RosterLoadMore = lazy(loadSidebarPagination);
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {
   const host = createMemo(() => params.host);

@@ -23,17 +23,14 @@ export type SidebarContinuation = {
   readonly pendingLineage: ReadonlySet<string>;
   scope: SessionListOptions;
   error: string | null;
+  synchronize(): void;
   publish(): void;
   project(base: SessionListSnapshot): SessionListSnapshot;
   loadMore(): Promise<boolean | undefined>;
   dispose(): void;
 };
 
-export const loadSidebarPagination = lazyModule(async () => {
-  const { loadMoreSidebarSessions, pageSidebarSessions } =
-    await import("./app-sidebar-session-paging.ts");
-  return { loadMoreSidebarSessions, pageSidebarSessions };
-});
+export const loadSidebarPagination = lazyModule(() => import("./app-sidebar-session-paging.ts"));
 
 export function subscribeSessionCatalogBrowserEvents(
   onContinued: EventListener,
