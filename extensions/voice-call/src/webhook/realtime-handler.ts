@@ -762,7 +762,7 @@ export class RealtimeCallHandler {
         : undefined;
     // Providers may close synchronously before createBridge returns; no consult can exist yet.
     let nativeConsultOwner: ActiveRealtimeVoiceBridge | undefined = undefined;
-    const { audioPacer, pendingMarkAcks, outboundGreeting, audioController, activity, hostSpeech } =
+    const { audioPacer, pendingMarkAcks, outboundGreeting, audioController, activity, hostSpeech, processingAudio } =
       createRealtimeCallPlayback({
         ws,
         callRecord,
@@ -777,6 +777,12 @@ export class RealtimeCallHandler {
         isClosed: () => sessionClosed,
         closeForInactivity: () => {
           void telephonyBinding.close("inactivity");
+        },
+        processingAudio: {
+          loop:
+            this.config.processingAudio.enabled && this.config.processingAudio.asset
+              ? Buffer.from(this.config.processingAudio.asset, "base64")
+              : undefined,
         },
       });
     let sessionClosed = false;
@@ -1034,6 +1040,10 @@ export class RealtimeCallHandler {
             payload: { callId, providerCallId: callSid },
             final: true,
           });
+          processingAudio.start();
+        }
+        if (role === "assistant" && isFinal) {
+          processingAudio.stop();
         }
         if (!isFinal) {
           if (role === "user" && text.trim()) {
@@ -1288,6 +1298,7 @@ export class RealtimeCallHandler {
       }
       if (speechDetector.accept({ rms: inputRms, peak: 0 })) {
         audioController.noteCallerSpeech();
+        processingAudio.stop();
         outboundGreeting.claim();
         if (localBargeIn && !activity.isPaused()) {
           audioController.cancelOutputAudioForBargeIn("local", (audioPlaybackActive) => {
