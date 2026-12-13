@@ -2208,16 +2208,17 @@ describe("createTelegramBot", () => {
     );
     const { onUpdateId } = await setupUpdateOffsetTracker({ lastUpdateId: 701 });
     const handler = getMessageHandler();
-    const replay = () =>
-      dispatchSpooledPrivateText(handler, { updateId: 702, messageId: 702, text: "/usage cost" });
-    const first = await replay();
+    const replay = (updateId: number) =>
+      dispatchSpooledPrivateText(handler, { updateId, messageId: 702, text: "/usage cost" });
+    replySpy.mockResolvedValue({ text: "recovered" });
+    const first = await replay(702);
     await expect(first.deferredWork?.task).resolves.toMatchObject({ kind: "failed-retryable" });
     expect(onUpdateId).not.toHaveBeenCalled();
     expect(sendMessageSpy).not.toHaveBeenCalled();
-    replySpy.mockResolvedValueOnce({ text: "recovered" });
-    const retry = await replay();
+    const retry = await replay(702);
     await expect(retry.deferredWork?.task).resolves.toEqual({ kind: "completed" });
-    await replay();
+    await replay(703);
+    expect(replySpy).toHaveBeenCalledTimes(1);
     expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual(["recovered"]);
   });
 
