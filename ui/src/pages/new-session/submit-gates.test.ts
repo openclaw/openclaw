@@ -170,7 +170,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
-  it("leaves device-folder attachment classification to the Gateway", async () => {
+  it("keeps device-folder attachments in the draft and names the next step", async () => {
     const { place, flow, gateway } = deviceFixture(
       "runner",
       {
@@ -184,25 +184,21 @@ describe("DraftSubmissionFlow submit gates", () => {
     await gateway.refreshCloudProfiles();
     place.selectDevice("runner");
     place.selectDeviceFolder("/srv/project");
-    expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
-    const attachment = (fileName: string, mimeType: string) => ({
-      id: fileName,
-      fileName,
-      mimeType,
-      dataUrl: `data:${mimeType};base64,aQ==`,
-    });
-
-    // Browser types come from file names; the Gateway reads the bytes and refuses non-images.
-    for (const attachments of [
-      [attachment("shot.png", "image/png")],
-      [attachment("shot", "")],
-      [attachment("shot", "application/octet-stream")],
-      [attachment("shot.txt", "text/plain")],
-      [attachment("shot.png", "image/png"), attachment("notes.txt", "text/plain")],
-    ]) {
-      flow.attachmentDraft.replace(attachments);
-      expect(flow.submitBlock()).toBeUndefined();
-    }
+    const image = {
+      id: "shot",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,aQ==",
+    };
+    flow.attachmentDraft.replace([image]);
+    expectGate(
+      flow,
+      "folder",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
+    );
+    expect(flow.attachmentDraft.attachments).toEqual([image]);
+    flow.attachmentDraft.replace([]);
+    expect(flow.submitBlock()).toBeUndefined();
   });
 
   it.each(["retry", "choose-workspace"] as const)(
