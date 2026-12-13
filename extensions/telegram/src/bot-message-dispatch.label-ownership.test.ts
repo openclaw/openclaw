@@ -93,6 +93,253 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     expect((await sdk.getSessionEntryAsync(target))?.label).toBe("New Chat");
   });
 
+  it.each(["New Chat", "New Thread"])(
+    "does not treat an observed Telegram edit to %s as an implicit title",
+    async (name) => {
+      const base = createContext();
+      const target = {
+        agentId: "default",
+        storePath: base.turn.storePath,
+        sessionKey: base.ctxPayload.SessionKey!,
+      };
+      const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+        "openclaw/plugin-sdk/session-store-runtime",
+      );
+      await sdk.prepareSessionEntryPatch({
+        ...target,
+        fallbackEntry: { sessionId: "explicit-topic", updatedAt: 1 },
+        prepare: () => ({ topicName: name, displayName: name }),
+        authority: { kind: "host", assertCurrent() {} },
+        requireWriteSuccess: true,
+      });
+      mockDefaultSessionEntry({ sessionId: "explicit-topic", topicName: name, displayName: name });
+      const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+      await updateTopicName(
+        123,
+        777,
+        {
+          name,
+          isNameImplicit: true,
+          labelState: { sessionId: "explicit-topic", remainingMessages: 1 },
+        },
+        scope,
+      );
+      const { resolveTelegramForumTopicMetadata } = await import("./forum-topic-metadata.js");
+      await resolveTelegramForumTopicMetadata({
+        msg: {
+          message_id: 1,
+          date: 1,
+          chat: { id: 123, type: "private", first_name: "Tester" },
+          message_thread_id: 777,
+          forum_topic_edited: { name },
+        },
+        threadId: 777,
+        scope,
+      });
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      await dispatchAndDrainNaming({
+        context: createContext({
+          accountId: "default",
+          ctxPayload: {
+            ...base.ctxPayload,
+            RawBody: "Review invoice",
+            ThreadLabel: name,
+            MessageSid: "2",
+          },
+        }),
+        bot,
+        streamMode: "off",
+      });
+      expect(generateTopicLabel).not.toHaveBeenCalled();
+      expect(edit).not.toHaveBeenCalled();
+      expect(await getTopicLabelMetadata(123, 777, scope)).toMatchObject({
+        name,
+        isNameExplicit: true,
+        labelState: { sessionId: "explicit-topic", remainingMessages: 6 },
+      });
+      expect(await sdk.getSessionEntryAsync(target)).toMatchObject({
+        topicName: name,
+        displayName: name,
+      });
+    },
+  );
+
+  it.each(["cached", "uncached"] as const)(
+    "keeps a manual edit made while reset state is being read (%s)",
+    async (cacheKind) => {
+      const base = createContext();
+      const target = {
+        agentId: "default",
+        storePath: base.turn.storePath,
+        sessionKey: base.ctxPayload.SessionKey!,
+      };
+      const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+        "openclaw/plugin-sdk/session-store-runtime",
+      );
+      await sdk.prepareSessionEntryPatch({
+        ...target,
+        fallbackEntry: { sessionId: "manual-planning", updatedAt: 1 },
+        prepare: () => ({ topicName: "Email" }),
+        authority: { kind: "host", assertCurrent() {} },
+        requireWriteSuccess: true,
+      });
+      mockDefaultSessionEntry({ sessionId: "manual-planning", topicName: "Email" });
+      const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+      if (cacheKind === "cached") {
+        await updateTopicName(123, 777, { name: "Email" }, scope);
+      }
+      const runtime = await import("openclaw/plugin-sdk/reply-dispatch-runtime");
+      vi.spyOn(runtime, "readConversationLabelResetState").mockImplementationOnce(async () => {
+        const { resolveTelegramForumTopicMetadata } = await import("./forum-topic-metadata.js");
+        await resolveTelegramForumTopicMetadata({
+          msg: {
+            message_id: 1,
+            date: 1,
+            chat: { id: 123, type: "private", first_name: "Tester" },
+            message_thread_id: 777,
+            forum_topic_edited: { name: "New Chat" },
+          },
+          threadId: 777,
+          scope,
+        });
+        return undefined;
+      });
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      await dispatchAndDrainNaming({
+        context: createContext({
+          accountId: "default",
+          ctxPayload: {
+            ...base.ctxPayload,
+            RawBody: "Review invoice",
+            ThreadLabel: "Email",
+            MessageSid: "1",
+          },
+        }),
+        bot,
+        streamMode: "off",
+      });
+      expect(generateTopicLabel).not.toHaveBeenCalled();
+      expect(edit).not.toHaveBeenCalled();
+      expect(await getTopicLabelMetadata(123, 777, scope)).toMatchObject({
+        name: "New Chat",
+        isNameExplicit: true,
+        labelState: undefined,
+      });
+    },
+  );
+
+  it("retains a same-name explicit edit observed during the Telegram call", async () => {
+    const base = createContext();
+    const target = {
+      agentId: "default",
+      storePath: base.turn.storePath,
+      sessionKey: base.ctxPayload.SessionKey!,
+    };
+    const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+      "openclaw/plugin-sdk/session-store-runtime",
+    );
+    await sdk.prepareSessionEntryPatch({
+      ...target,
+      fallbackEntry: { sessionId: "same-name-edit", updatedAt: 1 },
+      prepare: () => ({ topicName: "New Chat" }),
+      authority: { kind: "host", assertCurrent() {} },
+      requireWriteSuccess: true,
+    });
+    mockDefaultSessionEntry({ sessionId: "same-name-edit", topicName: "New Chat" });
+    const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+    await updateTopicName(123, 777, { name: "New Chat", isNameImplicit: true }, scope);
+    generateTopicLabel.mockResolvedValueOnce("Invoice review");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+      const { resolveTelegramForumTopicMetadata } = await import("./forum-topic-metadata.js");
+      await resolveTelegramForumTopicMetadata({
+        msg: {
+          message_id: 1,
+          date: 1,
+          chat: { id: 123, type: "private", first_name: "Tester" },
+          message_thread_id: 777,
+          forum_topic_edited: { name: "Invoice review" },
+        },
+        threadId: 777,
+        scope,
+      });
+      return true;
+    });
+    await dispatchAndDrainNaming({
+      context: createContext({
+        accountId: "default",
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Review invoice",
+          ThreadLabel: "New Chat",
+          MessageSid: "1",
+        },
+      }),
+      bot,
+      streamMode: "off",
+    });
+    expect(edit).toHaveBeenCalledOnce();
+    expect(await getTopicLabelMetadata(123, 777, scope)).toMatchObject({
+      name: "Invoice review",
+      isNameExplicit: true,
+      labelState: undefined,
+    });
+  });
+
+  it("does not persist generated topic state after a session rename during the Telegram call", async () => {
+    const base = createContext();
+    const target = {
+      agentId: "default",
+      storePath: base.turn.storePath,
+      sessionKey: base.ctxPayload.SessionKey!,
+    };
+    const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+      "openclaw/plugin-sdk/session-store-runtime",
+    );
+    const authority = { kind: "host" as const, assertCurrent() {} };
+    await sdk.prepareSessionEntryPatch({
+      ...target,
+      fallbackEntry: { sessionId: "session-edit-in-flight", updatedAt: 1 },
+      prepare: () => ({ topicName: "New Chat" }),
+      authority,
+      requireWriteSuccess: true,
+    });
+    mockDefaultSessionEntry({ sessionId: "session-edit-in-flight", topicName: "New Chat" });
+    const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+    await updateTopicName(123, 777, { name: "New Chat", isNameImplicit: true }, scope);
+    generateTopicLabel.mockResolvedValueOnce("Invoice review");
+    const bot = createBot();
+    vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+      await sdk.prepareSessionEntryPatch({
+        ...target,
+        prepare: () => ({ label: "Manual title" }),
+        authority,
+        requireWriteSuccess: true,
+      });
+      return true;
+    });
+    await dispatchAndDrainNaming({
+      context: createContext({
+        accountId: "default",
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Review invoice",
+          ThreadLabel: "New Chat",
+          MessageSid: "1",
+        },
+      }),
+      bot,
+      streamMode: "off",
+    });
+    expect((await sdk.getSessionEntryAsync(target))?.label).toBe("Manual title");
+    expect(await getTopicLabelMetadata(123, 777, scope)).toMatchObject({
+      name: "New Chat",
+      isNameImplicit: true,
+    });
+  });
+
   it("preserves a placeholder-looking manual label set during inference", async () => {
     const base = createContext();
     const target = {

@@ -10,8 +10,10 @@ import {
   getTopicCreatorUserId,
   getTopicLabelMetadata,
   getTopicName,
+  recordTopicCreation,
   resolveTelegramDirectTopicNameCacheScope,
   updateTopicName,
+  updateTopicNameIfRevision,
 } from "./topic-name-cache.js";
 
 describe("topic-name-cache", () => {
@@ -48,6 +50,48 @@ describe("topic-name-cache", () => {
     expect(after?.labelState).toEqual({
       sessionId: "session-1",
       remainingMessages: 6,
+    });
+  });
+
+  it("retains explicit edits and rejects stale writes after reopening", async () => {
+    await updateTopicName(123, 42, {
+      name: "New Chat",
+      isNameImplicit: true,
+      labelState: { sessionId: "s1", remainingMessages: 1 },
+    });
+    const before = await getTopicLabelMetadata(123, 42);
+    await updateTopicName(123, 42, { name: "New Chat", isNameExplicit: true });
+    await expect(
+      updateTopicNameIfRevision(123, 42, { name: "stale" }, undefined, before!.nameRevision),
+    ).resolves.toBe(false);
+    await expect(updateTopicNameIfRevision(123, 43, { name: "stale" }, undefined, 0)).resolves.toBe(
+      false,
+    );
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    await expect(getTopicLabelMetadata(123, 42)).resolves.toMatchObject({
+      name: "New Chat",
+      isNameExplicit: true,
+      labelState: undefined,
+      isNameImplicit: undefined,
+    });
+  });
+
+  it("records explicit and implicit Telegram creation without changing legacy fallback", async () => {
+    await recordTopicCreation(123, 1, { name: "New Chat", isNameImplicit: true });
+    await recordTopicCreation(123, 2, { name: "New Chat" });
+    await updateTopicName(123, 3, { name: "New Chat" });
+    expect(await getTopicLabelMetadata(123, 1)).toMatchObject({
+      isNameImplicit: true,
+      isNameExplicit: undefined,
+    });
+    expect(await getTopicLabelMetadata(123, 2)).toMatchObject({
+      isNameImplicit: undefined,
+      isNameExplicit: true,
+    });
+    expect(await getTopicLabelMetadata(123, 3)).toMatchObject({
+      isNameImplicit: undefined,
+      isNameExplicit: undefined,
     });
   });
 

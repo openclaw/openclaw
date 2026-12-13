@@ -20,7 +20,7 @@ import type { resolveDispatchTelegramContext } from "./bot-message-dispatch-cont
 import type { createFreshTelegramSessionEntryLoader } from "./bot-message-dispatch-session.js";
 import type { DispatchTelegramMessageParams } from "./bot-message-dispatch.types.js";
 import { getTelegramTextParts } from "./bot/helpers.js";
-import { getTopicLabelMetadata, updateTopicName } from "./topic-name-cache.js";
+import { getTopicLabelMetadata, updateTopicNameIfRevision } from "./topic-name-cache.js";
 
 const topicLabelQueue = new KeyedAsyncQueue();
 const topicLabelLogger = createSubsystemLogger("telegram/topic-label");
@@ -119,12 +119,14 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       !name?.trim() || name === "New Thread" || name === "New Chat" || name === implicitName;
     const currentName = snapshot.entry.label?.trim()
       ? snapshot.entry.label
-      : [
-          metadata?.name,
-          dispatchContext.ctxPayload.ThreadLabel,
-          snapshot.entry.topicName,
-          snapshot.entry.displayName,
-        ].find((name) => !isPlaceholder(name));
+      : metadata?.isNameExplicit
+        ? metadata.name
+        : [
+            metadata?.name,
+            dispatchContext.ctxPayload.ThreadLabel,
+            snapshot.entry.topicName,
+            snapshot.entry.displayName,
+          ].find((name) => !isPlaceholder(name));
     const sessionId = snapshot.entry.sessionId;
     const cacheState = metadata?.labelState;
     const cacheMatchesSession =
@@ -161,21 +163,33 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     if (!plan) {
       return;
     }
+    let expectedRevision = metadata?.nameRevision ?? null;
     if (!metadata && currentName) {
-      await updateTopicName(
-        dispatchContext.chatId,
-        topicThreadId,
-        { name: currentName },
-        topicNameScope,
-      );
+      if (
+        !(await updateTopicNameIfRevision(
+          dispatchContext.chatId,
+          topicThreadId,
+          { name: currentName },
+          topicNameScope,
+          null,
+        ))
+      ) {
+        return;
+      }
+      expectedRevision = 1;
     }
     if (plan.kind === "observe" || plan.kind === "refine") {
-      await updateTopicName(
-        dispatchContext.chatId,
-        topicThreadId,
-        { labelState: plan.state },
-        topicNameScope,
-      );
+      if (
+        !(await updateTopicNameIfRevision(
+          dispatchContext.chatId,
+          topicThreadId,
+          { labelState: plan.state },
+          topicNameScope,
+          expectedRevision,
+        ))
+      ) {
+        return;
+      }
     }
     if (plan.kind === "observe") {
       return;
@@ -185,6 +199,9 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
       topicThreadId,
       topicNameScope,
     );
+    if ((before?.nameRevision ?? null) !== expectedRevision) {
+      return;
+    }
     const previousSessionLabel = snapshot.entry.label;
     const previousSessionDisplayName = snapshot.entry.displayName;
     const previousSessionTopicName = snapshot.entry.topicName;
@@ -435,11 +452,26 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
         topicThreadId,
         topicNameScope,
       );
-      if (afterEdit?.nameRevision !== before?.nameRevision && afterEdit?.name !== label) {
-        logVerbose("auto-topic-label: topic changed during title persistence");
+      const afterSession = await getSessionEntryByIdAsync({
+        agentId: dispatchContext.route.agentId,
+        storePath: snapshot.storePath,
+        sessionId,
+      });
+      if (
+        afterEdit?.nameRevision !== before?.nameRevision ||
+        afterSession?.sessionKey !== sessionKey ||
+        afterSession.entry.sessionId !== sessionId ||
+        afterSession.entry.lifecycleRevision !== lifecycleRevision ||
+        afterSession.entry.topicName !== label ||
+        afterSession.entry.displayName !== expectedDisplayName ||
+        (shouldClaim
+          ? afterSession.entry.label !== label
+          : previousSessionLabel !== afterSession.entry.label)
+      ) {
+        logVerbose("auto-topic-label: session or topic changed during title persistence");
         return;
       }
-      await updateTopicName(
+      await updateTopicNameIfRevision(
         dispatchContext.chatId,
         topicThreadId,
         {
@@ -447,6 +479,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
           labelState: plan.state,
         },
         topicNameScope,
+        expectedRevision,
       );
     } catch (err) {
       logVerbose(`auto-topic-label: failed: ${String(err)}`);

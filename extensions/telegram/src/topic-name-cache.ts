@@ -17,6 +17,7 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 type TopicEntry = {
   name: string;
   isNameImplicit?: boolean;
+  isNameExplicit?: boolean;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -151,20 +152,53 @@ export async function updateTopicName(
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
 ): Promise<void> {
+  await writeTopicName(chatId, threadId, patch, scope);
+}
+
+export async function updateTopicNameIfRevision(
+  chatId: number | string,
+  threadId: number | string,
+  patch: Partial<Omit<TopicEntry, "updatedAt">>,
+  scope: string | undefined,
+  expectedRevision: number | null,
+): Promise<boolean> {
+  return await writeTopicName(chatId, threadId, patch, scope, expectedRevision);
+}
+
+async function writeTopicName(
+  chatId: number | string,
+  threadId: number | string,
+  patch: Partial<Omit<TopicEntry, "updatedAt">>,
+  scope?: string,
+  expectedRevision?: number | null,
+): Promise<boolean> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
+  if (
+    expectedRevision !== undefined &&
+    (existing ? (existing.nameRevision ?? 0) : null) !== expectedRevision
+  ) {
+    return false;
+  }
   const iconColor = patch.iconColor ?? existing?.iconColor;
   const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
   const closed = patch.closed ?? existing?.closed;
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
-  const labelState = patch.labelState ?? existing?.labelState;
+  const labelState =
+    patch.name !== undefined && patch.isNameExplicit
+      ? undefined
+      : (patch.labelState ?? existing?.labelState);
   // A name update supersedes creation provenance, including a human edit.
   const isNameImplicit =
     patch.name !== undefined
       ? patch.isNameImplicit
       : (patch.isNameImplicit ?? existing?.isNameImplicit);
+  const isNameExplicit =
+    patch.name !== undefined
+      ? patch.isNameExplicit
+      : (patch.isNameExplicit ?? existing?.isNameExplicit);
   const nameRevision =
     patch.name !== undefined ? (existing?.nameRevision ?? 0) + 1 : existing?.nameRevision;
   const merged: TopicEntry = {
@@ -173,13 +207,14 @@ export async function updateTopicName(
     ...(nameRevision !== undefined ? { nameRevision } : {}),
     ...(labelState !== undefined ? { labelState } : {}),
     ...(isNameImplicit ? { isNameImplicit } : {}),
+    ...(isNameExplicit ? { isNameExplicit } : {}),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
     ...(closed !== undefined ? { closed } : {}),
     ...(creatorUserId !== undefined ? { creatorUserId } : {}),
   };
   if (!merged.name) {
-    return;
+    return false;
   }
   state.store.set(key, merged);
   await state.persistentStore.register(key, merged);
@@ -187,6 +222,7 @@ export async function updateTopicName(
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
+  return true;
 }
 
 /** Returns a snapshot without refreshing access time or mutating persisted metadata. */
@@ -199,6 +235,7 @@ export async function getTopicLabelMetadata(
       name: string;
       nameRevision: number;
       isNameImplicit?: boolean;
+      isNameExplicit?: boolean;
       labelState?: ConversationLabelRefinementState;
     }
   | undefined
@@ -211,6 +248,7 @@ export async function getTopicLabelMetadata(
         name: entry.name,
         nameRevision: entry.nameRevision ?? 0,
         isNameImplicit: entry.isNameImplicit,
+        isNameExplicit: entry.isNameExplicit,
         labelState: entry.labelState,
       }
     : undefined;
@@ -246,7 +284,7 @@ export async function recordTopicCreation(
   // A late creation service message must not undo a subsequent rename or close.
   const patch = state.store.has(cacheKey(chatId, threadId))
     ? { creatorUserId: creation.creatorUserId }
-    : { ...creation, closed: false };
+    : { ...creation, isNameExplicit: creation.isNameImplicit !== true, closed: false };
   await updateTopicName(chatId, threadId, patch, scope);
 }
 
