@@ -26,7 +26,16 @@ import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
 import { createTalkClientAgentRuntime } from "./client-agent-runtime.js";
 
 const model = vi.hoisted(() => ({ run: vi.fn() }));
-const managedRecords = vi.hoisted(() => ({ fail: undefined as (() => never) | undefined }));
+type AttachManagedMedia =
+  typeof import("../managed-image-attachments.js").attachManagedOutgoingMediaToMessage;
+const managedRecords = vi.hoisted(() => ({
+  fail: undefined as
+    | ((
+        params: Parameters<AttachManagedMedia>[0],
+        attach: AttachManagedMedia,
+      ) => ReturnType<AttachManagedMedia>)
+    | undefined,
+}));
 // mock-isolation: command-owner stand-in that writes the consult's final transcript message, then
 // settles terminal delivery and runs the real command cleanup; Talk runtime wiring, media custody and transcript storage stay real.
 vi.mock("../../agents/agent-command.js", () => ({ agentCommandFromGatewayIngress: model.run }));
@@ -36,8 +45,10 @@ vi.mock("../managed-image-attachments.js", async (importOriginal) => {
   return {
     ...actual,
     attachManagedOutgoingMediaToMessage: (
-      ...args: Parameters<typeof actual.attachManagedOutgoingMediaToMessage>
-    ) => managedRecords.fail?.() ?? actual.attachManagedOutgoingMediaToMessage(...args),
+      params: Parameters<typeof actual.attachManagedOutgoingMediaToMessage>[0],
+    ) =>
+      managedRecords.fail?.(params, actual.attachManagedOutgoingMediaToMessage) ??
+      actual.attachManagedOutgoingMediaToMessage(params),
   };
 });
 
@@ -290,20 +301,68 @@ it("keeps a captioned Talk reply when the managed media record cannot be written
     const imagePath = path.join(state.workspaceDir, "chart.png");
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
-    const recordWrite = vi.fn(() => {
+    const recordWrite = vi.fn((): never => {
       throw new Error("managed media record write failed");
     });
     managedRecords.fail = recordWrite;
 
-    const { result, chatMediaDelivered } = await runMediaOnlyTalkConsult(
-      state,
-      [{ path: imagePath }],
-      { caption: "Here is the chart." },
-    );
+    const { result, chatMediaDelivered, displayContent, managedImages } =
+      await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
+        caption: "Here is the chart.",
+      });
 
     expect(recordWrite).toHaveBeenCalledOnce();
     expect(result.payloads?.[0]?.text).toBe("Here is the chart.");
     expect(chatMediaDelivered).toBe(false);
+    expect(displayContent).toEqual([
+      expect.objectContaining({ type: "text", text: "Here is the chart." }),
+      expect.objectContaining({
+        type: "attachment_error",
+        attachment: expect.objectContaining({ code: "delivery-failed", kind: "image" }),
+      }),
+    ]);
+    expect(JSON.stringify(displayContent)).not.toContain("/api/chat/media/outgoing/");
+    expect(managedImages).toEqual([]);
+  }));
+
+it("keeps the attachment whose ownership committed when a later ownership write fails", () =>
+  withOpenClawTestState({ label: "talk-consult-media-record-partial" }, async (state) => {
+    const firstPath = path.join(state.workspaceDir, "first.png");
+    const secondPath = path.join(state.workspaceDir, "second.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(firstPath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    await fs.writeFile(secondPath, createSolidPngBuffer(1, 1, { r: 128, g: 64, b: 24 }));
+    const recordWrite = vi.fn<NonNullable<typeof managedRecords.fail>>(async (params, attach) => {
+      const blocks = params.blocks ?? [];
+      const first = blocks.findIndex((block) => block.type === "image");
+      expect(await attach({ ...params, blocks: blocks.slice(0, first + 1) })).toBe(true);
+      throw new Error("managed media record write failed");
+    });
+    managedRecords.fail = recordWrite;
+
+    const { result, chatMediaDelivered, displayContent, managedImages } =
+      await runMediaOnlyTalkConsult(state, [{ path: firstPath }, { path: secondPath }], {
+        caption: "Here are the charts.",
+      });
+
+    expect(recordWrite).toHaveBeenCalledOnce();
+    expect(result.payloads?.[0]?.text).toBe("Here are the charts.");
+    expect(chatMediaDelivered).toBe(false);
+    expect(managedImages).toHaveLength(1);
+    const [owned] = managedImages;
+    expect(owned?.record.messageId).toBe("final");
+    const blocks = Array.isArray(displayContent) ? displayContent : [];
+    expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
+      "text",
+      "image",
+      "attachment_error",
+    ]);
+    expect(asOptionalRecord(blocks[1])?.url).toEqual(
+      expect.stringContaining(`/${owned?.record.attachmentId}/full`),
+    );
+    expect(asOptionalRecord(blocks[2])?.attachment).toEqual(
+      expect.objectContaining({ code: "delivery-failed", kind: "image" }),
+    );
   }));
 
 it("still fails the Talk consult when media settlement fails after cancellation", () =>
@@ -312,7 +371,7 @@ it("still fails the Talk consult when media settlement fails after cancellation"
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
     const controller = new AbortController();
-    const recordWrite = vi.fn(() => {
+    const recordWrite = vi.fn((): never => {
       controller.abort();
       throw new Error("managed media record write failed");
     });
@@ -323,6 +382,8 @@ it("still fails the Talk consult when media settlement fails after cancellation"
         caption: "Here is the chart.",
         abortSignal: controller.signal,
       }),
-    ).rejects.toThrow("managed media record write failed");
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: "managed media record write failed" }),
+    });
     expect(recordWrite).toHaveBeenCalledOnce();
   }));

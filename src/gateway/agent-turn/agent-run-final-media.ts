@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
@@ -8,6 +9,7 @@ import {
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
+import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
@@ -16,6 +18,8 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import {
   attachManagedOutgoingMediaToMessage,
+  buildManagedMediaFailureBlock,
+  findUnownedManagedOutgoingMediaBlocks,
   removeManagedOutgoingMediaBlocks,
 } from "../managed-image-attachments.js";
 import {
@@ -213,15 +217,70 @@ export async function finalizeAgentRunMedia(
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
         retained = true;
-        const managedMedia = content.some(isManagedMediaBlock);
-        if (
-          managedMedia &&
-          !(await attachManagedOutgoingMediaToMessage({
-            messageId: rewritten.messageId,
-            blocks: content,
-          }))
-        ) {
-          throw new Error("WebChat final media ownership could not be persisted");
+        if (content.some(isManagedMediaBlock)) {
+          let ownershipError: unknown;
+          try {
+            if (
+              !(await attachManagedOutgoingMediaToMessage({
+                messageId: rewritten.messageId,
+                blocks: content,
+              }))
+            ) {
+              ownershipError = new Error("WebChat final media ownership could not be persisted");
+            }
+          } catch (error) {
+            if (hasSqliteWorkerOutcomeUnknown(error)) {
+              throw error;
+            }
+            ownershipError = error;
+          }
+          if (ownershipError !== undefined) {
+            try {
+              const unowned = await findUnownedManagedOutgoingMediaBlocks({
+                messageId: rewritten.messageId,
+                blocks: content,
+              });
+              const replacements = new Map(
+                [...unowned].map((block) => [block, toOwnershipFailureBlock(block)]),
+              );
+              const withdrawn = await withSessionTranscriptWriteAssertion(
+                scope,
+                prepared.assertCurrent,
+                () =>
+                  enrichAssistantTranscriptMediaForRun({
+                    scope,
+                    readSource: prepared.readSource,
+                    runId,
+                    expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+                    content: content.map((block) => replacements.get(block) ?? block),
+                    mediaBySource: mediaBySource
+                      ? new Map(
+                          [...mediaBySource].map(([source, blocks]) => [
+                            source,
+                            blocks.map((block) => replacements.get(block) ?? block),
+                          ]),
+                        )
+                      : undefined,
+                    mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
+                  }),
+              );
+              if (withdrawn) {
+                retained = false;
+                await publishAssistantTranscriptRewrite({
+                  scope,
+                  readSource: prepared.readSource,
+                  rewritten: [withdrawn],
+                });
+              }
+            } catch (withdrawError) {
+              throw createSqliteLifecycleAggregateError(
+                [ownershipError, withdrawError],
+                "WebChat final media ownership failed and its chat block could not be withdrawn",
+                ownershipError,
+              );
+            }
+            throw ownershipError;
+          }
         }
         await publishAssistantTranscriptRewrite({
           scope,
@@ -268,4 +327,23 @@ function isManagedMediaBlock(block: AssistantDisplayContentBlock): boolean {
     block.type === "video" ||
     block.type === "attachment"
   );
+}
+
+function toOwnershipFailureBlock(
+  block: AssistantDisplayContentBlock,
+): AssistantDisplayContentBlock {
+  const type = block.type;
+  if (type !== "image" && type !== "audio" && type !== "video" && type !== "attachment") {
+    return block;
+  }
+  const media = (type === "attachment" ? asOptionalRecord(block.attachment) : undefined) ?? block;
+  const label = [media.label, media.alt, media.title].find(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  return buildManagedMediaFailureBlock({
+    code: "delivery-failed",
+    kind: type === "attachment" ? "document" : type,
+    label: label ?? type,
+    ...(typeof media.mimeType === "string" ? { mimeType: media.mimeType } : {}),
+  });
 }
