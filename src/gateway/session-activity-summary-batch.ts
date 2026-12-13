@@ -5,10 +5,12 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
-import { isAssistantTextContentBlockType } from "../shared/chat-message-content.js";
+import {
+  extractAssistantPhaseText,
+  isAssistantTextContentBlockType,
+} from "../shared/chat-message-content.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
-  projectChatDisplayMessage,
   projectChatDisplayMessages,
   type ChatDisplayProjectionOptions,
 } from "./chat-display-projection.core.js";
@@ -63,24 +65,42 @@ export function selectActivitySummaryBatch(params: {
     resolveCronJobName: () => undefined,
     maxChars: ACTIVITY_SUMMARY_MAX_BYTES,
   };
-  const project = ({ event, seq }: Row) => {
+  const messages: unknown[] = [];
+  for (const { event, seq } of page.events) {
     const message = projectTranscriptEntryMessage(event, seq);
-    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+    if (covered > 0 && isTranscriptOnlyOpenClawAssistantMessage(message)) {
       const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
       const id = mirror?.sourceAssistantMessageId ?? asOptionalRecord(event)?.parentId;
       const source = typeof id === "string" ? params.messageById(id) : undefined;
-      if (source && source.seq < seq) {
+      if (source && source.seq < page.events[0]!.seq) {
         const original = projectTranscriptEntryMessage(source.event, source.seq);
-        return projectChatDisplayMessages([original, message], display).find(
-          (entry) => readChatHistoryMessageSeq(entry) === seq,
-        );
+        const pair = projectChatDisplayMessages([original, message], display);
+        if (!pair.some((entry) => readChatHistoryMessageSeq(entry) === seq)) {
+          continue;
+        }
       }
     }
-    return projectChatDisplayMessage(message, display);
-  };
-  for (const row of page.events) {
-    const message = project(row);
-    if (message?.role !== "user" && message?.role !== "assistant") {
+    messages.push(message);
+  }
+  const visible = projectChatDisplayMessages(messages, display);
+  const answeredSequences = new Set(
+    visible
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          !message.openclawStreamFallback &&
+          extractAssistantPhaseText(message),
+      )
+      .map(readChatHistoryMessageSeq),
+  );
+  for (const message of visible) {
+    if (message.role !== "user" && message.role !== "assistant") {
+      continue;
+    }
+    if (
+      message.openclawStreamFallback &&
+      answeredSequences.has(readChatHistoryMessageSeq(message))
+    ) {
       continue;
     }
     const content = message.content ?? message.text;

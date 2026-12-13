@@ -1,3 +1,4 @@
+import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as utilityCompletion from "../agents/utility-completion.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -85,6 +86,29 @@ afterEach(async () => {
 
 const append = (entries: ReturnType<typeof transcriptMessage>[]) =>
   persistSessionTranscriptTurn(scope, { messages: entries, touchSessionEntry: false });
+
+it("recaps the final answer without progress or the failed attempt it replaces", async () => {
+  await append([
+    transcriptMessage("failed", null, {
+      role: "assistant",
+      stopReason: "error",
+      content: STREAM_ERROR_FALLBACK_TEXT,
+    }),
+    transcriptMessage("retry", "failed", {
+      role: "assistant",
+      content: [
+        ["Still investigating.", "commentary"],
+        ["Fixed.", "final_answer"],
+      ].map(([text, phase]) => ({
+        type: "text",
+        text,
+        textSignature: JSON.stringify({ v: 1, id: phase, phase }),
+      })),
+    }),
+  ]);
+  await ensure();
+  expectPrompt(1, "", ["assistant: Fixed."]);
+});
 
 it("counts a delivered answer once and refreshes only for different delivery text", async () => {
   await messages(5);
