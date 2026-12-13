@@ -35,7 +35,7 @@ export function fixture(world: {
   signal?: AbortSignal;
   recoveryStorage?: Storage;
   history?: Record<string, unknown[]>;
-  olderHistory?: unknown[];
+  olderHistory?: { messages: unknown[]; olderCursor?: string };
   pendingInputs?: unknown[];
   inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
@@ -65,7 +65,7 @@ export function fixture(world: {
         };
       case "chat.history":
         if (params?.cursor === "older") {
-          return { messages: world.olderHistory, olderCursor: "earlier" };
+          return world.olderHistory;
         }
         return {
           olderCursor: world.olderHistory ? "older" : undefined,

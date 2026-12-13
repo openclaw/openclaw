@@ -975,7 +975,7 @@ it("keeps the latest import result through later questions until another import 
   const { render, ui, calls } = fixture({
     sessions: { [label]: session },
     history: { memory: messages },
-    olderHistory: [start("first")],
+    olderHistory: { messages: [start("first")], olderCursor: "earlier" },
   });
   ui.s.scribe = "memory";
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
@@ -1032,6 +1032,22 @@ it("keeps an untagged Memory result when a question quotes a failure", async () 
   expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
 });
 
+it("recognizes only the untagged opening prompt across a page boundary", async () => {
+  const label = "Scribe · Learn from Memory";
+  const session = { key: "memory", displayName: label, lastRunId: "question" };
+  const question = { ...userText("What changed?"), idempotencyKey: "question" };
+  const messages = [userText("Import from Memory")];
+  const { ui, render } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [statusLine("done", "One file read."), question] },
+    olderHistory: { messages },
+  });
+  ui.s.scribe = "memory";
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.push(userText("Show a status example."));
+  expect((await render()).textContent).not.toContain("One file read.");
+});
+
 it("counts the Memory failure whose prompt is on the previous page", async () => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, lastRunId: "question" };
@@ -1039,7 +1055,7 @@ it("counts the Memory failure whose prompt is on the previous page", async () =>
   const { ui, render, calls, scribesTab } = fixture({
     sessions: { [label]: session },
     history: { memory: [statusLine("failed", "Store was not writable."), userText("Why?")] },
-    olderHistory: [prompt],
+    olderHistory: { messages: [prompt], olderCursor: "earlier" },
   });
   const count = await countScribesOn(ui.s.context.host, "main");
   expect((await render()).textContent).toContain("Failing");
@@ -1055,7 +1071,7 @@ it("reads at most one older page only when displaying the completed Memory resul
   const { ui, render, calls } = fixture({
     sessions: { [label]: { key: "memory", displayName: label } },
     history: { memory: [statusLine("done", "Checked."), userText("What changed?")] },
-    olderHistory: [],
+    olderHistory: { messages: [], olderCursor: "earlier" },
   });
   const olderReads = () =>
     calls.filter(([method, params]) => method === "chat.history" && params?.cursor).length;

@@ -372,12 +372,14 @@ async function memoryReport(
       : message.idempotencyKey;
     return typeof id === "string" ? id.startsWith(key) : undefined;
   };
-  const first = history.olderCursor ? undefined : messages.find(isUser);
   const retry =
     !session.activeRunIds?.length && session.lastRunId?.startsWith(key)
       ? messages[lastSent(messages)]
       : undefined;
-  const isPrompt = (sent: unknown) => isImport(sent) ?? (sent === first || sent === retry);
+  const isPrompt = (sent: unknown, page = history) =>
+    isImport(sent) ??
+    (sent !== undefined &&
+      (sent === retry || (!page.olderCursor && sent === page.messages?.find(isUser))));
   const answer = parseScribeResult(
     messages,
     (sent, reply) => isImport(reply) ?? (sent === undefined || isPrompt(sent)),
@@ -399,7 +401,7 @@ async function memoryReport(
         ? await readHistory(host, session, agentId, history.olderCursor)
         : undefined;
     const previous = older?.messages ?? [];
-    if (!isImport(previous[lastSent(previous)])) {
+    if (!older || !isPrompt(previous[lastSent(previous)], older)) {
       return { result: undefined, index: -1, current: undefined };
     }
   }
