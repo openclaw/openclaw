@@ -9,6 +9,8 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { ChatComposerState } from "./components/chat-composer-types.ts";
 
+export type RetainedSelection = { value: string; start: number; end: number };
+
 export type SidebarBinding = { draft: SidebarDraft; flush: () => void };
 
 export type SidebarInsertion = (
@@ -158,19 +160,19 @@ export class SidebarDraft {
     return this.current();
   }
 
-  append(field: HTMLTextAreaElement): void {
-    if (this.direct) {
-      const { value, caret } = this.direct;
-      const start = caret.selectionStart;
-      this.direct = {
-        initial: this.direct.initial,
-        value: value.slice(0, start) + field.value + value.slice(caret.selectionEnd),
-        caret: selection(field, start),
-      };
-      return;
+  append(field: HTMLTextAreaElement, retained?: RetainedSelection): void {
+    const value = this.direct?.value ?? retained?.value ?? this.prefix;
+    const caret = this.direct?.caret ?? this.caret;
+    const start = caret?.selectionStart ?? retained?.start ?? value.length;
+    const end = caret?.selectionEnd ?? retained?.end ?? start;
+    const next = value.slice(0, start) + field.value + value.slice(end);
+    const initial = this.direct?.initial ?? retained?.value;
+    if (initial !== undefined) {
+      this.direct = { initial, value: next, caret: selection(field, start) };
+    } else {
+      this.prefix = next;
+      this.caret = selection(field, start);
     }
-    this.caret = selection(field, this.prefix.length);
-    this.prefix += field.value;
   }
 
   /** Keep one editable result across suspension. Never persist a provisional
@@ -285,8 +287,11 @@ export class SidebarDraft {
   }
 
   apply(insert: SidebarInsertion): Selection | undefined {
+    // An identical replacement still collapses the selection. Let the pane
+    // validate the caret against the recovered text without saving an edit.
     const edit =
-      this.direct && this.direct.initial !== this.direct.value
+      this.direct &&
+      (this.direct.initial !== this.direct.value || (!this.prefix && this.direct.initial))
         ? { original: this.direct.initial, value: this.direct.value }
         : undefined;
     const caret = edit ? this.direct?.caret : this.caret;
@@ -301,6 +306,9 @@ export class SidebarDraft {
     // A common UTF-16 prefix can end halfway through a surrogate pair.
     const offset = insert(this.prefix, edit);
     if (offset === undefined) {
+      if (edit && edit.original === edit.value) {
+        this.direct = undefined;
+      }
       return undefined;
     }
     const base = offset + (edit ? this.prefix.length : 0);

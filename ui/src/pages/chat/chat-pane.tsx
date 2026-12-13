@@ -44,6 +44,7 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "composerReady"
   > & {
     readonly composerElement: HTMLTextAreaElement | null;
+    readonly composerRestorePending: boolean;
     readonly composerRestoring: Promise<void>;
     readonly headerElement: HTMLElement | null;
   };
@@ -101,6 +102,10 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       Object.defineProperty(element, key, { configurable: true, get: () => runtime[key] });
     }
     Object.defineProperties(element, {
+      composerRestorePending: {
+        configurable: true,
+        get: () => runtime.chatState.composerPersistence.restorePending,
+      },
       composerRestoring: {
         configurable: true,
         get: () => runtime.chatState.composerPersistence.restoring,
@@ -177,6 +182,9 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
           // recovered draft intact and append the complete provisional text.
           const original = edit?.original ?? "";
           const replace = original.length > 0 && value.startsWith(original);
+          if (!prefix && edit && original === edit.value) {
+            return replace ? 0 : undefined;
+          }
           const text = prefix + (edit?.value ?? "");
           if (original && value === text) {
             return 0;

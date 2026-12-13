@@ -29,7 +29,7 @@ import {
   focusChatComposerFromKeydown,
 } from "./chat-pane-shared.ts";
 import type { SessionChatRouteData } from "./session-route-data.ts";
-import { SidebarDraft, watchSidebarComposition } from "./sidebar-draft.ts";
+import { type RetainedSelection, SidebarDraft, watchSidebarComposition } from "./sidebar-draft.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, visiblePanesOf } from "./split-layout.ts";
 
@@ -42,6 +42,7 @@ type CapturedTyping = {
   draft: HTMLTextAreaElement;
   focused: boolean;
   sameScope: () => boolean;
+  selection?: RetainedSelection;
   applyRetained: () => void;
 };
 
@@ -336,6 +337,7 @@ export class ChatPageRetainedSessions {
       this.cancelPreview();
       if (
         !this.ownsDraft(draft) ||
+        !this.ownsKeyboard() ||
         !pane.presented ||
         pane.composerElement !== input ||
         !input.isConnected ||
@@ -359,14 +361,17 @@ export class ChatPageRetainedSessions {
     void ready();
   }
 
-  private ownsDraft(draft: SidebarDraft): boolean {
+  private ownsKeyboard(): boolean {
     const context = this.bindings.context();
+    return !context || chatInputOwnerForContext(context).current === "page";
+  }
+
+  private ownsDraft(draft: SidebarDraft): boolean {
     return (
       draft.isCurrent() &&
       this.bindings.presented() &&
       this.bindings.layout().activePaneId === draft.paneId &&
-      window.location.href === this.bindings.routeHref() &&
-      (!context || chatInputOwnerForContext(context).current === "page")
+      window.location.href === this.bindings.routeHref()
     );
   }
 
@@ -376,12 +381,12 @@ export class ChatPageRetainedSessions {
     if (!typing?.sameScope()) {
       return false;
     }
-    draft.append(typing.draft);
+    draft.append(typing.draft, typing.selection);
     return typing.focused;
   }
 
   private captureTyping(paneId: string, key: string, retained?: ChatPaneElement) {
-    const original = retained?.composerElement;
+    const original = retained?.composerElement ?? undefined;
     const context = this.bindings.context();
     const { client, hello } = context?.gateway.snapshot ?? {};
     const sameScope = () =>
@@ -400,7 +405,6 @@ export class ChatPageRetainedSessions {
         this.bindings.presented() &&
         this.bindings.layout().activePaneId === paneId &&
         sameScope() &&
-        (!context || chatInputOwnerForContext(context).current === "page") &&
         (!original ||
           (retained?.composerElement === original &&
             original.isConnected &&
@@ -452,6 +456,10 @@ export class ChatPageRetainedSessions {
           this.cancelPreview();
           return;
         }
+        // A dock keystroke cannot revoke text already accepted by the page.
+        if (!this.ownsKeyboard()) {
+          return;
+        }
         if (!field) {
           field = document.createElement("textarea");
           field.tabIndex = -1;
@@ -480,7 +488,13 @@ export class ChatPageRetainedSessions {
       }
       const focused = document.activeElement === draft;
       draft.remove();
-      if (!edited) {
+      if (
+        !edited ||
+        (original &&
+          (!original.isConnected ||
+            retained?.composerElement !== original ||
+            this.findPane(paneId, key) !== retained))
+      ) {
         return undefined;
       }
       const applyRetained = () => {
@@ -509,7 +523,12 @@ export class ChatPageRetainedSessions {
           input.setRangeText(draft.value, start, end, "end");
           input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
         }
-        if (focused && document.activeElement === document.body && !hasModalSurface(document)) {
+        if (
+          focused &&
+          this.ownsKeyboard() &&
+          document.activeElement === document.body &&
+          !hasModalSurface(document)
+        ) {
           focusComposerInput(input, { preventScroll: true });
           selectComposerInput(
             input,
@@ -519,7 +538,7 @@ export class ChatPageRetainedSessions {
           );
         }
       };
-      return { draft, focused, sameScope, applyRetained };
+      return { draft, focused, sameScope, selection, applyRetained };
     };
   }
 
@@ -741,8 +760,10 @@ export class ChatPageRetainedSessions {
       return;
     }
     // A retained slot can precede its pane, and a visual pane can precede
-    // its editor. Only a connected editor can supply a retained selection.
-    const needsDraft = intent.face === "chat" && !retained?.composerElement?.isConnected;
+    // its editor. A connected editor supplies the selection, but its durable
+    // read must still settle before an edit can change the saved revision.
+    const editor = retained?.composerElement?.isConnected ? retained : undefined;
+    const needsDraft = intent.face === "chat" && (!editor || editor.composerRestorePending);
     if (retained && retainedKey) {
       // The route remains authoritative for semantic/global ownership. Both
       // presentations stay inert until it settles; only visual ownership moves.
@@ -769,11 +790,7 @@ export class ChatPageRetainedSessions {
     };
     this.preview = preview;
     if (intent.face === "chat") {
-      this.finishTyping = this.captureTyping(
-        activePane.id,
-        preview.sessionKey,
-        needsDraft ? undefined : retained,
-      );
+      this.finishTyping = this.captureTyping(activePane.id, preview.sessionKey, editor);
     }
     event.preventDefault();
     const commit = () => {

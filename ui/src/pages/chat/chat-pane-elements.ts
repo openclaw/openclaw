@@ -5,6 +5,7 @@ import type { SidebarBinding, SidebarInsertion } from "./sidebar-draft.ts";
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
   readonly composerElement?: HTMLTextAreaElement | null;
+  readonly composerRestorePending?: boolean;
   readonly composerRestoring?: Promise<void>;
   captureDraftInsertion?: (pending?: SidebarBinding) => SidebarInsertion | undefined;
   readonly headerElement?: HTMLElement | null;

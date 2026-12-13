@@ -5,6 +5,7 @@ import { flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { adoptBootComposer, retireBootComposer } from "../../app/boot-composer.ts";
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
@@ -157,6 +158,12 @@ const sidebarScenarios = [
   "unrelated-emoji",
   "selection",
   "before-mount",
+  "dock-during-restore",
+  "dock-key-during-restore",
+  "retained-pending-selection",
+  "retained-pending-identical",
+  "retained-pending-unrelated",
+  "prefix-selection",
   "cancel-return",
   "parked-cancel-preedit",
   "parked-cancel-return",
@@ -206,6 +213,10 @@ it.each(sidebarScenarios)(
     });
     const tabKey = storedChatOutboxScopeKey({ sessionKey, agentId: "main" });
     const scopeKey = `chat:v3:${tabKey}`;
+    const retainedUnrelated = scenario === "retained-pending-unrelated";
+    const retainedIdentical = scenario === "retained-pending-identical" || retainedUnrelated;
+    const retainedPending = scenario === "retained-pending-selection" || retainedIdentical;
+    const prefixSelection = scenario === "prefix-selection";
     const savedSuffix = scenario === "saved-suffix";
     const inputOnly = scenario === "input-only";
     const unrelatedEmoji = scenario === "unrelated-emoji";
@@ -216,8 +227,13 @@ it.each(sidebarScenarios)(
     const identical = scenario === "parked-identical-selection";
     const alreadyFocused = scenario === "parked-focused-input-only";
     const tabDraft =
-      savedSuffix || inputOnly || savedAppend ? "abcd" : unrelatedEmoji ? "😀" : undefined;
-    const storedText = savedSuffix || inputOnly ? "abcd!" : unrelatedEmoji ? "note" : "saved: ";
+      savedSuffix || inputOnly || savedAppend || retainedPending
+        ? "abcd"
+        : unrelatedEmoji
+          ? "😀"
+          : undefined;
+    const storedText =
+      retainedUnrelated || unrelatedEmoji ? "note" : tabDraft === "abcd" ? "abcd!" : "saved: ";
     if (tabDraft) {
       const target = storageTargetForGateway(
         context.theme.settings.gatewayUrl,
@@ -283,7 +299,10 @@ it.each(sidebarScenarios)(
       retention.retain([{ id: "pane", sessionKey: key }]);
       retention.settleRoute({ sessionKey: key });
     }
-    navigate(sessionKey);
+    // A pane opened by the router has no earlier sidebar draft to park.
+    if (!retainedPending) {
+      navigate(sessionKey);
+    }
     // jsdom has no keyboard default action. Apply it to the actual focus owner.
     const type = (text: string) => {
       for (const key of text) {
@@ -332,16 +351,26 @@ it.each(sidebarScenarios)(
       field.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
+    } else if (prefixSelection) {
+      type("abc");
+      const field = document.activeElement;
+      if (!(field instanceof HTMLTextAreaElement) || field.parentElement !== host) {
+        throw new Error("Expected temporary sidebar editor");
+      }
+      field.setSelectionRange(1, 2);
     } else if (savedAppend) {
       type("X");
     } else if (scenario !== "suspend-before-edit" && !tabDraft && !parkedDirect) {
       type("ab");
     }
-    if (scenario === "before-mount" || scenario === "cancel-return") {
+    if (scenario === "before-mount" || scenario === "cancel-return" || prefixSelection) {
       navigate("agent:main:c");
       publish("agent:main:c");
       const previous = location.href;
       navigate(sessionKey);
+      if (prefixSelection) {
+        type("X");
+      }
       if (scenario === "cancel-return") {
         type("discard");
         history.replaceState(null, "", previous);
@@ -367,6 +396,18 @@ it.each(sidebarScenarios)(
     expect(scope.recoveryScope).toBe("test-recovery-scope");
     const input = await waitForSolid(() => expectDefined(pane.composerElement, "composer"));
     await waitForSolid(() => expect(held).toHaveBeenCalled());
+    const dock = scenario.startsWith("dock-")
+      ? host.appendChild(document.createElement("input"))
+      : undefined;
+    if (dock) {
+      chatInputOwnerForContext(context).claim("dock");
+      onTestFinished(() => chatInputOwnerForContext(context).claim("page"));
+      dock.focus();
+      if (scenario === "dock-key-during-restore") {
+        dock.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+      }
+      expect(document.activeElement).toBe(dock);
+    }
     if (scenario === "disconnect") {
       retention.disconnect();
       expect(host.querySelectorAll(":scope > textarea")).toHaveLength(0);
@@ -505,6 +546,18 @@ it.each(sidebarScenarios)(
     if (tabDraft) {
       await waitForSolid(() => expect(input.value).toBe(tabDraft));
     }
+    if (retainedPending) {
+      navigate("agent:main:c");
+      pane.presented = false;
+      publish("agent:main:c");
+      input.setSelectionRange(1, 2);
+      navigate(sessionKey);
+      type(retainedIdentical ? "b" : "X");
+      await vi.waitFor(() => expect(location.href).toBe(link.href));
+      publish(sessionKey);
+      expect(pane.composerElement).toBe(input);
+      expect(send).not.toHaveBeenCalled();
+    }
     if (savedAppend) {
       input.focus();
       expect(input.value).toBe("abcdX");
@@ -590,7 +643,32 @@ it.each(sidebarScenarios)(
         ],
       },
     });
+    const destinationWrites = () =>
+      write.mock.calls.filter(([target]) => target.scopeKey === scopeKey);
     await pane.composerRestoring;
+    if (retainedIdentical) {
+      await waitForSolid(() => {
+        expect(input.value).toBe(storedText);
+        expect(host.querySelectorAll(":scope > textarea")).toHaveLength(0);
+        if (!retainedUnrelated) {
+          expect(document.activeElement).toBe(input);
+          expect([input.selectionStart, input.selectionEnd]).toEqual([2, 2]);
+        }
+      });
+      // Let an unintended persistNow reach the durable store before typing.
+      await pane.updateComplete;
+      await Promise.resolve();
+      expect(destinationWrites()).toHaveLength(0);
+      expect(send).not.toHaveBeenCalled();
+      if (retainedUnrelated) {
+        expect(input.value).toBe("note");
+        expect(document.activeElement).not.toBe(input);
+        expect([input.selectionStart, input.selectionEnd]).not.toEqual([2, 2]);
+        return;
+      }
+      type("X");
+      expect(input.value).toBe("abXcd!");
+    }
     if (composing && !early) {
       flush();
       const composer = getChatComposerState(pane.presentationId ?? "single");
@@ -606,6 +684,9 @@ it.each(sidebarScenarios)(
       "saved-suffix": "aXcY!",
       "input-only": "abcdX!",
       "saved-early-append": "abcdXY",
+      "retained-pending-selection": "aXcd!",
+      "retained-pending-identical": "abXcd!",
+      "prefix-selection": "saved: aXc",
       "parked-direct-return": "saved: abcdef",
       "first-Process": "saved: 語",
       "first-Unidentified": "saved: 語",
@@ -623,9 +704,15 @@ it.each(sidebarScenarios)(
     }
     // Assert against the visible destination, not a draft found only on return.
     await waitForSolid(() => expect(pane.composerElement?.value).toBe(expected));
-    if (tabDraft || early || parkedDirect || scenario === "direct" || scenario === "selection") {
-      const beforeSuffix = inputOnly || scenario === "selection";
-      const caret = savedSuffix ? 2 : beforeSuffix ? expected.length - 1 : expected.length;
+    if (dock) {
+      expect(document.activeElement).toBe(dock);
+    }
+    const beforeSuffix = inputOnly || scenario === "selection" || prefixSelection;
+    if (retainedIdentical) {
+      expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
+    } else if (tabDraft || early || parkedDirect || scenario === "direct" || beforeSuffix) {
+      const caret =
+        savedSuffix || retainedPending ? 2 : beforeSuffix ? expected.length - 1 : expected.length;
       await waitForSolid(() => {
         expect([input.selectionStart, input.selectionEnd]).toEqual([caret, caret]);
       });
@@ -635,8 +722,6 @@ it.each(sidebarScenarios)(
     // The caption may already be saved when eviction consults the tab revision.
     // Inspect the final scoped payload, not just the first matching caption.
     const routeSwitch = vi.spyOn(ChatComposerPersistence.prototype, "persistForRouteSwitchResult");
-    const destinationWrites = () =>
-      write.mock.calls.filter(([target]) => target.scopeKey === scopeKey);
     const beforeSwitch = destinationWrites().length;
     pane.prepareForEviction();
     // Durable writes await the already-loaded store before reaching the spy.
@@ -665,6 +750,7 @@ it.each(sidebarScenarios)(
       expect(payload.attachments, diagnostic()).toHaveLength(1);
     }
     expect(saved.text, diagnostic()).toBe(expected);
+    expect(send).not.toHaveBeenCalled();
     expect(saved.attachments, diagnostic()).toHaveLength(1);
     const file = expectDefined(saved.attachments[0], "restored attachment");
     expect(file.fileName).toBe("proof.txt");

@@ -140,6 +140,12 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
+  private pendingGeneration?: number;
+
+  get restorePending(): boolean {
+    return this.pendingGeneration === this.restoreGeneration;
+  }
+
   /** Settles once the latest stored draft read has been applied or set aside. */
   restoring: Promise<void> = Promise.resolve();
 
@@ -213,6 +219,7 @@ export class DurableChatComposerPersistence {
         active.revision === baseline.latestRevision
       );
     };
+    this.pendingGeneration = generation;
     this.restoring = (async () => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
         await loadDurableComposerStore();
@@ -268,6 +275,10 @@ export class DurableChatComposerPersistence {
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
-    })();
+    })().finally(() => {
+      if (this.pendingGeneration === generation) {
+        this.pendingGeneration = undefined;
+      }
+    });
   }
 }

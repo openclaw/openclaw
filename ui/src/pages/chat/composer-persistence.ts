@@ -147,6 +147,10 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
+  get restorePending(): boolean {
+    return this.#durablePersistence.restorePending;
+  }
+
   get restoring(): Promise<void> {
     return this.#durablePersistence.restoring;
   }
