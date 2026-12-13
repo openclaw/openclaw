@@ -61,7 +61,6 @@ export type StableChannelIngressIdentityParams = ChannelIngressIdentityField &
     ChannelIngressIdentityDescriptor,
     "aliases" | "isWildcardEntry" | "matchEntry" | "resolveParticipant"
   > & {
-    /** Prefix used for generated entry ids when `resolveEntryId` is omitted. */
     entryIdPrefix?: string;
     resolveEntryId?: ChannelIngressIdentityDescriptor["resolveEntryId"];
   };

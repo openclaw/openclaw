@@ -210,12 +210,7 @@ export type ChannelGatewayContext<ResolvedAccount = unknown> = {
   getStatus: () => ChannelAccountSnapshot;
   setStatus: (next: ChannelAccountSnapshot) => void;
   invalidateDirectoryCache?: () => void;
-  /**
-   * Host-provided channel helpers for dispatch, routing, sessions, text, media,
-   * command authorization, groups, and pairing. Present when Gateway startup
-   * has a runtime resolver; external plugins must handle its absence.
-   * @since Plugin SDK 2026.2.19
-   */
+  /** @since Plugin SDK 2026.2.19 */
   channelRuntime?: ChannelRuntimeSurface;
 };
 
