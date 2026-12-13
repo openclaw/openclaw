@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listRawChannelPluginCatalogEntries } from "../../../channels/plugins/catalog.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -7,10 +8,12 @@ import {
   compareOpenClawReleaseVersions,
   parseRegistryNpmSpec,
 } from "../../../infra/npm-registry-spec.js";
+import { isPathInside } from "../../../infra/path-guards.js";
 import {
   normalizeUpdateChannel,
   resolveRegistryUpdateChannel,
 } from "../../../infra/update-channels.js";
+import { isSourceCheckoutRoot } from "../../../plugins/bundled-dir.js";
 import {
   normalizePluginsConfig,
   resolveEffectiveEnableState,
@@ -38,6 +41,10 @@ import {
 } from "../../../plugins/official-runtime-plugins.js";
 import { safeRealpathSync } from "../../../plugins/path-safety.js";
 import { isPayloadMissing } from "../../../plugins/payload-verification.js";
+import {
+  pluginCacheExistsSync,
+  readPluginCacheJsonFile,
+} from "../../../plugins/plugin-cache-files.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderInstallCatalogEntries } from "../../../plugins/provider-install-catalog.js";
 import {
@@ -49,7 +56,6 @@ import { resolveCompatibilityHostVersion } from "../../../version.js";
 import { collectEffectiveConfiguredChannelOwnerPluginIds } from "./missing-configured-plugin-install.ids.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
-/** Collects dependency failures only for enabled, canonically recorded npm installs. */
 function collectInstalledPluginMissingRequiredDependencies(params: {
   cfg: OpenClawConfig;
   isRepairTarget: (pluginId: string) => boolean;
@@ -120,7 +126,6 @@ export type DownloadableInstallCandidate = Pick<
   versionBoundToOpenClaw?: boolean;
 };
 
-/** Keep doctor diagnostics and actual package repair on the same discovery snapshot. */
 export async function resolveConfiguredPluginInstallContext(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -229,7 +234,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
         continue;
       }
       const installPath = records[pluginId]?.installPath;
-      // A same-id source copy must never authorize replacing the recorded package.
       if (
         installPath &&
         diagnostic.source &&
@@ -291,7 +295,6 @@ export async function resolveConfiguredPluginInstallContext(params: {
     ...installedPluginIdsWithStaleVersionBoundRuntimePackages,
     ...installedPluginMissingRequiredDependencies.keys(),
   ]);
-  // Hollow packages need the recorded updater's fresh-generation path, not direct replacement.
   const repairableConfiguredPluginIds = new Set(
     [...installedPluginIdsWithRepairablePackages].filter(
       (pluginId) =>
@@ -355,6 +358,55 @@ export async function resolveConfiguredPluginInstallContext(params: {
   for (const pluginId of stalePathInstallPluginIds) {
     effectiveRecords = removePluginInstallRecordFromRecords(effectiveRecords, pluginId);
   }
+  const loadPathIdentities = (params.cfg.plugins?.load?.paths ?? [])
+    .filter((value) => value.trim())
+    .map(resolvePathIdentity);
+  const currentBundledPluginIds = new Set(currentBundledPlugins.map((plugin) => plugin.id));
+  const normalizedPluginsConfig = normalizePluginsConfig(params.cfg.plugins);
+  const sourceCheckoutReplacements = new Map<string, string>();
+  for (const [pluginId, record] of Object.entries(effectiveRecords)) {
+    if (
+      record.source !== "path" ||
+      currentBundledPluginIds.has(pluginId) ||
+      operatorManagedPluginIds.has(pluginId) ||
+      configuredLoadPathPluginsById.has(pluginId) ||
+      params.blockedPluginIds?.has(pluginId) ||
+      !isRepairTarget(pluginId)
+    ) {
+      continue;
+    }
+    const recordedDirs = [record.installPath, record.sourcePath]
+      .filter((value): value is string => Boolean(value?.trim()))
+      .map(resolvePathIdentity);
+    const pluginDir = recordedDirs[0];
+    if (
+      !pluginDir ||
+      recordedDirs.some(
+        (dir) =>
+          path.basename(dir) !== pluginId ||
+          path.basename(path.dirname(dir)) !== "extensions" ||
+          !isGitSourceCheckoutRoot(path.dirname(path.dirname(dir))),
+      ) ||
+      loadPathIdentities.some(
+        (loadPath) => isPathInside(loadPath, pluginDir) || isPathInside(pluginDir, loadPath),
+      ) ||
+      isBundledPluginInsideDevSourceRoot({ rootDir: pluginDir, env: params.env }) ||
+      !listOfficialExternalPluginCatalogEntries().some(
+        (entry) =>
+          resolveOfficialExternalPluginId(entry) === pluginId &&
+          Boolean(resolveOfficialExternalPluginInstall(entry)),
+      ) ||
+      !resolveEffectiveEnableState({
+        id: pluginId,
+        origin: "global",
+        config: normalizedPluginsConfig,
+        rootConfig: params.cfg,
+      }).enabled
+    ) {
+      continue;
+    }
+    sourceCheckoutReplacements.set(pluginId, pluginDir);
+  }
   return {
     knownIds,
     configuredChannelOwnerPluginIds,
@@ -370,6 +422,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     installedPluginIdsWithRepairablePackages,
     installedPluginMissingRequiredDependencies,
     officialReplacementPluginIds,
+    sourceCheckoutReplacements,
     collectDeferredRepairs(currentRecords: Record<string, PluginInstallRecord>) {
       const pluginIds = new Set(
         shouldDeferConfiguredPluginInstallRepair(params.env)
@@ -383,7 +436,8 @@ export async function resolveConfiguredPluginInstallContext(params: {
         return (
           record &&
           (isPayloadMissing(params.env, record.installPath) ||
-            installedPluginMissingRequiredDependencies.has(pluginId))
+            installedPluginMissingRequiredDependencies.has(pluginId) ||
+            sourceCheckoutReplacements.has(pluginId))
         );
       });
       return { pluginIds, repairPluginIds };
@@ -398,6 +452,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
           !operatorManagedPluginIds.has(pluginId) &&
           !deferredPluginIds.has(pluginId) &&
           !officialReplacementPluginIds.has(pluginId) &&
+          !sourceCheckoutReplacements.has(pluginId) &&
           Object.hasOwn(currentRecords, pluginId) &&
           !bundledPluginsById.has(pluginId) &&
           ((params.configuredPluginIds.has(pluginId) &&
@@ -427,7 +482,11 @@ export async function resolveConfiguredPluginInstallContext(params: {
       return collectDownloadableInstallCandidates({
         ...params,
         configuredChannelOwnerPluginIds,
-        missingPluginIds: new Set([...missingPluginIds, ...officialReplacementPluginIds]),
+        missingPluginIds: new Set([
+          ...missingPluginIds,
+          ...officialReplacementPluginIds,
+          ...sourceCheckoutReplacements.keys(),
+        ]),
         blockedPluginIds: new Set([
           ...(params.blockedPluginIds ?? []),
           ...deferredPluginIds,
@@ -436,6 +495,17 @@ export async function resolveConfiguredPluginInstallContext(params: {
       });
     },
   };
+}
+
+function isGitSourceCheckoutRoot(root: string): boolean {
+  const packageJson = readPluginCacheJsonFile(path.join(root, "package.json"));
+  return (
+    packageJson.ok &&
+    isRecord(packageJson.value) &&
+    packageJson.value.name === "openclaw" &&
+    pluginCacheExistsSync(path.join(root, ".git")) &&
+    isSourceCheckoutRoot(root)
+  );
 }
 
 const MISSING_CHANNEL_CONFIG_DESCRIPTOR_DIAGNOSTIC = "without channelConfigs metadata";

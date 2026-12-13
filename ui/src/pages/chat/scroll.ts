@@ -8,7 +8,6 @@ import {
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
-const NEAR_BOTTOM_THRESHOLD = 450;
 // Route navigation may replace a pane element while retaining its logical id.
 // Bound both dimensions so those short-lived owners cannot leak scroll state.
 const MAX_CACHED_TRANSCRIPT_SCROLL_PANES = 8;
@@ -56,7 +55,6 @@ export type ChatScrollHost = {
   chatLastScrollTop: number;
   chatLastScrollHeight?: number;
   chatHasAutoScrolled: boolean;
-  chatUserNearBottom: boolean;
   chatFollowLocked: boolean;
   chatReadingHistory: boolean;
   chatNewMessagesBelow: boolean;
@@ -144,13 +142,7 @@ function queueChatScroll(
       // force=true only overrides when we haven't auto-scrolled yet (initial load).
       // After initial load, respect the user's scroll position.
       const effectiveForce = force && !host.chatHasAutoScrolled;
-      const shouldStick =
-        manualScroll ||
-        effectiveForce ||
-        (!host.chatFollowLocked &&
-          (options.source === "resize" ||
-            host.chatUserNearBottom ||
-            distanceFromBottom < NEAR_BOTTOM_THRESHOLD));
+      const shouldStick = manualScroll || effectiveForce || !host.chatFollowLocked;
 
       if (!shouldStick) {
         if (contentChanged || (options.source === "resize" && contentGrew)) {
@@ -173,7 +165,6 @@ function queueChatScroll(
         host.chatHasAutoScrolled = true;
       }
       host.chatFollowLocked = false;
-      host.chatUserNearBottom = true;
       host.chatNewMessagesBelow = false;
       // A return issued at an already-clamped end produces no native scroll event.
       // Settle it here; an actual smooth journey waits for its final position event.
@@ -242,7 +233,6 @@ export function lockChatScroll(host: ChatScrollHost): void {
   cancelChatScroll(host);
   host.chatHasAutoScrolled = true;
   host.chatFollowLocked = true;
-  host.chatUserNearBottom = false;
   // Cancelling queued page work does not retire an already issued native target.
   host.chatCancelScroll?.();
 }
@@ -293,8 +283,6 @@ function updateChatScrollPosition(
     host.chatFollowLocked = false;
     host.chatReadingHistory = false;
   }
-  host.chatUserNearBottom = !host.chatFollowLocked && distanceFromBottom < NEAR_BOTTOM_THRESHOLD;
-
   host.chatNewMessagesBelow =
     container.scrollHeight - container.clientHeight > CHAT_TRANSCRIPT_END_THRESHOLD_PX &&
     distanceFromBottom > CHAT_TRANSCRIPT_END_THRESHOLD_PX;
@@ -303,7 +291,6 @@ function updateChatScrollPosition(
 export function resetChatScroll(host: ChatScrollHost): void {
   cancelChatScroll(host);
   host.chatHasAutoScrolled = false;
-  host.chatUserNearBottom = true;
   host.chatFollowLocked = false;
   host.chatReadingHistory = false;
   host.chatLastScrollTop = 0;

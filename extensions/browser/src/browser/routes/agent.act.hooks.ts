@@ -25,7 +25,15 @@ export function registerBrowserAgentActHookRoutes(
       return jsonError(res, 400, "paths are required");
     }
 
-    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      assertCurrent,
+      assertCurrentUrlAllowed,
+    }) => {
       const resolvedResult = await resolveExistingUploadPaths({ requestedPaths: paths });
       if (!resolvedResult.ok) {
         res.status(400).json({ error: resolvedResult.error });
@@ -53,6 +61,7 @@ export function registerBrowserAgentActHookRoutes(
           filePaths: resolvedPaths,
           timeoutMs: timeoutMs ?? ctx.state().resolved.actionTimeoutMs,
           signal,
+          assertCurrentUrlAllowed,
         });
         return res.json({ ok: true });
       }
@@ -100,7 +109,15 @@ export function registerBrowserAgentActHookRoutes(
       return jsonError(res, 400, "accept is required");
     }
 
-    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      assertCurrent,
+      assertCurrentUrlAllowed,
+    }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         if (dialogId) {
           return jsonError(res, 501, EXISTING_SESSION_LIMITS.hooks.dialogId);
@@ -117,6 +134,7 @@ export function registerBrowserAgentActHookRoutes(
           targetId: tab.targetId,
           timeoutMs: ctx.state().resolved.actionTimeoutMs,
           signal,
+          assertCurrentUrlAllowed,
           // Existing-session Chrome MCP has no dialog hook primitive. Patch
           // one-shot window dialog functions in-page, then restore them.
           fn: `() => {

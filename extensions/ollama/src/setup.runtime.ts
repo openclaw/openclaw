@@ -266,6 +266,7 @@ export async function promptAndConfigureOllama(params: {
   // download would be guesswork against a misbehaving server.
   const inspectionUsable =
     inspectedModels.length === 0 || inspectionFailures.length < inspectedModels.length;
+  let pulledRecommendedModel = false;
   if (!hasToolsCapableModel && inspectionUsable) {
     const shouldPullRecommended = await prompter.confirm({
       message: `No tools-capable Ollama model is installed. Pull ${OLLAMA_RECOMMENDED_TOOLS_MODEL} (${OLLAMA_RECOMMENDED_TOOLS_MODEL_SIZE})?`,
@@ -296,13 +297,20 @@ export async function promptAndConfigureOllama(params: {
       discoveredModelNames = mergeUniqueModelNames(discoveredModelNames, [
         OLLAMA_RECOMMENDED_TOOLS_MODEL,
       ]);
+      pulledRecommendedModel = true;
     }
   }
+  // An uninstalled local suggestion is only a picker download offer. Once a
+  // tools-capable model is installed, it would stay behind as an unavailable row.
+  const offerSuggestedDownloads = !hasToolsCapableModel && !pulledRecommendedModel;
   const suggestedModelNames =
     cloudAuth?.status === "signed-in"
       ? mergeUniqueModelNames(OLLAMA_SUGGESTED_MODELS_LOCAL, OLLAMA_SUGGESTED_MODELS_LOCAL_CLOUD)
       : OLLAMA_SUGGESTED_MODELS_LOCAL.filter(
-          (name) => !findAvailableOllamaModelName(name, excludedRemoteNames),
+          (name) =>
+            !findAvailableOllamaModelName(name, excludedRemoteNames) &&
+            (offerSuggestedDownloads ||
+              findAvailableOllamaModelName(name, discoveredModelNames) !== undefined),
         );
   const cloudDefaultModelId = suggestedModelNames.find(isOllamaCloudModel);
   const defaultModelId =
@@ -594,8 +602,9 @@ export async function ensureOllamaModelPulled(
     return;
   }
   const provider = params.config.models?.providers?.ollama;
-  const baseUrl = readProviderBaseUrl(provider) ?? OLLAMA_DEFAULT_BASE_URL;
   const modelName = params.model.slice("ollama/".length);
+  const row = provider?.models?.find((entry) => entry.id === modelName);
+  const baseUrl = row?.baseUrl?.trim() || readProviderBaseUrl(provider) || OLLAMA_DEFAULT_BASE_URL;
   if (isOllamaCloudModel(modelName)) {
     return;
   }
@@ -615,7 +624,6 @@ export async function ensureOllamaModelPulled(
   if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
     return;
   }
-  const row = provider?.models?.find((entry) => entry.id === modelName);
   if (row && (row.api ?? provider?.api) === "ollama" && !row.baseUrl) {
     const info = await queryOllamaModelShowInfo(baseUrl, modelName);
     if (info.capabilities?.includes("vision")) {

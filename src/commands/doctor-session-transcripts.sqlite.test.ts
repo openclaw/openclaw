@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PreparedPostSessionPluginMigration } from "../infra/state-migrations.types.js";
 
 const note = vi.hoisted(() => vi.fn());
+const reconcileSubagentArchivePage = vi.hoisted(() => vi.fn());
+
+// mock-isolation: Simulate an unavailable session store without opening a database worker.
+vi.mock("../config/sessions/session-subagent-archive.js", () => ({ reconcileSubagentArchivePage }));
 const repairReservedIncognitoSessionKeys = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionDeliveryStates = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionResolvedSkills = vi.hoisted(() => vi.fn());
@@ -183,6 +187,27 @@ describe("doctor session transcript repair", () => {
 
   afterEach(async () => {
     await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("reports a failed subagent parent check with its cause and how to retry", async () => {
+    const sqlitePath = path.join(root, "sessions.sqlite");
+    runDoctorSessionSqlite.mockResolvedValueOnce({
+      ...sessionSqliteReport({ sqliteEntries: 1 }),
+      targets: [{ agentId: "main", sqlitePath, sqliteEntries: 1, issues: [] }],
+    });
+    reconcileSubagentArchivePage.mockRejectedValueOnce(
+      new Error("session database is unavailable"),
+    );
+    await repair({ shouldRepair: false });
+    expect(reconcileSubagentArchivePage).toHaveBeenCalledWith(
+      expect.objectContaining({ reportOnly: true }),
+    );
+    expect(note).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /did not change unchecked sessions[\s\S]*main: session database is unavailable[\s\S]*rerun.*openclaw doctor/,
+      ),
+      "Subagent sessions",
+    );
   });
 
   it("runs session SQLite import through the public doctor repair path", async () => {

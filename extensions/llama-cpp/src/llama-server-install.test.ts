@@ -1220,6 +1220,24 @@ describe("macOS runtime floor", () => {
 });
 
 describe("CUDA runtime selection", () => {
+  it("selects the pinned Linux runtime only for the speed-up with its required driver", () => {
+    const device = { driverVersion: "570.26", computeCapability: 8.9 };
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device] }),
+    ).toThrow(/Setup can't use your NVIDIA graphics card/u);
+    expect(
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device], speedUp: true })
+        .name,
+    ).toContain("ubuntu-cuda-12.8-x64");
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", {
+        kind: "cuda",
+        devices: [{ ...device, driverVersion: "570.25" }],
+        speedUp: true,
+      }),
+    ).toThrow(/driver 570\.26/u);
+  });
+
   it("checks the upstream driver and device contract", () => {
     expect(() =>
       selectLlamaServerAsset("win32", "x64", {
@@ -1227,6 +1245,12 @@ describe("CUDA runtime selection", () => {
         devices: [{ driverVersion: "551.77", computeCapability: 8.6 }],
       }),
     ).toThrow(/driver 551\.78/u);
+    expect(() =>
+      selectLlamaServerAsset("win32", "x64", {
+        kind: "cuda",
+        devices: [{ driverVersion: "580.65", computeCapability: 3.5 }],
+      }),
+    ).toThrow(/graphics card is too old.*set up your own llama\.cpp server/u);
   });
 
   it("does not silently replace unavailable CUDA on Windows arm64 with CPU", () => {
@@ -1235,6 +1259,6 @@ describe("CUDA runtime selection", () => {
         kind: "cuda",
         devices: [{ driverVersion: "580.1" }],
       }),
-    ).toThrow(/No verified CUDA/u);
+    ).toThrow(/can't use your NVIDIA graphics card/u);
   });
 });

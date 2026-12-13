@@ -426,11 +426,11 @@ describe("node worker tunnel lifetime", () => {
     nodeTransport.listCurrentNodes = async () => [
       { ...node, commands: [NODE_MCP_TOOLS_CALL_COMMAND] },
     ];
-    await expect(handle.supportsLocalMcp!()).resolves.toBe(false);
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: false });
     node.workerHost.localMcp = true;
-    await expect(handle.supportsLocalMcp!()).resolves.toBe(true);
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: true });
     nodeTransport.listCurrentNodes = async () => [{ ...node, commands: [] }];
-    await expect(handle.supportsLocalMcp!()).resolves.toBe(false);
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ localMcp: false });
   });
 
   it("reads the current destination's launch vocabulary with a legacy fallback while offline", async () => {
@@ -439,17 +439,42 @@ describe("node worker tunnel lifetime", () => {
     const manager = createManager({ getTransport: () => currentTransport });
     const handle = await manager.start(startRequest());
     const legacy = resolveNodeWorkerLaunchToolNames(host);
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ toolNames: legacy });
 
     for (const names of [[], ["read", "presence"]]) {
       host.launchToolNames = names;
-      await expect(handle.readLaunchToolNames()).resolves.toEqual(names);
+      await expect(handle.readLaunchCapabilities()).resolves.toMatchObject({ toolNames: names });
     }
 
     nodeTransport.listCurrentNodes = async () => [];
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: legacy,
+      localMcp: false,
+      requesterProcessStop: false,
+    });
     currentTransport = undefined;
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: legacy,
+      localMcp: false,
+      requesterProcessStop: false,
+    });
+  });
+
+  it("reads every launch capability from one current paired-node proof", async () => {
+    const node = (await nodeTransport.listCurrentNodes())[0]!;
+    node.commands = [NODE_MCP_TOOLS_CALL_COMMAND];
+    node.workerHost.localMcp = true;
+    node.workerHost.requesterProcessStop = 1;
+    node.workerHost.launchToolNames = ["read", "presence"];
+    nodeTransport.listCurrentNodes = async () => [node];
+    const handle = await createManager().start(startRequest());
+    const reads = vi.spyOn(nodeTransport, "getCurrentNode");
+    await expect(handle.readLaunchCapabilities()).resolves.toEqual({
+      toolNames: ["read", "presence"],
+      localMcp: true,
+      requesterProcessStop: true,
+    });
+    expect(reads).toHaveBeenCalledOnce();
   });
 
   it("revalidates the exact claim when a same-run replacement launches", async () => {

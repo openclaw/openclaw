@@ -503,6 +503,19 @@ when initialization must finish before the child runs.
       observer. Human-facing channels should continue to
       deliver useful host notices.
 
+      A source-owned `onQueuedFollowupReplyBatch` callback can retain the result across
+      subagent yields by declaring `ownsCompletion(channel)` and the optional `onYielded(runId)`.
+      For a direct or queued turn, the host calls `onYielded(runId)` synchronously once,
+      when the original run transfers its reply to the retained batch. The physical
+      terminal observer runs afterward. From handoff onward, only the retained batch
+      settles the task, even if the original run fails. The same task stays open when
+      a successor yields again to wait for another group of registered subagents.
+      For collected inputs, the primary source opts in for the group and each source
+      receives one terminal batch. The turn's admitted send policy governs its answer.
+      A waiting acknowledgment stays out of the result. Forward the source service's
+      abort signal through `turnAdoptionLifecycle.abortSignal` to release outstanding custody,
+      including queued turns. A plain `abortSignal` detaches when a user turn queues.
+
       `replyOptions.onFollowupQueueDisposition` reports terminal queue-cap rejection
       (`queue-cap` or `queue-cap-new`) and eviction (`queue-cap-old`) for the original
       source. These messages will not run, so channels should finalize their status
@@ -780,6 +793,19 @@ when initialization must finish before the child runs.
       its own inbound pipeline. Look at bundled channel plugins
       (for example the Microsoft Teams or Google Chat plugin package) for real patterns.
     </Note>
+
+    Keep provider-rendered mention labels out of executable command text. The
+    `channel-inbound` helpers `createChannelCommandSource`,
+    `replaceChannelCommandSource`, `joinChannelCommandSources`, and
+    `trimChannelCommandSource` retain the rendered sender text and UTF-16 ranges
+    occupied by mention labels. Use `projectChannelCommandText(source)` for
+    text-command detection and `message.commandBody`. Pass the same source as
+    `channelContext.chat.commandSource` so directive cleanup preserves displayed
+    labels and removes only consumed sender syntax. Preserve the channel's
+    original normalized invocation as `channelContext.chat.commandInvocationText`
+    when a selected text plugin needs its original arguments. Native handlers
+    keep their original invocation and carry the source into a continuing agent
+    turn. A replacement plugin prompt becomes a new source.
 
     Direct-message adapters can use `dispatchInboundDirectDm` from
     `openclaw/plugin-sdk/channel-inbound`. Its optional synchronous

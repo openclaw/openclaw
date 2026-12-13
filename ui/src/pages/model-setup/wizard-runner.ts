@@ -44,16 +44,17 @@ type WizardTerminalObserver = (result: ModelSetupWizardResult) => (() => boolean
 
 type SignInHandoff = { kind: "native"; window?: never } | { kind: "tab"; window: WindowProxy };
 
-function reserveSignInHandoff(): SignInHandoff | undefined {
+function reserveSignInHandoff(deferBrowserTab = false): SignInHandoff | undefined {
   if (hasNativeExternalLink()) {
     // WKWebView cannot reserve a blank tab. Keep this click's one handoff on the live wizard.
     return navigator.userActivation?.isActive ? { kind: "native" } : undefined;
   }
-  const tab = reserveExternalWindowForDeferredNavigation();
+  const tab = deferBrowserTab ? null : reserveExternalWindowForDeferredNavigation();
   return tab ? { kind: "tab", window: tab } : undefined;
 }
 
 export type WizardRunnerOptions = {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onChange: (state: ModelSetupWizardState) => void;
@@ -118,7 +119,7 @@ export class ModelSetupWizardRunner {
     const browser = kind === "oauth" || kind === "device-code";
     this.pendingSignIn = {
       kind: browser ? kind : "secret",
-      handoff: browser ? reserveSignInHandoff() : undefined,
+      handoff: browser ? reserveSignInHandoff(this.options.deferBrowserTab) : undefined,
     };
   }
 
@@ -229,12 +230,14 @@ export class ModelSetupWizardRunner {
   activate(
     params: SystemAgentSetupActivateParams,
     targetId: string,
+    onAdmissionRefusal?: (message: string) => void,
   ): Promise<ModelSetupWizardCompletion | null> {
     return this.startSession(
       params.authChoice ?? params.kind,
       "openclaw.setup.activate.start",
       params,
       targetId,
+      onAdmissionRefusal,
     );
   }
 
@@ -263,6 +266,7 @@ export class ModelSetupWizardRunner {
       | { serverName: string; sessionKey?: string; agentId?: string }
       | { agentId: string; runtimeId: string; configPatch: Record<string, unknown> },
     activationTargetId?: string,
+    onAdmissionRefusal?: (message: string) => void,
   ): Promise<ModelSetupWizardCompletion | null> {
     const client = this.options.getClient();
     if (!client || this.currentState.phase !== "idle") {
@@ -326,7 +330,7 @@ export class ModelSetupWizardRunner {
         });
       const started = await this.awaitWizardStart(session, request);
       if (started.done) {
-        return this.applyResult(session, started);
+        return this.applyResult(session, started, onAdmissionRefusal);
       }
       session.admitted = true;
       if (session !== this.session) {
@@ -562,6 +566,7 @@ export class ModelSetupWizardRunner {
   private applyResult(
     session: WizardSession,
     result: ModelSetupWizardResult,
+    onAdmissionRefusal?: (message: string) => void,
   ): ModelSetupWizardCompletion | null {
     if (session === this.session && session.suspended && result.done) {
       session.terminalResult = result;
@@ -612,6 +617,10 @@ export class ModelSetupWizardRunner {
       clearTimeout(session.externalInputTimer);
       session.handoff?.window?.close();
       this.session = null;
+    }
+    if (result.status === "not-admitted" && onAdmissionRefusal && next.phase === "error") {
+      onAdmissionRefusal(next.message);
+      return null;
     }
     this.setState(next);
     if (next.phase === "step") {

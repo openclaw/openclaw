@@ -238,7 +238,7 @@ describe("chat attachment read failures", () => {
   });
 
   async function expectFileToast(
-    message = "File too large.",
+    message = "Over the size limit.",
     description: string | null = "Try a smaller file.",
   ) {
     await toastHost.updateComplete;
@@ -392,7 +392,7 @@ describe("chat attachment read failures", () => {
         );
       }
       expect(container.querySelector(".chat-attachment-failures")).toBeNull();
-      await expectFileToast("Could not attach file.", "Try again.");
+      await expectFileToast("Couldn’t attach this file.", "Try adding it again.");
     },
   );
 
@@ -491,7 +491,7 @@ describe("chat attachment read failures", () => {
       });
       await toastHost.updateComplete;
       await expectFileToast(
-        name === "empty.png" ? "OpenClaw can’t attach empty files." : "File too large.",
+        name === "empty.png" ? "OpenClaw can’t attach empty files." : "Over the size limit.",
         name === "empty.png" ? null : "Try a smaller file.",
       );
       if (accepted) {

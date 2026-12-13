@@ -1,8 +1,10 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { DesktopSizingMode } from "./desktop-panel-state.ts";
+import { openDesktopSocket } from "./desktop-socket.ts";
 
 export type DesktopDisconnectDetail = {
   clean: boolean;
@@ -132,7 +134,9 @@ type RfbConstructor = new (
 const loadDefaultRfb = async () => {
   // @novnc/novnc 1.7 exports RFB from the package root; keeping this import
   // here ensures the substantial client stays in the lazy desktop chunk.
-  const module = (await import("@novnc/novnc")) as { default: RfbConstructor };
+  const module = (await retryControlUiImport(() => import("@novnc/novnc"))) as {
+    default: RfbConstructor;
+  };
   return module.default;
 };
 
@@ -160,7 +164,7 @@ export class DesktopClient {
     if (!options.isCurrent()) {
       throw new DOMException("Desktop connection is no longer current", "AbortError");
     }
-    const socket = new WebSocket(wsUrl);
+    const socket = openDesktopSocket(wsUrl);
     let closeDetail: Pick<CloseEvent, "code" | "reason"> | undefined;
     const trackSocketClose = (event: CloseEvent) => {
       closeDetail = { code: event.code, reason: event.reason };

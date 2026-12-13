@@ -316,7 +316,13 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           }
         });
       })
-      .catch(reportError);
+      .catch((error: unknown) => {
+        if (typeof reportError === "function") {
+          reportError(error);
+        } else {
+          throw error;
+        }
+      });
   }
 
   function externalAccess(

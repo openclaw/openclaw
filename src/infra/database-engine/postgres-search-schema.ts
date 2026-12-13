@@ -1,3 +1,4 @@
+import { foldSearchCase } from "../../shared/search-case.js";
 import { AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import type { PostgresSqlConnection } from "../sql-connection.js";
 import {
@@ -6,7 +7,7 @@ import {
   type SqliteDatabaseFactKey,
 } from "../sqlite-database-admission.js";
 import { DatabaseSearchCapabilityUnavailableError } from "./capability-unavailable.js";
-import type { SearchSchema } from "./contract.js";
+import type { PostgresTextSearchVersion, SearchSchema } from "./contract.js";
 
 export const pgSearchName = (name: string) => `"${name.replaceAll('"', '""')}"`;
 export const searchConfig = "openclaw_simple_unaccent";
@@ -19,7 +20,122 @@ export const searchConfig = "openclaw_simple_unaccent";
 export const postgresSearchTokenSeparators = "[[:punct:]]+";
 const normalizedSearchWords = (field: string) =>
   `regexp_replace(coalesce(${field}, ''), '${postgresSearchTokenSeparators}', ' ', 'g')`;
-/** The stored vector expression; `config` and `field` are already-rendered SQL. */
+// Pairs from the shared foldSearchCase on Unicode 17.0. Pin both sides: the stored vector and
+// its sealed DDL must not change when Node updates ICU. Use simple i for U+0130 (unaccent
+// removes its combining dot) so every folded scalar preserves its source character offset.
+// To regenerate, for cp = 128 through 0x10ffff:
+//   from = String.fromCodePoint(cp); to = from === "İ" ? "i" : foldSearchCase(from);
+//   if (from !== to) append(from + to);
+const searchCaseMap = new Map<string, string>();
+for (const pairs of [
+  "ÀàÁáÂâÃãÄäÅåÆæÇçÈèÉéÊêËëÌìÍíÎîÏïÐðÑñÒòÓóÔôÕõÖöØøÙùÚúÛûÜü",
+  "ÝýÞþĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİiĲĳ",
+  "ĴĵĶķĹĺĻļĽľĿŀŁłŃńŅņŇňŊŋŌōŎŏŐőŒœŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭ",
+  "ŮůŰűŲųŴŵŶŷŸÿŹźŻżŽžƁɓƂƃƄƅƆɔƇƈƉɖƊɗƋƌƎǝƏəƐɛƑƒƓɠƔɣƖɩƗɨƘƙƜɯƝɲ",
+  "ƟɵƠơƢƣƤƥƦʀƧƨƩʃƬƭƮʈƯưƱʊƲʋƳƴƵƶƷʒƸƹƼƽǄǆǅǆǇǉǈǉǊǌǋǌǍǎǏǐǑǒǓǔǕǖ",
+  "ǗǘǙǚǛǜǞǟǠǡǢǣǤǥǦǧǨǩǪǫǬǭǮǯǱǳǲǳǴǵǶƕǷƿǸǹǺǻǼǽǾǿȀȁȂȃȄȅȆȇȈȉȊȋȌȍ",
+  "ȎȏȐȑȒȓȔȕȖȗȘșȚțȜȝȞȟȠƞȢȣȤȥȦȧȨȩȪȫȬȭȮȯȰȱȲȳȺⱥȻȼȽƚȾⱦɁɂɃƀɄʉɅʌɆɇ",
+  "ɈɉɊɋɌɍɎɏͰͱͲͳͶͷͿϳΆάΈέΉήΊίΌόΎύΏώΑαΒβΓγΔδΕεΖζΗηΘθΙιΚκΛλΜμΝν",
+  "ΞξΟοΠπΡρΣσΤτΥυΦφΧχΨψΩωΪϊΫϋςσϏϗϘϙϚϛϜϝϞϟϠϡϢϣϤϥϦϧϨϩϪϫϬϭϮϯϴθ",
+  "ϷϸϹϲϺϻϽͻϾͼϿͽЀѐЁёЂђЃѓЄєЅѕІіЇїЈјЉљЊњЋћЌќЍѝЎўЏџАаБбВвГгДдЕе",
+  "ЖжЗзИиЙйКкЛлМмНнОоПпРрСсТтУуФфХхЦцЧчШшЩщЪъЫыЬьЭэЮюЯяѠѡѢѣ",
+  "ѤѥѦѧѨѩѪѫѬѭѮѯѰѱѲѳѴѵѶѷѸѹѺѻѼѽѾѿҀҁҊҋҌҍҎҏҐґҒғҔҕҖҗҘҙҚқҜҝҞҟҠҡҢң",
+  "ҤҥҦҧҨҩҪҫҬҭҮүҰұҲҳҴҵҶҷҸҹҺһҼҽҾҿӀӏӁӂӃӄӅӆӇӈӉӊӋӌӍӎӐӑӒӓӔӕӖӗӘәӚӛ",
+  "ӜӝӞӟӠӡӢӣӤӥӦӧӨөӪӫӬӭӮӯӰӱӲӳӴӵӶӷӸӹӺӻӼӽӾӿԀԁԂԃԄԅԆԇԈԉԊԋԌԍԎԏԐԑԒԓ",
+  "ԔԕԖԗԘԙԚԛԜԝԞԟԠԡԢԣԤԥԦԧԨԩԪԫԬԭԮԯԱաԲբԳգԴդԵեԶզԷէԸըԹթԺժԻիԼլԽխԾծ",
+  "ԿկՀհՁձՂղՃճՄմՅյՆնՇշՈոՉչՊպՋջՌռՍսՎվՏտՐրՑցՒւՓփՔքՕօՖֆႠⴀႡⴁႢⴂႣⴃ",
+  "ႤⴄႥⴅႦⴆႧⴇႨⴈႩⴉႪⴊႫⴋႬⴌႭⴍႮⴎႯⴏႰⴐႱⴑႲⴒႳⴓႴⴔႵⴕႶⴖႷⴗႸⴘႹⴙႺⴚႻⴛႼⴜႽⴝႾⴞႿⴟ",
+  "ჀⴠჁⴡჂⴢჃⴣჄⴤჅⴥჇⴧჍⴭᎠꭰᎡꭱᎢꭲᎣꭳᎤꭴᎥꭵᎦꭶᎧꭷᎨꭸᎩꭹᎪꭺᎫꭻᎬꭼᎭꭽᎮꭾᎯꭿᎰꮀᎱꮁᎲꮂᎳꮃ",
+  "ᎴꮄᎵꮅᎶꮆᎷꮇᎸꮈᎹꮉᎺꮊᎻꮋᎼꮌᎽꮍᎾꮎᎿꮏᏀꮐᏁꮑᏂꮒᏃꮓᏄꮔᏅꮕᏆꮖᏇꮗᏈꮘᏉꮙᏊꮚᏋꮛᏌꮜᏍꮝᏎꮞᏏꮟ",
+  "ᏐꮠᏑꮡᏒꮢᏓꮣᏔꮤᏕꮥᏖꮦᏗꮧᏘꮨᏙꮩᏚꮪᏛꮫᏜꮬᏝꮭᏞꮮᏟꮯᏠꮰᏡꮱᏢꮲᏣꮳᏤꮴᏥꮵᏦꮶᏧꮷᏨꮸᏩꮹᏪꮺᏫꮻ",
+  "ᏬꮼᏭꮽᏮꮾᏯꮿᏰᏸᏱᏹᏲᏺᏳᏻᏴᏼᏵᏽᲉᲊᲐაᲑბᲒგᲓდᲔეᲕვᲖზᲗთᲘიᲙკᲚლᲛმᲜნᲝოᲞპᲟჟᲠრ",
+  "ᲡსᲢტᲣუᲤფᲥქᲦღᲧყᲨშᲩჩᲪცᲫძᲬწᲭჭᲮხᲯჯᲰჰᲱჱᲲჲᲳჳᲴჴᲵჵᲶჶᲷჷᲸჸᲹჹᲺჺᲽჽᲾჾ",
+  "ᲿჿḀḁḂḃḄḅḆḇḈḉḊḋḌḍḎḏḐḑḒḓḔḕḖḗḘḙḚḛḜḝḞḟḠḡḢḣḤḥḦḧḨḩḪḫḬḭḮḯḰḱḲḳḴḵ",
+  "ḶḷḸḹḺḻḼḽḾḿṀṁṂṃṄṅṆṇṈṉṊṋṌṍṎṏṐṑṒṓṔṕṖṗṘṙṚṛṜṝṞṟṠṡṢṣṤṥṦṧṨṩṪṫṬṭ",
+  "ṮṯṰṱṲṳṴṵṶṷṸṹṺṻṼṽṾṿẀẁẂẃẄẅẆẇẈẉẊẋẌẍẎẏẐẑẒẓẔẕẞßẠạẢảẤấẦầẨẩẪẫẬậ",
+  "ẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụ",
+  "ỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹỺỻỼỽỾỿἈἀἉἁἊἂἋἃἌἄἍἅἎἆἏἇἘἐἙἑἚἒἛἓἜἔἝἕἨἠ",
+  "ἩἡἪἢἫἣἬἤἭἥἮἦἯἧἸἰἹἱἺἲἻἳἼἴἽἵἾἶἿἷὈὀὉὁὊὂὋὃὌὄὍὅὙὑὛὓὝὕὟὗὨὠὩὡὪὢ",
+  "ὫὣὬὤὭὥὮὦὯὧᾈᾀᾉᾁᾊᾂᾋᾃᾌᾄᾍᾅᾎᾆᾏᾇᾘᾐᾙᾑᾚᾒᾛᾓᾜᾔᾝᾕᾞᾖᾟᾗᾨᾠᾩᾡᾪᾢᾫᾣᾬᾤᾭᾥᾮᾦ",
+  "ᾯᾧᾸᾰᾹᾱᾺὰΆάᾼᾳῈὲΈέῊὴΉήῌῃῘῐῙῑῚὶΊίῨῠῩῡῪὺΎύῬῥῸὸΌόῺὼΏώῼῳΩωKkÅå",
+  "ℲⅎⅠⅰⅡⅱⅢⅲⅣⅳⅤⅴⅥⅵⅦⅶⅧⅷⅨⅸⅩⅹⅪⅺⅫⅻⅬⅼⅭⅽⅮⅾⅯⅿↃↄⒶⓐⒷⓑⒸⓒⒹⓓⒺⓔⒻⓕⒼⓖⒽⓗⒾⓘⒿⓙ",
+  "ⓀⓚⓁⓛⓂⓜⓃⓝⓄⓞⓅⓟⓆⓠⓇⓡⓈⓢⓉⓣⓊⓤⓋⓥⓌⓦⓍⓧⓎⓨⓏⓩⰀⰰⰁⰱⰂⰲⰃⰳⰄⰴⰅⰵⰆⰶⰇⰷⰈⰸⰉⰹⰊⰺⰋⰻ",
+  "ⰌⰼⰍⰽⰎⰾⰏⰿⰐⱀⰑⱁⰒⱂⰓⱃⰔⱄⰕⱅⰖⱆⰗⱇⰘⱈⰙⱉⰚⱊⰛⱋⰜⱌⰝⱍⰞⱎⰟⱏⰠⱐⰡⱑⰢⱒⰣⱓⰤⱔⰥⱕⰦⱖⰧⱗ",
+  "ⰨⱘⰩⱙⰪⱚⰫⱛⰬⱜⰭⱝⰮⱞⰯⱟⱠⱡⱢɫⱣᵽⱤɽⱧⱨⱩⱪⱫⱬⱭɑⱮɱⱯɐⱰɒⱲⱳⱵⱶⱾȿⱿɀⲀⲁⲂⲃⲄⲅⲆⲇⲈⲉ",
+  "ⲊⲋⲌⲍⲎⲏⲐⲑⲒⲓⲔⲕⲖⲗⲘⲙⲚⲛⲜⲝⲞⲟⲠⲡⲢⲣⲤⲥⲦⲧⲨⲩⲪⲫⲬⲭⲮⲯⲰⲱⲲⲳⲴⲵⲶⲷⲸⲹⲺⲻⲼⲽⲾⲿⳀⳁ",
+  "ⳂⳃⳄⳅⳆⳇⳈⳉⳊⳋⳌⳍⳎⳏⳐⳑⳒⳓⳔⳕⳖⳗⳘⳙⳚⳛⳜⳝⳞⳟⳠⳡⳢⳣⳫⳬⳭⳮⳲⳳꙀꙁꙂꙃꙄꙅꙆꙇꙈꙉꙊꙋꙌꙍꙎꙏ",
+  "ꙐꙑꙒꙓꙔꙕꙖꙗꙘꙙꙚꙛꙜꙝꙞꙟꙠꙡꙢꙣꙤꙥꙦꙧꙨꙩꙪꙫꙬꙭꚀꚁꚂꚃꚄꚅꚆꚇꚈꚉꚊꚋꚌꚍꚎꚏꚐꚑꚒꚓꚔꚕꚖꚗꚘꚙ",
+  "ꚚꚛꜢꜣꜤꜥꜦꜧꜨꜩꜪꜫꜬꜭꜮꜯꜲꜳꜴꜵꜶꜷꜸꜹꜺꜻꜼꜽꜾꜿꝀꝁꝂꝃꝄꝅꝆꝇꝈꝉꝊꝋꝌꝍꝎꝏꝐꝑꝒꝓꝔꝕꝖꝗꝘꝙ",
+  "ꝚꝛꝜꝝꝞꝟꝠꝡꝢꝣꝤꝥꝦꝧꝨꝩꝪꝫꝬꝭꝮꝯꝹꝺꝻꝼꝽᵹꝾꝿꞀꞁꞂꞃꞄꞅꞆꞇꞋꞌꞍɥꞐꞑꞒꞓꞖꞗꞘꞙꞚꞛꞜꞝꞞꞟ",
+  "ꞠꞡꞢꞣꞤꞥꞦꞧꞨꞩꞪɦꞫɜꞬɡꞭɬꞮɪꞰʞꞱʇꞲʝꞳꭓꞴꞵꞶꞷꞸꞹꞺꞻꞼꞽꞾꞿꟀꟁꟂꟃꟄꞔꟅʂꟆᶎꟇꟈꟉꟊꟋɤ",
+  "Ꟍꟍ꟎꟏Ꟑꟑ꟒ꟓ꟔ꟕꟖꟗꟘꟙꟚꟛꟜƛꟵꟶＡａＢｂＣｃＤｄＥｅＦｆＧｇＨｈＩｉＪｊＫｋＬｌＭｍＮｎＯｏＰｐＱｑＲｒ",
+  "ＳｓＴｔＵｕＶｖＷｗＸｘＹｙＺｚ𐐀𐐨𐐁𐐩𐐂𐐪𐐃𐐫𐐄𐐬𐐅𐐭𐐆𐐮𐐇𐐯𐐈𐐰𐐉𐐱𐐊𐐲𐐋𐐳𐐌𐐴𐐍𐐵𐐎𐐶𐐏𐐷𐐐𐐸𐐑𐐹𐐒𐐺𐐓𐐻",
+  "𐐔𐐼𐐕𐐽𐐖𐐾𐐗𐐿𐐘𐑀𐐙𐑁𐐚𐑂𐐛𐑃𐐜𐑄𐐝𐑅𐐞𐑆𐐟𐑇𐐠𐑈𐐡𐑉𐐢𐑊𐐣𐑋𐐤𐑌𐐥𐑍𐐦𐑎𐐧𐑏𐒰𐓘𐒱𐓙𐒲𐓚𐒳𐓛𐒴𐓜𐒵𐓝𐒶𐓞𐒷𐓟",
+  "𐒸𐓠𐒹𐓡𐒺𐓢𐒻𐓣𐒼𐓤𐒽𐓥𐒾𐓦𐒿𐓧𐓀𐓨𐓁𐓩𐓂𐓪𐓃𐓫𐓄𐓬𐓅𐓭𐓆𐓮𐓇𐓯𐓈𐓰𐓉𐓱𐓊𐓲𐓋𐓳𐓌𐓴𐓍𐓵𐓎𐓶𐓏𐓷𐓐𐓸𐓑𐓹𐓒𐓺𐓓𐓻",
+  "𐕰𐖗𐕱𐖘𐕲𐖙𐕳𐖚𐕴𐖛𐕵𐖜𐕶𐖝𐕷𐖞𐕸𐖟𐕹𐖠𐕺𐖡𐕼𐖣𐕽𐖤𐕾𐖥𐕿𐖦𐖀𐖧𐖁𐖨𐖂𐖩𐖃𐖪𐖄𐖫𐖅𐖬𐖆𐖭𐖇𐖮𐖈𐖯𐖉𐖰𐖊𐖱𐖌𐖳𐖍𐖴",
+  "𐖎𐖵𐖏𐖶𐖐𐖷𐖑𐖸𐖒𐖹𐖔𐖻𐖕𐖼𐲀𐳀𐲁𐳁𐲂𐳂𐲃𐳃𐲄𐳄𐲅𐳅𐲆𐳆𐲇𐳇𐲈𐳈𐲉𐳉𐲊𐳊𐲋𐳋𐲌𐳌𐲍𐳍𐲎𐳎𐲏𐳏𐲐𐳐𐲑𐳑𐲒𐳒𐲓𐳓𐲔𐳔",
+  "𐲕𐳕𐲖𐳖𐲗𐳗𐲘𐳘𐲙𐳙𐲚𐳚𐲛𐳛𐲜𐳜𐲝𐳝𐲞𐳞𐲟𐳟𐲠𐳠𐲡𐳡𐲢𐳢𐲣𐳣𐲤𐳤𐲥𐳥𐲦𐳦𐲧𐳧𐲨𐳨𐲩𐳩𐲪𐳪𐲫𐳫𐲬𐳬𐲭𐳭𐲮𐳮𐲯𐳯𐲰𐳰",
+  "𐲱𐳱𐲲𐳲𐵐𐵰𐵑𐵱𐵒𐵲𐵓𐵳𐵔𐵴𐵕𐵵𐵖𐵶𐵗𐵷𐵘𐵸𐵙𐵹𐵚𐵺𐵛𐵻𐵜𐵼𐵝𐵽𐵞𐵾𐵟𐵿𐵠𐶀𐵡𐶁𐵢𐶂𐵣𐶃𐵤𐶄𐵥𐶅𑢠𑣀𑢡𑣁𑢢𑣂𑢣𑣃",
+  "𑢤𑣄𑢥𑣅𑢦𑣆𑢧𑣇𑢨𑣈𑢩𑣉𑢪𑣊𑢫𑣋𑢬𑣌𑢭𑣍𑢮𑣎𑢯𑣏𑢰𑣐𑢱𑣑𑢲𑣒𑢳𑣓𑢴𑣔𑢵𑣕𑢶𑣖𑢷𑣗𑢸𑣘𑢹𑣙𑢺𑣚𑢻𑣛𑢼𑣜𑢽𑣝𑢾𑣞𑢿𑣟",
+  "𖹀𖹠𖹁𖹡𖹂𖹢𖹃𖹣𖹄𖹤𖹅𖹥𖹆𖹦𖹇𖹧𖹈𖹨𖹉𖹩𖹊𖹪𖹋𖹫𖹌𖹬𖹍𖹭𖹎𖹮𖹏𖹯𖹐𖹰𖹑𖹱𖹒𖹲𖹓𖹳𖹔𖹴𖹕𖹵𖹖𖹶𖹗𖹷𖹘𖹸𖹙𖹹𖹚𖹺𖹛𖹻",
+  "𖹜𖹼𖹝𖹽𖹞𖹾𖹟𖹿𖺠𖺻𖺡𖺼𖺢𖺽𖺣𖺾𖺤𖺿𖺥𖻀𖺦𖻁𖺧𖻂𖺨𖻃𖺩𖻄𖺪𖻅𖺫𖻆𖺬𖻇𖺭𖻈𖺮𖻉𖺯𖻊𖺰𖻋𖺱𖻌𖺲𖻍𖺳𖻎𖺴𖻏𖺵𖻐𖺶𖻑𖺷𖻒",
+  "𖺸𖻓𞤀𞤢𞤁𞤣𞤂𞤤𞤃𞤥𞤄𞤦𞤅𞤧𞤆𞤨𞤇𞤩𞤈𞤪𞤉𞤫𞤊𞤬𞤋𞤭𞤌𞤮𞤍𞤯𞤎𞤰𞤏𞤱𞤐𞤲𞤑𞤳𞤒𞤴𞤓𞤵𞤔𞤶𞤕𞤷𞤖𞤸𞤗𞤹𞤘𞤺𞤙𞤻𞤚𞤼",
+  "𞤛𞤽𞤜𞤾𞤝𞤿𞤞𞥀𞤟𞥁𞤠𞥂𞤡𞥃",
+]) {
+  const scalars = Array.from(pairs);
+  for (let i = 0; i < scalars.length; i += 2) {
+    searchCaseMap.set(scalars[i]!, scalars[i + 1]!);
+  }
+}
+const changed = [...searchCaseMap.keys()].join("");
+const changedQueryCase = new RegExp(`[A-Z${changed}]`, "gu");
+
+export function foldPostgresSearchLiteral(text: string): string {
+  return /\P{ASCII}/u.test(text)
+    ? text.replace(changedQueryCase, (c) => searchCaseMap.get(c) ?? c.toLowerCase())
+    : foldSearchCase(text);
+}
+
+export function postgresSearchFoldMapSql(): string {
+  // Existing readers seal view definitions. Keep the map on the server, not on the wire for
+  // each excerpt or positional recheck. Match unchanged runs, not a translate scan per scalar.
+  return `CREATE VIEW openclaw_search_case_map AS SELECT
+    '${JSON.stringify(Object.fromEntries(searchCaseMap))}'::jsonb AS substitutions, '([${changed}])|([^${changed}]+)'::text AS pattern;`;
+}
+
+// The caller supplies the original spelling as fold_input.value. Trigger writes, backfills,
+// long-document rechecks and headlines all use the same one-scalar projection.
+export const postgresSearchFoldExpression = `CASE WHEN length(fold_input.value) = octet_length(fold_input.value)
+  THEN lower(fold_input.value COLLATE "C") ELSE (
+    SELECT string_agg(coalesce(substitutions ->> part[1], lower(part[2] COLLATE "C")), '' ORDER BY n)
+    FROM openclaw_search_case_map, regexp_matches(fold_input.value COLLATE "C", pattern, 'g')
+      WITH ORDINALITY AS m(part, n)) END`;
+
+export function postgresSearchFoldStorageSql(params: {
+  table: string;
+  field: string;
+  sync: string;
+  index: string;
+  transcript?: boolean;
+}): string {
+  const { table, field, sync, index } = params;
+  const split = normalizedSearchWords(`NEW.${field}`);
+  // Updating only the new derived column backfills it without firing existing source triggers.
+  return `ALTER TABLE ${table} ADD COLUMN openclaw_search_folded tsvector;
+CREATE FUNCTION ${sync}() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+DECLARE
+  config regconfig := format('%I.%I', TG_TABLE_SCHEMA, '${searchConfig}')::regconfig;
+  words text := (SELECT ${postgresSearchFoldExpression} FROM (VALUES (${split})) AS fold_input(value));
+BEGIN
+  ${params.transcript ? transcriptVectorAssignment("openclaw_search_folded") : "NEW.openclaw_search_folded := to_tsvector(config, words);"}
+  RETURN NEW;
+END $$;
+CREATE TRIGGER ${sync} BEFORE INSERT OR UPDATE OF ${field}, openclaw_search_folded ON ${table} FOR EACH ROW EXECUTE FUNCTION ${sync}();
+UPDATE ${table} SET openclaw_search_folded = NULL;
+CREATE INDEX ${index} ON ${table} USING gin(openclaw_search_folded);`;
+}
+
+/** The index vector expression; `config` and `field` are already-rendered SQL. */
 export function postgresSearchVectorSql(
   config: string,
   field: string,
@@ -29,16 +145,19 @@ export function postgresSearchVectorSql(
   return `to_tsvector(${config}::regconfig, ${words})`;
 }
 // Only the vector conversion may fail without rolling back the transcript write.
+function transcriptVectorAssignment(column: "openclaw_search" | "openclaw_search_folded"): string {
+  return `BEGIN
+    NEW.${column} := to_tsvector(config, words);
+  EXCEPTION WHEN program_limit_exceeded THEN
+    NEW.${column} := NULL;
+  END;`;
+}
 export const postgresTranscriptSearchFunctionSql = `CREATE OR REPLACE FUNCTION "session_transcript_fts_search_sync"() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   config regconfig := format('%I.%I', TG_TABLE_SCHEMA, '${searchConfig}')::regconfig;
   words text := ${normalizedSearchWords('NEW."text"')};
 BEGIN
-  BEGIN
-    NEW.openclaw_search := to_tsvector(config, words);
-  EXCEPTION WHEN program_limit_exceeded THEN
-    NEW.openclaw_search := NULL;
-  END;
+  ${transcriptVectorAssignment("openclaw_search")}
   RETURN NEW;
 END $$;`;
 /**
@@ -268,7 +387,7 @@ export function postgresSearchSql(
   shared: { text?: boolean; vector?: boolean } = {},
   decoderVersion: 1 | 2 = 1,
   vectorSearchVersion: 1 | 2 = 1,
-  textSearchVersion: 1 | 2 = 1,
+  textSearchVersion: PostgresTextSearchVersion = 1,
   builtinAgentVersion = 0,
 ): string {
   const ext = pgSearchName(schema.extensionSchema ?? "public");
@@ -278,6 +397,9 @@ export function postgresSearchSql(
   if (Object.keys(schema.text ?? {}).length && !shared.text) {
     statements.push(`CREATE TEXT SEARCH CONFIGURATION ${config} (COPY = pg_catalog.simple);
 ALTER TEXT SEARCH CONFIGURATION ${config} ALTER MAPPING FOR hword, hword_part, word, numword, numhword, hword_numpart WITH ${ext}.unaccent, pg_catalog.simple;`);
+    if (textSearchVersion === 3) {
+      statements.push(postgresSearchFoldMapSql());
+    }
   }
   for (const index of Object.values(schema.text ?? {})) {
     if (!index.postgres || index.fields.length !== 1) {
@@ -288,7 +410,7 @@ ALTER TEXT SEARCH CONFIGURATION ${config} ALTER MAPPING FOR hword, hword_part, w
     const keepOversizedTranscript =
       builtinAgentVersion >= AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION &&
       index.table === "session_transcript_fts";
-    if (textSearchVersion === 2) {
+    if (textSearchVersion !== 1) {
       const trigger = postgresSearchTextTriggerSql({
         table,
         field,
@@ -310,6 +432,17 @@ UPDATE ${table} SET ${backfill};`);
     statements.push(
       `CREATE INDEX ${pgSearchName(`${index.table}_search_gin`)} ON ${table} USING gin(openclaw_search);`,
     );
+    if (textSearchVersion === 3) {
+      statements.push(
+        postgresSearchFoldStorageSql({
+          table,
+          field,
+          sync: pgSearchName(`${index.table}_fold_sync`),
+          index: pgSearchName(`${index.table}_fold_gin`),
+          transcript: keepOversizedTranscript,
+        }),
+      );
+    }
     if (index.postgres.mode === "trigram") {
       statements.push(
         `CREATE INDEX ${pgSearchName(`${index.table}_trgm_gin`)} ON ${table} USING gin(${field} ${ext}.gin_trgm_ops);`,
@@ -356,7 +489,11 @@ ${project};`);
   return statements.join("\n");
 }
 
-export function rebuildPostgresSearch(db: PostgresSqlConnection, schema: SearchSchema): void {
+export function rebuildPostgresSearch(
+  db: PostgresSqlConnection,
+  schema: SearchSchema,
+  textSearchVersion?: PostgresTextSearchVersion,
+): void {
   assertPostgresSearchAdmitted(db, schema);
   if (!db.isTransaction) {
     throw new Error("Search rebuild requires the owner's transaction");
@@ -365,6 +502,9 @@ export function rebuildPostgresSearch(db: PostgresSqlConnection, schema: SearchS
     () => {
       for (const index of Object.values(schema.text ?? {})) {
         db.exec(`REINDEX INDEX ${pgSearchName(`${index.table}_search_gin`)}`);
+        if (textSearchVersion === 3) {
+          db.exec(`REINDEX INDEX ${pgSearchName(`${index.table}_fold_gin`)}`);
+        }
         if (index.postgres?.mode === "trigram") {
           db.exec(`REINDEX INDEX ${pgSearchName(`${index.table}_trgm_gin`)}`);
         }

@@ -886,7 +886,7 @@ async function runGatewaySmoke(initialOptions, probe, successMessage, isolatedSt
 async function assertBaseGatewayProbes(options) {
   await assertHttpOk(options.port, "/healthz");
   await assertReadyzProbe(options);
-  assertGatewayHealthPayload(await retryRpcCall("health", {}, options));
+  assertGatewayHealthPayload(await retryRpcCall("health", { probe: true }, options));
 }
 
 async function runManifestProbes(plan, options) {
@@ -1017,7 +1017,7 @@ async function runWatchdog(options) {
     );
   }
   assertGatewayHealthPayload(
-    await retryRpcCall("health", {}, options),
+    await retryRpcCall("health", { probe: true }, options),
     `${options.pluginId} watchdog health`,
   );
   assertGatewayLogNotTruncated(options.logPath);

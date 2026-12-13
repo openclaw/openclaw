@@ -95,7 +95,6 @@ type OwnedPreparationParameters = PreparationParameters &
     | "inspection"
     | "snapshotPublication"
   >;
-/** Artifacts keep separate capture custody and share their owner's preparation isolate. */
 export async function preparePluginGenerationArtifact(
   params: PreparationParameters,
 ): Promise<PreparedPluginGenerationArtifact> {
@@ -104,7 +103,6 @@ export async function preparePluginGenerationArtifact(
   );
   const admission = nativeAdmissionStateFor();
   const rootDir = path.resolve(params.rootDir);
-  // Published snapshots already own immutable bytes; rebuild their runtime owner independently.
   const source = params.sourceSnapshot
     ? undefined
     : await retainPreparedPluginGenerationSource(
@@ -131,8 +129,6 @@ export async function preparePluginGenerationArtifact(
     sourceCustodyId: source?.captureId,
     sourceCustodyDigest: source?.sourceDigest,
   });
-  // The worker transfers retained bytes, not an executable graph of RPC methods.
-  // Resolution, lazy acquisition and host aliases all stay in the consuming isolate.
   const assertAvailable = params.independentOperationSource ? undefined : prepared.assertAvailable;
   let custody: PluginSourceCustodyFork;
   if (params.independentOperationSource) {
@@ -179,8 +175,6 @@ export async function preparePluginGenerationArtifact(
       resolveInput,
       "caller",
     );
-  // This async owner joins failed reconstruction cleanup below; generators must
-  // not synchronously dispose retained custody through the worker transport.
   const steps = custody.source.frozenSource
     ? createPluginFrozenGenerationSteps(custody.source.frozenSource, create, "caller")
     : create();
@@ -197,6 +191,9 @@ export async function preparePluginGenerationArtifact(
       assertAvailable?.();
       step = advance();
     }
+    if (source && step.value.sourceDigest !== source.sourceDigest) {
+      throw new Error("Plugin source custody digest changed during preparation");
+    }
     await settlePluginNativeAdmissionState(admission);
     return {
       artifact: step.value,
@@ -210,7 +207,6 @@ export async function preparePluginGenerationArtifact(
   }
 }
 
-/** Capture unexecuted installation source; publication authority remains with the caller. */
 export async function preparePluginSourceSnapshot(params: {
   rootDir: string;
   stateDir: string;
@@ -230,7 +226,6 @@ export async function preparePluginSourceSnapshot(params: {
   );
 }
 
-/** Inspect exact captured inputs without blocking the host or evaluating plugin code. */
 export async function inspectPluginSourceDependenciesAsync(
   entries: Parameters<typeof inspectPluginSourceDependencies>[0],
   boundary?: Parameters<typeof inspectPluginSourceDependencies>[1],
@@ -378,10 +373,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         if (pending) {
           await (drained ??= createDeferredCore()).promise;
         }
-        // Retained artifacts and recovery leases belong to the worker; dispose
-        // them before the pool joins its physical execution lifetime.
         await pool.closeResources(String(captureId));
-        // Also release when construction failed before the pool registered custody.
         await releaseRoot();
         shared.clients.delete(captureId);
         if (!shared.clients.size) {
@@ -399,12 +391,10 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   const codec = new GenerationCodec(
     (handle, args, asynchronous, sourceCapture, disposal) => {
       if (disposal && (closing || shared.retired)) {
-        // Once the worker has exited, only the host can finish releasing this capture.
         const cleanup = close();
         if (asynchronous) {
           return cleanup;
         }
-        // The preparation owner joins this same promise and reports any failure.
         void cleanup.catch(() => {});
         return undefined;
       }
@@ -434,7 +424,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     resources = reply.resources;
     codec.releaseReceivedHandles(reply.released ?? []);
     if ("error" in reply) {
-      // Reload recovery distinguishes unavailable old source from fatal preparation errors.
       const error =
         reply.error.name === "PluginSourceRecoveryUnavailableError"
           ? new PluginSourceRecoveryUnavailableError(undefined)
@@ -488,8 +477,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
         {
-          // Capture cost scales with package size and filesystem latency. Its owner
-          // controls retirement; an arbitrary deadline can reject healthy plugins.
           ...(command.operation === "capture" || sourceCapture ? {} : { timeoutMs: 120_000 }),
           progressSignal: waitSignal,
           transferList: (value) =>
@@ -498,8 +485,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       );
       pendingNativeLoads.clear();
       const value = accept(await task.result, metrics);
-      // Async preparation/disposal joins the captured admission owner. Sync lazy
-      // imports only queue facts, so they cannot block the host's async writes.
       await settlePluginNativeAdmissionState(admission);
       return value;
     } finally {
@@ -537,11 +522,8 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
         | { status: "rejected"; error: unknown };
     }): T => {
       for (;;) {
-        // A reply arriving during service must invalidate the subsequent wait.
         const observed = Atomics.load(waitSignal, 0);
         operation.service();
-        // A sibling capture can precede this synchronous call. Service its callbacks
-        // and release completed tasks without waiting for host promise continuations.
         shared.service();
         const outcome = operation.read();
         if (outcome.status === "fulfilled") {
@@ -556,8 +538,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
     try {
       task = shared.startTask(
         { ...command, nativeLoads: [...pendingNativeLoads] },
-        // Recovery and custody copies have the same owner-controlled lifetime as
-        // initial capture. Keep ordinary synchronous methods bounded.
         { progressSignal: waitSignal, ...(sourceCapture ? {} : { timeoutMs: 30_000 }) },
       );
       pendingNativeLoads.clear();
@@ -612,7 +592,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       snapshotPublication: params.snapshotPublication,
       callbackPort: port2,
       admission: {
-        // Each selected package keeps its own admission authority; dependencies share indexes.
         owners: new Map([...admission.owners].filter(([rootDir]) => admissionRoots.has(rootDir))),
         managedRoots: admission.managedRoots,
         receipts: new Map(
@@ -630,7 +609,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       captureId,
       close,
       retainNative: (native: PluginSourceCustodyFork["source"]["native"]) => {
-        // A decoded native lease also belongs to this session on unexpected exit.
         transferredNative = native;
       },
       assertAvailable: () => {
@@ -638,7 +616,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
           throw new Error("Plugin preparation worker has closed");
         }
         if (shared.retired) {
-          // A closed pool can no longer provide the captured source for rollback.
           throw new PluginSourceRecoveryUnavailableError(
             new Error("Plugin preparation worker has closed"),
           );

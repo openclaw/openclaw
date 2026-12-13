@@ -185,13 +185,11 @@ export function createWorkerSessionToolExecutor(
     if (!surface || !toolRuntime) {
       throw new Error("Worker tool surface is unavailable");
     }
-    const authorizedTools = surface.tools
-      .map((tool) => tool.definition.name)
-      .filter((name) =>
+    const authorizedTools = [
+      ...toolRuntime.getInheritedToolNames((name) =>
         params.placements.isWorkerTurnToolAuthorized(operation.source.turnClaim, name),
-      );
-    // Workspace-dependent capabilities inherit policy, not the parent's availability.
-    authorizedTools.push(...toolRuntime.getAdditionalInheritedToolNames());
+      ),
+    ];
     const gatewayCall: InProcessGatewayCaller = async <T = Record<string, unknown>>(
       method: string,
       requestParams: Record<string, unknown>,

@@ -36,6 +36,45 @@ function catalog(ids: string[], details: Partial<SessionCatalogHost> = {}): Sess
   };
 }
 
+it.each([false, true])("replays overlapping pages (last request fails: %s)", async (fail) => {
+  const first = catalog(["a"], { nextCursor: "second" });
+  const second = catalog(["a", "b", "b"], { nextCursor: "third" });
+  const third = catalog(["a", "b", "c"]);
+  const previous = catalog(["old"], { nextCursor: "resume" });
+  const rootRows = Object.freeze(first.hosts[0]!.sessions);
+  const previousRows = Object.freeze(previous.hosts[0]!.sessions);
+  let request = 0;
+  const [result] = await refetchExpandedSessionCatalogPages({
+    catalogs: [first],
+    previousCatalogs: [previous],
+    client: createTestGatewayClient(() => {
+      request += 1;
+      if (request === 1) {
+        return { catalogs: [second] };
+      }
+      if (fail) {
+        throw new Error("Unavailable");
+      }
+      return { catalogs: [third] };
+    }),
+    agentId: "main",
+    pageDepths: new Map([[sessionCatalogHostKey(first.id, "gateway:local"), 2]]),
+    isCurrent: () => true,
+    canRequestPage: () => true,
+  });
+  const host = result!.hosts[0]!;
+  if (fail) {
+    expect(host.error?.code).toBe("UNAVAILABLE");
+    expect(host.sessions).toBe(previousRows);
+    expect(host.nextCursor).toBe("resume");
+    return;
+  }
+  expect(host.sessions.map((row) => row.threadId)).toEqual(["a", "b", "b", "c"]);
+  expect(host.sessions[0]).toBe(rootRows[0]);
+  expect(host.sessions[1]).toBe(second.hosts[0]!.sessions[1]);
+  expect(host.sessions[2]).toBe(second.hosts[0]!.sessions[2]);
+});
+
 it.each([
   ["host", "DISCOVERY_TRUNCATED"],
   ["catalog", "DISCOVERY_TRUNCATED"],

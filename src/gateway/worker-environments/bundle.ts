@@ -5,6 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import * as tar from "tar/raw";
+import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { sha256File } from "../../infra/directory-durability.js";
 import { FsSafeError, root } from "../../infra/fs-safe.js";
@@ -98,16 +99,6 @@ function resolvePackageRoot(packageRoot: string | undefined): string {
     throw new Error("Unable to locate the running OpenClaw package root for worker bundling");
   }
   return resolved;
-}
-
-async function isReleasedPackageInstall(packageRoot: string): Promise<boolean> {
-  const entries = new Set(await fs.readdir(packageRoot));
-  return (
-    !entries.has(".git") &&
-    !entries.has("pnpm-lock.yaml") &&
-    !entries.has("bun.lock") &&
-    !entries.has("bun.lockb")
-  );
 }
 
 type NpmPackageIdentity = {
@@ -255,7 +246,7 @@ async function verifyPublishedNpmRelease(params: {
     }
     return published.integrity;
   } finally {
-    await fs.rm(temporaryRoot, { recursive: true, force: true });
+    await nativeWorktreeFilesystem.remove(temporaryRoot, { commitGuard: () => {} });
   }
 }
 
@@ -393,7 +384,11 @@ async function pruneWorkerBundleCache(params: {
       if (entry.staging ? !stats.isDirectory() : !stats.isFile()) {
         continue;
       }
-      await fs.rm(target, { recursive: entry.staging, force: true });
+      if (entry.staging) {
+        await nativeWorktreeFilesystem.remove(target, { commitGuard: () => {} });
+      } else {
+        await fs.rm(target, { force: true });
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         params.onError?.(error);
@@ -481,7 +476,7 @@ export async function prepareWorkerBundle(
       tarballPath,
     };
   } finally {
-    await fs.rm(stagingRoot, { recursive: true, force: true });
+    await nativeWorktreeFilesystem.remove(stagingRoot, { commitGuard: () => {} });
   }
 }
 
@@ -603,8 +598,10 @@ export async function resolveWorkerNpmInstallationArtifact(params: {
     );
   }
   const packageRoot = resolvePackageRoot(params.packageRoot);
-  const packageInstall = await isReleasedPackageInstall(packageRoot);
-  if (!packageInstall) {
+  const entries = await fs.readdir(packageRoot);
+  if (
+    [".git", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((marker) => entries.includes(marker))
+  ) {
     throw new Error(
       "Worker npm install requires the gateway to run from a packaged release install",
     );

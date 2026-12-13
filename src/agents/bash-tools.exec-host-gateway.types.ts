@@ -14,6 +14,7 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   title?: string;
   /** Released scratch-bound grants only; never sent to approval creation. */
   legacyScratchRequestedEnv?: Record<string, string>;
+  hostAddedEnvKeys?: readonly string[];
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   durable?: DurableExecOptions;
   githubProfileDir?: string;

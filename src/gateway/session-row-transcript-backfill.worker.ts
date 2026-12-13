@@ -107,10 +107,14 @@ function readSessionRowPreviewEventsFromProjection(
   return events.toSorted((left, right) => left.eventSeq - right.eventSeq).map(({ event }) => event);
 }
 
-/** Read and persist bounded derived facts in the existing writer's transaction. */
-export function backfillSessionRowTranscriptFieldsInDatabase(
-  database: OpenClawAgentDatabase,
+/** Read bounded derived row facts in the caller's existing transaction. */
+export function readSessionRowTranscriptFieldsInDatabase(
+  database: CurrentTranscriptProjection["database"],
   params: SessionRowTranscriptReadParams,
+  persist?: (
+    fields: SessionRowTranscriptProjection,
+    updatedAt: CurrentTranscriptProjection["version"]["updatedAt"],
+  ) => void,
 ): SessionRowTranscriptProjection | undefined {
   const transcriptScope = { ...params, agentId: params.storeAgentId ?? params.agentId };
   try {
@@ -153,18 +157,7 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
             break;
           }
         }
-        preserveSessionEntryCacheAcrossWrite(database, () => {
-          executeSqliteQuerySync(
-            database.db,
-            getSessionKysely(database.db)
-              .updateTable("session_windows")
-              .set({
-                row_transcript_json: JSON.stringify(fields),
-                row_transcript_updated_at: projection.version.updatedAt,
-              })
-              .where("session_id", "=", params.sessionId),
-          );
-        });
+        persist?.(fields, projection.version.updatedAt);
         return fields;
       },
       { transaction: database },
@@ -179,4 +172,25 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
     }
     throw error;
   }
+}
+
+/** Read and persist bounded derived facts in the existing writer's transaction. */
+export function backfillSessionRowTranscriptFieldsInDatabase(
+  database: OpenClawAgentDatabase,
+  params: SessionRowTranscriptReadParams,
+): SessionRowTranscriptProjection | undefined {
+  return readSessionRowTranscriptFieldsInDatabase(database, params, (fields, updatedAt) =>
+    preserveSessionEntryCacheAcrossWrite(database, () => {
+      executeSqliteQuerySync(
+        database.db,
+        getSessionKysely(database.db)
+          .updateTable("session_windows")
+          .set({
+            row_transcript_json: JSON.stringify(fields),
+            row_transcript_updated_at: updatedAt,
+          })
+          .where("session_id", "=", params.sessionId),
+      );
+    }),
+  );
 }

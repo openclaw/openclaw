@@ -70,6 +70,8 @@ export type GatewayServerOptions = {
     import("../infra/gateway-lock.js").GatewayLockHandle,
     "assertDatabaseAccess" | "markListening"
   >;
+  /** Internal, in-memory owner projection captured at Gateway startup. */
+  getSecretsStoreOwnerId?: () => string | undefined;
   /** Internal, closure-bound host authority. Direct servers have no native lifecycle owner. */
   hostLifecycle?: GatewayHostLifecycle;
   /** Internal startup ownership; direct callers own their awaited startup work. */
@@ -134,6 +136,8 @@ export type GatewayServerOptions = {
   startupConfigSnapshotRead?: import("../config/io.js").ReadConfigFileSnapshotWithPluginMetadataResult & {
     databaseEngineSelection?: import("../infra/database-engine/context.js").DatabaseEngineSelection;
   };
+  /** Obsolete recovery files selected during preflight, to unlink after readiness. */
+  pruneRecoveryImages?: import("../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup;
   /** Restart request override; direct servers fail closed on restart-required reloads. */
   hotReloadRecovery?: GatewayRestartEmitter;
 };

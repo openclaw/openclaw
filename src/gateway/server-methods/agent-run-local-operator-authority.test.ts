@@ -372,7 +372,7 @@ it("keeps the request's invocation lifetime when it admits an authless local soc
           authPolicy: { authMethod: "none" },
           internal: { isLocalClient: true },
         } as never,
-        context: { getRuntimeConfig: () => ({}) },
+        context: { getRuntimeConfig: () => ({ gateway: { auth: { mode: "none" } } }) },
         invocationAuthority: {
           assertCurrent: () => invocation.signal.throwIfAborted(),
           signal: invocation.signal,

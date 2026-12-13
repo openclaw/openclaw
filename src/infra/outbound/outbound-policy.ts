@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -73,7 +74,6 @@ export function resolveEffectiveMessageToolsConfig(params: {
     return globalConfig;
   }
   const crossContext = mergeMessagePolicy(globalConfig?.crossContext, agentConfig.crossContext);
-  // Agent message-tool policy is an override layer; nested policy groups must merge independently.
   return {
     ...globalConfig,
     ...agentConfig,
@@ -103,9 +103,6 @@ export function resolveAllowedMessageActions(params: {
   return normalized.length > 0 ? normalized : undefined;
 }
 
-/**
- * Rejects disabled message actions before channel-specific send handling runs.
- */
 export function enforceMessageActionAllowlist(params: {
   cfg: OpenClawConfig;
   agentId?: string | null;
@@ -122,9 +119,6 @@ export function enforceMessageActionAllowlist(params: {
   );
 }
 
-/**
- * Enforces source-provider policy independently of channel/thread target availability.
- */
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
   action: ChannelMessageActionName;
@@ -138,13 +132,10 @@ export function enforceCrossContextPolicy(params: {
   }
 
   const messageConfig = resolveEffectiveMessageToolsConfig(params);
-  // Doctor moves the shipped allowCrossContextSend flag into this canonical policy.
-  // Runtime must not keep a second legacy interpretation path here.
   const currentProvider = params.toolContext?.currentChannelProvider;
   const allowWithinProvider = messageConfig?.crossContext?.allowWithinProvider !== false;
   const allowAcrossProviders = messageConfig?.crossContext?.allowAcrossProviders !== false;
 
-  // Provider mismatch is stronger than target mismatch; normalize targets only within one provider.
   if (currentProvider && currentProvider !== params.channel) {
     if (!allowAcrossProviders) {
       throw new MessageActionDeniedError(
@@ -173,10 +164,21 @@ export function enforceCrossContextPolicy(params: {
       : ["to", "channelId"];
   let target: string | undefined;
   for (const key of targetKeys) {
-    if (typeof params.args[key] === "string") {
-      target = params.args[key];
+    target = normalizeOptionalString(params.args[key]);
+    if (target) {
       break;
     }
+  }
+  const threadId = normalizeOptionalString(params.args.threadId);
+  if (
+    threadId &&
+    (params.action === "send" || params.action === "poll" || params.action === "thread-reply")
+  ) {
+    target =
+      getChannelPlugin(params.channel)?.threading?.resolveCurrentChannelId?.({
+        to: target ?? currentTarget,
+        threadId,
+      }) ?? target;
   }
   if (
     !target ||
@@ -202,7 +204,6 @@ export async function buildCrossContextDecoration(params: {
 }): Promise<CrossContextDecoration | null> {
   const currentTarget =
     params.toolContext?.currentChannelId ?? params.toolContext?.currentMessagingTarget;
-  // Direct tool sends are authored for their destination, not forwarded from a bound context.
   if (
     !currentTarget ||
     params.toolContext?.skipCrossContextDecoration ||
@@ -223,7 +224,6 @@ export async function buildCrossContextDecoration(params: {
       targetId: currentTarget,
       accountId: params.accountId ?? undefined,
     })) ?? currentTarget;
-  // Don't force group formatting here; currentChannelId can be a DM or a group.
   const originLabel = formatTargetDisplay({
     channel: params.channel,
     target: currentTarget,

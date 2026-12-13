@@ -17,6 +17,7 @@ import {
   extractGatewayMessageText,
 } from "./gateway-log-sentinel.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
+import { hasPendingQaRolloutWait } from "./restart-checkpoint-rollout.js";
 import { findSubagentHandoffReply } from "./subagent-handoff-reply.js";
 import type { QaSkillStatusEntry, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 import {
@@ -65,6 +66,7 @@ type QaSessionTranscriptSummaryOptions = {
   afterEventCursor?: number;
   allowEmpty?: boolean;
   includeCodeModeControl?: boolean;
+  codexCheckpoint?: { resumeCursor?: number };
   pendingCodeModeExecNeedle?: string;
   probeText?: string;
 };
@@ -523,11 +525,12 @@ async function waitForRestartCheckpoint(
         readSessionTranscriptSummary(env, sessionKey, {
           probeText,
           pendingCodeModeExecNeedle: needle,
+          codexCheckpoint: env.runtimeId === "codex" ? { resumeCursor } : undefined,
         })
           .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
           .catch(() => undefined),
       resolveQaLiveTurnTimeoutMs(env, 180_000),
-      50,
+      env.runtimeId === "codex" ? 1_000 : 50,
     );
   } catch {
     const trace = await readQaSessionTranscriptEvents(env, sessionKey)
@@ -581,6 +584,44 @@ async function readSessionTranscriptSummary(
   );
   if (selectedEvents.length === 0) {
     return summary;
+  }
+  if (options.codexCheckpoint && pendingCodeModeExecNeedle && !summary.hasPendingCodeModeWait) {
+    const boundary = events.findLastIndex((event) =>
+      isTurnBoundary(readSessionTranscriptEventMessage(event)),
+    );
+    const prompt = readSessionTranscriptEventMessage(events[boundary]);
+    const meta = readOpenClawMeta(prompt);
+    const turnId =
+      typeof meta?.mirrorIdentity === "string" &&
+      /^([^:]+):prompt$/u.exec(meta.mirrorIdentity)?.[1];
+    if (
+      (options.codexCheckpoint.resumeCursor === undefined
+        ? summary.userMessageCount === 1
+        : boundary + 1 === options.codexCheckpoint.resumeCursor) &&
+      prompt?.role === "user" &&
+      meta?.mirrorOrigin === "codex-app-server" &&
+      turnId
+    ) {
+      for (const event of events.toReversed()) {
+        const message = readSessionTranscriptEventMessage(event);
+        if (
+          readOpenClawMeta(message)?.mirrorOrigin !== "codex-app-server" ||
+          typeof message?.idempotencyKey !== "string"
+        ) {
+          continue;
+        }
+        const threadId = /^codex-app-server:([0-9a-f-]{36}):/u.exec(message.idempotencyKey)?.[1];
+        if (threadId) {
+          summary.hasPendingCodeModeWait = await hasPendingQaRolloutWait(
+            env.gateway.tempRoot,
+            threadId,
+            turnId,
+            pendingCodeModeExecNeedle,
+          );
+          break;
+        }
+      }
+    }
   }
   const probeText = options.probeText?.trim();
   let cutoff: unknown;

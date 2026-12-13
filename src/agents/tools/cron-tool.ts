@@ -13,7 +13,7 @@ import {
 } from "../../cron/stream-exec-authority.js";
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { GatewayClientRequestError } from "../../gateway/client.js";
+import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -550,7 +550,17 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               }
               return mutationResult(
                 await withCreatorAuthorityProvenance(resolvedAuthority, () =>
-                  callGateway("cron.add", gatewayOpts, job),
+                  callGateway("cron.add", gatewayOpts, job).catch((error: unknown) => {
+                    if (
+                      isGatewayProtocolResponseError(error) &&
+                      error.gatewayCode === "INVALID_REQUEST" &&
+                      isRecord(error.details) &&
+                      error.details.mutationAccepted === false
+                    ) {
+                      slot?.release();
+                    }
+                    throw error;
+                  }),
                 ),
               );
             }

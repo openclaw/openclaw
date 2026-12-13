@@ -83,7 +83,6 @@ let readInstallRecords: (typeof import("../plugins/installed-plugin-index-record
 
 beforeEach(async () => {
   resetPluginsCliTestState();
-  // Derive metadata from the config-sensitive registry, not the shared enabled-artifact snapshot.
   const metadata = await vi.importActual<typeof import("../plugins/plugin-metadata-snapshot.js")>(
     "../plugins/plugin-metadata-snapshot.js",
   );

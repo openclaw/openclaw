@@ -12,7 +12,6 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
-import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -49,7 +48,6 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  // Only agent-turn jobs pick a model; system-event turns keep the session's fallback policy.
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
   const modelFallbackAvailability = resolveModelFallbackAvailability({
@@ -101,18 +99,10 @@ export function buildRunEntrySelection(
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
     cyberAccessProgram: run.cyberAccessProgram,
-    userLockedAuthProfileId:
-      run.scheduledAutomation && !followsSessionInferenceAccount(run.scheduledAutomation.job)
-        ? run.scheduledAutomation.job.inferenceBinding?.source === "user"
-          ? run.scheduledAutomation.job.inferenceBinding.profileId
-          : undefined
-        : run.authProfileIdSource === "user"
-          ? run.authProfileId
-          : undefined,
+    userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
   };
 }
 
-/** Prepare the selected candidate's input before placement can bypass local model resolution. */
 export async function resolveRunModelHasVision(params: {
   run: FollowupRun["run"];
   provider: string;
@@ -151,17 +141,13 @@ export async function resolveRunModelHasVision(params: {
   return modelSupportsInput(findModelInCatalog(catalog, provider, model), "image");
 }
 
-/** Project prepared turn facts shared by the CLI and embedded runtime adapters. */
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
   const { turn } = params;
-  // Add guidance after queue summarization so overflow cannot discard it.
   const prompt = isExecCompletionInputProvenance(turn.followupRun.run.inputProvenance)
     ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
-      // One turn can carry several batched results; keep the guidance count-neutral.
       "Treat each completion result above as an internal continuation, not a new user request. " +
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
       "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
-      // A result-required turn rejects silence, so offering it only forces a retry or fallback.
       (resolveFollowupReplyExpectation({
         queued: turn.followupRun,
         config: turn.followupRun.run.config,
@@ -218,7 +204,6 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
   } satisfies Partial<RunEmbeddedAgentInternalParams>;
 }
 
-/** Carry the same session-selected facts while each adapter owns runtime and route overrides. */
 export function buildReplyRunStateParams(run: FollowupRun["run"]) {
   return {
     sessionFile: run.sessionFile,
@@ -235,6 +220,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     requesterOrigin: run.requesterOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
+    ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: run.terminalReplyExpectation,

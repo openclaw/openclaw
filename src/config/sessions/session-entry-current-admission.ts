@@ -32,6 +32,7 @@ function decodeSessionEntryCurrentFacts(
     return {
       ...(deviceFolder ? { deviceFolder } : {}),
       sessionId: value.sessionId,
+      lifecycleRevision: value.lifecycleRevision,
       createdVia: value.createdVia,
       clientCapabilities: Array.isArray(value.clientCapabilities)
         ? value.clientCapabilities.filter((cap): cap is string => typeof cap === "string")
@@ -67,7 +68,6 @@ function decodeSessionEntryCurrentFacts(
   };
 }
 
-/** Evaluate the caller's policy against the native request's facts before its ordinary grant. */
 export function assertSessionEntryCurrentAdmission(
   request: SqliteWorkerAdmissionRequest,
   check: SessionEntryCurrentCheck | undefined,
@@ -99,7 +99,6 @@ export function assertSessionEntryCurrentAdmission(
   return { ...request, facts: facts.domainFacts };
 }
 
-/** Unwrap the worker's nested reads before evaluating a predicate over the complete cohort. */
 export function assertSessionEntriesCurrentAdmission(
   request: SqliteWorkerAdmissionRequest,
   check: SessionEntriesCurrentCheck | undefined,

@@ -9,7 +9,6 @@ export const AGENT_CREATION_OPERATIONS_SQL = extractSqliteTableSchema(
   { endMarker: "-- END SESSION CREATION OPERATIONS", includeEndMarker: false },
 );
 
-/** Keep pre-receipt admission and rollback witnesses at their original schema. */
 export function withoutAgentCreationOperations(schema: string): string {
   return schema.replace(
     `${AGENT_CREATION_OPERATIONS_SQL}-- END SESSION CREATION OPERATIONS\n\n`,
@@ -17,8 +16,6 @@ export function withoutAgentCreationOperations(schema: string): string {
   );
 }
 
-// Agent40 also adopts the SQLite-only deletion indexes deferred by the PostgreSQL generator.
-// Strip all four objects when admitting a pre40 sealed catalog.
 const postgresObjects =
   /CREATE TABLE "session_creation_operations" \([\s\S]*?\n\);|CREATE INDEX "idx_agent_(?:session_creation_operations_expiry|session_input_completions_session_key|conversation_deliveries_source_session)"[^;]+;/gu;
 

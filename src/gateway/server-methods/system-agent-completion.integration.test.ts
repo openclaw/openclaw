@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { assert, expect, it } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
@@ -18,6 +19,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import { prepareExecApprovalPresentation } from "../../infra/approval-presentation.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
@@ -141,8 +143,18 @@ it("returns an approved change after its requesting run ends before result deliv
               });
               const tool = tools.find((entry) => entry.name === "openclaw");
               assert(tool);
+              const value = "x".repeat(650) + "\u202E_COMPLETE_PROPOSAL_END";
+              const proposalHash = createHash("sha256")
+                .update(
+                  JSON.stringify({
+                    kind: "config-set",
+                    path: "messages.responsePrefix",
+                    value: JSON.stringify(value),
+                  }),
+                )
+                .digest("hex");
               const pending = tool.execute("approve-config-change", {
-                message: "config set logging.level debug",
+                message: `config set messages.responsePrefix ${JSON.stringify(value)}`,
                 sessionId: "approved-result",
               });
               try {
@@ -156,13 +168,28 @@ it("returns an approved change after its requesting run ends before result deliv
                 );
                 const [record] = await manager.listPendingRecords();
                 assert(record);
-                expect(record.request.command).toContain("logging.level");
+                expect(record.request.description).toContain(JSON.stringify(value));
+                expect(record.request.proposalHash).toBe(proposalHash);
+                const presentation = prepareExecApprovalPresentation(
+                  "system-agent",
+                  record.request,
+                  record.request.allowedDecisions,
+                );
+                expect(presentation).toMatchObject({
+                  kind: "system-agent",
+                  proposalHash,
+                  description: expect.stringMatching(/… \[truncated; review full request\]$/u),
+                });
+                expect(
+                  JSON.parse(await fs.readFile(fixture.configPath, "utf8")).messages
+                    ?.responsePrefix,
+                ).toBeUndefined();
                 await manager.resolve(record.id, "allow-once", "human-operator");
                 const result = await pending;
                 expect(applied).toBe(true);
                 expect(
-                  JSON.parse(await fs.readFile(fixture.configPath, "utf8")).logging.level,
-                ).toBe("debug");
+                  JSON.parse(await fs.readFile(fixture.configPath, "utf8")).messages.responsePrefix,
+                ).toBe(value);
                 expect(result.details).toMatchObject({
                   reply: expect.stringContaining("done: config.set"),
                 });

@@ -134,6 +134,7 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       configuredMcpDynamicSurface: attemptTools.configuredMcp !== undefined,
       configuredMcpOwnershipVersion: attemptTools.configuredMcpOwnershipVersion,
       nativeToolSurfaceEnabled,
+      directToolEndpoint: attemptTools.directToolEndpoint,
       nativeProviderWebSearchSupport,
       sandboxExecServerEnabled,
       sandbox,

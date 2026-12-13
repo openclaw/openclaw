@@ -36,6 +36,8 @@ const qaFlowImportLoaders: Record<string, QaFlowImportLoader> = {
     import("./live-transports/matrix/scenarios/scenario-runtime-allowbots.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-approval.js": () =>
     import("./live-transports/matrix/scenarios/scenario-runtime-approval.js"),
+  "./live-transports/matrix/scenarios/scenario-runtime-cli-room-lifecycle-proof.js": () =>
+    import("./live-transports/matrix/scenarios/scenario-runtime-cli-room-lifecycle-proof.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-config.js": () =>
     import("./live-transports/matrix/scenarios/scenario-runtime-config.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-dm.js": () =>
@@ -315,7 +317,10 @@ async function runFlowAction(
     // Value resolution may cross the deadline, so fence every callable at invocation time.
     throwIfFlowAborted(api, options);
     const restart = options.restart;
-    if (transportAction === "sendInbound" && restart?.turn === "before-inbound") {
+    if (
+      restart?.turn === "before-inbound" &&
+      (transportAction === "sendInbound" || call === "startAgentRun")
+    ) {
       restart.turn = "unknown";
     }
     const result = await callable(...args);

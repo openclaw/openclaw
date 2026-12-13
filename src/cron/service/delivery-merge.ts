@@ -1,13 +1,63 @@
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
+import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
 } from "../types.js";
+
+export function clearRetargetedCronDeliveryAccount(
+  delivery: CronDelivery | CronFailureAlert | false | undefined,
+  patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
+  before: Pick<CronDelivery, "channel"> | null,
+  after: Pick<CronDelivery, "channel"> | null,
+): boolean {
+  if (
+    delivery &&
+    delivery.accountId &&
+    patch &&
+    !("accountId" in patch) &&
+    ("channel" in patch || "to" in patch) &&
+    before?.channel &&
+    before.channel !== "last" &&
+    after?.channel &&
+    after.channel !== "last" &&
+    before.channel !== after.channel
+  ) {
+    delete delivery.accountId;
+    return true;
+  }
+  return false;
+}
+
+function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+  const prefixes = ["telegram", "tg"];
+  const from = stripPrefixes(before, prefixes);
+  const to = stripPrefixes(after, prefixes);
+  if (channel === "telegram" || from !== before || to !== after) {
+    const conversation = (rawId: string) =>
+      resolveSessionConversation({
+        channel: "telegram",
+        kind: "group",
+        rawId: stripPrefixes(rawId, ["group"]),
+      });
+    const previous = conversation(from);
+    const next = conversation(to);
+    return (
+      previous?.baseConversationId === next?.baseConversationId &&
+      (!next?.threadId || previous?.threadId === next.threadId)
+    );
+  }
+  return channel
+    ? stripPrefixes(before, [channel]) === stripPrefixes(after, [channel])
+    : before === after;
+}
 
 export function mergeCronDelivery(
   existing: CronDelivery | undefined,
@@ -32,8 +82,6 @@ export function mergeCronDelivery(
     const previousMode = next.mode;
     next.mode = patch.mode;
     if (previousMode !== next.mode && (previousMode === "webhook" || next.mode === "webhook")) {
-      // `to` has different meaning for channel targets and webhook URLs; clear
-      // it when crossing that boundary so stale destinations do not leak.
       next.to = undefined;
     }
     if (next.mode === "webhook") {
@@ -61,6 +109,15 @@ export function mergeCronDelivery(
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
+  } else if (
+    next.threadId != null &&
+    next.to &&
+    next.to !== existing?.to &&
+    (!existing?.to ||
+      next.channel !== existing.channel ||
+      !canKeepRecipientThread(existing.to, next.to, next.channel))
+  ) {
+    delete next.threadId;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
@@ -107,6 +164,8 @@ export function mergeCronDelivery(
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
+        } else if (nextFd.to !== existingFd?.to) {
+          delete nextFd.threadId;
         }
         if ("mode" in patchFd) {
           const mode = normalizeOptionalString(patchFd.mode);
@@ -136,7 +195,6 @@ export function mergeCronDelivery(
     next.completionDestination === undefined &&
     next.failureDestination === undefined
   ) {
-    // Clearing an absent override must preserve implicit detached-job delivery.
     return undefined;
   }
 
@@ -193,5 +251,5 @@ export function mergeCronFailureAlert(
     next.accountId = normalizeOptionalString(patch.accountId);
   }
 
-  return next;
+  return omitUndefinedFields(next);
 }

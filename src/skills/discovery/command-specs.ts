@@ -26,6 +26,7 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { loadPluginManifestRegistryForPluginRegistry } from "../../plugins/plugin-registry-contributions.js";
 import { isPathInsideWithRealpath } from "../../security/scan-paths.js";
 import { parseFrontmatterBool } from "../../shared/frontmatter.js";
+import { isSkillEntrySelected } from "../loading/config.js";
 import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { filterSkillEntries } from "../loading/workspace-skill-filter.js";
 import { loadVisibleSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
@@ -38,6 +39,7 @@ import type {
 } from "../types.js";
 import { resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
 import { sanitizeSkillCommandName, SKILL_COMMAND_MAX_LENGTH } from "./command-name.js";
+import { normalizeSkillFilter } from "./filter.js";
 import { recordSkillCommandFileHost } from "./skill-command-provenance.js";
 import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
 
@@ -107,6 +109,7 @@ type WorkspaceSkillCommandOptions = {
   librarySelections?: SkillSnapshot["librarySelections"];
   agentId?: string;
   skillFilter?: string[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   includeAllowlistHidden?: boolean;
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
@@ -127,7 +130,8 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
     agentSkillFilter: opts?.includeAllowlistHidden ? ("ignore" as const) : ("apply" as const),
     skillFilter: opts?.includeAllowlistHidden
       ? undefined
-      : (opts?.skillFilter ?? resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
+      : (normalizeSkillFilter(opts?.skillFilter) ??
+        resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
     gatewayOnly: opts?.gatewayOnly,
@@ -145,7 +149,7 @@ export function buildWorkspaceSkillCommandSpecs(
   const eligible = opts?.entries
     ? filterSkillEntries(opts.entries, loadOptions)
     : loadVisibleSkills(workspaceDir, loadOptions);
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, opts);
+  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
 }
 
 /** Prepares eligibility once before sharing the synchronous command assembly. */
@@ -156,21 +160,18 @@ export async function prepareWorkspaceSkillCommandSpecs(
   },
   assertCurrent?: () => void,
 ): Promise<SkillCommandSpec[]> {
-  const eligible = await prepareWorkspaceSkills(
-    workspaceDir,
-    resolveCommandSkillLoadOptions(opts),
-    assertCurrent,
-  );
+  const loadOptions = resolveCommandSkillLoadOptions(opts);
+  const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, opts);
+  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
 }
 
 function assembleWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   eligible: SkillEntry[],
+  skillFilter: readonly string[] | undefined,
   opts?: WorkspaceSkillCommandOptions,
 ): SkillCommandSpec[] {
-  const userInvocable = eligible.filter(isSkillUserInvocable);
   const used = new Set<string>();
   for (const reserved of opts?.reservedNames ?? []) {
     used.add(normalizeLowercaseStringOrEmpty(reserved));
@@ -203,7 +204,14 @@ function assembleWorkspaceSkillCommandSpecs(
     used.add(unique);
     return unique;
   };
-  for (const entry of userInvocable) {
+  for (const entry of eligible) {
+    // A chat can hide an eligible command, not grant one excluded by its channel or agent.
+    if (
+      !isSkillUserInvocable(entry) ||
+      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
+    ) {
+      continue;
+    }
     const rawName = entry.skill.name;
     const unique = claimName(rawName);
     const description = entry.skill.description?.trim() || rawName;
@@ -251,12 +259,12 @@ function assembleWorkspaceSkillCommandSpecs(
     };
     const fileHost = resolveSkillFileHost(entry.skill);
     if (fileHost) {
-      recordSkillCommandFileHost(spec, fileHost);
+      recordSkillCommandFileHost(spec, fileHost, workspaceDir);
     }
     specs.push(spec);
   }
 
-  if (hasExplicitPluginConfig(opts?.config?.plugins)) {
+  if (skillFilter?.length !== 0 && hasExplicitPluginConfig(opts?.config?.plugins)) {
     const registry = loadPluginManifestRegistryForPluginRegistry({
       workspaceDir,
       config: opts?.config,
@@ -316,11 +324,15 @@ function assembleWorkspaceSkillCommandSpecs(
           if (!rawName) {
             continue;
           }
+          const name = claimName(rawName, true);
+          if (skillFilter && !skillFilter.includes(rawName)) {
+            continue;
+          }
           const description =
             normalizeOptionalString(frontmatter.description) ||
             toDefaultDescription(promptTemplate);
           specs.push({
-            name: claimName(rawName, true),
+            name,
             skillName: rawName,
             description,
             modelVisible: false,

@@ -1,3 +1,4 @@
+import os from "node:os";
 import { performance } from "node:perf_hooks";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -13,30 +14,12 @@ const { child, pty, readMemory } = vi.hoisted(() => ({
   pty: vi.fn(),
   readMemory: vi.fn<(path: string) => Buffer>(),
 }));
-const memoryOwner = vi.hoisted(() => ({
-  setBudget: (_budget: { memoryBytes: number; swapBytes: number } | undefined) => {},
-}));
 vi.mock("../../../node-version.mjs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../node-version.mjs")>();
   return {
     ...actual,
     parseNodeReleaseVersion: (version: string) =>
       actual.parseNodeReleaseVersion(version === process.versions.node ? "24.22.1" : version),
-  };
-});
-vi.mock("../../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const owner = actual.resolveGlobalSingleton(...args);
-      if (args[0] === Symbol.for("openclaw.hostExecMemory") && owner && typeof owner === "object") {
-        memoryOwner.setBudget = (budget) => {
-          Object.assign(owner, { budget });
-        };
-      }
-      return owner;
-    },
   };
 });
 vi.mock("./adapters/child.js", () => ({
@@ -118,7 +101,6 @@ beforeEach(() => {
   supervisor = createProcessSupervisor();
 });
 afterEach(() => {
-  memoryOwner.setBudget(undefined);
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -127,7 +109,6 @@ afterEach(() => {
 
 describe("process supervisor", () => {
   it("keeps the cleanup error identity without retaining its expired caller", async () => {
-    // Neither Vite's formatter nor a spy's recorded CallSite arguments may retain the caller.
     const formatter = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
     Reflect.deleteProperty(Error, "prepareStackTrace");
     onTestFinished(() => {
@@ -164,7 +145,9 @@ describe("process supervisor", () => {
       vi.useFakeTimers();
       vi.stubGlobal("WORKER_DEPLOY_BUILD", mode === "sandbox-worker");
       mockProcessPlatform("linux");
-      memoryOwner.setBudget({ memoryBytes: 128 * 1024, swapBytes: 0 });
+      vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
+      vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+      vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
       const read = readMemory.mockReturnValue(Buffer.from("Name:\tfixture\nVmRSS:\t256 kB\n"));
       const adapter = terminating();
       adapter.memoryRootPid = 4321;
@@ -361,7 +344,6 @@ describe("process supervisor", () => {
     expect(child).toHaveBeenCalledTimes(2);
     starts[0]!.resolve(predecessors[0]!);
     await Promise.all(firstRuns);
-    // Admission reaches the replacement only after both predecessor starts settle.
     const admitted = createDeferred();
     replacementStart.resolve(
       Object.assign(replacementAdapter, {

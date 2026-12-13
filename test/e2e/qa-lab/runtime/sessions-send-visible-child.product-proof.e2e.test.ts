@@ -311,7 +311,7 @@ it("returns the waited reply inline without an announce run against the child", 
   await gateway.stop();
   expect(provider.errors).toEqual([]);
   expect(child).toMatchObject({ spawnedBy: PARENT_KEY, parentSessionKey: PARENT_KEY });
-  expect(provider.send).toMatchObject({
+  expect(provider.send, JSON.stringify(provider.send)).toMatchObject({
     status: "ok",
     reply: CHILD_MARKER,
     delivery: { status: "skipped" },

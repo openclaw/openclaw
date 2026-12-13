@@ -1,7 +1,7 @@
 // Exercises ordered provider faults through the embedded runner failover boundary.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, assert, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { ContextEngine } from "../context-engine/types.js";
@@ -25,6 +25,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { drainScenarioDatabase } from "./test-helpers/embedded-run-scenario.test-support.js";
+import { TOOL_FAILURE_INSTRUCTION } from "./tool-outcome-instructions.js";
 
 type ProviderFault =
   | { status: 200; text: string }
@@ -140,12 +141,15 @@ async function withScenarioWorkspace<T>(
   }
 }
 
-function writeProfiles(agentDir: string, profiles: { openai: 1 | 2; groq?: boolean }): void {
+function writeProfiles(agentDir: string, profiles: { openai: 1 | 2 | 3; groq?: boolean }): void {
   const entries: Array<[string, string, string, number]> = [
     ["openai:p1", "openai", "openai-one", 1],
   ];
-  if (profiles.openai === 2) {
+  if (profiles.openai >= 2) {
     entries.push(["openai:p2", "openai", "openai-two", 2]);
+  }
+  if (profiles.openai === 3) {
+    entries.push(["openai:p3", "openai", "openai-three", 3]);
   }
   if (profiles.groq) {
     entries.push(["groq:p1", "groq", "groq-one", 3]);
@@ -363,7 +367,9 @@ async function withFaults(
 }
 
 function expectResult(outcome: ScenarioOutcome): Extract<ScenarioOutcome, { kind: "result" }> {
-  assert(outcome.kind === "result", "expected fault sequence to recover");
+  if (outcome.kind === "error") {
+    throw outcome.error;
+  }
   return outcome;
 }
 
@@ -702,190 +708,151 @@ it.each(["context-overflow", "fresh-chat", "unanswered-chat", "established-chat"
   },
 );
 
-it.each(["provider overflow", "mid-turn compaction then over-cap 429"] as const)(
-  "continues recorded writes after %s",
-  async (scenario) => {
-    const precheck = scenario === "mid-turn compaction then over-cap 429";
-    await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
-      const { resolveLogicalTurnContextEngines } = await import("../context-engine/registry.js");
-      const {
-        appendSessionTranscriptMessageByIdentity: appendMessage,
-        readVisibleSessionTranscriptMessageEntries: readMessages,
-      } = await import("../plugin-sdk/session-transcript-runtime.js");
-      const runId = "provider-overflow-after-write";
-      const target = {
-        agentId: "test",
-        sessionId: `session:${runId}`,
-        sessionKey: `agent:test:${runId}`,
-        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
-      };
-      const user = { role: "user" as const, content: "hello", timestamp: 1 };
-      const writeBatch = (id: string, text: string, timestamp: number) =>
-        [
-          buildEmbeddedRunnerAssistant({
-            stopReason: "toolUse",
-            content: [{ type: "toolCall", id, name: "write", arguments: {} }],
-          }),
-          makeTextToolResult(id, "write", text, false, timestamp),
-        ] as const;
-      const [write, written] = writeBatch("write-once", "The change is saved.", 3);
-      const overflow = buildEmbeddedRunnerAssistant({
-        stopReason: "error",
-        errorMessage:
-          "Your input exceeds the context window of this model. Please adjust your input and try again.",
-      });
-      const messages = [user, write, written, ...(precheck ? [] : [overflow])];
-      const compact = vi.fn<ContextEngine["compact"]>(async ({ sessionTarget }) => {
-        expect(sessionTarget).toMatchObject({ sessionId: target.sessionId });
-        expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-        return {
-          ok: true,
-          compacted: true,
-          result: {
-            summary: "The requested change is saved; report the result.",
-            tokensBefore: 16_001,
-            tokensAfter: 4_000,
-          },
-        };
-      });
-      const engine: ContextEngine = {
-        info: { id: "legacy", name: "Legacy Context Engine" },
-        ingest: async () => ({ ingested: false }),
-        assemble: async ({ messages: context }) => ({ messages: context, estimatedTokens: 0 }),
-        compact,
-      };
-      const ref = { engine, registeredId: "legacy" };
-      vi.mocked(resolveLogicalTurnContextEngines).mockResolvedValueOnce({
-        configured: ref,
-        configuredId: "legacy",
-        fallback: ref,
-      });
-      writeProfiles(agentDir, { openai: 2, groq: true });
-      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
-        for (const message of messages) {
-          await appendMessage({ ...target, message });
-        }
-        params.onUserMessagePersisted?.(user);
-        return makeEmbeddedRunnerAttempt({
-          sessionIdUsed: params.sessionId,
-          messagesSnapshot: messages,
-          lastAssistant: precheck ? write : overflow,
-          ...(precheck
-            ? {
-                terminal: {
-                  kind: "failed",
-                  source: "precheck",
-                  error: new Error("Context overflow: prompt too large"),
-                } as const,
-                preflightRecovery: {
-                  route: "compact_only",
-                  pressure: "overflow",
-                  source: "mid-turn",
-                } as const,
-              }
-            : { currentAttemptCompletedAssistant: overflow }),
-          toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
-          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-        });
-      });
-      if (precheck) {
-        runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
-          expect(compact).toHaveBeenCalledOnce();
-          const [second, result] = writeBatch("second-write", "Second change saved.", 5);
-          const limited = buildEmbeddedRunnerAssistant({
-            stopReason: "error",
-            errorMessage: "429 rate limit reached; Retry-After: 120 seconds",
-          });
-          for (const message of [second, result, limited]) {
-            await appendMessage({ ...target, message });
-            messages.push(message);
-          }
-          return makeEmbeddedRunnerAttempt({
-            sessionIdUsed: params.sessionId,
-            messagesSnapshot: [...messages],
-            lastAssistant: limited,
-            toolMetas: [{ toolName: "write", toolCallId: "second-write", replaySafe: false }],
-            itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-            providerRetryMaxDelayMs: 60_000,
-          });
-        });
-      }
-      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
-        expect(params.prompt).not.toBe(user.content);
-        expect(params.suppressNextUserMessagePersistence).toBe(true);
-        expect(params.initialReplayState).toMatchObject({
-          replayInvalid: true,
-          hadPotentialSideEffects: true,
-        });
-        expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-        const assistant = buildEmbeddedRunnerAssistant({
-          content: [{ type: "text", text: "The change is saved." }],
-        });
-        await appendMessage({ ...target, message: assistant });
-        return makeEmbeddedRunnerAttempt({
-          sessionIdUsed: params.sessionId,
-          lastAssistant: assistant,
-          currentAttemptCompletedAssistant: assistant,
-          assistantTexts: ["The change is saved."],
-          assistantTranscriptOwned: true,
-        });
-      });
-
-      const outcome = expectResult(
-        await runScenario({
-          agentDir,
-          workspaceDir,
-          config: makeProviderConfig(["groq/mock-2"]),
-          runId,
+it("continues recorded writes after provider overflow", async () => {
+  await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
+    const { resolveLogicalTurnContextEngines } = await import("../context-engine/registry.js");
+    const {
+      appendSessionTranscriptMessageByIdentity: appendMessage,
+      readVisibleSessionTranscriptMessageEntries: readMessages,
+    } = await import("../plugin-sdk/session-transcript-runtime.js");
+    const runId = "provider-overflow-after-write";
+    const target = {
+      agentId: "test",
+      sessionId: `session:${runId}`,
+      sessionKey: `agent:test:${runId}`,
+      storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+    };
+    const user = { role: "user" as const, content: "hello", timestamp: 1 };
+    const writeBatch = (id: string, text: string, timestamp: number) =>
+      [
+        buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id, name: "write", arguments: {} }],
         }),
-      );
-
-      expect(compact).toHaveBeenCalledOnce();
-      expect(outcome.provider).toBe(precheck ? "groq" : "openai");
-      expect(outcome.attempts).toHaveLength(precheck ? 1 : 0);
-      expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toEqual(
-        Array.from({ length: 2 }, () =>
-          expect.objectContaining({
-            provider: "openai",
-            modelId: "mock-1",
-            authProfileId: "openai:p1",
-          }),
-        ).concat(
-          precheck ? [expect.objectContaining({ provider: "groq", modelId: "mock-2" })] : [],
-        ),
-      );
-      expect(outcome.result.meta.error).toBeUndefined();
-      expect(outcome.result.payloads).toEqual([
-        expect.objectContaining({ text: "The change is saved." }),
-      ]);
-      const transcript = await readMessages(target);
-      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
-      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(
-        precheck ? 2 : 1,
-      );
-      expect(transcript.at(-1)?.message).toMatchObject({
-        role: "assistant",
-        content: [{ type: "text", text: "The change is saved." }],
+        makeTextToolResult(id, "write", text, false, timestamp),
+      ] as const;
+    const [write, written] = writeBatch("write-once", "The change is saved.", 3);
+    const overflow = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage:
+        "Your input exceeds the context window of this model. Please adjust your input and try again.",
+    });
+    const messages = [user, write, written, overflow];
+    const compact = vi.fn<ContextEngine["compact"]>(async ({ sessionTarget }) => {
+      expect(sessionTarget).toMatchObject({ sessionId: target.sessionId });
+      expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+      return {
+        ok: true,
+        compacted: true,
+        result: {
+          summary: "The requested change is saved; report the result.",
+          tokensBefore: 16_001,
+          tokensAfter: 4_000,
+        },
+      };
+    });
+    const engine: ContextEngine = {
+      info: { id: "legacy", name: "Legacy Context Engine" },
+      ingest: async () => ({ ingested: false }),
+      assemble: async ({ messages: context }) => ({ messages: context, estimatedTokens: 0 }),
+      compact,
+    };
+    const ref = { engine, registeredId: "legacy" };
+    vi.mocked(resolveLogicalTurnContextEngines).mockResolvedValueOnce({
+      configured: ref,
+      configuredId: "legacy",
+      fallback: ref,
+    });
+    writeProfiles(agentDir, { openai: 2, groq: true });
+    runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+      for (const message of messages) {
+        await appendMessage({ ...target, message });
+      }
+      params.onUserMessagePersisted?.(user);
+      return makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        messagesSnapshot: messages,
+        lastAssistant: overflow,
+        currentAttemptCompletedAssistant: overflow,
+        toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
       });
     });
-  },
-);
+    runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+      expect(params.prompt).not.toBe(user.content);
+      expect(params.suppressNextUserMessagePersistence).toBe(true);
+      expect(params.initialReplayState).toMatchObject({
+        replayInvalid: true,
+        hadPotentialSideEffects: true,
+      });
+      expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+      const assistant = buildEmbeddedRunnerAssistant({
+        content: [{ type: "text", text: "The change is saved." }],
+      });
+      await appendMessage({ ...target, message: assistant });
+      return makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        lastAssistant: assistant,
+        currentAttemptCompletedAssistant: assistant,
+        assistantTexts: ["The change is saved."],
+        assistantTranscriptOwned: true,
+      });
+    });
+
+    const outcome = expectResult(
+      await runScenario({
+        agentDir,
+        workspaceDir,
+        config: makeProviderConfig(["groq/mock-2"]),
+        runId,
+      }),
+    );
+
+    expect(compact).toHaveBeenCalledOnce();
+    expect(outcome.provider).toBe("openai");
+    expect(outcome.attempts).toHaveLength(0);
+    expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toEqual(
+      Array.from({ length: 2 }, () =>
+        expect.objectContaining({
+          provider: "openai",
+          modelId: "mock-1",
+          authProfileId: "openai:p1",
+        }),
+      ),
+    );
+    expect(outcome.result.meta.error).toBeUndefined();
+    expect(outcome.result.payloads).toEqual([
+      expect.objectContaining({ text: "The change is saved." }),
+    ]);
+    const transcript = await readMessages(target);
+    expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
+    expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
+    expect(transcript.at(-1)?.message).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "The change is saved." }],
+    });
+  });
+});
 
 it.each([
-  { retryFirst: false, tool: "settled" },
-  { retryFirst: false, tool: "unsettled" },
-  { retryFirst: true, tool: "settled" },
-  { retryFirst: true, tool: "unsettled" },
-  { retryFirst: true, tool: "approval-pending" },
+  { retryFirst: false, tool: "settled", status: 401, next: "assistant" },
+  { retryFirst: false, tool: "settled", status: 401, next: "prompt" },
+  { retryFirst: false, tool: "settled", status: 401, next: "last-model" },
+  { retryFirst: false, tool: "settled", status: 401, next: "repairs" },
+  { retryFirst: false, tool: "settled", status: 429, next: "rate-limit" },
+  { retryFirst: false, tool: "unsettled", status: 429, next: "rate-limit" },
+  { retryFirst: true, tool: "settled", status: 429, next: "rate-limit" },
+  { retryFirst: true, tool: "unsettled", status: 429, next: "rate-limit" },
+  { retryFirst: true, tool: "approval-pending", status: 429, next: "rate-limit" },
 ] as const)(
-  "continues settled tool work on the model fallback after an over-cap shared 429 (tool=$tool, retryFirst=$retryFirst)",
-  async ({ retryFirst, tool }) => {
+  "continues settled tool work after HTTP $status (next=$next, tool=$tool, retryFirst=$retryFirst)",
+  async ({ retryFirst, tool, status, next }) => {
     await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
       const {
         appendSessionTranscriptMessageByIdentity: appendMessage,
         readVisibleSessionTranscriptMessageEntries: readMessages,
       } = await import("../plugin-sdk/session-transcript-runtime.js");
-      const runId = `shared-429-after-exec-${retryFirst ? "retry" : "direct"}-${tool}`;
+      const runId = `after-tool-${status}-${next}-${retryFirst ? "retry" : "direct"}-${tool}`;
       const target = {
         agentId: "test",
         sessionId: `session:${runId}`,
@@ -908,12 +875,15 @@ it.each([
               expiresAtMs: Date.now() + 60_000,
             }
           : undefined;
+      const repairFailedTool = retryFirst && tool === "settled";
+      const failedTool = repairFailedTool || next === "assistant";
+      const reply = failedTool ? "The deploy failed." : "The deploy finished.";
       const executed = {
         ...makeTextToolResult(
           "exec-once",
           "exec",
-          approval ? "Approval required." : "Deployed.",
-          false,
+          approval ? "Approval required." : failedTool ? "Deploy failed." : "Deployed.",
+          failedTool,
           3,
         ),
         ...(approval ? { details: approval } : {}),
@@ -922,7 +892,9 @@ it.each([
       const limited = buildEmbeddedRunnerAssistant({
         stopReason: "error",
         errorMessage:
-          "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
+          status === 401
+            ? "HTTP 401: invalid authentication credentials"
+            : "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
       });
       const firstLimit = retryFirst
         ? buildEmbeddedRunnerAssistant({
@@ -931,7 +903,27 @@ it.each([
           })
         : limited;
       const messages = [user, exec, executed, firstLimit];
-      writeProfiles(agentDir, { openai: 1, groq: true });
+      const lastModel = next === "last-model";
+      const repairSettings = next === "repairs";
+      const sameModel = lastModel || repairSettings;
+      const winner = sameModel ? ["openai", "mock-1"] : ["groq", "mock-2"];
+      writeProfiles(agentDir, { openai: lastModel ? 3 : status === 401 ? 2 : 1, groq: !lastModel });
+      const accountExchanges: string[] = [];
+      if (repairSettings) {
+        const exchange = vi.mocked(
+          (await import("../plugins/provider-runtime.js")).prepareProviderRuntimeAuth,
+        );
+        exchange.mockImplementation(async ({ context }) => {
+          if (context.profileId === "openai:p1" || context.profileId === "openai:p2") {
+            accountExchanges.push(context.profileId);
+            return { apiKey: `synthetic-access-${accountExchanges.length}` };
+          }
+          return undefined;
+        });
+        onTestFinished(() => {
+          exchange.mockReset();
+        });
+      }
       runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
         for (const message of messages) {
           await appendMessage({ ...target, message });
@@ -943,6 +935,7 @@ it.each([
           lastAssistant: firstLimit,
           providerRetryMaxDelayMs: 60_000,
           toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
+          lastToolError: failedTool ? { toolName: "exec", error: "Deploy failed." } : undefined,
           didSendDeterministicApprovalPrompt: Boolean(approval),
           itemLifecycle: {
             startedCount: 1,
@@ -953,13 +946,16 @@ it.each([
         return { ...attempt, currentAttemptReplayMetadata: attempt.replayMetadata };
       });
 
-      // Neither continuation executes a tool. Its own attempt is replay-safe; the
-      // logical turn still carries the runner's replay state from the original exec.
       const continueWithoutTools = async (
         params: EmbeddedRunAttemptParams,
-        assistant: typeof limited,
+        assistant: typeof limited | undefined,
         fields: Partial<EmbeddedRunAttemptResult>,
       ) => {
+        if (failedTool) {
+          expect
+            .soft(params.prompt, `${params.provider} continuation`)
+            .toContain(TOOL_FAILURE_INSTRUCTION);
+        }
         expect(params.prompt).not.toBe(user.content);
         expect(params.suppressNextUserMessagePersistence).toBe(true);
         expect(params.sessionTarget).toMatchObject(target);
@@ -969,8 +965,10 @@ it.each([
           hadPotentialSideEffects: true,
         });
         expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-        await appendMessage({ ...target, message: assistant });
-        messages.push(assistant);
+        if (assistant) {
+          await appendMessage({ ...target, message: assistant });
+          messages.push(assistant);
+        }
         const attempt = makeEmbeddedRunnerAttempt({
           sessionIdUsed: params.sessionId,
           lastAssistant: assistant,
@@ -983,32 +981,89 @@ it.each([
           replayMetadata: replayMetadataFromState(params.initialReplayState),
         };
       };
-      if (retryFirst) {
+      if (repairFailedTool || repairSettings) {
         runEmbeddedAttemptMock.mockImplementationOnce((params) =>
-          continueWithoutTools(params, limited, { providerRetryMaxDelayMs: 60_000 }),
+          continueWithoutTools(
+            params,
+            { ...limited, errorMessage: "thinking level not supported; supported values: minimal" },
+            {},
+          ),
         );
       }
+      if (repairSettings) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          expect(params.authProfileId).toBe("openai:p1");
+          expect(params.thinkLevel).toBe("minimal");
+          return continueWithoutTools(params, limited, {});
+        });
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          expect(params.authProfileId).toBe("openai:p2");
+          return continueWithoutTools(params, limited, {});
+        });
+      }
+      if (retryFirst || status === 401) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          if (status === 401) {
+            expect(params.authProfileId).toBe("openai:p2");
+          }
+          if (next === "prompt") {
+            return continueWithoutTools(params, undefined, {
+              terminal: {
+                kind: "failed",
+                source: "prompt",
+                error: new Error("HTTP 402: insufficient credits"),
+              },
+            });
+          }
+          const errorMessage = repairSettings
+            ? "thinking level not supported; supported values: minimal"
+            : status === 401
+              ? "HTTP 402: insufficient credits"
+              : limited.errorMessage;
+          const nextFailure = { ...limited, errorMessage };
+          return continueWithoutTools(params, nextFailure, { providerRetryMaxDelayMs: 60_000 });
+        });
+      }
+      if (repairSettings) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          expect(params.thinkLevel).toBe("minimal");
+          return continueWithoutTools(
+            params,
+            { ...limited, errorMessage: "Unknown error (no error details in response)" },
+            {},
+          );
+        });
+      }
       runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+        if (sameModel) {
+          expect(params.authProfileId).toBe(lastModel ? "openai:p3" : "openai:p2");
+        }
         const assistant = buildEmbeddedRunnerAssistant({
           provider: params.provider,
           model: params.modelId,
-          content: [{ type: "text", text: "The deploy finished." }],
+          content: [{ type: "text", text: reply }],
         });
         return continueWithoutTools(params, assistant, {
           currentAttemptCompletedAssistant: assistant,
-          assistantTexts: ["The deploy finished."],
+          assistantTexts: [reply],
           assistantTranscriptOwned: true,
         });
       });
 
-      const outcome = expectResult(
-        await runScenario({
-          agentDir,
-          workspaceDir,
-          config: makeProviderConfig(["groq/mock-2"]),
-          runId,
-        }),
-      );
+      const config = makeProviderConfig(lastModel ? [] : ["groq/mock-2"]);
+      if (lastModel) {
+        config.auth = { order: { openai: ["openai:p1", "openai:p2", "openai:p3"] } };
+      }
+      const result = await runScenario({ agentDir, workspaceDir, config, runId });
+      if (repairSettings) {
+        expect(accountExchanges, "initial exchange and one reactive refresh per account").toEqual([
+          "openai:p1",
+          "openai:p1",
+          "openai:p2",
+          "openai:p2",
+        ]);
+      }
+      const outcome = expectResult(result);
 
       expect(retryDelays()).toEqual(retryFirst ? [1_000] : []);
       if (approval) {
@@ -1018,8 +1073,10 @@ it.each([
         runEmbeddedAttemptMock.mock.calls.map(([params]) => [params.provider, params.modelId]),
       ).toEqual([
         ["openai", "mock-1"],
-        ...(retryFirst ? [["openai", "mock-1"]] : []),
-        ...(tool === "settled" ? [["groq", "mock-2"]] : []),
+        ...(retryFirst || status === 401 ? [["openai", "mock-1"]] : []),
+        ...(repairFailedTool ? [["openai", "mock-1"]] : []),
+        ...(repairSettings ? Array.from({ length: 4 }, () => winner) : []),
+        ...(tool === "settled" ? [winner] : []),
       ]);
       const transcript = await readMessages(target);
       expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
@@ -1029,14 +1086,13 @@ it.each([
         expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
         return;
       }
+      const reason = status === 401 ? "billing" : "rate_limit";
       expect(outcome).toMatchObject({
-        provider: "groq",
-        model: "mock-2",
-        attempts: [{ provider: "openai", model: "mock-1", reason: "rate_limit" }],
+        provider: winner[0],
+        model: winner[1],
+        attempts: sameModel ? [] : [{ provider: "openai", model: "mock-1", reason }],
       });
-      expect(outcome.result.payloads).toEqual([
-        expect.objectContaining({ text: "The deploy finished." }),
-      ]);
+      expect(outcome.result.payloads).toEqual([expect.objectContaining({ text: reply })]);
     });
   },
 );

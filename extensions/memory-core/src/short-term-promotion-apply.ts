@@ -365,8 +365,7 @@ export async function applyShortTermPromotions(
       recallStoreEntryFingerprint(store.entries[candidate.key]),
     ]),
   );
-  // Promotions historically follow user-managed MEMORY.md symlinks. Replace the
-  // final target atomically without severing the chain, matching the prior writeFile path.
+  // Local promotion owns the workspace entry; remote maintenance owns its paths.
   let memoryWritePath = await resolveMemoryWritePath(memoryPath, workspaceDir);
   let existingMemory = await readMemoryContent(memoryWritePath, workspaceDir);
   let existingMarkers = new Set(extractPromotionKeys(existingMemory));

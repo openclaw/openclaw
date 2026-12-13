@@ -8,7 +8,6 @@ import { isDeepStrictEqual } from "node:util";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
-import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
 import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -16,7 +15,6 @@ import {
   readSessionTranscriptModelContext,
   type SessionModelContextLimits,
 } from "../../config/sessions/session-accessor.sqlite-model-context.js";
-import { loadTranscriptReadSnapshotSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { sanitizeTranscriptMessageForStorage } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessageSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import {
@@ -30,10 +28,7 @@ import {
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
-import {
-  sameSessionTranscriptTargetBinding,
-  captureSessionTranscriptTargetBinding,
-} from "../../config/sessions/transcript-target-binding.js";
+import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   withOwnedSessionTranscriptWriterFence,
   captureOwnedTranscriptWriteAssertion,
@@ -533,15 +528,15 @@ export class SessionManager extends SessionManagerBranching {
         ...(cwdOverride !== undefined ? { cwd: cwdOverride } : {}),
       });
     }
-    const capturedTarget = captureSessionTranscriptTargetBinding(target);
-    const snapshot = loadTranscriptReadSnapshotSync(capturedTarget);
+    const hydration = SessionManager.prepareSyncRead(target);
+    const snapshot = hydration.read();
     const entries = snapshot.events as FileEntry[];
     const header = entries.find(
       (entry) => typeof entry === "object" && entry !== null && entry.type === "session",
     );
     return new SessionManager(
       cwdOverride ?? header?.cwd ?? process.cwd(),
-      capturedTarget,
+      hydration.target,
       entries,
       undefined,
       snapshot.version,
@@ -555,8 +550,8 @@ export class SessionManager extends SessionManagerBranching {
   ): SessionManager {
     prepareSessionManagerSync("openBounded", target);
     const { cwd, onTruncated, ...limits } = options;
-    const capturedTarget = captureSessionTranscriptTargetBinding(target);
-    const context = readSessionTranscriptBoundedActiveContextCore(capturedTarget, limits);
+    const hydration = SessionManager.prepareSyncRead(target);
+    const context = hydration.readBounded(limits);
     if (context.truncated) {
       onTruncated?.();
     }
@@ -565,7 +560,7 @@ export class SessionManager extends SessionManagerBranching {
     const header = entries.find(
       (entry) => typeof entry === "object" && entry !== null && entry.type === "session",
     );
-    return new SessionManager(cwd ?? header?.cwd ?? process.cwd(), capturedTarget, entries, {
+    return new SessionManager(cwd ?? header?.cwd ?? process.cwd(), hydration.target, entries, {
       ...context,
       limits,
     });

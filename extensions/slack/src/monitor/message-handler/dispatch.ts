@@ -12,8 +12,11 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildTtsSupplementMediaPayload,
   getReplyPayloadTtsSupplement,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { stripImplicitReplyToId } from "openclaw/plugin-sdk/reply-reference";
 import type { ReplyPayload, ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveSlackMarkdownOptions } from "../../accounts.js";
@@ -52,6 +55,12 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         channelId: prepared.message.channel,
         // First-mode roots publish in a thread even without a status target.
         threadTs: setup.streamThreadHint,
+        requestRootTs:
+          (prepared.ctxPayload.ChatType === "group" ||
+            prepared.ctxPayload.ChatType === "channel") &&
+          !setup.isThreadReply
+            ? prepared.message.ts
+            : undefined,
         eventScope: prepared.eventScope,
       },
       {
@@ -113,15 +122,13 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
-  // A plain reply in the thread must reach this run while it works, or a new
-  // run after it fails. Passive turns record only after a delivered reply, so
-  // their failures stay silent (failure-notice.ts).
+  const addressedThreadTs = setup.streamThreadHint ?? message.ts;
   if (
     prepared.ctxPayload.ChatType === "channel" &&
-    setup.streamThreadHint &&
+    addressedThreadTs &&
     isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
   ) {
-    recordSlackThreadParticipation(account.accountId, message.channel, setup.streamThreadHint, {
+    recordSlackThreadParticipation(account.accountId, message.channel, addressedThreadTs, {
       agentId: route.agentId,
       teamId: prepared.eventScope?.teamId,
     });
@@ -156,14 +163,23 @@ async function dispatchSlackMessageWithSetup(
     incomingPayload: ReplyPayload,
     info: ReplyDispatchRuntimeInfo,
   ): Promise<LivePreviewDeliveryResult> => {
-    let payload = incomingPayload;
+    let payload =
+      setup.replyDeliveryMode === "first"
+        ? stripImplicitReplyToId(incomingPayload)
+        : incomingPayload;
     if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
       payload = {
         ...payload,
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
     }
-    if (info.kind === "final" && slackStreaming.mode === "progress") {
+    if (
+      info.kind === "final" &&
+      slackStreaming.mode === "progress" &&
+      (!progress.useNativeProgressStreaming ||
+        incomingPayload.isError === true ||
+        (isReplyPayloadTerminalContent(incomingPayload) && !isHostNoticePayload(incomingPayload)))
+    ) {
       const supplement = getReplyPayloadTtsSupplement(payload);
       const finalPayload =
         !progress.useDraftProgressCard &&
@@ -183,7 +199,8 @@ async function dispatchSlackMessageWithSetup(
             : delivery.deliverNormally({
                 payload: reply,
                 kind: info.kind,
-                forcedThreadTs: delivery.usedReplyThreadTs,
+                forcedThreadTs:
+                  setup.replyDeliveryMode === "first" ? undefined : delivery.usedReplyThreadTs,
               }),
         onNormalDelivered: progress.useDraftProgressCard
           ? async () => {
@@ -263,7 +280,7 @@ async function dispatchSlackMessageWithSetup(
           const finalThreadTs = resolveSlackReplyThreadTs({
             replyToMode: setup.replyDeliveryMode,
             replyToId: payload.replyToId,
-            threadId: threadTs,
+            threadId: replyPlan.peekThreadTs(),
             replyToCurrent: payload.replyToCurrent,
           });
           if (
@@ -459,6 +476,7 @@ async function dispatchSlackMessageWithSetup(
           await progress.onDraftBoundary?.();
           return false;
         },
+        onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
         onReasoningStream: async (payload) => {
@@ -525,14 +543,17 @@ async function dispatchSlackMessageWithSetup(
   } finally {
     await progress.cancel();
     if (!progress.useDraftProgressCard) {
-      await draftStream?.discardPending();
+      await draftStream?.stop();
     }
   }
 
   await progress.drainNativeProgressBeforeClose();
   const agentRunFailed = agentRunOutcome === "failed";
   const completionChunks = progress.useNativeProgressStreaming
-    ? progress.terminalChunks(dispatchError ? "failed" : agentRunOutcome)
+    ? progress.terminalChunks(
+        dispatchError ? "failed" : agentRunOutcome,
+        settledDispatchResult?.observedReplyDelivery === true,
+      )
     : undefined;
   const closedSession = delivery.streamSession;
   const closeout = await delivery.finishStream(completionChunks);

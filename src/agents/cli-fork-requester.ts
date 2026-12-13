@@ -12,7 +12,7 @@ export type CliForkImageSource = { entryId: string; slot: number; url: string };
 
 type CliForkOpening = {
   opening?: OpeningCliFork;
-  freshImages?: readonly CliForkImageSource[];
+  sentImages?: readonly CliForkImageSource[];
 };
 
 export const openingCliForks = resolveGlobalSingleton(
@@ -41,15 +41,10 @@ function forkKey(target: SessionTranscriptRuntimeTarget, provider: string): stri
 
 export function rememberCliForkRequester(
   target: { agentId: string; canonicalKey: string; readSource?: SessionEntryReadSource },
-  child: Pick<SessionEntry, "sessionId" | "cliSessionBindings">,
+  child: Pick<SessionEntry, "sessionId">,
   requester: { userEntryId: string; run?: OperationalRunInstanceRef } | undefined,
 ): void {
-  const opening = requester?.run && openingCliForks.get(requester.run);
-  if (
-    target.readSource &&
-    requester?.run &&
-    (child.cliSessionBindings?.[CLAUDE_CLI]?.forkNextResume || opening?.freshImages)
-  ) {
+  if (target.readSource && requester?.run) {
     // Replay uses the selected database. Its configured sessions.json address can also move.
     const key = forkKey(
       {
@@ -63,7 +58,7 @@ export function rememberCliForkRequester(
     requesters.set(key, {
       userEntryId: requester.userEntryId,
       runId: requester.run.runId,
-      ...opening,
+      ...openingCliForks.get(requester.run),
     });
   }
 }

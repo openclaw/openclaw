@@ -379,9 +379,8 @@ describe("harness context engine lifecycle", () => {
     expect(buildMemorySystemPromptAddition({ availableTools: new Set() })).toBe("## Memory Recall");
   });
 
-  it("keeps persisted runtime-context carriers in place for append-only replay policies", async () => {
-    // Prefix-bound thinking (Anthropic family) is signed over every earlier message,
-    // including the carrier that followed its user turn; assembly must not drop it.
+  it("keeps persisted runtime-context carriers in place during assembly", async () => {
+    // Assembly must preserve the earlier request prefix, including its carrier.
     const visibleUser = textMessage("user", "visible ask", 1);
     const persistedCarrier = runtimeContextMessage("persisted runtime context", 2);
     const visibleAssistant = textMessage("assistant", "visible answer", 3);
@@ -393,7 +392,6 @@ describe("harness context engine lifecycle", () => {
     await assembleHarnessContextEngine({
       contextEngine: createContextEngine({ assemble }),
       ...assemblySession,
-      appendOnlyRuntimeContext: true,
       messages: [visibleUser, persistedCarrier, visibleAssistant],
       modelId: "claude-test",
     });
@@ -413,7 +411,7 @@ describe("harness context engine lifecycle", () => {
       const messages = [...original];
       const contextEngine = createContextEngine({
         assemble: vi.fn(async ({ messages: workingMessages }) => {
-          expect(workingMessages).toEqual([first, second]);
+          expect(workingMessages).toEqual(original);
           workingMessages.reverse();
           workingMessages.pop();
           throw new Error("assembly failed after windowing");

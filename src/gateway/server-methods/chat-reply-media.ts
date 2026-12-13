@@ -372,12 +372,10 @@ export function getWebchatReplyMediaLocalRoots(
       accountId: params.accountId,
       workspaceDir,
       workspaceOnly: resolveWebchatReplyWorkspaceOnly(params),
-      mediaAccess: {
-        localRoots: appendLocalMediaParentRoots(
-          roots,
-          params.storePath ? [params.storePath] : undefined,
-        ),
-      },
+      localRoots: appendLocalMediaParentRoots(
+        roots,
+        params.storePath ? [params.storePath] : undefined,
+      ),
       ...resolveRequesterPolicyContext(params.requesterContext),
     }).localRoots ?? []
   );
@@ -455,6 +453,9 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       const sourceUrls = new Map(getReplyPayloadMetadata(payload)?.replyMediaSourceUrls);
       const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
       const mediaFailures: ReplyMediaFailure[] = [...previousMediaFailures];
+      const failureSources = new Map(
+        getReplyPayloadMetadata(payload)?.assistantMediaFailureSources,
+      );
       let text = payload.text;
       for (const { url: mediaUrl, attachment } of collectReplyMediaEntries(payload, mediaUrls)) {
         if (shouldPreserveDisplayMediaUrl(payload, mediaUrl)) {
@@ -481,6 +482,10 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
             previousMediaFailures.length,
           ),
         );
+        for (const [failure, source] of getReplyPayloadMetadata(normalizedPayload)
+          ?.assistantMediaFailureSources ?? []) {
+          failureSources.set(failure, source);
+        }
         text = normalizedPayload.text;
         if (normalizedMediaUrls.length === 0) {
           continue;
@@ -500,7 +505,12 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       normalized.push(
         setReplyPayloadMetadata(merged, {
           replyMediaSourceUrls: sourceUrls,
-          ...(mediaFailures.length > 0 ? { assistantMediaFailures: mediaFailures } : {}),
+          ...(mediaFailures.length > 0
+            ? {
+                assistantMediaFailures: mediaFailures,
+                assistantMediaFailureSources: failureSources,
+              }
+            : {}),
         }),
       );
     }

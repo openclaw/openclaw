@@ -95,7 +95,8 @@ vi.mock("./approval-bridge.js", () => ({
     handleCodexAppServerApprovalRequestMock(...args),
 }));
 
-vi.mock("./provider-capabilities.js", () => ({
+vi.mock("./provider-capabilities.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-capabilities.js")>()),
   resolveCodexProviderWebSearchSupportForClient: (...args: unknown[]) =>
     resolveCodexProviderWebSearchSupportForClientMock(...args),
 }));

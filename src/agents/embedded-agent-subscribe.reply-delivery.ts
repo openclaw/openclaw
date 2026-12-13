@@ -68,7 +68,7 @@ type ReplyDeliveryParams = {
 export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams) {
   const assistantTexts = state.assistantTexts;
   const deferredAssistantScopes: AssistantStreamScope[] = [];
-  const lastEmittedCommentaryByItem = new Map<string, string>();
+  const lastEmittedCommentaryByItem = new Map<string, { phase: "end" | "update"; text: string }>();
   const pendingBlockReplyTasks = new Set<Promise<void>>();
   const pendingPartialReplyTasks = new Set<Promise<void>>();
   let streamScope: AssistantStreamScope = {};
@@ -198,34 +198,35 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     scope.emitted = true;
     scope.pending ||=
       delivery.emitPartialReply && Boolean(params.onPartialReply) && state.shouldEmitPartialReplies;
-    const itemId = eventData?.itemId ?? "";
-    const progressText = eventData?.phase === "commentary" ? eventData.text.trimEnd() : "";
-    const preamblePhase = delivery.finalMessage ? "end" : "update";
-    // Completion must survive an identical last delta: first-notification
-    // consumers wait for this boundary, not a timer or a repeated text snapshot.
-    const commentarySignature = `${preamblePhase}\0${progressText}`;
-    const event = progressText.trim()
-      ? {
-          stream: "item" as const,
-          data: {
-            kind: "preamble",
-            title: "Preamble",
-            phase: preamblePhase,
-            progressText,
-            ...(itemId ? { itemId } : {}),
+    if (eventData?.phase === "commentary") {
+      const itemId = eventData.itemId ?? "";
+      const progressText = eventData.text.trimEnd();
+      const phase = delivery.finalMessage ? "end" : "update";
+      const previous = lastEmittedCommentaryByItem.get(itemId);
+      // Completion must survive an identical last delta.
+      if (progressText && (previous?.phase !== phase || previous.text !== progressText)) {
+        lastEmittedCommentaryByItem.set(itemId, { phase, text: progressText });
+        publishAgentEvent(
+          {
+            stream: "item",
+            data: {
+              kind: "preamble",
+              title: "Preamble",
+              phase,
+              progressText,
+              ...(itemId ? { itemId } : {}),
+            },
           },
-        }
-      : !eventData || eventData.phase === "commentary"
-        ? undefined
-        : { stream: "assistant" as const, data: eventData };
-    if (
-      event &&
-      (event.stream !== "item" || lastEmittedCommentaryByItem.get(itemId) !== commentarySignature)
-    ) {
-      if (event.stream === "item") {
-        lastEmittedCommentaryByItem.set(itemId, commentarySignature);
+          delivery.assistantSource,
+          delivery.assistantProjection,
+        );
       }
-      publishAgentEvent(event, delivery.assistantSource, delivery.assistantProjection);
+    } else if (eventData) {
+      publishAgentEvent(
+        { stream: "assistant", data: eventData },
+        delivery.assistantSource,
+        delivery.assistantProjection,
+      );
     }
     drainPartialReply(scope);
   };

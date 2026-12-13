@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   isDeadProcessState,
   ProcessInspectionError,
@@ -333,13 +334,14 @@ async function quiesceDescendants(
 ): Promise<PosixProcess[] | undefined> {
   const provenByPid = new Map(initialDescendants.map((descendant) => [descendant.pid, descendant]));
   const stopFailures = new Map<string, number>();
-  for (let pass = 0; pass < MAX_PROCESS_QUIESCE_PASSES; pass += 1) {
+  let scans = 0;
+  while (scans < MAX_PROCESS_QUIESCE_PASSES) {
     if (!hasInspectionTime(budget)) {
       return undefined;
     }
     if (process.platform === "linux") {
-      // A running root makes the topology unusable for this pass. Inspect only
-      // its PID until it quiesces, then discover any newly forked descendants.
+      // A pending group stop can outlast many PID reads. Wait under the
+      // inspection deadline without spending a descendant tree scan.
       const current = await inspectDuringContainment(budget, (deadline) =>
         readCodexAppServerProcess(root.pid, deadline),
       );
@@ -350,9 +352,11 @@ async function quiesceDescendants(
         if (!signalProcess(current.pid, "SIGSTOP")) {
           return undefined;
         }
+        await delay(20);
         continue;
       }
     }
+    scans += 1;
     const snapshot = await inspectDuringContainment(budget, (deadline) =>
       readCodexAppServerProcessSnapshot(deadline, undefined, [root.pid, ...provenByPid.keys()]),
     );

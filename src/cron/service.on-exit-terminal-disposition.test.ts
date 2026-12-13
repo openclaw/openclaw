@@ -70,7 +70,6 @@ it.each([true, false])(
       expect(stored?.state.oneShotEnded).toBeUndefined();
       expect(stored?.state.autoDisabled).toBeUndefined();
       expect(f.enqueueSessionEvent).not.toHaveBeenCalled();
-      // An ordinary first-failure alert, not a terminal auto-disable notice.
       expect(f.sendCronFailureAlert).toHaveBeenCalledOnce();
       expect(f.sendCronFailureAlert.mock.calls[0]?.[0]?.payload.text).not.toContain(
         "auto-disabled",

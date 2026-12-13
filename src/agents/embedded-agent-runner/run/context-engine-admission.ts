@@ -1,5 +1,5 @@
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
-import { clearBoundaryMaintenanceDeferral } from "../../context-pressure.js";
+import { clearBoundaryMaintenance } from "../../context-pressure.js";
 import { createContextEngineLogicalTurnLease } from "../../harness/context-engine-logical-turn.js";
 import { beginContextEngineLogicalTurn } from "../../harness/context-engine-turn-begin.js";
 import type { AgentHarness } from "../../harness/types.js";
@@ -38,7 +38,7 @@ export async function admitEmbeddedContextEngine(
     ));
   try {
     contextEngineLogicalTurnLease.onDispose("boundary-maintenance-deferral", async () => {
-      clearBoundaryMaintenanceDeferral(params.runId);
+      clearBoundaryMaintenance(params.runId);
     });
     const effective = await beginContextEngineLogicalTurn({
       lease: contextEngineLogicalTurnLease,

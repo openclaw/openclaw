@@ -299,7 +299,6 @@ it("scopes worker admission metadata while reusing native captures from another 
             .map(([value]) => (isRecord(value) ? value.input : undefined))
             .find((input) => isRecord(input) && input.operation === "capture");
           expect(task).toBeDefined();
-          // The observed task is the real capture packet, before structured cloning.
           const { admission } = task as Extract<GenerationWorkerInput, { operation: "capture" }>;
           expect([...admission.owners.keys()]).toEqual([fixture.root]);
           expect(admission.owners.get(fixture.root)).toEqual({
@@ -609,7 +608,6 @@ it("releases host preparation custody after unexpected worker exit with an outst
       await prepared.artifact.disposeAsync();
       expectBytes(captured, fixture.bytes);
       await retirePluginCache(cache);
-      // Pool retirement releases preparation custody asynchronously after confirmed exit.
       await vi.waitFor(() => expect(fs.existsSync(captured)).toBe(false));
     } finally {
       await closeDefaultRetainedNativeWorkerSource();
@@ -640,8 +638,6 @@ it.each(["deferred", "superseded", "terminal"] as const)(
             writable = mode === "superseded";
             let captured: string;
             try {
-              // Synchronous lookup hands off the latest receipt without waiting on
-              // its write. Terminal disposal must not strand a retry in the worker.
               captured = fs.realpathSync(
                 prepared.artifact.captureResolvedModule(neighbor.filename)!,
               );
@@ -685,7 +681,6 @@ it("joins retained capture workers before terminal native-source shutdown", asyn
       expect(nativeSource.hasActiveWorkers).toBe(false);
       expect(fs.existsSync(prepared.artifact.boundaryRoot)).toBe(false);
       await prepared.artifact.disposeAsync();
-      // Recovery has independent local custody, not the retired preparation session.
       expectSource(recovery, entry, "42");
       await recovery.disposeAsync();
       expect(fs.existsSync(recovery.sourceCapture.directory)).toBe(false);
@@ -703,7 +698,6 @@ it("finishes a capture after more than two minutes without retiring its worker",
   const cache = createPluginCache();
   const { promise: gate, resolve: releasePublication } = createDeferredCore();
   const { promise: started, resolve: publicationStarted } = createDeferredCore();
-  // Socket startup uses real timers; keep plugin preparation cold under the fake task clock.
   const transport = await captureRetainedNativeWorkerSource({
     runtimeGeneration: undefined,
   }).captureIndependentResource(
@@ -726,10 +720,8 @@ it("finishes a capture after more than two minutes without retiring its worker",
         },
         () => prepare(fixture),
       );
-      // Observe rejection while the publication gate is held, then assert the result below.
       void preparing.catch(() => {});
       await started;
-      // Advance the real pool's task timer without sleeping for two minutes.
       try {
         await vi.advanceTimersByTimeAsync(120_001);
         releasePublication();
@@ -807,8 +799,6 @@ it.each(["capture", "captureAsync", "custody", "fork"] as const)(
             ];
           })();
         }
-        // Host-local recovery must not acquire a new worker RPC deadline. Advance
-        // the clock beyond either transport budget without sleeping.
         const parentRecovery = operation === "fork" ? artifact.captureRecoverySource() : undefined;
         const now = performance.now();
         const clock = vi
@@ -834,7 +824,6 @@ it.each(["capture", "captureAsync", "custody", "fork"] as const)(
         expectSource(recovery, entry, "42");
         const recoveredEntry = recovery.resolve(entry);
         await recovery.disposeAsync();
-        // Later rollback generations compose this path mapping after its producer retires.
         expect(recovery.resolve(entry)).toBe(recoveredEntry);
         expect(() => recovery.resolve(path.join(root, "outside.js"))).toThrow(
           "Plugin recovery entry is outside its captured source package",
@@ -870,8 +859,6 @@ it("shares one worker while a sibling capture waits on host publication", async 
         () => withPluginCache(siblingCache, () => prepare(fixture)),
       );
       try {
-        // Resolve synchronously before the sibling's result continuation can run.
-        // The shared transport must service and release its preceding capture.
         const now = performance.now();
         const clock = vi.spyOn(performance, "now").mockReturnValue(now + 30_001);
         clock.mockReturnValueOnce(now);
@@ -886,7 +873,6 @@ it("shares one worker while a sibling capture waits on host publication", async 
             throw new Error("Sibling capture completed without entering publication");
           }),
         ]);
-        // Registration may schedule a lazy import while another plugin is preparing.
         await nextTimer(0);
         expectSource(first.artifact, fixture.entry);
         const captureWorkers = posts.mock.calls.flatMap(([value], index) =>
@@ -912,7 +898,6 @@ it("shares one worker while a sibling capture waits on host publication", async 
         await second.artifact.disposeAsync();
         expectSource(recovery, fixture.entry);
         await recovery.disposeAsync();
-        // Admission keeps native bytes, but source workers retire with their last artifact.
         expect(fs.existsSync(firstDirectory)).toBe(false);
         expect(fs.existsSync(secondDirectory)).toBe(false);
         await retirePluginCache(cache);

@@ -490,6 +490,7 @@ export function createImageGenerateTool(
               workspaceDir: options?.workspaceDir,
               cwd: options?.cwd,
               fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
               sandbox: sandboxConfig,
               ssrfPolicy: remoteMediaSsrfPolicy,
               signal,
@@ -597,6 +598,7 @@ export function createImageGenerateTool(
                   const result = await generateImage(
                     {
                       cfg: effectiveCfg,
+                      agentId: options?.requesterAgentId,
                       prompt,
                       agentDir: options?.agentDir,
                       modelOverride: model,

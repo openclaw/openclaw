@@ -2,6 +2,7 @@ import { registerListener } from "../../../../src/shared/listeners.js";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import { createAppliedConfigRefreshOwner } from "./applied-refresh.ts";
@@ -27,6 +28,8 @@ import {
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 import { createConfigWriteCoordinator } from "./config-write-coordinator.ts";
+
+registerSettingsSidebarEnglish();
 
 export function createRuntimeConfigEditor(
   state: ReturnType<typeof createInitialConfigState>,
@@ -254,6 +257,9 @@ export function createRuntimeConfigEditor(
     waitForPendingWrites: writes.waitForPendingWrites,
     flushFormChanges: writes.flushFormChanges,
     save: writes.save,
+    get retryBlockedByGateway() {
+      return writes.retryBlockedByGateway;
+    },
     retry: writes.retry,
     apply: writes.apply,
     openFile: () =>

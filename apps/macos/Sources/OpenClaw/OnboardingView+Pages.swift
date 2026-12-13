@@ -40,22 +40,15 @@ extension OnboardingView {
     /// Introduces OpenClaw and asks where it runs. "On this Mac" is preselected, so
     /// the navigation button commits local setup in one action.
     func welcomePage() -> some View {
-        onboardingPage {
+        // Keep the shorter welcome copy anchored under the mascot in taller windows.
+        onboardingPage(centeringBottomInset: 48) {
             VStack(spacing: 8) {
                 Text("Welcome to OpenClaw")
                     .font(.largeTitle.weight(.semibold))
-                Text("Your personal AI assistant, living on your own Mac.")
+                Text("Your own AI assistant, running on your computer.")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
-            Text(
-                "It answers questions, works with your files and apps, and can chat with you " +
-                    "on WhatsApp or Telegram. Setup takes about two minutes.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 520)
-                .fixedSize(horizontal: false, vertical: true)
             self.onboardingCard(spacing: 12, padding: 14) {
                 self.connectionChoiceButton(
                     title: "On this Mac",

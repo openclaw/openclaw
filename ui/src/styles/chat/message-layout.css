@@ -505,7 +505,32 @@
   fill: currentColor;
 }
 
-/* A failed poster retains its tile without squeezing the existing card actions. */
+.chat-video-preview__filename {
+  position: absolute;
+  inset-inline: 8px;
+  inset-block-end: 8px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-video-preview__download.chat-assistant-attachment-card__action {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+
+/* Keep the focus ring inside the preview's rounded clipping edge. */
+.chat-video-preview__download.chat-assistant-attachment-card__action:focus-visible {
+  outline-offset: -4px;
+}
+
+/* Keep compact status and conversion cards legible inside gallery tiles. */
 .chat-message-images--gallery .chat-video-preview:not(.chat-video-preview--active) {
   .chat-assistant-attachment-card {
     height: 100%;

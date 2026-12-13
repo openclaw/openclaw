@@ -17,7 +17,11 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
-import { dockChatSidePanel, openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import {
+  dockChatSidePanel,
+  openChatSidePanelType,
+  waitForPanelGeometry,
+} from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -97,19 +101,6 @@ async function layoutAndWait(
   await selectChatLayoutAction(owner, action);
   await visible.waitFor();
   await hidden?.waitFor({ state: "hidden" });
-}
-
-async function waitForPanelGeometry(page: Page): Promise<void> {
-  await page.locator(".sidebar-region").evaluate(async (element) => {
-    const animations = element
-      .getAnimations({ subtree: true })
-      .filter(
-        (animation) =>
-          animation.playState === "running" &&
-          Number.isFinite(animation.effect?.getComputedTiming().endTime),
-      );
-    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
-  });
 }
 
 async function expectSideConversationFits(page: Page) {

@@ -197,7 +197,7 @@ suite.define(() => {
             const beforeStop = wire.completed.length;
             await stop.click();
             const stopped = await wire.waitFor(
-              (rpc) => rpc.request.method === "chat.abort",
+              (rpc) => rpc.request.method === "sessions.abort",
               beforeStop,
             );
             expect(stopped.response.ok).toBe(true);

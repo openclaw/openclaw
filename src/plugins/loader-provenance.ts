@@ -10,7 +10,6 @@ import { formatPluginTrustDiagnostic } from "./plugin-trust.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
 import type { PluginLogger } from "./types.js";
 
-// Registry rebuilds keep warning history; Gateway close/restart begins a new generation.
 const lastProvenanceWarning = resolveGlobalMap<string, string>(
   Symbol.for("openclaw.pluginProvenanceWarnings"),
   "close-and-restart",
@@ -27,7 +26,6 @@ type InstallTrackingRule = {
   matcher: PathMatcher;
 };
 
-/** Provenance lookup for trusted plugin load paths and install records. */
 type PluginProvenanceIndex = {
   loadPathMatcher: PathMatcher;
   installRules: Map<string, InstallTrackingRule>;
@@ -78,7 +76,6 @@ function formatPluginInspectCommand(pluginId: string): string {
   return `openclaw plugins inspect ${quoteCliArg(pluginId)}`;
 }
 
-/** Builds provenance matchers from configured load paths and install records. */
 export function buildProvenanceIndex(params: {
   normalizedLoadPaths: string[];
   env: NodeJS.ProcessEnv;
@@ -132,7 +129,6 @@ function isTrackedByProvenance(params: {
   return matchesPathMatcher(params.index.loadPathMatcher, canonicalSourcePath);
 }
 
-/** Warns when an open plugin allowlist may auto-load non-bundled plugins. */
 export function warnWhenAllowlistIsOpen(params: {
   emitWarning: boolean;
   logger: PluginLogger;
@@ -154,8 +150,6 @@ export function warnWhenAllowlistIsOpen(params: {
   if (autoDiscoverable.length === 0) {
     return;
   }
-  // Match allow entries against every discovered plugin id, including bundled ids. Otherwise a
-  // valid bundled-only allowlist would look mismatched whenever workspace/global plugins exist.
   const allDiscoveredIds = new Set(params.discoverablePlugins.map((entry) => entry.id));
   const hasConfiguredAllowlist = params.allow.length > 0;
   const allowHasDiscoveredMatch = params.allow.some((id) => allDiscoveredIds.has(id));
@@ -174,18 +168,17 @@ export function warnWhenAllowlistIsOpen(params: {
   const inspectCommands = autoDiscoverable
     .map((entry) => `'${formatPluginInspectCommand(entry.id)}'`)
     .join(", ");
-  // Skip the snippet when truncated: a previewed-only allowlist would silently disable the rest
   const remediation = truncated
     ? "Run 'openclaw plugins list --enabled --verbose' to enumerate every discovered plugin id, inspect trusted ids with 'openclaw plugins inspect <id>', and add the ones you trust to plugins.allow in openclaw.json."
-    : `To trust them explicitly, set plugins.allow in openclaw.json (e.g. "plugins": { "allow": [${autoDiscoverable
-        .map((entry) => JSON.stringify(entry.id))
+    : `To enable trusted non-bundled plugins without restricting bundled plugins, set plugins.entries.<id>.enabled to true in openclaw.json (e.g. "plugins": { "entries": { ${autoDiscoverable
+        .map((entry) => `${JSON.stringify(entry.id)}: { "enabled": true }`)
         .join(
           ", ",
-        )}] }). Run 'openclaw plugins list --enabled --verbose' or ${inspectCommands} to confirm plugin ids.`;
+        )} } }). Run 'openclaw plugins list --enabled --verbose' or ${inspectCommands} to confirm plugin ids.`;
   params.warningCache.recordOpenAllowlistWarning(params.warningCacheKey);
   if (!hasConfiguredAllowlist) {
     params.logger.warn(
-      `[plugins] plugins.allow is empty; discovered non-bundled plugins may auto-load: ${preview}${extra}. ${remediation}`,
+      `[plugins] plugins.allow is empty; discovered non-bundled plugins may auto-load: ${preview}${extra}. A non-empty plugins.allow also restricts bundled plugins; include the bundled plugin ids you want to keep enabled. ${remediation}`,
     );
     return;
   }
@@ -201,7 +194,6 @@ export function warnWhenAllowlistIsOpen(params: {
   );
 }
 
-/** Reports untracked plugins and unverified install provenance without refusing runtime access. */
 export function warnAboutUntrackedLoadedPlugins(params: {
   registry: PluginRegistry;
   provenance: PluginProvenanceIndex;

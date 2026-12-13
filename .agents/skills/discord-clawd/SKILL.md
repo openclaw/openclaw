@@ -5,8 +5,6 @@ description: Use to talk to the Discord-backed OpenClaw agent/session; not for a
 
 # Discord Clawd
 
-Use this when the task is to talk with the Discord-backed agent/session, ask it a question, or post through that route.
-
 For Discord archive/history/search, use `$discrawl` instead.
 
 ## Transport
@@ -38,5 +36,4 @@ Use `publish` when the session should decide whether to post. Use `force-send` o
 
 - Resolve the target before sending real content.
 - Report the target and delivery mode used.
-- Do not use this for local Discord archive queries.
 - Do not expose gateway tokens or session secrets.

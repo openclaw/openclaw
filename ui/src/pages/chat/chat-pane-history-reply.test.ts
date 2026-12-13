@@ -94,7 +94,7 @@ it.each([true, false])(
         );
       }
     } else {
-      await vi.waitFor(() => expect(state.lastError).toBe("The original message is unavailable."));
+      await vi.waitFor(() => expect(state.lastError).toBe("Couldn’t open the original message."));
       expect(revealMessage).not.toHaveBeenCalled();
     }
     await navigation;

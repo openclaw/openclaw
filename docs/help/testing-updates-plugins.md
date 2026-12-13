@@ -108,12 +108,14 @@ pnpm test:e2e:node-auto-update \
 ```
 
 The proof starts isolated Gateway, paired-node, supervisor, and fixture-registry
-processes. It verifies busy-work deferral, idle activation, preserved pairing
+processes. It verifies that a release published after the node's first check
+is found when the Gateway restarts and the node reconnects, busy-work deferral, idle activation, preserved pairing
 and launch options, activation cooldown, all three public opt-outs, and retention
 of the working node when a candidate is malformed. A same-state Gateway/node
 case confirms that the Gateway process, configuration, and global installation
 stay unchanged while the node activates its private runtime. A separate cell
-runs the published `openclaw@2026.9.4` updater against the candidate.
+runs the published `openclaw@2026.9.4` updater against the candidate; set
+`OPENCLAW_NODE_UPDATE_PUBLISHED_DRIVER` to use another published version.
 
 A legacy-plugin case returns from its command while a child keeps running,
 then proves that a missing idle-work callback blocks activation both during

@@ -69,8 +69,8 @@ type GatewayToolCallerIdentity = {
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  /** Exact transcript input for the caller's current turn, when already committed. */
-  userTurnEntryId?: string;
+  /** Native callers have a committed ID; the built-in runner commits after tool preparation. */
+  userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
@@ -84,9 +84,14 @@ type GatewayToolCallerIdentity = {
   sessionEventDelivery?: false;
   /** The producing turn's model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
+  sessionEventCwd?: string;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
+  /** Host-recorded session mode consent, never inferred from executable access. */
+  sessionFullAccessConsent?: boolean;
+  /** Exact session selected by a verified direct permission command, never model input. */
+  permissionSelectionSessionId?: string;
   /** Host-held current delegation grant. A posture boolean alone never authorizes a write. */
   assertAutoApproveChangesCurrent?: () => void | Promise<void>;
   operationalRunInstance?: OperationalRunInstanceRef;
@@ -178,6 +183,7 @@ type AdmittedGatewayToolCallerParams = {
   /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
   sessionKey?: string;
+  userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
   runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
@@ -213,6 +219,7 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    userTurnEntryId: params.userTurnEntryId,
     runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
@@ -249,11 +256,16 @@ export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | unde
 
 export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
   const caller = getGatewayToolCallerIdentity();
-  if (caller?.sessionKey !== sessionKey || !caller.userTurnEntryId) {
+  if (caller?.sessionKey !== sessionKey) {
+    return undefined;
+  }
+  const entry = caller.userTurnEntryId;
+  const userEntryId = typeof entry === "function" ? entry() : entry;
+  if (!userEntryId) {
     return undefined;
   }
   return {
-    userEntryId: caller.userTurnEntryId,
+    userEntryId,
     run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
   };
 }
@@ -497,20 +509,17 @@ export async function withGatewayToolCallerIdentity<T>(
       ...(identity.receiptAdmissions ?? []),
     ]),
   ];
-  const toolPolicyAssertions = [
-    ...new Set(
-      [inheritedOwner?.assertToolAllowed, identity.assertToolAllowed].filter(
-        (assertion): assertion is (toolName: string) => void => assertion !== undefined,
-      ),
-    ),
-  ];
-  const assertToolAllowed = toolPolicyAssertions.length
-    ? (toolName: string) => {
-        for (const assertion of toolPolicyAssertions) {
-          assertion(toolName);
+  const inheritedToolAssertion = inheritedOwner?.assertToolAllowed;
+  const suppliedToolAssertion = identity.assertToolAllowed;
+  const assertToolAllowed =
+    inheritedToolAssertion &&
+    suppliedToolAssertion &&
+    inheritedToolAssertion !== suppliedToolAssertion
+      ? (toolName: string) => {
+          inheritedToolAssertion(toolName);
+          suppliedToolAssertion(toolName);
         }
-      }
-    : undefined;
+      : (inheritedToolAssertion ?? suppliedToolAssertion);
   const approvalSignals = [
     ...new Set([...(inheritedOwner?.approvalSignals ?? []), ...(identity.approvalSignals ?? [])]),
   ];
@@ -535,6 +544,7 @@ export async function withGatewayToolCallerIdentity<T>(
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
       sessionEventModel: inheritedValue("sessionEventModel"),
+      sessionEventCwd: inheritedValue("sessionEventCwd"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
@@ -553,6 +563,12 @@ export async function withGatewayToolCallerIdentity<T>(
         inheritedOwner?.fullPermission === false || identity.fullPermission === false
           ? false
           : inheritedValue("fullPermission"),
+      sessionFullAccessConsent:
+        inheritedOwner?.sessionFullAccessConsent === false ||
+        identity.sessionFullAccessConsent === false
+          ? false
+          : inheritedValue("sessionFullAccessConsent"),
+      permissionSelectionSessionId: inheritedValue("permissionSelectionSessionId"),
       assertAutoApproveChangesCurrent:
         inheritedOwner?.assertAutoApproveChangesCurrent || identity.assertAutoApproveChangesCurrent
           ? () => {

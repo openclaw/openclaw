@@ -1,11 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
-import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  registerTurnObjectOwner,
+  settleTurnObjectOwner,
+} from "../../../infra/turn-object-census.js";
 import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  isCompletionReportInputProvenance,
+  type InputProvenance,
+} from "../../../sessions/input-provenance.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
@@ -23,6 +31,10 @@ import {
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
 import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
+import {
+  bindSubagentExecRequestOwners,
+  readSubagentExecRequestOwners,
+} from "./subagent-exec-request-ownership.js";
 import { SubagentRunIndex } from "./subagent-registry-memory-index.js";
 import type { SubagentCompletionCustody } from "./subagent-registry-memory.types.js";
 import {
@@ -86,7 +98,7 @@ export function compactSubagentRunForMemory(entry: SubagentRunRecord): SubagentR
   const compact = copySubagentRunRuntimeOwner(entry, {
     ...entry,
     // A sliced preview can otherwise retain the entire original V8 string.
-    task: Buffer.from(entry.task.slice(0, 160), "utf16le").toString("utf16le"),
+    task: Buffer.from(truncateUtf16Safe(entry.task, 160), "utf16le").toString("utf16le"),
     ...(entry.completion ? { completion: { ...entry.completion } } : {}),
     ...(entry.delivery ? { delivery: { ...entry.delivery } } : {}),
   });
@@ -269,7 +281,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   retireCompletionAuthority(observed: SubagentRunRecord): void {
     const entry = this.currentValue(observed);
-    revokeGoalContinuationReturn(entry);
     this.retiredCompletionEntries.add(getSubagentRunRuntimeKey(entry));
     this.releaseCompletionAuthority(entry);
   }
@@ -347,12 +358,30 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   /**
    * The spawning run's model for a completion turn in the requester session. Only a child this
-   * session spawned counts: the turn's completion events name the child, never the model.
+   * session spawned counts: the turn names the child (a completion event, or a completion
+   * report's source session), never the model.
    */
-  getCompletionProducingRunModel(requesterSessionKey: string, childSessionKey: string) {
+  getCompletionProducingRunModel(
+    requesterSessionKey: string | undefined,
+    turn: {
+      internalEvents?: readonly { childSessionKey: string }[];
+      inputProvenance?: InputProvenance;
+    },
+  ) {
+    if (!requesterSessionKey) {
+      return undefined;
+    }
+    const childSessionKeys = new Set(turn.internalEvents?.map((event) => event.childSessionKey));
+    if (
+      turn.inputProvenance?.sourceSessionKey &&
+      isCompletionReportInputProvenance(turn.inputProvenance)
+    ) {
+      childSessionKeys.add(turn.inputProvenance.sourceSessionKey);
+    }
     for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {
-      const model =
-        child.childSessionKey === childSessionKey ? this.getProducingRunModel(child) : undefined;
+      const model = childSessionKeys.has(child.childSessionKey)
+        ? this.getProducingRunModel(child)
+        : undefined;
       if (model) {
         return model;
       }
@@ -430,7 +459,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   runWithCompletionBatchAuthority<T>(
     observed: readonly SubagentRunRecord[],
-    run: (authority?: SubagentCompletionCustody["authority"]) => T,
+    run: (authority?: SubagentCompletionCustody["authority"], requesterCwd?: string) => T,
   ): T {
     return runWithSubagentCompletionBatchAuthority(
       {
@@ -639,14 +668,43 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     this.publishRuntimeOwner(previous, current);
   }
 
+  bindExecRequestOwners(...args: Parameters<typeof bindSubagentExecRequestOwners>): void {
+    bindSubagentExecRequestOwners(...args);
+    const current = this.get(args[0].runId);
+    if (current) {
+      this.readLookup.set(current.runId, current, readSubagentExecRequestOwners(current));
+    }
+  }
+
   override set(runId: string, entry: SubagentRunRecord): this {
     const prev = this.get(runId);
     retainSubagentRunRuntimeOwner(prev, entry);
-    if (prev && prev !== entry && isSameSubagentRunOwner(prev, entry)) {
+    const sameRun = prev && isSameSubagentRunOwner(prev, entry);
+    if (prev !== entry) {
+      registerTurnObjectOwner(
+        "subagent_run_record",
+        entry,
+        entry.nativePluginOwner?.pluginId === "codex" ? "codex" : undefined,
+        "subagent",
+        sameRun ? prev : undefined,
+      );
+    }
+    if (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)) {
+      const status = entry.execution.outcome?.status;
+      settleTurnObjectOwner(
+        entry,
+        status === "timeout"
+          ? "aborted"
+          : status === "ok" || status === "error"
+            ? status
+            : undefined,
+      );
+    }
+    if (prev && prev !== entry && sameRun) {
       this.publishRuntimeOwner(prev, entry);
     }
     super.set(runId, entry);
-    this.readLookup.set(runId, entry);
+    this.readLookup.set(runId, entry, readSubagentExecRequestOwners(entry));
     for (const index of runIndexes) {
       index.update(prev, entry);
     }
@@ -667,7 +725,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   }
 
   override clear(): void {
-    this.forEach(revokeGoalContinuationReturn);
     for (const { entry } of this.completionAuthorities.values()) {
       this.releaseCompletionAuthority(entry);
     }
@@ -714,7 +771,8 @@ subscribeSubagentRunChanges("projection", ({ runIds: ids }) => {
     subagentRuns.readLookup.invalidateSessions();
   } else {
     for (const id of ids) {
-      subagentRuns.readLookup.set(id, subagentRuns.get(id));
+      const entry = subagentRuns.get(id);
+      subagentRuns.readLookup.set(id, entry, entry && readSubagentExecRequestOwners(entry));
     }
   }
 });

@@ -723,4 +723,26 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
 
     expect(result).toBeNull();
   });
+
+  // Partial text from a fallback-safe incomplete turn (here a tool-use stop with visible
+  // text) goes to the next model; when every model fails, this result is still delivered.
+  it("sends partial visible text from a fallback-safe incomplete turn to the next model", () => {
+    const text = "⚠️ The model wrote a tool call as text. Please try again.";
+    const result = classifyResult("custom", "relay", {
+      payloads: [{ isError: true, text }],
+      meta: {
+        durationMs: 42,
+        replayInvalid: true,
+        finalAssistantVisibleText: "Working on it",
+        terminalReply: { disposition: "visible", text },
+        error: { kind: "incomplete_turn", message: text, fallbackSafe: true },
+      },
+    });
+
+    expect(result).toMatchObject({
+      reason: "format",
+      code: "incomplete_result",
+      preserveResultOnExhaustion: true,
+    });
+  });
 });

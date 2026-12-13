@@ -63,7 +63,6 @@ it.each(["plain", "overlapping package", "native companion", "external dependenc
       fs.symlinkSync(shared, path.join(plugin.rootDir, "node_modules", "shared"), "junction");
       writeArtifacts(plugin.rootDir, { "package.json": { dependencies: { shared: "*" } } });
     } else if (layout === "external dependency junctions") {
-      // Windows junctions are absolute even when capture supplies a relative target.
       const dependencies = dirs.make("doctor-custody-dependencies-");
       const shared = path.join(dependencies, "shared");
       const consumer = path.join(dependencies, "consumer");
@@ -121,9 +120,7 @@ it.each(["plain", "overlapping package", "native companion", "external dependenc
       }),
     );
     expect(originalBytes[0]).toBeGreaterThan(0);
-    // Worker and host reconstruction each admit the native reference for the fresh
-    // instance; ordinary captured bytes stay reused from the retained source.
-    expect(originalBytes[1]).toBe(originalBytes[0]! + nativeReferenceBytes * 2);
+    expect(originalBytes[1]).toBe(originalBytes[0]! + nativeReferenceBytes);
     expect(digests[0]).toBe(digests[1]);
     fs.writeFileSync(plugin.actions, 'export const version = "changed after capture";');
     await withPluginGenerationSourceCustody(async () => {

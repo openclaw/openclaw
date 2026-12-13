@@ -7,7 +7,6 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 type SchemaOptions = Parameters<typeof extractSqliteTableSchema>[2];
 
-// Feature-local DDL is relocated verbatim; callers retain their first-use timing.
 const featureLocalSql: Record<string, string> = {
   local_workspace_projections: [
     extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_projections"),
@@ -113,7 +112,6 @@ type OpenClawStateFeatureSchema = {
 };
 let declarations: readonly OpenClawStateFeatureSchema[] | undefined;
 
-/** One discoverable owner for SQLite first-use DDL and generated PostgreSQL fragments. */
 export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeatureSchema[] {
   if (declarations) {
     return declarations;

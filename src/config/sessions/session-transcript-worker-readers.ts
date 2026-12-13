@@ -1,14 +1,12 @@
 import { serialize } from "node:v8";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
-import {
-  measureSessionStoreTargetInventoryInputBytes,
-  type SessionStoreReadCandidate,
-} from "./session-store-read-candidates.js";
+import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetPreparationRequest,
   SessionStoreTargetReadRequest,
@@ -44,8 +42,6 @@ export type SessionHistoryWorkerRequestRunner = <
 type Readers = Omit<SessionHistoryWorkerDatabase, "assertCurrent">;
 type ReaderContext = { runRequest: SessionHistoryWorkerRequestRunner };
 
-// JSON and worker transport copy primitive strings. Reuse equal identities only after
-// transport, while the received graph is still owned here; mismatched evidence stays intact.
 function shareSummaryIdentityStrings(entry: InternalSessionEntry | undefined, key?: string) {
   if (!entry) {
     return entry;
@@ -80,7 +76,6 @@ function shareSummaryRowStrings<T extends { entries: SessionEntrySummary[] }>(va
   return value;
 }
 
-/** Share stateless methods; each retained read keeps its own admission runner. */
 export function createSessionHistoryWorkerReaders(
   runRequest: SessionHistoryWorkerRequestRunner,
 ): Readers {
@@ -95,7 +90,6 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     return this.runRequest<Request, T>(
       () => {
         const request = prepare(input);
-        // Windows environments can be Proxies; only plain snapshots cross the worker boundary.
         if ("scope" in request && request.scope.env) {
           return { ...request, scope: { ...request.scope, env: { ...request.scope.env } } };
         }
@@ -296,13 +290,20 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readMaintenanceUsage: reader(
+    (input) => ({ kind: "session-maintenance-usage", ...input }),
+    (value) => value,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus, filterCandidates) {
+  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
     return this.runRequest(
-      () => ({ kind: "transcript-search", params }),
+      () => {
+        onDispatch?.();
+        return { kind: "transcript-search", params };
+      },
       JSON.stringify(params).length * 2,
       (value) => value.result,
       undefined,
@@ -338,6 +339,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
   ),
+  readLatestReport: reader(
+    (input) => ({ kind: "transcript-report", ...input }),
+    (value) => value.result,
+  ),
   readStats: reader(
     (input) => ({ kind: "transcript-stats", ...input }),
     (value) => value.stats,
@@ -371,8 +376,6 @@ const readers: Readers & ThisType<ReaderContext> = {
   async readPreparedCompaction(input, signal, options) {
     return await this.runRequest(
       () => ({ kind: "compaction-preparation", ...input }),
-      // Plan requests can carry a whole window of preflight facts: charge the structured clone
-      // that crosses the worker boundary, not a UTF-16 JSON string as large as the window.
       serialize(input).byteLength,
       (value) => value,
       signal,
@@ -435,6 +438,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       env: captureSessionTranscriptStorageEnvironment(input.env),
       sessionKeys: [...input.sessionKeys],
       continuation: input.continuation ? { ...input.continuation } : undefined,
+      ...(input.transcript ? { transcript: true as const } : {}),
     };
     return await this.runRequest(
       () => ({ kind: "session-row-facts", ...captured }),
@@ -471,10 +475,6 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
   ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
-  ),
   readEntryResult: reader(
     (input) => ({ kind: "session-entry-read", ...input }),
     (value) => ({
@@ -489,8 +489,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-entry-current", ...input }),
     (value) => value.entry,
   ),
-  // The native reader validates the selected file. Replacement after that read is best effort.
-  async readEntries(scope, continuation, expectedIdentity, ifRevision) {
+  async readEntryPage(scope, continuation, expectedIdentity, ifRevision, signal) {
     const captured = expectedIdentity && { ...expectedIdentity };
     return this.runRequest(
       () => ({
@@ -502,6 +501,11 @@ const readers: Readers & ThisType<ReaderContext> = {
       }),
       JSON.stringify({ scope, continuation, expectedIdentity: captured, ifRevision }).length * 2,
       shareSummaryRowStrings,
+      signal,
+      undefined,
+      {
+        diagnosticOperation: scope.restartRecovery ? "restart-recovery" : "session-entry-list",
+      },
     );
   },
   readStoreProjection: reader(
@@ -526,25 +530,16 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
 };
 
-// Discovery uses routing settings; model and plugin config stays with host consumers.
 function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
   return { agents, acp, session };
 }
 
-/** Routing projection and byte accounting belong to the discovery request serializer. */
 export function prepareSessionStoreTargetDiscovery(request: SessionStoreTargetPreparationRequest) {
   const prepared =
     "config" in request ? { ...request, config: sessionDiscoveryConfig(request.config) } : request;
-  if ("inventory" in prepared) {
-    return {
-      request: prepared,
-      inputBytes: measureSessionStoreTargetInventoryInputBytes(prepared),
-    };
-  }
+  const inputBytes = estimateWorkerInputBytes(prepared);
   if ("observePaths" in prepared && prepared.observePaths.inventory) {
     const { inventory } = prepared.observePaths;
-    // Observation returns physical facts only. The resolved state directory is enough
-    // to recognize the incognito sentinel; keep the original pending-byte charge.
     return {
       request: {
         observePaths: {
@@ -555,13 +550,10 @@ export function prepareSessionStoreTargetDiscovery(request: SessionStoreTargetPr
           },
         },
       },
-      inputBytes: measureSessionStoreTargetInventoryInputBytes({
-        ...prepared,
-        paths: inventory.paths,
-      }),
+      inputBytes,
     };
   }
-  return { request: prepared, inputBytes: JSON.stringify(prepared).length * 2 };
+  return { request: prepared, inputBytes };
 }
 
 export function createSessionStoreTargetReaders(
@@ -587,7 +579,7 @@ export function createSessionStoreTargetReaders(
     };
     const result = await runRead(
       { kind: "session-store-target", request: preparedRequest },
-      JSON.stringify(preparedRequest).length * 2,
+      estimateWorkerInputBytes(preparedRequest),
     );
     return "readError" in result
       ? err(decodeSessionTranscriptWorkerReadError(result.readError))
@@ -611,7 +603,7 @@ export function createSessionStoreTargetReaders(
       };
       return await runRead(
         { kind: "combined-store-topology", request: preparedRequest },
-        JSON.stringify(preparedRequest).length * 2,
+        estimateWorkerInputBytes(preparedRequest),
       );
     },
     readStoreTargetResult,
@@ -633,10 +625,9 @@ export function createSessionStoreTargetReaders(
       };
       const result = await runRead(
         { kind: "session-target-inventory", request: preparedRequest },
-        measureSessionStoreTargetInventoryInputBytes(preparedRequest),
+        estimateWorkerInputBytes(preparedRequest),
       );
       if (result.kind === "session-target-registry-required") {
-        // Release native readers before registry work without discarding a healthy worker.
         await settleCandidates();
       }
       return result;

@@ -10,7 +10,7 @@ import {
   cronPersonalJobMatches,
   readCronCallerScope,
 } from "./cron-caller-scope.js";
-import { isHumanCronJobOwner } from "./cron-human-owner.js";
+import { cronTransferRecipient, isHumanCronJobOwner } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -104,6 +104,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           matchesRequestScope(job) &&
           (cronPersonalJobMatches(job, callerScope) ||
             isHumanCronJobOwner(client, job) ||
+            Boolean(cronTransferRecipient(client, job)) ||
             cronJobIsVisible(job, visibilityRead.resolve(), context.cron.getDefaultAgentId()));
         const assertPageCurrent = () => {
           assertCronReadCurrent(options);

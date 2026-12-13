@@ -77,13 +77,18 @@ describe("prepareWorkerGitHubEnvironment", () => {
     return remoteHead;
   }
 
-  const prepare = () =>
-    prepareWorkerGitHubEnvironment({
-      binding,
-      stateDir: path.join(root, "state"),
-      turnId: "turn",
-      cwd,
-    });
+  const prepare = async (params?: Parameters<typeof prepareWorkerGitHubEnvironment>[0]) => {
+    const prepared = await prepareWorkerGitHubEnvironment(
+      params ?? {
+        binding,
+        stateDir: path.join(root, "state"),
+        turnId: "turn",
+        cwd,
+      },
+    );
+    await prepared?.checkoutReady;
+    return prepared;
+  };
 
   beforeEach(async () => {
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "worker-checkout-")));
@@ -185,7 +190,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
     controller.abort(new Error("worker fenced: owner-epoch-mismatch"));
 
     await expect(
-      prepareWorkerGitHubEnvironment({
+      prepare({
         binding,
         stateDir: path.join(root, "state"),
         turnId: "turn",
@@ -213,7 +218,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
       return await runCommand(argv, options);
     });
 
-    await prepareWorkerGitHubEnvironment({
+    await prepare({
       binding,
       stateDir: path.join(root, "state"),
       turnId: "turn",
@@ -261,7 +266,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
     const remoteHead = await publishEarlierTurn();
     const { remoteUrl: _omitted, ...withoutRemote } = binding;
 
-    await prepareWorkerGitHubEnvironment({
+    await prepare({
       binding: withoutRemote,
       stateDir: path.join(root, "state"),
       turnId: "turn",
@@ -274,14 +279,38 @@ describe("prepareWorkerGitHubEnvironment", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("fetches with the private turn token and managed identity environment", async () => {
+  it("launches the private-token fetch before returning and exposes checkout completion", async () => {
     const remoteHead = await publishEarlierTurn();
     vi.stubEnv("GH_TOKEN", "inherited-synthetic-token");
     vi.stubEnv("GITHUB_TOKEN", "inherited-synthetic-token");
     vi.stubEnv("GIT_CONFIG_PARAMETERS", "");
-    const runner = vi.spyOn(exec, "runCommandWithTimeout");
-
-    const prepared = await prepare();
+    const fetchStarted = Promise.withResolvers<void>();
+    const releaseFetch = Promise.withResolvers<void>();
+    const runCommand = exec.runCommandWithTimeout;
+    const runner = vi
+      .spyOn(exec, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (argv[3] === "fetch") {
+          fetchStarted.resolve();
+          await releaseFetch.promise;
+        }
+        return runCommand(argv, options);
+      });
+    const preparation = prepareWorkerGitHubEnvironment({
+      binding,
+      stateDir: path.join(root, "state"),
+      turnId: "turn",
+      cwd,
+    });
+    await fetchStarted.promise;
+    const prepared = await preparation;
+    try {
+      expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(initialHead);
+      await expect(git(cwd, "rev-parse", "--verify", "FETCH_HEAD")).rejects.toThrow();
+    } finally {
+      releaseFetch.resolve();
+      await prepared?.checkoutReady;
+    }
 
     expect((await git(cwd, "rev-parse", "HEAD")).trim()).toBe(remoteHead);
     expect(prepared?.localIdentityEnv).toMatchObject({
@@ -365,7 +394,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
 
   it("rotates the retained profile and refuses writes after cancellation", async () => {
     const controller = new AbortController();
-    const prepared = await prepareWorkerGitHubEnvironment({
+    const prepared = await prepare({
       binding,
       stateDir: path.join(root, "state"),
       turnId: "renewed",
@@ -387,7 +416,7 @@ describe("prepareWorkerGitHubEnvironment", () => {
 
   it("does not remove a newer profile when the previous turn finishes cleanup", async () => {
     const previous = await prepare();
-    const current = await prepareWorkerGitHubEnvironment({
+    const current = await prepare({
       binding,
       stateDir: path.join(root, "state"),
       turnId: "next-turn",
