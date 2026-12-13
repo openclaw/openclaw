@@ -283,10 +283,10 @@ export async function detectGatewayCommandMarker(
   options: { allowMissingEntrypoint?: boolean } = {},
 ): Promise<Marker | null> {
   const args = resolveGatewayCommandArgv(programArguments, true);
-  if (!args || !hasGatewaySubcommandArg(args)) {
+  if (!args) {
     return null;
   }
-  const { position } = resolveRuntimeScriptPosition(args);
+  const { position, operands } = resolveRuntimeScriptPosition(args);
   if (typeof position !== "number" && position.kind !== "not-runtime") {
     return null;
   }
@@ -299,11 +299,15 @@ export async function detectGatewayCommandMarker(
     [...execArgv, ...nodeOptions].some((arg) =>
       /^--env-file(?:-if-exists)?(?:=|$)/.test(arg.replaceAll("_", "-")),
     ) ||
-    resolveRuntimeScriptPosition(args).operands.some((operand) => operand.module)
+    operands.some((operand) => operand.module)
   ) {
     return null;
   }
-  const subcommand = getCommandPositionalsWithRootOptions(["node", ...args.slice(entryIndex)], {
+  const argv = ["node", ...args.slice(entryIndex)];
+  if (getRootOptionAwareCommandPath(argv, 1)[0] !== "gateway") {
+    return null;
+  }
+  const subcommand = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
     maxPositionals: 1,
     mode: "command-path",

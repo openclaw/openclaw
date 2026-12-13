@@ -191,6 +191,21 @@ function legacySystemdOwnershipError(unitName: string): Error {
   );
 }
 
+function projectLegacySystemdIdentityEnvironment(assignments: string[]): GatewayServiceEnv {
+  const environment: GatewayServiceEnv = {};
+  for (const assignment of assignments) {
+    const separator = assignment.indexOf("=");
+    const key = assignment.slice(0, separator);
+    if (
+      separator > 0 &&
+      /^(?:HOME|OPENCLAW_(?:HOME|STATE_DIR|CONFIG_PATH|PROFILE)|NODE_OPTIONS)$/.test(key)
+    ) {
+      environment[key] = assignment.slice(separator + 1);
+    }
+  }
+  return environment;
+}
+
 async function readLegacySystemdManagerEnvironment(
   env: GatewayServiceEnv,
   unitName: string,
@@ -217,24 +232,8 @@ async function readLegacySystemdManagerEnvironment(
     if (!isStringArray(values)) {
       throw unavailable();
     }
-    const keys = new Set([
-      "HOME",
-      "OPENCLAW_HOME",
-      "OPENCLAW_STATE_DIR",
-      "OPENCLAW_CONFIG_PATH",
-      "OPENCLAW_PROFILE",
-      "NODE_OPTIONS",
-    ]);
-    const environment: GatewayServiceEnv = {};
-    for (const value of values) {
-      const separator = value.indexOf("=");
-      const key = value.slice(0, separator);
-      if (separator > 0 && keys.has(key)) {
-        environment[key] = value.slice(separator + 1);
-      }
-    }
     await binding?.verify();
-    return environment;
+    return projectLegacySystemdIdentityEnvironment(values);
   } finally {
     await close();
   }
@@ -322,13 +321,7 @@ async function assertLegacySystemdProcessOwnership(
   if (!programArguments || rawEnvironment === null) {
     throw legacySystemdOwnershipError(unitName);
   }
-  const environment: GatewayServiceEnv = {};
-  for (const assignment of rawEnvironment.split("\0")) {
-    const separator = assignment.indexOf("=");
-    if (separator > 0) {
-      environment[assignment.slice(0, separator)] = assignment.slice(separator + 1);
-    }
-  }
+  const environment = projectLegacySystemdIdentityEnvironment(rawEnvironment.split("\0"));
   const profile = resolveGatewayCommandProfile({ programArguments, environment });
   const after = await readLegacySystemdUnitState(env, unitName);
   if (
@@ -368,10 +361,6 @@ export async function uninstallLegacySystemdUnits({
   stdout,
 }: GatewayServiceManageArgs): Promise<LegacySystemdUnit[]> {
   const units = await findLegacySystemdUnits(env);
-  if (units.length === 0) {
-    return units;
-  }
-
   const existing = units.find((unit) => unit.definition !== undefined);
   if (existing && !(await isSystemctlAvailable(env))) {
     throw legacySystemdOwnershipError(`${existing.name}.service`);
