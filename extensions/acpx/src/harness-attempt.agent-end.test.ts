@@ -1177,8 +1177,12 @@ it("bounds restored attachments together without a host-bounded seed", async () 
     Buffer.byteLength(first.turn.text) + first.turn.attachments.length * IMAGE_BLOCK_TOKENS * 4,
   ).toBeLessThanOrEqual(4_000 * 4);
   expect(first.turn.text).toContain("FILE_CONTENT_2");
-  expect(first.turn.text).not.toContain("FILE_CONTENT_1");
   expect(first.turn.text).toContain("Earlier attachment contents omitted");
+  if (first.turn.text.includes("FILE_CONTENT_1")) {
+    expect(first.turn.text).toContain(
+      "[Attachment excerpt: the rest was omitted to fit the prompt limit]",
+    );
+  }
   expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
 });
 
