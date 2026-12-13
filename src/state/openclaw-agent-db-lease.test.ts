@@ -274,7 +274,6 @@ it("reports committed close-state transitions without repeating unchanged peer r
   claimOpenClawAgentDatabaseLease(sibling, "sibling");
   releaseOpenClawAgentDatabaseLease("sibling", { env: params.env }, "uncheckpointed");
 
-  // A rolled-back result must not replace the last published diagnostic state.
   expect(() =>
     runOpenClawStateWriteTransaction(
       () => {
