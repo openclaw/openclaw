@@ -11,7 +11,6 @@ export function quoteCmdScriptArg(
   if (value && !/[ \t"&|<>^()%!]/g.test(value)) {
     return escaped;
   }
-  // CRT consumes backslash pairs before quotes, including the closing quote.
   return `"${escaped.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/g, "$&$&")}"`;
 }
 
@@ -26,9 +25,6 @@ export function stripTrailingCmdRedirections(
   observeArgs?: (spans: readonly { start: number; end: number }[]) => void,
 ): string | null {
   const tokens: { start: number; end: number; redirect?: string }[] = [];
-  // Validate the entire command before removing anything. A compound command or
-  // uncertain cmd/argv quote boundary must never become exact process-ownership proof.
-  // Odd backslash runs escape a quote for CRT but not cmd.exe; even runs agree.
   if (/[\r\n]|(?:^|[^\\])(?:\\\\)*\\"/.test(commandLine)) {
     return null;
   }
@@ -44,8 +40,6 @@ export function stripTrailingCmdRedirections(
       if (previous && !previous.redirect && previous.end === index) {
         const word = commandLine.slice(previous.start, previous.end);
         if (/\d$/.test(word)) {
-          // A digit attached to an argument can instead be cmd's handle number.
-          // Do not guess which bytes of that argument belong to the process.
           if (!/^\d$/.test(word)) {
             return null;
           }
@@ -112,7 +106,6 @@ export function stripTrailingCmdRedirections(
       return null;
     }
     const value = commandLine.slice(target.start, target.end);
-    // Unquoted expansions can introduce filename delimiters and leave extra argv.
     if (
       (value.includes('"') && !/^"[^"]+"$/.test(value)) ||
       (!value.includes('"') && /[,;=%!]/.test(value)) ||
@@ -121,7 +114,6 @@ export function stripTrailingCmdRedirections(
       return null;
     }
   }
-  // Redirection alone has no executable for the service reader to inspect.
   observeArgs?.(tokens.slice(0, firstRedirect));
   return commandLine.slice(0, firstToken.start);
 }

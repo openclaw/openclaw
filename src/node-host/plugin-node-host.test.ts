@@ -101,7 +101,6 @@ it("scopes watcher callbacks, fences late notifications, and retries only failed
   const cleanup = vi.fn(() => {
     assertScope();
     entered.resolve();
-    // Do not await the completion whose cleanup is currently executing.
     if (cleanup.mock.calls.length === 1) {
       reentrant = stop();
       return retiring.promise;

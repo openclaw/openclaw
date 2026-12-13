@@ -26,9 +26,6 @@ import * as fx from "./worker-turn-launcher.test-support.js";
 import * as payload from "./worker-turn-payload.js";
 import * as prompt from "./worker-turn-prompt.js";
 
-// Replay the real Gateway launcher with filesystem skills and SQLite placement/transcript owners.
-// Stop at the registry's encoded frame: no provider call, remote worker or live Gateway state.
-// OPENCLAW_LAUNCH_REPLAYS=12 pnpm test <this file> --maxWorkers=1
 const samples: Record<string, number>[] = [];
 const repetitions = Number(process.env.OPENCLAW_LAUNCH_REPLAYS ?? 1);
 let skills: Skill[];

@@ -42,7 +42,6 @@ export function createDaemonInstallActionContext(
   };
 }
 
-/** Resolve installation refusal before service or state inspection. */
 export function resolveDaemonInstallBlockMessage(
   service: "gateway" | "node",
   env: NodeJS.ProcessEnv = process.env,
@@ -50,7 +49,6 @@ export function resolveDaemonInstallBlockMessage(
   if (resolveIsNixMode(env)) {
     return "Nix mode detected; service install is disabled.";
   }
-  // Node installation shares the Nix gate, not Gateway ownership policy.
   if (service === "node") {
     return undefined;
   }
@@ -74,7 +72,6 @@ export function resolveDaemonInstallBlockMessage(
   return undefined;
 }
 
-/** Service-policy refusals carry their own remedy; show it instead of the generic CLI failure. */
 export function assertGatewayServiceActionAllowed(
   label: "start" | "stop" | "uninstall" | "restart",
   action: string,
@@ -125,7 +122,6 @@ export function formatGatewayServiceInstallationDrift(
     stopped?: boolean;
     port?: number;
     command?: GatewayServiceCommandConfig | null;
-    /** A verified next step for this state; replaces the generic reinstall guidance. */
     nextStep?: string;
   },
 ): string {
@@ -142,7 +138,6 @@ export function formatGatewayServiceInstallationDrift(
   return guidance ? `${facts} ${recovery} ${guidance}` : `${facts} ${recovery}`;
 }
 
-/** Shared by update progress and JSON/text dry-run notes. */
 export function formatGatewayServiceRootRedirect(redirect: {
   root: string;
   previousRoot: string;
@@ -226,7 +221,6 @@ export function projectDaemonServiceForJson<
   };
   delete publicCommand.managedDefinition;
   delete publicCommand.managedOverrides;
-  // Node status retains definition paths in its shipped JSON contract.
   if (!includeDefinitionPaths) {
     delete publicCommand.definitionPaths;
   }

@@ -173,8 +173,6 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
           })
         : undefined;
     releaseStopAuthorization = stopAuthorization?.authorization?.release;
-    // Reenter readiness for publication after remote I/O. A stale response cannot leak
-    // output after a reset, a sharing change, or an execution placement replacement.
     await withReadySessionRows(projection, queries, () => {
       assertCurrent();
       if (

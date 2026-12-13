@@ -1,5 +1,3 @@
-// Session origin must drop the prior channel's identity when a dmScope:"main" session moves
-// across providers, so channel-keyed fields do not reference a now-inactive channel.
 import { describe, expect, it } from "vitest";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";

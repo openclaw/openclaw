@@ -79,7 +79,6 @@ describe("implicit primary selection with an explicit utility model", () => {
     expect(resolve(cfg)).toEqual({ provider, model: "small" });
 
     cfg.meta = { migrations: { utilityModelSeparation: true } };
-    // A separated utility row is not a primary, and nothing else names one.
     expect(resolve(cfg, "worker")).toEqual(
       scenario.excluded ? undefined : { provider, model: "small" },
     );

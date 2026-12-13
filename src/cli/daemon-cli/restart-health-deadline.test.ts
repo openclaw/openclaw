@@ -322,7 +322,6 @@ describe("work excluded from the deadline", () => {
     const deadline = createGatewayRestartDeadline({ timeoutMs: 1_000 });
     try {
       now = 400;
-      // Five seconds of separately bounded work would have expired a 1 s budget.
       const result = await deadline.exclude(async () => {
         now = 5_400;
         await vi.advanceTimersByTimeAsync(5_000);
@@ -334,7 +333,6 @@ describe("work excluded from the deadline", () => {
       now = 6_000;
       await vi.advanceTimersByTimeAsync(600);
       expect(deadline.signal.aborted).toBe(true);
-      // An expired budget stays expired.
       const late = vi.fn(async () => "late");
       await expect(deadline.exclude(late)).rejects.toBeInstanceOf(GatewayRestartDeadlineError);
       expect(late).not.toHaveBeenCalled();

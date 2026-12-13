@@ -17,7 +17,6 @@ import type {
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 
-/** Qualify once; the retained reader carries its physical witness to native read admission. */
 export async function prepareSessionEntryReadSource(
   database: PreparedSessionEntryWorkerRead["database"],
   readCustody: SessionStoreReadCustody,
@@ -70,7 +69,6 @@ export async function prepareSessionEntryReadSource(
       if (prepared || !identity) {
         return;
       }
-      // An absent source binds the file created by the writer ahead of its FIFO turn.
       if (!options.inspection && identity.birthtime === undefined) {
         identity = validation
           ? validationIdentity(validation)

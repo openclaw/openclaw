@@ -1,4 +1,3 @@
-// Channel output policy tests cover isolated agent delivery output filtering.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveCronChannelOutputPolicy,
@@ -56,8 +55,6 @@ describe("cron channel output policy", () => {
     ).resolves.toEqual({
       preferFinalAssistantVisibleText: false,
     });
-    // deliveryRequested is optional — undefined and missing opts are
-    // equivalent to "not requested" (no channel to deliver to).
     await expect(
       resolveCronChannelOutputPolicy(undefined, { deliveryRequested: undefined }),
     ).resolves.toEqual({

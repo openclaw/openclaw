@@ -61,7 +61,6 @@ function probePriority(provider: string, modelId: string): number {
   return 50;
 }
 
-/** Preserves configured models before falling back to profile-compatible catalog rows. */
 export function selectProbeModel(params: {
   provider: string;
   candidates: ReadonlyMap<string, string>;

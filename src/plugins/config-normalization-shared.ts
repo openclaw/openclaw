@@ -12,9 +12,7 @@ import { DEFAULT_PLUGINS_ENABLED } from "./default-enablement.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { normalizeSlotValue, resolveSlotSelection } from "./slots.js";
 
-/** Canonical plugin config shape consumed by runtime policy and loaders. */
 export type NormalizedPluginsConfig = {
-  /** Prepared metadata owner; null means the engine has no unambiguous permitted owner. */
   contextEngineOwnerId?: string | null;
   enabled: boolean;
   allow: string[];
@@ -43,10 +41,8 @@ export type NormalizedPluginsConfig = {
   >;
 };
 
-/** Plugin id normalizer used while loading aliases or raw config. */
 export type NormalizePluginId = (id: string) => string;
 
-/** Default plugin id normalizer for already-canonical ids. */
 const identityNormalizePluginId: NormalizePluginId = (id) => id.trim();
 
 export function normalizePluginConfigList(
@@ -180,7 +176,6 @@ function normalizePluginEntries(
   return normalized;
 }
 
-/** Normalizes plugin config while allowing callers to resolve aliases first. */
 export function normalizePluginsConfigWithResolverCore(
   config?: OpenClawConfig["plugins"],
   normalizePluginId: NormalizePluginId = identityNormalizePluginId,
@@ -200,10 +195,6 @@ export function normalizePluginsConfigWithResolverCore(
   };
 }
 
-/**
- * Enables an owner for any enabled channel; disables it only when all channels are off.
- * Unspecified channels leave the plugin's own activation policy in control.
- */
 export function resolveChannelConfigEnablement(
   cfg: OpenClawConfig | undefined,
   pluginId: string,
@@ -213,7 +204,6 @@ export function resolveChannelConfigEnablement(
   if (!channels || channelIds?.length === 0) {
     return undefined;
   }
-  // Declared ownership is authoritative; infer from the plugin id only when absent.
   const candidateIds = channelIds?.length
     ? channelIds.map((channelId) => normalizeChatChannelId(channelId) ?? channelId)
     : [normalizeChatChannelId(pluginId)];

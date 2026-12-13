@@ -64,7 +64,6 @@ export function deriveEnvironmentIntent(idempotencyKey: string): {
   };
 }
 
-/** Non-secret worker projection available to Gateway request handlers. */
 export type WorkerEnvironmentServiceRecord = {
   startStatus?: import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
   environmentId: string;
@@ -97,7 +96,6 @@ export type WorkerDesktopObserveResult = Omit<ProtocolWorkerDesktopObserveResult
   transport: "rfb";
 };
 
-/** Request-facing lifecycle methods, kept separate from persistence and provider internals. */
 export type WorkerEnvironmentServiceContract = {
   observeProcesses?(
     input: Omit<
@@ -111,7 +109,6 @@ export type WorkerEnvironmentServiceContract = {
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesListResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesStopResult
   >;
-  /** Current explicit provider attestation, never the persisted legacy default. */
   getDedicatedNodeLeaseSignal(environmentId: string): AbortSignal | undefined;
   captureSessionAttachment(identity: WorkerEnvironmentSessionIdentity): {
     binding: WorkerEnvironmentAttachment;
@@ -175,7 +172,6 @@ export type WorkerEnvironmentServiceContract = {
     environmentId: string,
     prepared?: WorkerEnvironmentPlacementFacts,
   ): SessionPlacementMachine | undefined;
-  /** Startup progress for a provisioning environment, read from facts the caller already holds. */
   readStartStatus(
     environment: WorkerEnvironmentPlacementFacts,
   ):
@@ -207,7 +203,6 @@ export type WorkerEnvironmentServiceContract = {
     },
   ): Promise<WorkerEnvironmentServiceRecord>;
   destroy(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
-  /** Stop session work and return after provider acceptance; physical cleanup remains owned. */
   reclaim(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
   destroyUnattached(
     environmentId: string,
@@ -232,12 +227,9 @@ export type WorkerEnvironmentServiceContract = {
 export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdentity & {
   profileId: string;
   executionMode: WorkerPlacementExecutionMode;
-  /** Initial mandatory admission cannot cancel the input it is preparing. Never exposed over RPC. */
   requiredProfile?: string;
-  /** Current dispatch caller's setup authority; never inherited by a new caller. */
   runSetupScript?: boolean;
   reusePreparedSetup?: true;
-  /** Current request only; never persisted or sent over RPC. */
   readNativeCredential?: GitHubCredentialReader;
   devicePlacement?: DevicePlacementRequirement;
   idempotencyKey?: string;
@@ -266,7 +258,6 @@ export type WorkerPlacementRedispatch = (
   },
 ) => Promise<Extract<WorkerSessionPlacementRecord, { state: "active" }>>;
 
-/** Canonical admission rejected the session owner, not a caller or process cancellation. */
 export class WorkerPlacementAdmissionTargetError extends Error {
   readonly code = "invalid_state";
 }
@@ -292,21 +283,15 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
   abandonSource?: true;
 };
 
-/** Closure-bound request authority; in-process only and never part of durable placement intent. */
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
-/** Exact source eligibility may follow only transitions published by captured predecessors. */
 export type WorkerPlacementReclaimSourceCheck = ((
   predecessor?: WorkerPlacementCancellationTarget,
 ) => void) & {
-  /** Host-only eligibility, without placement reads; ends when drain commits. */
   assertCurrent?: WorkerPlacementAuthorization;
 };
 
-// Leaf dispatch contract: GatewayRequestContext must not import the dispatch
-// runtime (it reaches agents/plugins and closes an import cycle through core).
 export type WorkerPlacementDispatchContract = {
-  /** Server-owned placement under existing session creation/run authority, not manual dispatch. */
   withRequiredSession?: RequiredSessionPlacementAdmission;
   getPendingDeviceDispatchCount?(deviceId: string, excludeSessionId?: string): number;
   /** @deprecated Await getAdmittedDeviceSessionCountsAsync; retained through the next Plugin SDK major. */

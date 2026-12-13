@@ -14,7 +14,6 @@ import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
 import type { SessionResetCommit } from "./session-reset.types.js";
 
-/** Durable executor and retained native incognito/maintenance resets share this transaction. */
 export function applySessionResetInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionResetCommit,
@@ -41,7 +40,6 @@ export function applySessionResetInDatabase(
       projection,
     ),
   );
-  // Manual resets keep the transcript id but end its publication.
   const clearPublication = replaced && input.resetBoundary?.context === "clear";
   const nextEntry = clearPublication ? clearSessionPublicShare(input.nextEntry) : input.nextEntry;
   const written = writeSessionEntry(database, input.target.canonicalKey, nextEntry, {

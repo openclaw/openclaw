@@ -40,7 +40,6 @@ export function commitSessionLifecycleProjection(
     const postimages: SessionEntryWritePostimages = new Map();
     const archivedPrevious = new Map<string, SessionEntry>();
     const upsert = input.projected.upsertedEntries[0];
-    // Compound lifecycle changes keep their ordinary cold-read fallback.
     const publishActorEntry =
       input.projected.upsertedEntries.length === 1 &&
       input.projected.removals.length === 0 &&
@@ -145,7 +144,6 @@ export type SessionLifecyclePlanningOperations = {
   };
 };
 
-/** Private planning commands borrow the executor's admitted connection. */
 export function bindSqliteWorkerBackend(
   binding: { agentId: string },
   context: { database: EngineConnection; databasePath: string },
@@ -177,7 +175,6 @@ export function bindSqliteWorkerBackend(
             !upsert.relatedSessionKeys?.some((key) => key !== upsert.sessionKey.trim())
               ? prepareSessionActorEntryPatch(database, upsert.sessionKey.trim())?.snapshot()
               : undefined;
-          // Related-parent builders still require their complete multi-entry projection.
           const store = reuseEntry
             ? {}
             : retained &&
@@ -206,8 +203,6 @@ export function bindSqliteWorkerBackend(
           input.selected,
         );
       };
-      // Without removals, bounded row reads share this worker without yielding.
-      // Archive recovery is an independent hint carried across asynchronous builders.
       return command.type === "prepare" && command.input.removals.length === 0
         ? prepare()
         : runSqliteReadSnapshotSync(database.db, prepare);
