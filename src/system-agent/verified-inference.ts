@@ -735,7 +735,12 @@ export async function withSystemAgentHarness<T>(
   });
   // Retain the private harness through the conversation, but do not pin metadata
   // or hold the install lease across chat and its plugin/config mutations.
-  return await withPluginRuntimeRegistryScope(registry, run);
+  return await withPluginRuntimeRegistryScope(registry, async () => {
+    if (!getRegisteredAgentHarness(route.agentHarnessRuntimeOverride)) {
+      throw new SystemAgentInferenceUnavailableError("conversation", [], "route-changed");
+    }
+    return await run();
+  });
 }
 
 /**
