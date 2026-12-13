@@ -1977,21 +1977,26 @@ describe("uninstallLegacySystemdUnits", () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it("preserves an owned backup when the manager still has an unverifiable unit", async () => {
-    const env = { HOME: tempDirs.make("openclaw-loaded-foreign-") };
-    const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
-    const backup = legacyGatewayUnit("2026.6.35");
-    await writeUnit(backupPath, backup);
-    execFileMock.mockImplementation(async (_command, args) =>
-      nativeExit(args.includes("--property=LoadState") ? "loaded\n" : ""),
-    );
+  it.each(["loaded", "unavailable"])(
+    "preserves an owned backup when the manager is %s",
+    async (manager) => {
+      const env = { HOME: tempDirs.make("openclaw-loaded-foreign-") };
+      const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
+      const backup = legacyGatewayUnit("2026.6.35");
+      await writeUnit(backupPath, backup);
+      execFileMock.mockImplementation(async (_command, args) =>
+        manager === "unavailable"
+          ? failure("spawn systemctl ENOENT", { errorCode: "ENOENT" })
+          : nativeExit(args.includes("--property=LoadState") ? "loaded\n" : ""),
+      );
 
-    await expect(
-      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
-    ).resolves.toEqual([]);
-    await expectFiles({ [backupPath]: backup });
-    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
-  });
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).resolves.toEqual([]);
+      await expectFiles({ [backupPath]: backup });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+    },
+  );
 
   it("discovers and removes an orphaned legacy backup", async () => {
     const tempHomeRoot = tempDirs.make("openclaw-legacy-backup-");

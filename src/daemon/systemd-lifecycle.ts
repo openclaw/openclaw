@@ -183,15 +183,16 @@ export async function uninstallLegacySystemdUnits({
   let removedAny = false;
   for (const unit of units) {
     if (unit.backupOnly) {
-      if (systemctlAvailable) {
-        const loaded = await execSystemctlUser(
-          env,
-          ["show", "--property=LoadState", "--value", `${unit.name}.service`],
-          5000,
-        );
-        if (loaded.code !== 0 || loaded.stdout.trim() !== "not-found") {
-          continue;
-        }
+      if (!systemctlAvailable) {
+        continue;
+      }
+      const loaded = await execSystemctlUser(
+        env,
+        ["show", "--property=LoadState", "--value", `${unit.name}.service`],
+        5000,
+      );
+      if (loaded.code !== 0 || loaded.stdout.trim() !== "not-found") {
+        continue;
       }
       await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
       stdout.write(
