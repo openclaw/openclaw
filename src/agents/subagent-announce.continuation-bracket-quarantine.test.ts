@@ -4610,6 +4610,148 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "advances mixed-case scan cursor across fresh restarts and holds state.db IMMEDIATE fence during batched Doctor flushRows",
+    { timeout: 45_000 },
+    async () => {
+      const { listHeldBracketElections } =
+        await import("../auto-reply/continuation/bracket-election-quarantine.js");
+      const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
+      const { resolveSqliteTranscriptScope } =
+        await import("../config/sessions/session-accessor.sqlite-scope.js");
+
+      // Round 28 (4): Consistent codepoint ordering + durable restart-safe cursor across fresh
+      // registry reopen with mixed-case IDs (unavailable a000... vs readable B000...).
+      const mcUnavail1 = await spawnRun();
+      const mcUnavail2 = await spawnRun();
+      const mcReadable = await spawnRun();
+      const mcEndedAt = await markRunEnd();
+      const mcRemap: Array<[typeof mcUnavail1, string]> = [
+        [mcUnavail1, `a000-r28-unavail-1-${mcUnavail1.runId}`],
+        [mcUnavail2, `a000-r28-unavail-2-${mcUnavail2.runId}`],
+        [mcReadable, `B000-r28-readable-3-${mcReadable.runId}`],
+      ];
+      const mcReadableNewId = mcRemap[2]![1];
+      // Write the raw transcript BEFORE marking cleanupCompletedAt (pre-cleanup bracket).
+      await writeRealRunTranscript({ ...mcReadable, runId: mcReadableNewId }, mcEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-R28-MIXED-CASE-CURSOR]]",
+      ]);
+      await closeOpenClawStateDatabaseAsync();
+      const mcDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      for (const [r, newId] of mcRemap) {
+        const row = mcDb
+          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .get(r.runId) as { payload_json: string } | undefined;
+        const parsed = JSON.parse(row!.payload_json) as Record<string, unknown>;
+        parsed.runId = newId;
+        parsed.execution = {
+          ...(parsed.execution as Record<string, unknown>),
+          status: "terminal",
+          endedAt: mcEndedAt,
+          outcome: { status: "ok" },
+        };
+        parsed.cleanupHandled = true;
+        parsed.cleanupCompletedAt = mcEndedAt;
+        delete parsed.continuationBracketResolvedAt;
+        delete parsed.continuationElectionPending;
+        delete parsed.continuationLateBracketScanAt;
+        mcDb
+          .prepare("UPDATE subagent_runs SET run_id = ?, payload_json = ? WHERE run_id = ?")
+          .run(newId, JSON.stringify(parsed), r.runId);
+      }
+      mcDb.close();
+      // Run capped scans (maxRuns=1) with a FULL registry + DB reopen between each pass.
+      let heldMixedCase = false;
+      for (let pass = 0; pass < 4 && !heldMixedCase; pass += 1) {
+        await closeOpenClawStateDatabaseAsync();
+        await resetSubagentRegistryForTests({ persist: false });
+        await initSubagentRegistry();
+        await waitFor(() => getSubagentRunByRunId(mcReadableNewId) !== undefined, 5_000);
+        await scanCompletedRunsForPersistedLateBrackets(
+          rootRequester.sessionKey,
+          rootRequester.agentId,
+          mcEndedAt + 10 * DAY_MS + pass,
+          1,
+        );
+        const held = await listHeldBracketElections(rootRequester);
+        if (
+          held.some(
+            (rec) =>
+              rec.recordId ===
+              continuationBracketDelegateRecordId(mcReadable.childSessionKey, mcReadableNewId),
+          )
+        ) {
+          heldMixedCase = true;
+        }
+      }
+      expect(heldMixedCase).toBe(true);
+
+      // Round 28 (5): Batched Doctor import (appendTranscriptEventsInTransaction) holds state.db's
+      // IMMEDIATE write lock during flushRows INSERT, blocking any competing cleanup commit.
+      const batchRun = await spawnRun();
+      const batchEndedAt = await markRunEnd();
+      const batchStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: batchRun.childAgentId,
+      });
+      const batchSessionId = `session-${batchRun.runId}`;
+      await upsertSessionEntryCore(
+        {
+          agentId: batchRun.childAgentId,
+          sessionKey: batchRun.childSessionKey,
+          storePath: batchStorePath,
+        },
+        { sessionId: batchSessionId, updatedAt: batchEndedAt },
+      );
+      const batchScope = resolveSqliteTranscriptScope({
+        agentId: batchRun.childAgentId,
+        sessionKey: batchRun.childSessionKey,
+        sessionId: batchSessionId,
+        storePath: batchStorePath,
+      });
+      const sepStateDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const batchStateRow = sepStateDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(batchRun.runId) as { payload_json: string } | undefined;
+      const batchStateParsed = JSON.parse(batchStateRow!.payload_json) as Record<string, unknown>;
+      batchStateParsed.parentCompletion = {
+        completionTarget: "parent",
+        cleanupCompletedAt: batchEndedAt,
+      };
+      sepStateDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(batchStateParsed), batchRun.runId);
+      sepStateDb.close();
+      const batchAgentDb = openOpenClawAgentDatabase({
+        agentId: batchRun.childAgentId,
+        storePath: batchStorePath,
+      });
+      expect(() =>
+        appendTranscriptEventsInTransaction(batchAgentDb, batchScope, [
+          {
+            type: "message",
+            id: "r28-batch-late-1",
+            timestamp: new Date(batchEndedAt + 10).toISOString(),
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Late [[CONTINUE_DELEGATE: QR-R28-BATCH-REFUSED]]" }],
+              api: "messages",
+              provider: "anthropic",
+              model: "claude-test",
+              stopReason: "stop",
+              timestamp: batchEndedAt + 10,
+              __openclaw: { runId: batchRun.runId, runTerminal: true },
+            },
+          } as never,
+        ]),
+      ).toThrow(/Cannot append continuation delegate bracket to completed subagent run/);
+      const persistedBatchRows = batchAgentDb.db
+        .prepare("SELECT count(*) AS cnt FROM transcript_events WHERE session_id = ?")
+        .get(batchSessionId) as { cnt: number };
+      expect(persistedBatchRows.cnt).toBe(0);
+      await closeOpenClawAgentDatabasesForTestAsync();
+    },
+  );
+
+  it(
     "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
     { timeout: 35_000 },
     async () => {

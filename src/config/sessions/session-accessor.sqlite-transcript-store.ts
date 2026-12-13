@@ -160,40 +160,11 @@ function extractLateSubagentBracketRunId(event: TranscriptEvent): string | undef
   return runId;
 }
 
-export function assertLateSubagentBracketAppendAllowed(event: TranscriptEvent): void {
-  const runId = extractLateSubagentBracketRunId(event);
-  if (!runId) {
-    return;
-  }
-  let completed: boolean;
-  try {
-    completed = isSubagentRunCleanupCompletedInStateDb(openOpenClawStateDatabase().db, runId);
-  } catch (err) {
-    const msg = String(err);
-    if (msg.includes("no such table") || msg.includes("not open")) {
-      return;
-    }
-    defaultRuntime.log(`[warn] Failed to check subagent_runs cleanup state for ${runId}: ${msg}`);
-    throw err;
-  }
-  if (completed) {
-    defaultRuntime.log(
-      `[warn] Refusing late continuation delegate bracket append to completed subagent run ${runId}`,
-    );
-    throw new Error(
-      `Cannot append continuation delegate bracket to completed subagent run ${runId}`,
-    );
-  }
-}
-
-function withLateSubagentBracketStateFence<T>(events: readonly TranscriptEvent[], run: () => T): T {
-  const runIds = new Set<string>();
-  for (const event of events) {
-    const runId = extractLateSubagentBracketRunId(event);
-    if (runId) {
-      runIds.add(runId);
-    }
-  }
+export function withLateSubagentBracketRunIdsStateFence<T>(
+  rawRunIds: Iterable<string>,
+  run: () => T,
+): T {
+  const runIds = new Set<string>(rawRunIds);
   if (runIds.size === 0) {
     return run();
   }
@@ -238,6 +209,20 @@ function withLateSubagentBracketStateFence<T>(events: readonly TranscriptEvent[]
     return checkAndRun();
   }
   return runSqliteImmediateTransactionSync(stateDb, checkAndRun);
+}
+
+export function withLateSubagentBracketStateFence<T>(
+  events: readonly TranscriptEvent[],
+  run: () => T,
+): T {
+  const runIds = new Set<string>();
+  for (const event of events) {
+    const runId = extractLateSubagentBracketRunId(event);
+    if (runId) {
+      runIds.add(runId);
+    }
+  }
+  return withLateSubagentBracketRunIdsStateFence(runIds, run);
 }
 
 /** Returns the exact committed JSON, or false when an existing identity owns the event. */
@@ -410,6 +395,10 @@ export function appendTranscriptEventInTransaction(
           row.preparedPayload = insertEvent.prepare(row);
           if (batch) {
             batch.events.push(row);
+            const lateBracketRunId = extractLateSubagentBracketRunId(persistedEvent);
+            if (lateBracketRunId) {
+              batch.lateBracketRunIds?.add(lateBracketRunId);
+            }
             batch.bytes += serializedBytes;
           } else {
             const input = {

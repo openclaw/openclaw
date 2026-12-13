@@ -227,8 +227,41 @@ export function selectPendingRequesterCompletionRuns(
 
 const CONTINUATION_CUSTODY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const PERSISTED_LATE_BRACKET_SCAN_LIMIT = 50;
+const PERSISTED_LATE_BRACKET_FOLLOWUP_LIMIT = 20;
 const scannedPersistedLateBracketRequesters = new Set<string>();
 const persistedLateBracketScanCursors = new Map<string, string>();
+const scheduledPersistedLateBracketFollowUps = new Set<string>();
+
+function compareCodepoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function schedulePersistedLateBracketFollowUpScan(
+  sessionKey: string,
+  agentId: string,
+  remainingPasses = PERSISTED_LATE_BRACKET_FOLLOWUP_LIMIT,
+): void {
+  const requesterBootKey = `${agentId}\0${sessionKey}`;
+  if (remainingPasses <= 0 || scheduledPersistedLateBracketFollowUps.has(requesterBootKey)) {
+    return;
+  }
+  scheduledPersistedLateBracketFollowUps.add(requesterBootKey);
+  const timer = setTimeout(() => {
+    scheduledPersistedLateBracketFollowUps.delete(requesterBootKey);
+    void scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId)
+      .then((result) => {
+        if (!result.hadUnavailable && !result.hitCap) {
+          scannedPersistedLateBracketRequesters.add(requesterBootKey);
+        } else if (result.hitCap) {
+          schedulePersistedLateBracketFollowUpScan(sessionKey, agentId, remainingPasses - 1);
+        }
+      })
+      .catch(() => {
+        // Best-effort follow-up scan; next restart or recovery will retry.
+      });
+  }, 50);
+  timer.unref?.();
+}
 
 function readDurableSubagentBracketResolvedAt(runId: string): number | undefined {
   try {
@@ -278,11 +311,18 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
         child.execution.outcome?.status === "ok" &&
         child.continuationBracketResolvedAt === undefined,
     )
-    .toSorted((a, b) => a.runId.localeCompare(b.runId));
+    .toSorted(
+      (a, b) =>
+        (a.continuationLateBracketScanAt ?? 0) - (b.continuationLateBracketScanAt ?? 0) ||
+        compareCodepoint(a.runId, b.runId),
+    );
   const lastCursorRunId = persistedLateBracketScanCursors.get(cursorKey);
+  const hasNeverScanned = eligible.some(
+    (child) => child.continuationLateBracketScanAt === undefined,
+  );
   const startIndex =
-    lastCursorRunId !== undefined
-      ? eligible.findIndex((child) => child.runId > lastCursorRunId)
+    !hasNeverScanned && lastCursorRunId !== undefined
+      ? eligible.findIndex((child) => compareCodepoint(child.runId, lastCursorRunId) > 0)
       : 0;
   const ordered =
     startIndex > 0 ? [...eligible.slice(startIndex), ...eligible.slice(0, startIndex)] : eligible;
@@ -319,6 +359,20 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
     if (existingBracket) {
       // A durable HOLD or an active (queued/running) custody record is NEVER resolution evidence.
       if (isHeldContinuationQuarantine(existingBracket)) {
+        const stamped = await mutateSubagentRuns([child.runId], (rows) => {
+          const current = rows.get(child.runId);
+          if (!current) {
+            return { value: undefined };
+          }
+          const next: SubagentRunRecord = {
+            ...current,
+            continuationLateBracketScanAt: now,
+          };
+          return { value: next, postimages: new Map([[next.runId, next]]) };
+        });
+        if (stamped) {
+          subagentRuns.set(stamped.runId, stamped);
+        }
         continue;
       }
       const isTerminalResolved =
@@ -374,6 +428,21 @@ async function scanCompletedRunsForPersistedLateBracketsDetailed(
       if (isPastRetention) {
         // Past custody retention with an unreadable or mirror-only transcript: do NOT clear
         // cleanupCompletedAt, do NOT stamp resolved, and do NOT set ordinary pending.
+        // Persist the durable scan timestamp so fresh-process restarts advance past this row.
+        const stamped = await mutateSubagentRuns([child.runId], (rows) => {
+          const current = rows.get(child.runId);
+          if (!current) {
+            return { value: undefined };
+          }
+          const next: SubagentRunRecord = {
+            ...current,
+            continuationLateBracketScanAt: now,
+          };
+          return { value: next, postimages: new Map([[next.runId, next]]) };
+        });
+        if (stamped) {
+          subagentRuns.set(stamped.runId, stamped);
+        }
         continue;
       }
     } else if (!detectedSignal) {
@@ -484,6 +553,8 @@ async function recoverRequesterCompletionCustody(params: {
     const scanResult = await scanCompletedRunsForPersistedLateBracketsDetailed(sessionKey, agentId);
     if (!scanResult.hadUnavailable && !scanResult.hitCap) {
       scannedPersistedLateBracketRequesters.add(requesterBootKey);
+    } else if (scanResult.hitCap) {
+      schedulePersistedLateBracketFollowUpScan(sessionKey, agentId);
     }
   }
   const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);

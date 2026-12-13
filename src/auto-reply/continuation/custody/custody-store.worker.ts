@@ -454,7 +454,11 @@ export function pruneContinuationRecordsInDatabase(
       .where("terminal_notice_pending", "is", null)
       .returning("record_id"),
   ).rows;
-  return { deletedRecordIds: deleted.map((row) => row.record_id).toSorted() };
+  return {
+    deletedRecordIds: deleted
+      .map((row) => row.record_id)
+      .toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  };
 }
 
 /** Commands that read or delete only, so they never create the first-use table. */
