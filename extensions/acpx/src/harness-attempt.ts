@@ -50,6 +50,7 @@ import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "..
 import {
   assertAgyDefaultMode,
   buildAgyContainedToolGuidance,
+  isNativeAgyLaunch,
   prepareAgyContainedLaunch,
 } from "./agy-contained.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
@@ -82,7 +83,6 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
-const UNADVERTISED_HTTP_MCP_AGENTS = new Set(["antigravity"]);
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
   const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
@@ -307,7 +307,7 @@ export async function runAcpHarnessAttempt(params: {
     let handle = await runtime.ensureSession(target());
     assertActive();
     const supportsToolAttachment =
-      UNADVERTISED_HTTP_MCP_AGENTS.has(params.agent) ||
+      (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
       (await runtime.advertisesHttpMcp({ handle }));
     if (
       (!supportsToolAttachment && mcpServers) ||

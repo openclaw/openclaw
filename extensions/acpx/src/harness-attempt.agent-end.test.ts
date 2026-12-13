@@ -70,6 +70,12 @@ vi.mock("./agy-contained.js", async (importOriginal) => {
   return { ...actual, prepareAgyContainedLaunch: containedMock.prepare };
 });
 
+const nativeLaunchMock = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock("./native-cli-launch.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./native-cli-launch.js")>();
+  return { ...actual, resolveNativeCliLaunch: nativeLaunchMock.resolve };
+});
+
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -89,6 +95,13 @@ beforeEach(async () => {
     command: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
     cwd: "/contained/cwd",
   });
+  nativeLaunchMock.resolve
+    .mockReset()
+    .mockImplementation((agentId: string) =>
+      agentId === "antigravity"
+        ? { argv: ["agy", "acp"], signInCommand: [], updateCommand: [] }
+        : undefined,
+    );
   toolsMock.open.mockReset().mockImplementation(async () => loopback());
   toolsMock.close.mockReset().mockResolvedValue(undefined);
   sessionMock.openModelContext.mockReset();
@@ -600,7 +613,7 @@ it.each([
   },
 );
 
-it("gives Antigravity the turn's tool server although it does not advertise HTTP MCP", async () => {
+it("gives the native Antigravity launch the turn's tool server although it does not advertise HTTP MCP", async () => {
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
   toolsMock.open.mockResolvedValueOnce(loopback("agy"));
   const runtime = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
@@ -608,6 +621,29 @@ it("gives Antigravity the turn's tool server although it does not advertise HTTP
   expect(result.terminal.kind).toBe("ok");
   expect(toolsMock.open).toHaveBeenCalledTimes(1);
   expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+  });
+});
+
+it("attaches the turn's tool server to a replacement Antigravity command only when it advertises HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const replacement = ["other-acp", "serve"];
+  const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  expect((await runAttempt(withTools(), silent, replacement, "antigravity")).terminal.kind).toBe(
+    "ok",
+  );
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(silent.ensureSession.mock.calls.at(-1)?.[0]).not.toMatchObject({
+    bridgeSession: { mcpServers: [expect.anything()] },
+  });
+
+  toolsMock.open.mockResolvedValueOnce(loopback("replacement"));
+  const advertising = toolsRuntime();
+  expect(
+    (await runAttempt(withTools(), advertising, replacement, "antigravity")).terminal.kind,
+  ).toBe("ok");
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
     bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
   });
 });
