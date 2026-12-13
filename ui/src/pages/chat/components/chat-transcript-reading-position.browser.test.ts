@@ -401,3 +401,38 @@ it("grows the scroll range before compensating growth above a reader at the end"
   expect(viewport.scrollTop).toBe(840);
   expect(reader.getBoundingClientRect().top).toBe(top);
 });
+
+it("skips reading-anchor DOM scans while following the end during streaming and captures on handoff", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  const host = position["host"] as { followsEnd: boolean };
+  host.followsEnd = true;
+  const streamingRow = rows[9]!;
+  streamingRow.style.height = "";
+  for (let index = 0; index < 120; index += 1) {
+    const paragraph = streamingRow.appendChild(document.createElement("p"));
+    paragraph.style.cssText = "margin:0;height:20px";
+    paragraph.textContent = `Paragraph ${index}`;
+  }
+
+  const computedStyleSpy = vi.spyOn(window, "getComputedStyle");
+  for (let delta = 0; delta < 10; delta += 1) {
+    const paragraph = streamingRow.appendChild(document.createElement("p"));
+    paragraph.style.cssText = "margin:0;height:20px";
+    paragraph.textContent = `Delta ${delta}`;
+    viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+    position.reconcile();
+    position.onScroll();
+  }
+  expect(computedStyleSpy).not.toHaveBeenCalled();
+  computedStyleSpy.mockRestore();
+
+  host.followsEnd = false;
+  viewport.scrollTop = Math.max(0, viewport.scrollTop - 240);
+  position.onScroll();
+  const anchor = position["anchor"];
+  expect(anchor?.element?.tagName).toBe("P");
+  const top = anchor!.element!.getBoundingClientRect().top;
+  rows[0]!.style.height = "200px";
+  position.reconcile();
+  expect(anchor!.element!.getBoundingClientRect().top).toBe(top);
+});

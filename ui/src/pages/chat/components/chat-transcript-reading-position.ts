@@ -414,6 +414,12 @@ export class TranscriptReadingPosition {
       return;
     }
     if (!this.ownsReader) {
+      if (this.host.followsEnd) {
+        if (!this.anchor?.pinned) {
+          this.anchor = null;
+        }
+        return;
+      }
       if (!this.anchor?.pinned) {
         this.capture();
       }
@@ -534,7 +540,7 @@ export class TranscriptReadingPosition {
     this.writtenOffset = null;
     this.reconcile();
     this.settle();
-    if (!own) {
+    if (!own && !this.host.followsEnd) {
       this.capture();
     }
   }
