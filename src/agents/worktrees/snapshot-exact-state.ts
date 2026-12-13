@@ -5,9 +5,15 @@ import path from "node:path";
 import { z } from "zod";
 import { isMissingPathError } from "../../infra/errors.js";
 import { readRegularFile, root as fsRoot } from "../../infra/fs-safe.js";
+import { withContentGitSlot } from "../../infra/git-content-budget.js";
+import { GIT_TIMEOUT_MS, gitCommandArgv, gitReadOnlyEnvironment } from "../../infra/git-exec.js";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
+import { resolveCommandEnv, resolveCommandProcessSignal } from "../../process/exec-spawn.js";
+import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
+import { spawnProcessToFile } from "../../process/spawn-to-file.js";
 import { checkoutPathFromGitBytes, rawPathExists, rawPathStat } from "./git-path-inventory.js";
 import {
+  gitEnvironment,
   requireGit,
   requireGitBuffer,
   requireGitPath,
@@ -18,6 +24,8 @@ import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import { exactIndexObjects } from "./snapshot-index-objects.js";
 
 const oid = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u);
+const exactBlobBatchBytes = 16 * 1024 * 1024;
+const exactBlobReadFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK;
 const entrySchema = z
   .object({
     path: z.string().regex(/^(?:[a-f0-9]{2})+$/u),
@@ -114,6 +122,43 @@ async function checkParents(root: string, relative: Buffer, allowMissing = false
 function blobOid(bytes: Buffer, algorithm: string) {
   return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
+
+async function hashRegularBlob(
+  filename: string | Buffer,
+  size: number,
+  algorithm: string,
+  buffer: Buffer,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  await using handle = await fs.open(filename, exactBlobReadFlags);
+  const before = await handle.stat();
+  if (!before.isFile() || before.size !== size) {
+    return undefined;
+  }
+  const hash = createHash(algorithm).update(`blob ${size}\0`);
+  for (let offset = 0; offset < size;) {
+    signal?.throwIfAborted();
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, size - offset),
+      offset,
+    );
+    if (bytesRead === 0) {
+      return undefined;
+    }
+    hash.update(buffer.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  const after = await handle.stat();
+  signal?.throwIfAborted();
+  if (after.size !== size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
+    return undefined;
+  }
+  return hash.digest("hex");
+}
+
 function quotePath(bytes: Buffer) {
   return '"' + [...bytes].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("") + '"';
 }
@@ -245,6 +290,7 @@ export async function captureExactState(input: {
   const files: ExactStateSnapshot["files"] = [];
   const treeEntries: Buffer[] = [];
   const regular: { path: Buffer; blob: string }[] = [];
+  const hashBuffer = Buffer.allocUnsafe(256 * 1024);
   for (const [hex, relative] of [...paths].toSorted(([a], [b]) => a.localeCompare(b))) {
     checkedPath(hex);
     let stat;
@@ -285,24 +331,23 @@ export async function captureExactState(input: {
     };
     if (kind !== "directory") {
       const filename = checkoutPathFromGitBytes(cwd, relative);
-      let bytes: Buffer;
       if (kind === "symlink") {
-        bytes = await fs.readlink(filename, { encoding: "buffer" });
+        const bytes = await fs.readlink(filename, { encoding: "buffer" });
+        entry.blob = blobOid(bytes, algorithm);
+        if (!entry.provisioned) {
+          await putBlob(`symlink-${files.length}`, bytes);
+        }
       } else {
-        const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-        try {
-          bytes = await handle.readFile();
-        } finally {
-          await handle.close();
+        const blob = await hashRegularBlob(filename, entry.size, algorithm, hashBuffer);
+        if (!blob) {
+          throw new Error("Worktree files changed during exact-state capture; checkout preserved");
+        }
+        entry.blob = blob;
+        if (!entry.provisioned) {
+          regular.push({ path: relative, blob });
         }
       }
-      entry.blob = blobOid(bytes, algorithm);
       if (!entry.provisioned) {
-        if (kind === "symlink") {
-          await putBlob(`symlink-${files.length}`, bytes);
-        } else {
-          regular.push({ path: relative, blob: entry.blob });
-        }
         const mode = kind === "symlink" ? "120000" : entry.mode & 0o111 ? "100755" : "100644";
         treeEntries.push(
           Buffer.concat([Buffer.from(`${mode} ${entry.blob}\t`), relative, Buffer.from([0])]),
@@ -439,6 +484,100 @@ async function assertExactRestorePaths(
   assertCurrent();
 }
 
+async function restoreLargeExactStateFile(params: {
+  cwd: string;
+  entry: ExactStateSnapshot["files"][number];
+  directory: string;
+  algorithm: string;
+  hashBuffer: Buffer;
+  options: Parameters<typeof requireGit>[2];
+  assertCurrent: () => void;
+}) {
+  const { cwd, entry, directory, algorithm, hashBuffer, options, assertCurrent } = params;
+  if (!entry.blob) {
+    throw new Error("Exact-state snapshot lacks file content");
+  }
+  const relative = checkedPath(entry.path);
+  const assertParents = await checkParents(cwd, relative);
+  const target = checkoutPathFromGitBytes(cwd, relative);
+  const env = { ...options?.env, GIT_NO_REPLACE_OBJECTS: "1" };
+  const object = await requireGit(cwd, ["cat-file", "--batch-check"], {
+    ...options,
+    env,
+    input: `${entry.blob}\n`,
+  });
+  if (object !== `${entry.blob} blob ${entry.size}`) {
+    throw new Error("Exact-state file object mismatch");
+  }
+  const existing = await rawPathStat(target);
+  if (existing) {
+    if (
+      !existing.isFile() ||
+      (await hashRegularBlob(target, entry.size, algorithm, hashBuffer, options?.signal)) !==
+        entry.blob
+    ) {
+      throw new Error("Incomplete exact restore source changed; source and receipt preserved");
+    }
+    return;
+  }
+  assertCurrent();
+  assertParents();
+  const staging = await fs.mkdtemp(path.join(directory, "blob-"));
+  const temporary = path.join(staging, "content");
+  try {
+    const args = ["cat-file", "blob", entry.blob];
+    const argv = gitCommandArgv(cwd, args);
+    const timeout = AbortSignal.timeout(options?.timeoutMs ?? GIT_TIMEOUT_MS);
+    const cancellation = resolveCommandProcessSignal(options?.signal);
+    const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
+    await withGitProcessOperation(options?.operation, async () => {
+      const { child, output } = await spawnProcessToFile(
+        "git",
+        argv.slice(1),
+        {
+          env: resolveCommandEnv({
+            argv,
+            baseEnv: options?.baseEnv,
+            env: gitReadOnlyEnvironment(args, gitEnvironment(env, args)),
+          }),
+          signal,
+          killSignal: "SIGKILL",
+          stdio: ["ignore", "ignore", "pipe"],
+          windowsHide: true,
+        },
+        { path: temporary },
+        (launch) => {
+          signal.throwIfAborted();
+          options?.beforeRun?.();
+          assertCurrent();
+          assertParents();
+          return launch();
+        },
+      );
+      let stderr = "";
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk.slice(0, 64 * 1024 - stderr.length);
+      });
+      await output;
+      signal.throwIfAborted();
+      if (child.exitCode !== 0) {
+        throw new Error(stderr.trim() || "git cat-file blob failed");
+      }
+    });
+    if (
+      (await hashRegularBlob(temporary, entry.size, algorithm, hashBuffer, options?.signal)) !==
+      entry.blob
+    ) {
+      throw new Error("Exact-state file content mismatch");
+    }
+    assertCurrent();
+    assertParents();
+    fsSync.linkSync(temporary, target);
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
+  }
+}
+
 export async function restoreExactStateMetadata(params: {
   checkoutPath: string;
   metadata: ExactStateSnapshot;
@@ -464,13 +603,32 @@ export async function restoreExactStateMetadata(params: {
     (entry) => !entry.provisioned && (entry.kind === "file" || entry.kind === "symlink"),
   );
   const algorithm = metadata.head.length === 64 ? "sha256" : "sha1";
+  const hashBuffer = Buffer.allocUnsafe(256 * 1024);
   for (let offset = 0; offset < rawFiles.length;) {
+    const next = rawFiles[offset]!;
+    if (next.kind === "file" && next.size >= exactBlobBatchBytes) {
+      await withContentGitSlot(
+        () =>
+          restoreLargeExactStateFile({
+            cwd,
+            entry: next,
+            directory: temporaryFiles,
+            algorithm,
+            hashBuffer,
+            options,
+            assertCurrent,
+          }),
+        options?.signal,
+      );
+      offset += 1;
+      continue;
+    }
     const batch: typeof rawFiles = [];
     let bytes = 0;
     while (
       offset < rawFiles.length &&
       (batch.length === 0 ||
-        (batch.length < 128 && bytes + rawFiles[offset]!.size < 16 * 1024 * 1024))
+        (batch.length < 128 && bytes + rawFiles[offset]!.size < exactBlobBatchBytes))
     ) {
       const entry = rawFiles[offset++]!;
       if (!entry.blob) {
@@ -556,13 +714,13 @@ export async function restoreExactStateMetadata(params: {
     const assertParents = await checkParents(cwd, relative);
     const target = checkoutPathFromGitBytes(cwd, relative);
     const stat = await fs.lstat(target);
-    const currentBytes =
+    const currentBlob =
       entry.kind === "symlink" && stat.isSymbolicLink()
-        ? await fs.readlink(target, { encoding: "buffer" })
+        ? blobOid(await fs.readlink(target, { encoding: "buffer" }), algorithm)
         : entry.kind === "file" && stat.isFile()
-          ? await fs.readFile(target)
+          ? await hashRegularBlob(target, entry.size, algorithm, hashBuffer, options?.signal)
           : undefined;
-    if (entry.blob && (!currentBytes || blobOid(currentBytes, algorithm) !== entry.blob)) {
+    if (entry.blob && currentBlob !== entry.blob) {
       throw new Error("Exact-state restore bytes changed; source and receipt preserved");
     }
     assertCurrent();

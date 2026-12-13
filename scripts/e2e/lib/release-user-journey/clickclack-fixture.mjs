@@ -171,8 +171,6 @@ function frameText(text) {
   return Buffer.concat([header, payload]);
 }
 
-// The real server answers pings, and the Gateway reconnects a socket whose
-// pongs stop. Its client only sends masked control frames (under 126 bytes).
 function answerPings(socket) {
   let pending = Buffer.alloc(0);
   socket.on("data", (chunk) => {

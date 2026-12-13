@@ -11,12 +11,9 @@ export async function main(argv = process.argv.slice(2)) {
   if (parseRatchetArgs(argv).prune) {
     throw new Error("CI baseline ratchets cannot prune baselines.");
   }
-  // One slot owns the large compiler snapshots in sequence before it helps drain the shared queue.
   const largeChecks = [
     { name: "database-worker", args: ["check:database-worker-ratchet", ...argv] },
     { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
-    // The SDK import closure reaches far outside src/plugin-sdk, so no path rule can tell which
-    // changes move the export surface; every PR checks it to catch unbudgeted exports.
     { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [
@@ -46,7 +43,6 @@ export async function main(argv = process.argv.slice(2)) {
         return;
       }
       const started = performance.now();
-      // Stream each line as it arrives: a stuck check must show its last output before a deadline.
       const prefix = (stream: Readable | null) =>
         stream &&
         createInterface({ input: stream, crlfDelay: Infinity }).on("line", (line) => {

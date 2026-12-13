@@ -1,4 +1,3 @@
-// Benchmark-only worker observation, based on skill-resource-admission-measure.mjs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -40,7 +39,6 @@ export async function observeBootstrapWorkers(mode, fixtureRoot) {
     }
   };
   syncBuiltinESMExports();
-  // Idle workers are unref'd; their statistics promises do not retain the loop.
   const lifetime = setInterval(() => {}, 1000);
   const readCounts = () =>
     counters
