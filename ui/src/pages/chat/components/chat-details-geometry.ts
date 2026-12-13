@@ -63,13 +63,7 @@ export function measureChatDetailsFrame({
     const width =
       conversationVisible && !mobile && bounds.width === dockingWidth ? "" : `${dockingWidth}px`;
     if (frame.style.getPropertyValue(property) !== width) {
-      applyFrameWidth = () => {
-        if (width) {
-          frame.style.setProperty(property, width);
-        } else {
-          frame.style.removeProperty(property);
-        }
-      };
+      applyFrameWidth = () => frame.style.setProperty(property, width);
     }
   }
   return { bounds, dockingWidth, applyFrameWidth };

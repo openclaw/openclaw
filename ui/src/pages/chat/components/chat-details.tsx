@@ -257,18 +257,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       isDesktopWaitingForDetails(),
       available(),
     ] as const;
-  const surfaceParent = (layout: ReturnType<typeof readLayout>) => {
+  const mountSurface = (layout: ReturnType<typeof readLayout>) => {
     const mobile = layout[3];
     const conversationVisible = layout[4];
     const detailsMount = layout[7];
     const elements = layout[10];
-    return (
+    const parent =
       detailsMount ??
-      (mobile ? host : conversationVisible ? (elements?.frame ?? host) : (elements?.pane ?? host))
-    );
-  };
-  const mountSurface = (layout: ReturnType<typeof readLayout>) => {
-    const parent = surfaceParent(layout);
+      (mobile ? host : conversationVisible ? (elements?.frame ?? host) : (elements?.pane ?? host));
     if (surface.parentElement !== parent) {
       if (surface.parentElement) {
         hide();
@@ -293,7 +289,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     layout: ReturnType<typeof readLayout>,
     entries?: ResizeObserverEntry[],
     sideTransition = false,
-    sharedFrame = false,
   ): (() => void) | void => {
     const [
       currentPresentation,
@@ -338,7 +333,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       return;
     }
     const { bounds, dockingWidth, applyFrameWidth } = geometry;
-    if (sharedFrame && applyFrameWidth) {
+    if (applyFrameWidth) {
       return () => {
         applyFrameWidth();
         publishDockingWidth(dockingWidth, presented, isDesktop);
@@ -347,9 +342,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
           scheduleLayout(destinationLayout, measureDestination);
         }
       };
-    }
-    if (!sharedFrame) {
-      applyFrameWidth?.();
     }
     const staticPanelWrite = open
       ? measureChatDetailsPosition(
@@ -370,16 +362,8 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const position = (layout: ReturnType<typeof readLayout>, entries?: ResizeObserverEntry[]) =>
     measurePosition(layout, entries)?.();
-  const measureDestination = (sideTransition = false): (() => void) | void => {
-    const staticLayout = readLayout();
-    if (surface.parentElement !== surfaceParent(staticLayout)) {
-      return () => {
-        mountSurface(staticLayout);
-        scheduleLayout(destinationLayout, measureDestination);
-      };
-    }
-    return measurePosition(staticLayout, undefined, sideTransition, true);
-  };
+  const measureDestination = (sideTransition = false) =>
+    measurePosition(readLayout(), undefined, sideTransition);
   const hide = () => {
     progressMenu?.overlay.request(false);
     if (panel?.matches(":popover-open")) {
