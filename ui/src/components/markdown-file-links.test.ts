@@ -55,17 +55,29 @@ it.each([
   ["[Open](file:/ws/report.html)", "/ws/report.html", "Open"],
   ["[Notes](file:///ws/a%23b.html)", "/ws/a#b.html", "Notes"],
   ["[Open](sandbox:/ws/hello.html)", "/ws/hello.html", "Open"],
+  ["[Readme](file:///srv/ws/README)", "/srv/ws/README", "Readme"],
+  ["[Readme](sandbox:/workspace/README#intro)", "/workspace/README", "Readme"],
+  ["[Why](file:///srv/ws/why%3F.html)", "/srv/ws/why?.html", "Why"],
+  ["[Escaped](file:///ws/100%2525.txt)", "/ws/100%25.txt", "Escaped"],
 ])("opens the local file named by a file URL: %s", (source, path, label) => {
   const link = workspaceLink(render(source), path);
   expect(link?.textContent).toBe(label);
 });
 
-it.each(["[Open](file://server/share/hello.html)", "[Open](sandbox://server/hello.html)"])(
-  "does not open a file on another host: %s",
-  (source) => {
-    expect(fileLinks(render(source))).toHaveLength(0);
-  },
-);
+it.each([
+  "[Open](file://server/share/hello.html)",
+  "[Open](sandbox://server/hello.html)",
+  "[Open](file:///)",
+  "[Open](sandbox:/)",
+  "[Open](file:///ws/bad%E0%A4%A.html)",
+  "[Open](file:///ws/a%2F..%2Fsecret.txt)",
+  "[Open](file:///ws/a%0Ab.txt)",
+])("does not open an unsafe or non-local file URL: %s", (source) => {
+  const fragment = render(source);
+  expect(fileLinks(fragment)).toHaveLength(0);
+  expect(fragment.querySelector("a[href^='file:'], a[href^='sandbox:']")).toBeNull();
+  expect(fragment.textContent?.trim()).toBe("Open");
+});
 
 it.each<[string, string[], string[]?]>([
   [

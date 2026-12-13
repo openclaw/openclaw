@@ -301,15 +301,22 @@ export function createMarkdownParser(): MarkdownItParser {
             !token.attrGet("data-template-package")
           ) {
             let decodedHref = href;
+            let localTarget: { path: string; line: number | null } | null | undefined;
             try {
-              const url = /^(?:file:|sandbox:\/(?!\/))/i.test(href)
-                ? new URL(href.replace(/^sandbox:/i, "file://"))
-                : undefined;
-              decodedHref = decodeURIComponent(
-                url && /^(localhost)?$/i.test(url.hostname)
-                  ? url.pathname.replace(/^\/(?=[A-Za-z]:\/)/, "")
-                  : href,
-              );
+              if (/^(?:file:|sandbox:\/(?!\/))/i.test(href)) {
+                localTarget = null;
+                const url = new URL(href.replace(/^sandbox:/i, "file://"));
+                const path = decodeURIComponent(url.pathname).replace(/^\/(?=[A-Za-z]:\/)/, "");
+                if (
+                  /^(localhost)?$/i.test(url.hostname) &&
+                  !/[\0-\x1f]|(^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])/.test(path)
+                ) {
+                  decodedHref = path;
+                  localTarget = splitMarkdownFileLineSuffix(path);
+                }
+              } else {
+                decodedHref = decodeURIComponent(href);
+              }
             } catch {
               // Keep the raw href when malformed percent escapes cannot be decoded.
             }
@@ -324,10 +331,12 @@ export function createMarkdownParser(): MarkdownItParser {
               const target =
                 documentTarget ??
                 (env.fileLinks
-                  ? (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
-                    (isHostLocalMarkdownFileHref(decodedHref)
-                      ? splitMarkdownFileLineSuffix(decodedHref.trim())
-                      : null))
+                  ? localTarget !== undefined
+                    ? localTarget
+                    : (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
+                      (isHostLocalMarkdownFileHref(decodedHref)
+                        ? splitMarkdownFileLineSuffix(decodedHref.trim())
+                        : null))
                   : null);
               if (target) {
                 token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;
