@@ -1,4 +1,3 @@
-// Receiver subprocess for ws-compression-measure.ts; never contributes sender GC.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { WebSocket } from "ws";
@@ -10,7 +9,6 @@ export type CompressionPeerReport = {
   bytes: number;
 };
 
-// The parent owns this private benchmark protocol and validates these options.
 const { port, clients, windows } = JSON.parse(process.argv[2]!) as {
   port: number;
   clients: number;

@@ -307,11 +307,11 @@ it("queues a source-less one-shot for its busy session before launching the sess
   }
 });
 
-it("checks conditions while every run slot is busy and runs a fired payload when one frees", async () => {
+async function occupiedRunSlots(watcherIds: string[]) {
   let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
   const dueAtMs = nowMs + 1_000;
   const longs = Array.from({ length: 8 }, (_, index) => dueJob(`long-${index}`, nowMs, dueAtMs));
-  const watchers = ["quiet", "fires"].map((id) =>
+  const watchers = watcherIds.map((id) =>
     Object.assign(dueJob(id, nowMs, dueAtMs), {
       schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
       trigger: { script: "return { fire: true }" },
@@ -322,7 +322,7 @@ it("checks conditions while every run slot is busy and runs a fired payload when
   const finish = createDeferred();
   const started: string[] = [];
   const evaluated: string[] = [];
-  const state = cron.createCronRegressionState({
+  const deps = {
     storePath: store.storePath,
     nowMs: () => nowMs,
     cronConfig: { triggers: { enabled: true } },
@@ -333,17 +333,27 @@ it("checks conditions while every run slot is busy and runs a fired payload when
       }
       return { status: "ok" as const, summary: job.id };
     },
-    evaluateCronTrigger: async ({ job }) => {
+    evaluateCronTrigger: async ({ job }: { job: CronJob }) => {
       evaluated.push(job.id);
-      return { kind: "evaluated", fire: job.id === "fires" };
+      return { kind: "evaluated" as const, fire: job.id === "fires" };
     },
-  });
-  const running = await captureCronSchedulerWakeForTest(() => start(state));
+  };
+  const state = cron.createCronRegressionState(deps);
   const fires = async () =>
     (await loadCronStore(store.storePath)).jobs.find((job) => job.id === "fires")?.state;
-  try {
+  async function wakeDueJobs() {
+    const running = await captureCronSchedulerWakeForTest(() => start(state));
     nowMs = dueAtMs;
     await running.wake(state);
+  }
+  return { state, deps, longs, release, finish, started, evaluated, fires, wakeDueJobs };
+}
+
+it("checks conditions while every run slot is busy and runs a fired payload when one frees", async () => {
+  const { state, longs, release, finish, started, evaluated, fires, wakeDueJobs } =
+    await occupiedRunSlots(["quiet", "fires"]);
+  try {
+    await wakeDueJobs();
     await vi.waitFor(() => expect(evaluated).toEqual(["quiet", "fires"]));
     expect(started.toSorted()).toEqual(longs.map((job) => job.id).toSorted());
     await vi.waitFor(async () =>
@@ -367,41 +377,14 @@ it.each([
   ["a cron config reload keeps", true],
   ["a stop ends", false],
 ])("%s a fired condition's wait for a run slot", async (_name, reload) => {
-  let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
-  const dueAtMs = nowMs + 1_000;
-  const longs = Array.from({ length: 8 }, (_, index) => dueJob(`long-${index}`, nowMs, dueAtMs));
-  const watcher = Object.assign(dueJob("fires", nowMs, dueAtMs), {
-    schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
-    trigger: { script: "return { fire: true }" },
-  });
-  const store = await seedJobs([...longs, watcher]);
-  const release = createDeferred();
-  const finish = createDeferred();
-  const started: string[] = [];
-  const deps = {
-    storePath: store.storePath,
-    nowMs: () => nowMs,
-    cronConfig: { triggers: { enabled: true } },
-    runIsolatedAgentJob: async ({ job }: { job: CronJob }) => {
-      started.push(job.id);
-      if (job.id.startsWith("long-")) {
-        await (job.id === "long-0" ? release : finish).promise;
-      }
-      return { status: "ok" as const, summary: job.id };
-    },
-    evaluateCronTrigger: async () => ({ kind: "evaluated" as const, fire: true }),
-  };
-  const state = cron.createCronRegressionState(deps);
+  const { state, deps, release, finish, started, fires, wakeDueJobs } = await occupiedRunSlots([
+    "fires",
+  ]);
   const replacement = cron.createCronRegressionState(deps);
-  const running = await captureCronSchedulerWakeForTest(() => start(state));
   try {
-    nowMs = dueAtMs;
-    await running.wake(state);
+    await wakeDueJobs();
     await vi.waitFor(async () =>
-      expect(
-        (await loadCronStore(store.storePath)).jobs.find((job) => job.id === "fires")?.state
-          .runSlotWaitReceiptId,
-      ).toEqual(expect.any(String)),
+      expect((await fires())?.runSlotWaitReceiptId).toEqual(expect.any(String)),
     );
 
     if (reload) {

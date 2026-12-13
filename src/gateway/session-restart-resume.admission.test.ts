@@ -46,6 +46,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -749,11 +750,12 @@ it.each(["current", "revoked", "replaced"] as const)(
           grant.grantId = "newly-admitted";
         }
         const effect = vi.fn();
-        const restart = async () => {
+        const restart = async (assertCurrent?: () => void) => {
           const restored = expectDefined(
             await prepareSessionSystemTurnAuthority({
               context: fixture.context,
               ...fixture.target,
+              assertCurrent,
               operatorSource: { kind: "gateway", snapshot: fixture.snapshot },
             }),
             "restored original requester",
@@ -766,6 +768,12 @@ it.each(["current", "revoked", "replaced"] as const)(
           }
         };
         if (allowed) {
+          authorize.mockImplementationOnce(() => {
+            queueMicrotask(fixture.retire);
+            return grant;
+          });
+          await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
+          expect(readUserProfileIdentity(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();

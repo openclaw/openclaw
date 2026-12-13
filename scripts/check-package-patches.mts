@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Guards pnpm package patches against unapproved additions.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";

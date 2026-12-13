@@ -205,6 +205,27 @@ it.each(["provisioning failure", "revoked lease"])("releases the lease on %s", a
   expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
 });
 
+it("reports a retired binding as a session conflict", async () => {
+  const { record } = bindSession(true, path.join(tempDirs.make("cron-removed-"), "checkout"));
+  worktrees.read.mockResolvedValue({ ...record, removedAt: 1 });
+  expect(await run()).toMatchObject({
+    status: "error",
+    admissionDisposition: "session-conflict",
+    error: "Bound automation worktree is missing, retired, or mismatched.",
+  });
+  expect(worktrees.acquire).not.toHaveBeenCalled();
+  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+});
+
+it("keeps a deleted checkout a preparation failure for persistent hooks", async () => {
+  bindSession(true, path.join(tempDirs.make("cron-deleted-"), "checkout"));
+  await expect(run()).rejects.toThrow(
+    "Bound automation worktree is missing, retired, or mismatched.",
+  );
+  expect(worktrees.acquire).not.toHaveBeenCalled();
+  expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+});
+
 it("drains admitted workspace preparation before a lifecycle owner removes its binding", async () => {
   const { entry, record, session } = bindSession();
   const reading = createDeferred();
