@@ -158,18 +158,19 @@ export function readLastAnthropicIterationUsage(
   };
 }
 
-const reportedCacheReads = new WeakSet<Usage>();
+const reportedCacheUsage = new WeakMap<Usage, { read: boolean; iterations: boolean }>();
 
 function settleAnthropicCacheTelemetry(target: Usage, usage: AnthropicUsagePayload): void {
-  if (readAnthropicUsageTokenCount(usage.cache_read_input_tokens) !== undefined) {
-    reportedCacheReads.add(target);
-  }
-  if (reportedCacheReads.has(target)) {
-    if (target.cacheTelemetry?.state === "unavailable") {
-      delete target.cacheTelemetry;
-    }
-  } else {
+  const reported = reportedCacheUsage.get(target) ?? { read: false, iterations: false };
+  reported.read ||= readAnthropicUsageTokenCount(usage.cache_read_input_tokens) !== undefined;
+  reported.iterations ||= usage.iterations != null;
+  reportedCacheUsage.set(target, reported);
+  if (!reported.read) {
     target.cacheTelemetry = { state: "unavailable" };
+  } else if (!reported.iterations) {
+    target.cacheTelemetry = { state: "available" };
+  } else {
+    delete target.cacheTelemetry;
   }
 }
 
