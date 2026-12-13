@@ -297,7 +297,13 @@ export async function deliverOutboundPayloadsCore(
       consumeReplyTo: applyReplyToConsumption,
     });
     if (singleText) {
-      if (units.length !== 1 || units[0]?.text !== text) {
+      if (
+        !sendHandler.chunker ||
+        textLimit === undefined ||
+        text.length > textLimit ||
+        units.length !== 1 ||
+        units[0]?.text !== text
+      ) {
         rejectUnsupportedTextPost();
       }
       try {

@@ -176,10 +176,37 @@ describe("runMessageAction core send routing", () => {
     expect(handleAction).not.toHaveBeenCalled();
   });
 
+  it("rejects adapter-owned splitting before run but still sends ordinary Slack text", async () => {
+    const sendText = registerSlackTextPlugin();
+    const input = {
+      cfg: { channels: { slack: { enabled: true, textChunkLimit: 8 } } },
+      params: {
+        channel: "slack",
+        target: "channel:C123",
+        accountId: "default",
+        message: "alpha <<",
+      },
+    };
+    await expect(
+      runMessageAction({
+        ...input,
+        beforeTextSend: { bind: vi.fn().mockResolvedValue(undefined), validate: vi.fn() },
+      }),
+    ).rejects.toThrow("in one post");
+    expect(sendText).not.toHaveBeenCalled();
+    await runMessageAction(input);
+    expect(sendText).toHaveBeenCalledOnce();
+  });
+
   it("keeps the run post text-only when automatic speech is enabled", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "channel:abc"));
     const sendMedia = vi.fn();
-    registerTestChatPlugin({ deliveryMode: "direct", sendText, sendMedia });
+    registerTestChatPlugin({
+      deliveryMode: "direct",
+      chunker: (text) => [text],
+      sendText,
+      sendMedia,
+    });
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
       mediaUrl: "file:///tmp/voice.ogg",
       audioAsVoice: true,
