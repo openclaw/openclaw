@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { parseDecision } from "../domain/verdict.js";
 import { DocReviewError } from "../errors.js";
 import { REVIEW_UI_PATH, type CreateAnnotationRequest, type DocReviewService } from "../service.js";
 import { renderReviewPage } from "./page.js";
@@ -131,7 +132,17 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
           sendJson(res, 405, { error: "method not allowed" });
           return;
         }
-        sendHtml(res, renderReviewPage({ basePath }));
+        // ?review= is an alias for the canonical ?documentId= deep link; both name
+        // the document a review is addressed by.
+        const requestedId =
+          url.searchParams.get("documentId") || url.searchParams.get("review") || "";
+        sendHtml(
+          res,
+          renderReviewPage({
+            basePath,
+            ...(requestedId ? { initialDocumentId: requestedId } : {}),
+          }),
+        );
         return;
       }
       if (!path.startsWith(basePath + "/")) {
@@ -140,7 +151,38 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       }
       const route = path.slice(basePath.length);
       if (route === "/api/documents" && method === "GET") {
-        sendJson(res, 200, { documents: await service().listDocuments() });
+        // The list carries the one status the page shows per row: how many
+        // remarks are still open. Counts come from the status owner.
+        const documents = await service().listDocuments();
+        const withStatus = await Promise.all(
+          documents.map(async (document) => {
+            const status = await service().status(document.id);
+            return {
+              id: document.id,
+              name: document.name,
+              format: document.format,
+              createdAt: document.createdAt,
+              revisionId: document.revisionId,
+              annotations: status.annotations,
+              openAnnotations: status.openAnnotations,
+              verdicts: status.verdicts,
+            };
+          }),
+        );
+        sendJson(res, 200, { documents: withStatus });
+        return;
+      }
+      if (route === "/api/ingest" && method === "POST") {
+        // The page opens a review for a file inside the configured roots; the
+        // same resolveWithinRoots check as chat ingress refuses everything else
+        // with a named error.
+        const body = await readJsonBody(req);
+        const { document, revision } = await service().ingestFromPath({ path: str(body, "path") });
+        sendJson(res, 200, {
+          documentId: document.id,
+          name: document.name,
+          revisionId: revision.id,
+        });
         return;
       }
       if (route === "/api/review" && method === "GET") {
@@ -194,6 +236,32 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
           200,
           await service().prepareRevision({ documentId: str(body, "documentId") }),
         );
+        return;
+      }
+      if (route === "/api/verdict" && method === "POST") {
+        const body = await readJsonBody(req);
+        sendJson(
+          res,
+          200,
+          await service().recordVerdict({
+            documentId: str(body, "documentId"),
+            decision: parseDecision(body.decision),
+            ...(body.acknowledgedOpenAnnotations === true
+              ? { acknowledgedOpenAnnotations: true }
+              : {}),
+            ...(typeof body.note === "string" ? { note: body.note } : {}),
+            ...(typeof body.feedback === "string" ? { feedback: body.feedback } : {}),
+          }),
+        );
+        return;
+      }
+      if (route === "/api/export" && method === "GET") {
+        const documentId = url.searchParams.get("documentId") ?? "";
+        const format = url.searchParams.get("format") ?? "markdown";
+        if (format !== "markdown" && format !== "json") {
+          throw new DocReviewError("invalid-input", "format must be one of markdown, json");
+        }
+        sendJson(res, 200, await service().exportReview({ documentId, format }));
         return;
       }
       sendJson(res, 404, { error: "not found" });
