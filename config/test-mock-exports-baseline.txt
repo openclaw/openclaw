@@ -3970,7 +3970,6 @@
 ["src/gateway/device-scope-upgrade.test.ts","../infra/device-pairing.js","ffba01239abab160ebe0f6cca336f072c58464d13e8de44433bdd2f3555dbde0",1]
 ["src/gateway/drain-active-sessions-for-shutdown.test.ts","./session-transcript-files.fs.js","ad18d47fa03427b7a19c2a49db7e0d9b7820869055e3afbf87eda9a4ec9470c1",1]
 ["src/gateway/event-web-push.storage-scope.test.ts","../infra/device-pairing.js","ed2f7be7730fca83a724374ace2670cb67dc6fb4500b290087d432f526134d1b",1]
-["src/gateway/event-web-push.storage-scope.test.ts","../state/openclaw-state-worker-context.js","f4dffd60091c58f7e696f3689102e93846083ebd3c0608317dfac5223238baa4",1]
 ["src/gateway/event-web-push.storage-scope.test.ts","../state/user-preferences.js","9f4ce3793de467f59bebf1598f879f55af98c141d05969038b24fc6732d877b0",1]
 ["src/gateway/event-web-push.storage-scope.test.ts","../state/user-profile-list.js","91acbc5430cc1268db4745e1ffb0c25cbd6b7de25f7e6ac15435d1653585fd4c",1]
 ["src/gateway/event-web-push.storage-scope.test.ts","./operator-role-policy.js","7ca1e51edfe2fc8fd9d766f76e3e13b4710d805564c4dd6ba049da65a2e54a41",1]
