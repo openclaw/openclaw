@@ -240,8 +240,6 @@ async function digestDirectory(directory: string): Promise<string> {
   >();
   const visit = async (current: string, relative: string): Promise<void> => {
     const stat = await fs.lstat(current);
-    // A symlink can escape the copied tree after identity capture. Plans bind only
-    // regular entries owned by the supplied snapshot.
     if (stat.isSymbolicLink()) {
       throw new Error(`Snapshot tree contains a symbolic link: ${current}`);
     }
@@ -268,9 +266,6 @@ async function digestDirectory(directory: string): Promise<string> {
         observed: 1,
         expected: stat.nlink,
       });
-      // Read-only SQLite opens can rebuild the wal-index header and checkpoint
-      // counters. Authenticate it against its database/WAL before normalizing
-      // those coordination fields; every other byte remains bound.
       const sharedMemoryHandle = await openSqliteSharedMemoryEntry(
         path.dirname(current),
         path.basename(current),
@@ -317,8 +312,6 @@ export type LegacyStateSnapshotIdentity = {
   warnings: string[];
 };
 
-// Raw source descriptors must close only in the snapshot child. A close in the
-// caller process would release its SQLite POSIX locks on the same inode.
 export async function captureLegacyStateSnapshotIdentityInProcess(
   params: LegacyStateSnapshotInput,
 ): Promise<LegacyStateSnapshotIdentity> {
@@ -341,7 +334,6 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
         throw new Error(`Snapshot config changed while planning: ${configPath}`);
       }
       for (const input of params.configInputHashes.includes) {
-        // The config owner hashes present includes with this domain prefix.
         const actual = await digestFile(input.path, "present\0");
         if (actual !== `sha256:${input.hash}`) {
           throw new Error(`Snapshot config input changed while planning: ${input.path}`);
@@ -350,8 +342,6 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
     }
     return rootDigest;
   });
-  // The planner compares captures around its work. Each capture binds files while
-  // reading them; concurrent edits after an earlier file's read are best effort.
   const stateDigest = await capture("state", stateDir, () => digestDirectory(stateDir));
   return {
     ...(configDigest ? { configDigest } : {}),
