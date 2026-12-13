@@ -26,6 +26,27 @@ it.each(["one\ntwo\n", "trailing"])(
   },
 );
 
+it("keeps the callback error as the cause when cleanup is read-only", async () => {
+  const failure = Object.defineProperty(new Error("line selection failed"), "cleanup", {
+    value: "caller-owned",
+  });
+  const rejected = await runCommandWithTimeout(
+    [process.execPath, "-e", "process.stdout.write('tail')"],
+    {
+      timeoutMs: 5_000,
+      preserveOutputLine() {
+        throw failure;
+      },
+    },
+  ).catch((error: unknown) => error);
+  expect(rejected).toMatchObject({ cause: failure, message: failure.message, cleanup: "normal" });
+  expect(readCommandProcessFailure(rejected)).toMatchObject({
+    pid: expect.any(Number),
+    code: 0,
+    cleanup: "normal",
+  });
+});
+
 it("rejects instead of reporting a byte limit when a chunk observer throws undefined", async () => {
   const command = runCommandWithTimeout([process.execPath, "-e", "console.log('chunk')"], {
     timeoutMs: 5_000,

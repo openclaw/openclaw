@@ -308,7 +308,12 @@ async function runCommandWithOutputEncoding(
           ? "signal"
           : (termination ?? (nodeChild?.signalCode ? "signal" : "exit")),
     });
-    return Object.assign(failure, { cleanup });
+    try {
+      return Object.assign(failure, { cleanup });
+    } catch {
+      // A callback can own a read-only cleanup field. Keep its recorded outcome on the cause.
+      return Object.assign(new Error(failure.message, { cause: failure }), { cleanup });
+    }
   };
   const ownsExitedProcessTree = Boolean(killProcessTree && process.platform !== "win32");
   const resolvedNoOutputTimeoutMs = clampPositiveTimerTimeoutMs(noOutputTimeoutMs);
