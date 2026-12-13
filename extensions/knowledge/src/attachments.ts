@@ -168,6 +168,7 @@ function installChunk(
   row: ReturnType<typeof retainChunk>,
   current: () => void,
   hook: (stage: string) => void,
+  recoveryFileId?: string,
 ): AttachOutput {
   const { metadata } = intent;
   current();
@@ -178,8 +179,7 @@ function installChunk(
   if (!input.final) {
     return { requestId: input.requestId, state: "uploading", receivedBytes: Number(row.received) };
   }
-  const relative = `artifacts/${input.requestId}/${input.filename}`;
-  const destination = files.guard(`${scope}/${relative}`, true);
+  const destination = files.guard(`${scope}/artifacts/${input.requestId}/${input.filename}`, true);
   for (const name of fs
     .readdirSync(path.dirname(destination))
     .filter((n) => n.startsWith(".upload-"))) {
@@ -206,7 +206,11 @@ function installChunk(
       }
     }
   }
-  const stageDir = fs.mkdtempSync(path.join(path.dirname(destination), ".upload-"));
+  const fileId = recoveryFileId && fs.existsSync(destination) ? recoveryFileId : input.requestId;
+  const relative = `artifacts/${fileId}/${input.filename}`;
+  const target =
+    fileId === input.requestId ? destination : files.guard(`${scope}/${relative}`, true);
+  const stageDir = fs.mkdtempSync(path.join(path.dirname(target), ".upload-"));
   const staging = path.join(stageDir, "original"),
     fd = fs.openSync(staging, "wx", 0o600);
   const digest = createHash("sha256");
@@ -262,8 +266,8 @@ function installChunk(
     path: descriptorPath,
     before: null,
     after: source.raw,
-    backup: `${scope}/artifacts/${input.requestId}/.descriptor-before`,
-    stage: `${scope}/artifacts/${input.requestId}/.descriptor-stage`,
+    backup: `${scope}/artifacts/${fileId}/.descriptor-before`,
+    stage: `${scope}/artifacts/${fileId}/.descriptor-stage`,
   });
   evidence.source = source.id;
   return {
@@ -282,6 +286,7 @@ export function attachChunks(
   current: () => void,
   hook: (stage: string) => void,
   validate: () => void,
+  recoveryFileIds?: ReadonlyMap<string, string>,
 ): AttachOutput[] {
   const chunks = inputs.map(prepareChunk);
   current();
@@ -297,7 +302,17 @@ export function attachChunks(
   const files = new PublicationFiles(root);
   const descriptors: FileChange[] = [];
   const results = chunks.map((chunk, index) =>
-    installChunk(db, files, descriptors, scope, chunk, rows[index]!, current, hook),
+    installChunk(
+      db,
+      files,
+      descriptors,
+      scope,
+      chunk,
+      rows[index]!,
+      current,
+      hook,
+      recoveryFileIds?.get(chunk.input.requestId),
+    ),
   );
   files.publishGroup(descriptors, false, current, (stage) =>
     hook("attachment-descriptor-" + stage),

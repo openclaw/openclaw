@@ -33,7 +33,11 @@ export class StorageJournal extends StorageBase {
   async attach(input: AttachInput, access: VaultAccess) {
     return (await this.attachMany([input], access))[0]!;
   }
-  async attachMany(inputs: AttachInput[], access: VaultAccess) {
+  async attachMany(
+    inputs: AttachInput[],
+    access: VaultAccess,
+    recoveryFileIds?: ReadonlyMap<string, string>,
+  ) {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
@@ -68,6 +72,7 @@ export class StorageJournal extends StorageBase {
               this.assertCheckpoint(db, before);
               this.assertNoPendingPublication(db);
             },
+            recoveryFileIds,
           );
         }),
       );

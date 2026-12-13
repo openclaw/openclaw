@@ -78,7 +78,24 @@ async function fixture() {
     listDirectoryTreeStrictSync(path.join(f.root, "private", "artifacts")).map(
       (e) => e.relativePath,
     );
-  return { ...f, service, owner, page, remember, record, withdraw, retry, resume, stopAt, files };
+  const retainedChunks = () =>
+    new SqliteIdentityStore(f.config.statePath).withDatabase(
+      (db) => db.prepare("SELECT count(data) AS retained FROM attachment_chunks").get()?.retained,
+    );
+  return {
+    ...f,
+    service,
+    owner,
+    page,
+    remember,
+    record,
+    withdraw,
+    retry,
+    resume,
+    stopAt,
+    files,
+    retainedChunks,
+  };
 }
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
@@ -124,12 +141,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   ).rejects.toThrow("interrupted");
   await f.remember([concurrent], { excerpt: concurrent.text });
   const result = await f.service.finish_conversation(input, f.owner);
-  const state = new SqliteIdentityStore(f.config.statePath);
-  expect(
-    state.withDatabase(
-      (db) => db.prepare("SELECT count(data) AS retained FROM attachment_chunks").get()?.retained,
-    ),
-  ).toBe(0);
+  expect(f.retainedChunks()).toBe(0);
   const coveredWindow = {
     sessionKey: input.sessionKey,
     through: input.through,
@@ -179,29 +191,33 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(checkpoint).toContain("agent:main:quiet");
 });
 
-it("retries an unpublished conversation without overwriting an edited excerpt", async () => {
-  const f = await fixture();
-  const text = "The harbor office opens on Monday.";
-  const input = {
-    sessionKey: "agent:main:harbor",
-    through: 1_800_000_000_000,
-    lessons: [{ kind: "fact" as const, text, excerpt: text }],
-  };
-  await expect(
-    f.stopAt("attachment-after-receipt").finishConversation(input, accessFor(f.owner, true)),
-  ).rejects.toThrow("interrupted");
-  const file = path.join(
-    f.root,
-    "private",
-    "artifacts",
-    f.files().find((p) => p.endsWith("excerpt.txt"))!,
-  );
-  await writeFile(file, "external edit");
-  const saved = await f.service.finish_conversation(input, f.owner);
-  const claim = await f.record(saved.items![1]!.id);
-  expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
-  expect(await readFile(file, "utf8")).toBe("external edit");
-});
+it.each(["attachment-after-link", "attachment-after-receipt"])(
+  "retries an unpublished conversation after %s without overwriting an edited excerpt",
+  async (stage) => {
+    const f = await fixture();
+    const text = "The harbor office opens on Monday.";
+    const input = {
+      sessionKey: "agent:main:harbor",
+      through: 1_800_000_000_000,
+      lessons: [{ kind: "fact" as const, text, excerpt: text }],
+    };
+    await expect(
+      f.stopAt(stage).finishConversation(input, accessFor(f.owner, true)),
+    ).rejects.toThrow("interrupted");
+    const file = path.join(
+      f.root,
+      "private",
+      "artifacts",
+      f.files().find((p) => p.endsWith("excerpt.txt"))!,
+    );
+    await writeFile(file, "external edit");
+    const saved = await f.service.finish_conversation(input, f.owner);
+    const claim = await f.record(saved.items![1]!.id);
+    expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
+    expect(await readFile(file, "utf8")).toBe("external edit");
+    expect(f.retainedChunks()).toBe(0);
+  },
+);
 
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {
   const f = await fixture();

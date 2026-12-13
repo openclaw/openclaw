@@ -258,7 +258,9 @@ export class StorageConversations extends StorageIngestion {
           if (duplicate && !pending) {
             return [];
           }
-          return [{ id, lesson: input.lessons[n]!, item: duplicate ? undefined : item, n }];
+          return [
+            { id, pending, lesson: input.lessons[n]!, item: duplicate ? undefined : item, n },
+          ];
         });
         return {
           checkpoint: conversationCheckpoint(data, withdrawn),
@@ -336,6 +338,7 @@ export class StorageConversations extends StorageIngestion {
         data: Buffer.from(lesson.excerpt).toString("base64"),
       })),
       access,
+      new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
     );
     for (const [index, { lesson, item, n }] of excerpts.entries()) {
       if (!item) {
