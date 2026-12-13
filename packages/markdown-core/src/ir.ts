@@ -1322,7 +1322,6 @@ export function markdownToIRWithMeta(
   renderTokens(tokens as MarkdownToken[], state);
   closeRemainingStyles(state);
 
-  // Keep code whitespace and native-table coordinates; trim generated separators.
   const trimmedText = state.text.trimEnd();
   const trimmedLength = trimmedText.length;
   let codeEnd = 0;

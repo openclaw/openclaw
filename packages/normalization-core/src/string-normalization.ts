@@ -115,7 +115,6 @@ function normalizeSlugInput(raw?: string | null) {
   return (normalizeOptionalLowercaseString(raw) ?? "").normalize("NFC");
 }
 
-/** Normalizes user-facing names into permissive lowercase slugs that may keep #/@/._+. */
 export function normalizeHyphenSlug(raw?: string | null) {
   const trimmed = normalizeSlugInput(raw);
   const dashed = trimmed.replace(/\s+/g, "-");
@@ -123,7 +122,6 @@ export function normalizeHyphenSlug(raw?: string | null) {
   return cleaned.replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "");
 }
 
-/** Normalizes @/#-prefixed channel names into strict lowercase hyphen slugs without the prefix. */
 export function normalizeAtHashSlug(raw?: string | null) {
   const trimmed = normalizeSlugInput(raw);
   const withoutPrefix = trimmed.replace(/^[@#]+/, "");
