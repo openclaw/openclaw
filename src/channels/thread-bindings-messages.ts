@@ -28,7 +28,6 @@ export function resolveThreadBindingThreadName(params: {
   const label = normalizeOptionalString(params.label);
   const base = label || normalizeOptionalString(params.agentId) || "agent";
   const raw = `🤖 ${base}`.replace(/\s+/g, " ").trim();
-  // Native channel thread names have tight limits; keep generated names bounded.
   return truncateUtf16Safe(raw, 100);
 }
 
