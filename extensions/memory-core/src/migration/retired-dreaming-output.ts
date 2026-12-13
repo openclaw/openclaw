@@ -167,18 +167,31 @@ async function textFile(filePath: string) {
 
 function extractOutput(original: string) {
   const sections: string[] = [];
-  const remaining = original.replace(
-    /<!-- openclaw:dreaming:(light|rem|deep|diary):start -->[\s\S]*?<!-- openclaw:dreaming:\1:end -->/g,
-    (section: string, phase: string) => {
-      // Diary fences surround editable entries, not exclusively generated content.
-      if (phase === "diary") {
-        return section;
-      }
-      sections.push(section);
-      return "";
-    },
+  const markers = original.matchAll(
+    /<!-- openclaw:dreaming:(light|rem|deep|diary):(start|end) -->/g,
   );
-  return { remaining, output: sections.join("\n\n") };
+  let pending: RegExpMatchArray | undefined;
+  let cursor = 0;
+  let remaining = "";
+  for (const marker of markers) {
+    if (!pending && marker[2] === "start") {
+      pending = marker;
+      continue;
+    }
+    // Never span an unmatched fence: the intervening text may be an authored note.
+    if (!pending || marker[2] !== "end" || marker[1] !== pending[1]) {
+      return { remaining: original, output: "" };
+    }
+    if (marker[1] !== "diary") {
+      remaining += original.slice(cursor, pending.index);
+      cursor = marker.index + marker[0].length;
+      sections.push(original.slice(pending.index, cursor));
+    }
+    pending = undefined;
+  }
+  return pending
+    ? { remaining: original, output: "" }
+    : { remaining: remaining + original.slice(cursor), output: sections.join("\n\n") };
 }
 
 export async function inspectRetiredDreamingOutput(

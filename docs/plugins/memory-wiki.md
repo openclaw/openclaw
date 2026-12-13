@@ -15,8 +15,8 @@ provenance, dashboards, and machine-readable digests.
 In native mode, generated link labels display page titles literally, including
 Markdown markers, HTML-like text, and entity names such as `&amp;`.
 
-It does not replace the active memory plugin. Recall, promotion, indexing, and
-dreaming stay owned by the configured memory plugin (`memory-core`, Honcho,
+It does not replace the active memory plugin. Recall, promotion, and
+indexing stay owned by the configured memory plugin (`memory-core`, Honcho,
 and others). `memory-wiki` sits beside it and compiles
 knowledge into a maintained wiki layer.
 
@@ -366,37 +366,23 @@ The plugin also registers a non-exclusive memory corpus supplement, so shared
 `memory_search` and `memory_get` can reach the wiki when the active memory
 plugin supports corpus selection.
 
-## Browsing the wiki in the Control UI
+## Browsing the compiled wiki
 
-With Knowledge selected as the memory engine, open **Memory → Dreams → Memory wiki**.
-Select **Browse Knowledge** or enter a keyword in **Search Knowledge records**.
-Both actions open the [Knowledge reader](/plugins/knowledge/control-ui) for
-the selected agent under your existing access. You do not need to import the
-records, compile the wiki, or change `search.corpus`.
+The former Dreams panel no longer hosts Memory Wiki or Imported Insights.
+Use `openclaw wiki search "alpha"` to find compiled pages and
+`openclaw wiki get entity.alpha` to read a page. To browse Knowledge records
+instead, open the [Knowledge reader](/plugins/knowledge/control-ui). You do
+not need to import those records or change `search.corpus`.
 
-The [Control UI](/web/control-ui) can browse the compiled wiki directly: open
-the Memory page, then **Dreams → Diary → Memory Wiki**. The tab clusters
-synthesis, entity, and concept pages — plus source and report pages that
-carry claims, open questions, or contradictions — with per-page counts and a
-full-vault page breakdown, and opens full page content inline. Raw sources
-and reports without that metadata count toward the breakdown but are not
-listed as cards; open them from the **Imported Insights** sub-tab, which
-reviews what external-history imports surfaced before promotion.
-
-Both sub-tabs appear once the plugin is enabled; in agent-scoped vault setups
-they show the selected agent's own vault. The UI reads through the plugin's
-gateway methods (`wiki.overview`, `wiki.get`, `wiki.importInsights`); inline
-page previews use `wiki.get`, the same lookup agents reach through the
-`wiki_get` tool.
-
-Each dashboard keeps at most the newest 2,500 cards in its compiled snapshot.
-When a vault exceeds that bound, the UI shows the returned and total item counts.
+With `memory-wiki` enabled, Gateway clients can request `wiki.overview` for
+compiled claims, questions and contradictions, `wiki.importInsights` for
+imported material awaiting review, and `wiki.get` for a page. Include
+`agentId` for agent-scoped vaults. Each dashboard keeps at most the newest
+2,500 cards in its compiled snapshot.
 
 Dashboard requests never scan raw vault pages or wait for a full vault compile.
-During automatic recovery, the UI reports that the dashboards are rebuilding;
-reload the tab shortly. When
-`ingest.autoCompile` is `false`, a source change or older cache reports that a
-compile is required instead. Run `openclaw wiki compile`, then reload the tab.
+Retry after automatic recovery finishes. If `ingest.autoCompile` is `false`
+and the cache is out of date, run `openclaw wiki compile` first.
 
 ## Prompt and context behavior
 

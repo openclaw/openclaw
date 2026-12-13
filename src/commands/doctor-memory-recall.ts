@@ -100,6 +100,10 @@ async function runMemoryRecallHealth(
           }
         }
       }
+    } catch (error) {
+      report(`Retired Dreaming output could not be processed: ${formatErrorMessage(error)}`);
+    }
+    try {
       if (
         !deep ||
         resolveActiveMemoryBackendConfig({ cfg, agentId: scope.agentId })?.backend ===

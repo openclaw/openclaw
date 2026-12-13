@@ -2,7 +2,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { createDoctorPrompterFixture as createPrompter } from "../flows/doctor-health-context.test-support.js";
 
-const { note, agentIds, memory, artifacts, workspace } = vi.hoisted(() => ({
+const { note, agentIds, memory, artifacts, workspace, inspectOutput } = vi.hoisted(() => ({
+  inspectOutput: vi.fn(),
   note: vi.fn(),
   agentIds: vi.fn<(cfg: OpenClawConfig) => string[]>(),
   memory: {
@@ -32,7 +33,7 @@ vi.mock("./doctor-workspace.js", () => workspace);
 // mock-isolation: Supply retirement output without loading or inspecting real workspace state.
 vi.mock("../plugins/public-surface-loader.js", () => ({
   loadBundledPluginPublicArtifactModuleSync: () => ({
-    inspectRetiredDreamingOutput: async () => ({ outputs: [], exportPath: "" }),
+    inspectRetiredDreamingOutput: inspectOutput,
   }),
 }));
 import { maybeRepairMemoryRecallHealth, noteMemoryRecallHealth } from "./doctor-memory-recall.js";
@@ -59,6 +60,7 @@ beforeEach(() => {
   ]) {
     mock.mockReset();
   }
+  inspectOutput.mockReset().mockResolvedValue({ outputs: [], exportPath: "" });
   closes.clear();
   agentIds.mockReturnValue(["agent-default"]);
   memory.resolveActiveMemoryBackendConfig.mockReturnValue({ backend: "builtin" });
@@ -97,6 +99,7 @@ it.each(["provider-runtime", "builtin"] as const)("reports %s recall health", as
 });
 
 it("repairs recall artifacts with isolated agent paths", async () => {
+  inspectOutput.mockRejectedValueOnce(new Error("unreadable output"));
   agentIds.mockReturnValue(["agent-default", "secondary"]);
   artifacts.auditShortTermPromotionArtifacts.mockImplementation(async ({ workspaceDir }) =>
     audit(workspaceDir.includes("secondary") ? [warning("Secondary recall is invalid.")] : []),
@@ -109,6 +112,7 @@ it("repairs recall artifacts with isolated agent paths", async () => {
   });
   const prompter = createPrompter(true, true);
   await maybeRepairMemoryRecallHealth({ cfg: {}, prompter });
+  expectNotes("unreadable output");
   expect(prompter.confirmRuntimeRepair).toHaveBeenCalledOnce();
   expect(artifacts.repairShortTermPromotionArtifacts).toHaveBeenCalledExactlyOnceWith({
     workspaceDir: "/tmp/secondary/workspace",

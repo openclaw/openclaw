@@ -55,6 +55,9 @@ it.each(["keep", "export", "discard"] as const)(
         "<!-- openclaw:dreaming:light:start -->\nGenerated report\n<!-- openclaw:dreaming:light:end -->";
       const authored = "# My notes\nKeep this exact note.\n";
       const daily = path.join(workspace, "memory", "2026-12-08.md");
+      const ambiguous = path.join(workspace, "memory", "2026-12-07.md");
+      const malformed = `<!-- openclaw:dreaming:light:start -->\n## Ops\nKeep this.\n${generated}`;
+      await fs.writeFile(ambiguous, malformed);
       await fs.writeFile(daily, authored + generated);
       const generatedReport = path.join(workspace, "memory", "dreaming", "rem", "generated.md");
       await fs.mkdir(path.dirname(generatedReport), { recursive: true });
@@ -74,6 +77,7 @@ it.each(["keep", "export", "discard"] as const)(
         '{"role":"user","text":"Original"}\n',
       );
       await settleRetiredDreamingOutput(workspace, store, choice);
+      expect(await fs.readFile(ambiguous, "utf8")).toBe(malformed);
       expect(await fs.readFile(daily, "utf8")).toBe(
         choice === "keep" ? authored + generated : authored,
       );
