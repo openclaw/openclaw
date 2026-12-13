@@ -96,6 +96,7 @@ const CONTEXT_HEADER = "Conversation context before this turn:\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
 const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
 const SUMMARY_EXCERPT = "[Summary excerpt: the rest was omitted to fit the prompt limit]";
+const MESSAGE_EXCERPT = "[Message excerpt: the beginning was omitted to fit the prompt limit]";
 
 type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
 
@@ -112,8 +113,33 @@ function serializeReplay(messages: readonly AgentMessage[]) {
   return {
     summaries,
     summary: serializeMessages(summaries),
-    turns: serializeMessages(messages.filter((message) => !isSummaryMessage(message))),
+    turns: messages.flatMap((message) => {
+      const text = isSummaryMessage(message) ? "" : serializeMessages([message]);
+      return text ? [{ message, text }] : [];
+    }),
   };
+}
+
+type ClippableMessage = Extract<AgentMessage, { role: "user" | "toolResult" | "assistant" }>;
+
+function isClippable(message: AgentMessage): message is ClippableMessage {
+  return message.role === "user" || message.role === "toolResult" || message.role === "assistant";
+}
+
+function messageText(message: ClippableMessage) {
+  const { content } = message;
+  return typeof content === "string"
+    ? content
+    : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
+function clipMessage(message: ClippableMessage, size: number) {
+  const text = `${MESSAGE_EXCERPT}\n${truncateUtf8Suffix(messageText(message), size)}`;
+  return serializeMessages([
+    message.role === "user"
+      ? { ...message, content: text }
+      : { ...message, content: [{ type: "text", text }] },
+  ]);
 }
 
 function clipSummary(summary: SummaryMessage, size: number) {
@@ -160,33 +186,68 @@ function largestFitting(length: number, fits: (size: number) => boolean) {
 }
 
 function boundReplayContext(
-  replay: { summaries: SummaryMessage[]; summary: string; turns: string },
+  replay: {
+    summaries: SummaryMessage[];
+    summary: string;
+    turns: Array<{ message: AgentMessage; text: string }>;
+  },
   maxBytes: number,
   maxTokens: number,
 ): string | undefined {
   const join = (...parts: string[]) => parts.filter(Boolean).join(PART_SEPARATOR);
   const fits = (text: string) =>
     Buffer.byteLength(text) <= maxBytes && estimateTextTokens(text) <= maxTokens;
-  const full = join(replay.summary, replay.turns);
+  const full = join(replay.summary, ...replay.turns.map((turn) => turn.text));
   if (!full || fits(full)) {
     return full || undefined;
   }
   if (!fits(HISTORY_OMITTED)) {
     return undefined;
   }
+  const clipTurn = (turn: { message: AgentMessage } | undefined, before: string, after: string) => {
+    const message = turn?.message;
+    if (!message || !isClippable(message)) {
+      return "";
+    }
+    const size = largestFitting(Buffer.byteLength(messageText(message)), (n) =>
+      fits(join(before, clipMessage(message, n), after)),
+    );
+    return size > 0 ? clipMessage(message, size) : "";
+  };
+  const newest = replay.turns.at(-1);
+  const reserved =
+    newest && fits(join(HISTORY_OMITTED, newest.text))
+      ? newest.text
+      : clipTurn(newest, HISTORY_OMITTED, "");
   const latest = replay.summaries.at(-1);
-  const clippedFits = (size: number) =>
-    latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED));
-  const summary = fits(join(replay.summary, HISTORY_OMITTED))
+  const summaryFits = (size: number) =>
+    latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED, reserved));
+  const summary = fits(join(replay.summary, HISTORY_OMITTED, reserved))
     ? replay.summary
-    : latest && clippedFits(0)
-      ? clipSummary(latest, largestFitting(Buffer.byteLength(latest.summary), clippedFits))
+    : latest && summaryFits(0)
+      ? clipSummary(latest, largestFitting(Buffer.byteLength(latest.summary), summaryFits))
       : "";
   const head = join(summary, HISTORY_OMITTED);
-  const turnBytes = largestFitting(Buffer.byteLength(replay.turns), (size) =>
-    fits(join(head, truncateUtf8Suffix(replay.turns, size))),
-  );
-  return join(head, truncateUtf8Suffix(replay.turns, turnBytes));
+  if (reserved !== newest?.text) {
+    return join(head, reserved);
+  }
+  const separatorTokens = estimateTextTokens(PART_SEPARATOR);
+  let bytes = Buffer.byteLength(join(head, reserved));
+  let tokens = estimateTextTokens(join(head, reserved));
+  let first = replay.turns.length - 1;
+  while (first > 0) {
+    const text = replay.turns[first - 1]?.text ?? "";
+    const nextBytes = bytes + Buffer.byteLength(PART_SEPARATOR) + Buffer.byteLength(text);
+    const nextTokens = tokens + separatorTokens + estimateTextTokens(text);
+    if (nextBytes > maxBytes || nextTokens > maxTokens) {
+      break;
+    }
+    bytes = nextBytes;
+    tokens = nextTokens;
+    first -= 1;
+  }
+  const kept = join(...replay.turns.slice(first).map((turn) => turn.text));
+  return join(head, clipTurn(replay.turns[first - 1], head, kept), kept);
 }
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {

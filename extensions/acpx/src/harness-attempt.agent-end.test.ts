@@ -2368,10 +2368,129 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       /<summary>\nSUMMARY-START[^<]*\n\[Summary excerpt: the rest was omitted to fit the prompt limit\]\n<\/summary>[\s\S]*\[Earlier conversation omitted/u,
     );
     expect(text).not.toContain("SUMMARY-END");
+    expect(text).toMatch(/\[Earlier conversation omitted[^\n]*\n\n\[User\]: LATEST-WORDS/u);
     expect(text.match(/<summary>/gu)).toHaveLength(1);
     expect(text.match(/<\/summary>/gu)).toHaveLength(1);
     expect(text.indexOf("</summary>")).toBeLessThan(text.indexOf("Current turn:\nhello"));
     expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+
+  const fixedPromptBytes = async () => {
+    await runAttempt(makeInput(), missed([{ role: "user", content: "TINY", timestamp: 10 }]));
+    const text = sent();
+    streamMock.consume.mockClear();
+    return Buffer.byteLength(text) - Buffer.byteLength("[User]: TINY");
+  };
+  const replayParts = (text: string) => {
+    const start = text.indexOf("Conversation context before this turn:\n");
+    const end = text.lastIndexOf("\n\nCurrent turn:\n");
+    return start < 0 ? [] : text.slice(start, end).split("\n\n").slice(1);
+  };
+
+  it("keeps a just-fitting summary from crowding out the newest correction", async () => {
+    const fixed = await fixedPromptBytes();
+    const summary = `SUMMARY-START ${"earlier work ".repeat(1_000)} SUMMARY-END`;
+    for (let room = 13_000; room <= 13_600; room += 25) {
+      streamMock.consume.mockClear();
+      const runtime = missed([
+        {
+          type: "compaction",
+          id: "missed-0",
+          firstKeptEntryId: "missed-1",
+          summary,
+          tokensBefore: 100,
+          timestamp: new Date(2).toISOString(),
+        },
+        { role: "user", content: `OLDER ${"x".repeat(20_000)}`, timestamp: 3 },
+        { role: "user", content: "CORRECTION use parser B", timestamp: 4 },
+      ]);
+      await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
+      const text = sent();
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + room);
+      expect(text).toContain("SUMMARY-START");
+      expect(replayParts(text).at(-1)).toBe("[User]: CORRECTION use parser B");
+    }
+  });
+
+  const toolMessage = (text: string) => ({
+    role: "toolResult",
+    toolCallId: "call-1",
+    toolName: "read",
+    isError: false,
+    content: [{ type: "text", text }],
+    timestamp: 11,
+  });
+  const assistantMessage = (text: string) => ({
+    role: "assistant",
+    api: "openai-completions",
+    provider: "acp-fixture",
+    model: "test-model",
+    usage,
+    stopReason: "stop",
+    content: [{ type: "text", text }],
+    timestamp: 11,
+  });
+  const messageExcerpt = "[Message excerpt: the beginning was omitted to fit the prompt limit]";
+
+  it.each([
+    ["User", { role: "user", content: `BIG-HEAD ${"u".repeat(20_000)} BIG-TAIL`, timestamp: 11 }],
+    ["Assistant", assistantMessage(`BIG-HEAD ${"a".repeat(20_000)} BIG-TAIL`)],
+    ["Tool result", toolMessage(`BIG-HEAD ${"t".repeat(20_000)} BIG-TAIL`)],
+  ])("keeps the %s label on an oversized newest message", async (label, message) => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([{ role: "user", content: "OLDER-TURN", timestamp: 10 }, message]);
+    await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 1_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 1_000);
+    const parts = replayParts(text);
+    expect(parts[0]).toBe(omitted);
+    expect(parts[1]?.startsWith(`[${label}]: ${messageExcerpt}\n`)).toBe(true);
+    expect(parts[1]?.endsWith("BIG-TAIL")).toBe(true);
+    expect(parts).toHaveLength(2);
+    expect(text).not.toContain("BIG-HEAD");
+  });
+
+  it("clips the oldest kept message inside its own label and keeps newer messages whole", async () => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([
+      { role: "user", content: "DROPPED-TURN", timestamp: 9 },
+      { role: "user", content: `OLDER-HEAD ${"o".repeat(20_000)} OLDER-TAIL`, timestamp: 10 },
+      toolMessage("TOOL-OUTPUT whole"),
+      assistantMessage("NEWEST-ANSWER whole"),
+    ]);
+    await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + 1_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 1_000);
+    const parts = replayParts(text);
+    expect(parts).toHaveLength(4);
+    expect(parts[0]).toBe(omitted);
+    expect(parts[1]).toMatch(/^\[User\]: \[Message excerpt[^\n]*\]\no+ OLDER-TAIL$/u);
+    expect(parts.slice(2)).toEqual([
+      "[Tool result]: TOOL-OUTPUT whole",
+      "[Assistant]: NEWEST-ANSWER whole",
+    ]);
+  });
+
+  it("frames every replayed part by its own label across tight prompt limits", async () => {
+    const fixed = await fixedPromptBytes();
+    const labels =
+      /^(?:\[Earlier conversation omitted|\[User\]: |\[Assistant\]: |\[Tool result\]: )/u;
+    for (let room = 60; room <= 1_300; room += 37) {
+      streamMock.consume.mockClear();
+      const runtime = missed([
+        { role: "user", content: `OLD ${"o".repeat(4_000)} OLD-END`, timestamp: 10 },
+        toolMessage(`TOOL ${"t".repeat(1_800)} TOOL-END`),
+        assistantMessage(`ANSWER ${"a".repeat(600)} ANSWER-END`),
+      ]);
+      await runAttempt(makeInput(), runtime, ["fixture"], "fixture", fixed + room);
+      const text = sent();
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + room);
+      for (const part of replayParts(text)) {
+        expect(part).toMatch(labels);
+        expect(part.endsWith(messageExcerpt)).toBe(false);
+        expect(part).not.toMatch(brokenText);
+      }
+    }
   });
 
   it("keeps only complete file blocks when restored document text outgrows the prompt limit", async () => {
