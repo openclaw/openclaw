@@ -36,11 +36,11 @@ vi.mock("../gateway/server-methods/models.js", async (importOriginal) => {
     ...actual,
     modelsHandlers: {
       ...actual.modelsHandlers,
-      "models.list": async (context) => {
+      "models.list": (async (context: Parameters<typeof list>[0]) => {
         const provider = (context.params as { provider?: unknown } | undefined)?.provider;
         served.providers.push(typeof provider === "string" ? provider : "<none>");
         return await list(context);
-      },
+      }) as typeof list,
     },
   };
 });
@@ -69,7 +69,16 @@ const runtimeCfg: OpenClawConfig = {
       [modelProvider]: {
         baseUrl: "https://api.example.test/v1",
         apiKey: "test-key",
-        models: [{ id: model, name: model }],
+        models: [
+          {
+            id: model,
+            name: model,
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            maxTokens: 8192,
+          },
+        ],
       },
     },
   },
@@ -200,7 +209,6 @@ describe("sessions catalog reads against a running Gateway", () => {
       ["copilot", "reviewer"].map((agentId) =>
         enforceSqliteSessionHistoryDiskBudget({
           agentId,
-          sessionKey: `agent:${agentId}:main`,
           storePath: path.join(root, "state", "agents", agentId, "agent", "openclaw-agent.sqlite"),
           mode: maintenance.mode,
           maintenance,
