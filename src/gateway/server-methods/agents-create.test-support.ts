@@ -261,6 +261,38 @@ export function registerAgentCreateTests({
       releaseOnboarding();
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
     });
+    it("preserves main's first-turn authority contract when no preset is supplied", async () => {
+      const context = createContext() as never;
+      const client = { connect: { role: "operator", scopes: ["operator.admin"] } } as never;
+      const hasCurrentClientAuthority = vi.fn(() => true);
+      const respond = vi.fn();
+      mocks.prepareAgentOnboarding.mockResolvedValueOnce(preparation());
+      mocks.completeAgentOnboarding.mockResolvedValueOnce(completedOnboarding);
+      mocks.prepareGatewayOperatorRunAuthority.mockResolvedValueOnce(undefined);
+      await agentsHandlers["agents.create"]!({
+        params: previewRequest,
+        client,
+        context,
+        respond,
+        hasCurrentClientAuthority,
+        req: { type: "req", id: "omitted", method: "agents.create" },
+        isWebchatConnect: () => false,
+      });
+      expect(mocks.prepareGatewayOperatorRunAuthority).toHaveBeenCalledExactlyOnceWith({
+        client,
+        context,
+        hasCurrentClientAuthority,
+      });
+      expectRespondOk(respond, {
+        ...previewResult,
+        onboarding: {
+          ...completedOnboarding,
+          status: "error",
+          error: "Could not retain operator authority for the agent's first turn.",
+        },
+      });
+      expect(mocks.startAgentOnboardingConversation).not.toHaveBeenCalled();
+    });
     it("captures operator authority before the create receipt and carries it into onboarding", async () => {
       const operatorAuthority = { assertCurrent: vi.fn(), retain: vi.fn(() => vi.fn()) };
       const releaseAuthority = vi.fn();

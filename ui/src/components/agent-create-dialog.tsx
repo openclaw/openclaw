@@ -1,12 +1,4 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  createUniqueId,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { action, createMemo, createOptimistic, createSignal, createUniqueId, Show } from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../packages/gateway-protocol/src/index.js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -41,7 +33,7 @@ registerAgentCreationEnglish();
 export function AgentCreateDialog(props: {
   context: ApplicationContext;
   onBrowseTemplates?: () => void;
-  onCancel: () => void;
+  onCancel: () => void | Promise<unknown>;
   onCreate: (identity: AgentCreationIdentity) => void | Promise<boolean>;
 }) {
   const [creationError, setCreationError] = createSignal("");
@@ -115,23 +107,18 @@ export function AgentCreateDialog(props: {
   });
 
   let nameInput: HTMLInputElement | null = null;
-  let notifyOnClose: (() => void) | undefined;
-  onCleanup(() => {
-    if (notifyOnClose) {
-      queueMicrotask(notifyOnClose);
-    }
-  });
-  function onError(error: unknown) {
+  let closing = false;
+  async function onError(error: unknown) {
     const message = formatUiError(error);
-    const notify = () => showToast({ severity: "error", message, durationMs: 12_000 });
-    if (!nameInput?.isConnected) {
-      notify();
-    } else if (error instanceof AgentCreationUncertainError) {
-      notifyOnClose = notify;
-      props.onCancel();
-    } else {
+    if (nameInput?.isConnected && !(error instanceof AgentCreationUncertainError)) {
       setCreationError(message);
+      return;
     }
+    closing = true;
+    if (nameInput?.isConnected) {
+      await props.onCancel();
+    }
+    showToast({ severity: "error", message, durationMs: 12_000 });
   }
   async function submit(form: HTMLFormElement) {
     if (primaryDisabled()) {
@@ -155,9 +142,9 @@ export function AgentCreateDialog(props: {
         props.onCancel();
       }
     } catch (error) {
-      onError(error);
+      await onError(error);
     } finally {
-      if (!notifyOnClose) {
+      if (!closing) {
         setSubmitting(false);
       }
     }

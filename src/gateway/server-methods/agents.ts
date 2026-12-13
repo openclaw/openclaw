@@ -123,7 +123,7 @@ function createAgentConfigApplication(respond: RespondFn) {
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
   "agents.create": async (options) => {
-    const { params, respond, client, context } = options;
+    const { params, respond, client, context, hasCurrentClientAuthority } = options;
     using diagnostics = startSlowRequestDiagnostics<
       | "preflight"
       | "inference"
@@ -156,16 +156,18 @@ export const agentsHandlers: GatewayRequestHandlers = {
     try {
       const inherit = params.accessPreset === "inherit-main";
       using leases = new DisposableStack();
-      const retainOperator = async () => {
-        const op = await prepareGatewayOperatorRunAuthority(options);
+      const operatorArgs = { client, context, hasCurrentClientAuthority };
+      const directRequired = "Working access requires a current direct operator.";
+      const retainOperator = async (failure: string) => {
+        const op = await prepareGatewayOperatorRunAuthority(operatorArgs);
         if (!op) {
-          throw new AgentCreationAccessError("Working access requires a current direct operator.");
+          throw new AgentCreationAccessError(failure);
         }
         leases.defer(op.release);
         return op.authority;
       };
-      let operator = inherit ? await retainOperator() : undefined;
-      const source = readGatewayDeviceSourceAuthority(options.hasCurrentClientAuthority);
+      let operator = inherit ? await retainOperator(directRequired) : undefined;
+      const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
       const request = readGatewayRequestMutationAuthority(options);
       const assertPresetCurrent = () => {
         if (!params.accessPreset) {
@@ -179,7 +181,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
             !operator?.scopes.includes("operator.admin") ||
             client?.internal?.remoteIngressPrincipal)
         ) {
-          throw new AgentCreationAccessError("Working access requires a current direct operator.");
+          throw new AgentCreationAccessError(directRequired);
         }
       };
       if (inherit) {
@@ -273,7 +275,9 @@ export const agentsHandlers: GatewayRequestHandlers = {
         : undefined;
       if (onboarding?.status === "completed" && client && !operator) {
         try {
-          operator = await retainOperator();
+          operator = await retainOperator(
+            "Could not retain operator authority for the agent's first turn.",
+          );
         } catch (error) {
           onboarding = {
             status: "error",

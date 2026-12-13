@@ -63,7 +63,7 @@ export function registerAgentConfigMutationTests({
     expect(saved.newSessionPermissionMode).toBe("read-only");
   }, 180_000);
 
-  it("preserves main's omitted creation entry and preflights explicit restricted with a running Gateway", async () => {
+  it("preserves main's omitted creation entry and refuses an explicit preset at the running Gateway", async () => {
     const original = await getCurrentConfigObject();
     const name = "contributor",
       workspace = workspacePath(name);
@@ -74,13 +74,15 @@ export function registerAgentConfigMutationTests({
     expect(JSON.stringify(entry)).toBe(
       JSON.stringify({ name, workspace, agentDir, identity: { name } }),
     );
-    const owner = await import("../cli/local-state-owner.js");
-    const { agentsAddCommand } = await import("../commands/agents.commands.add.js");
-    using route = vi.spyOn(owner, "runWithLocalStateOwner");
-    await expect(
-      agentsAddCommand({ name, workspace, nonInteractive: true, accessPreset: "restricted" }),
-    ).rejects.toThrow("Access presets apply only to new agents.");
-    expect(route).not.toHaveBeenCalled();
+    const refused = await rpc(
+      "agents.create",
+      { name, workspace, accessPreset: "restricted" },
+      60_000,
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: "Access presets apply only to new agents." },
+    });
     expect(await fs.readFile(original.path, "utf8")).toBe(before);
   }, 180_000);
 

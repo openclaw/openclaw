@@ -66,6 +66,7 @@ import {
   prepareRecoveryHolds,
 } from "./agent-create.integration.test-support.js";
 import { createAgent } from "./agent-create.js";
+import { AgentCreationAccessError } from "./agent-creation-access.js";
 import { isAgentDeletionBlocked } from "./agent-lifecycle-registry.js";
 import { resolveSharedAuthStorePath } from "./auth-profiles/path-resolve.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
@@ -127,6 +128,21 @@ async function observeSql(run: (queries: string[]) => Promise<void>) {
   }
 }
 
+it.each([
+  { bootstrapFirstAgent: true },
+  { bootstrapMain: true },
+  { restorePaths: [] },
+  { entry: { id: "worker", tools: { profile: "full" as const } } },
+  { entry: { id: "worker", newSessionPermissionMode: "guarded" as const } },
+])("refuses a creation preset outside a fresh unauthored entry: %j", async (input) => {
+  const state = await createState("ineligible-create-preset");
+  await state.writeConfig({ agents: { entries: { main: {} } } });
+  const before = await state.readConfig();
+  await expect(
+    createAgent({ name: "worker", ...input, accessPreset: "restricted" }),
+  ).rejects.toThrow(new AgentCreationAccessError("Access presets apply only to new agents."));
+  expect(await state.readConfig()).toBe(before);
+});
 it("restores only the configured held store after explicit creation, never through bootstrap or retargeting", async () => {
   const state = await createState("held-agent-restore");
 

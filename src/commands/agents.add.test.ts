@@ -686,24 +686,6 @@ describe("agents add command", () => {
     },
   );
 
-  it("rejects explicit restricted for an existing entry before routing to the running owner", async () => {
-    setConfigSnapshot({ agents: { entries: { work: { name: "Work" } } } });
-    const route = vi.spyOn(localStateOwner, "runWithLocalStateOwner");
-    try {
-      await expect(
-        add({
-          name: "Work",
-          workspace: "/tmp/work",
-          nonInteractive: true,
-          accessPreset: "restricted",
-        }),
-      ).rejects.toThrow("Access presets apply only to new agents.");
-      expectUnused(route, createAgent, writeConfig);
-    } finally {
-      route.mockRestore();
-    }
-  });
-
   it("creates without a terminal or binding conflicts", async () => {
     hasTerminal.mockReturnValue(false);
     await add({ name: "Work", workspace: "/tmp/work", nonInteractive: true });
