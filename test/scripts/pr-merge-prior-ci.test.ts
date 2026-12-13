@@ -1,10 +1,11 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { configureMerge, expectExit, writeLocal } from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 import { ciWorkflowTree, createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.js";
 
-const { describePosix, fixture } = createMergeOutcomeFixtureHarness();
+const { describePosix, fixture, outcomeRef } = createMergeOutcomeFixtureHarness();
 const { candidate, preExistingCandidate } = createPriorCiCandidateFactory(fixture);
 
 type Fixture = ReturnType<typeof fixture>;
@@ -293,11 +294,21 @@ describePosix("explicit prior-CI admin landing", () => {
     state.retentionForkRepository.delete_branch_on_merge = false;
     Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
     f.save(state);
-    return { f, fork };
+    const expectBranchesRetained = () => {
+      for (const remote of [fork, f.remote]) {
+        expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+      }
+      expect(
+        f
+          .state()
+          .calls.filter((call) => call.includes("--delete-branch") || call.includes("DELETE")),
+      ).toEqual([]);
+    };
+    return { f, expectBranchesRetained };
   }
 
   it("verifies and lands fork matrix cancellation without waiving an independent UI failure", () => {
-    const { f, fork } = forkMatrixCandidate();
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
     const state = f.state();
     delete state.retentionForkRepository.delete_branch_on_merge;
     state.retentionProtected = true;
@@ -311,7 +322,12 @@ describePosix("explicit prior-CI admin landing", () => {
       cancelledJobIds: [604],
       runAssociation: "exact-source-and-current-check",
     });
+    const beforeAdmission = f.state();
+    beforeAdmission.observations = [{}, {}, {}, {}, { advanceMain: true }];
+    f.save(beforeAdmission);
     expectResult(f, f.adminPriorCi(f.path), undefined, 1);
+    expect(f.state().mainAdvances).toHaveLength(1);
+    expect(f.git(["rev-parse", `${f.record().landed}^1`])).toBe(f.state().mainAdvances[0]);
     expect(f.record()).toMatchObject({
       version: 1,
       route: "admin",
@@ -330,34 +346,146 @@ describePosix("explicit prior-CI admin landing", () => {
         runAssociation: "exact-source-and-current-check",
       },
     });
-    for (const remote of [fork, f.remote]) {
-      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
-    }
+    expectBranchesRetained();
   });
 
-  it("does not dispatch prior-CI admin after fork deletion protection is revoked at intent", () => {
-    const { f, fork } = forkMatrixCandidate();
+  it("recovers a fork policy refusal at intent only through fresh same-head admin admission", () => {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    f.git(["config", "core.logAllRefUpdates", "always"]);
+    f.traceGit();
     const state = f.state();
     state.forkMetadataAtIntent = { delete_branch_on_merge: true };
     f.save(state);
-    const result = f.adminPriorCi(f.path);
+    const result = expectExit(f.adminPriorCi(f.path), 1);
     expect(f.state(), result.output).toMatchObject({
       forkMetadataAtIntent: null,
       retentionForkRepository: { delete_branch_on_merge: true },
       mutations: 0,
       posts: 0,
+      pr: { state: "OPEN", mergeCommit: null },
     });
-    expect(result.status, result.output).toBe(1);
+    expect(f.record()).toMatchObject({ version: 1, route: "admin", accepted: false, head: f.head });
+    expectBranchesRetained();
+    const refusalOid = f.git(["rev-parse", outcomeRef]);
+    const intentOid = f.git(["reflog", "show", "--format=%H", outcomeRef]).split("\n").at(-1)!;
+    expectExit(f.run(), 1);
+
+    const restored = f.state();
+    restored.retentionForkRepository.delete_branch_on_merge = false;
+    restored.retentionSourceRepository!.delete_branch_on_merge = false;
+    restored.priorCi.membership = "member";
+    f.save(restored);
+    expectExit(f.adminPriorCi(f.path, true, refusalOid), 1);
+    const authorized = f.state();
+    authorized.priorCi.membership = "admin";
+    f.save(authorized);
+    expectExit(f.run(), 1);
+    expectExit(f.adminPriorCi(f.path, true, intentOid), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(refusalOid);
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+    expectBranchesRetained();
+
+    expectExit(f.adminPriorCi(f.path, true, refusalOid));
+    expect(intentOid).not.toBe(refusalOid);
     expect(f.record()).toMatchObject({
-      version: 1,
-      phase: "intent",
-      route: "admin",
-      accepted: false,
+      phase: "complete",
+      accepted: true,
+      head: f.head,
+      recovery: { outcome: refusalOid },
     });
-    for (const remote of [fork, f.remote]) {
-      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
-    }
+    const complete = f.git(["rev-parse", outcomeRef]);
+    expectExit(f.run());
+    expectExit(f.adminPriorCi(f.path, true, refusalOid), 1);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(complete);
+    expect(f.state()).toMatchObject({
+      mutations: 1,
+      posts: 1,
+      restMergePayload: { sha: f.head, merge_method: "squash" },
+      pr: { state: "MERGED" },
+    });
+    expectBranchesRetained();
+    expect(
+      f
+        .trace()
+        .filter(
+          ({ event, argv }) =>
+            event === "start" &&
+            argv?.includes("push") &&
+            argv.some((arg) => arg === "--delete" || arg === "-d" || /^:[^:]/u.test(arg)),
+        ),
+    ).toEqual([]);
   });
+
+  it.each([
+    ["a capture for the refused attempt", /fork pre-dispatch refusal capture set changed/],
+    ["a different fork at the same SHA", /requires the original fork and branch/],
+  ] as const)("blocks exact fork refusal recovery with %s", (fault, reason) => {
+    const { f, expectBranchesRetained } = forkMatrixCandidate();
+    configureMerge(f, { forkMetadataAtIntent: { delete_branch_on_merge: true } });
+    expectExit(f.adminPriorCi(f.path), 1);
+    const refusalOid = f.git(["rev-parse", outcomeRef]);
+    const record = f.record();
+    expect(record).toMatchObject({
+      head: f.head,
+      forkDispatchRefusal: { gate: "fork-protection" },
+    });
+
+    const restored = f.state();
+    const fork =
+      fault === "a different fork at the same SHA" ? { id: 223, node_id: "R_replacementFork" } : {};
+    Object.assign(restored.retentionForkRepository, fork, { delete_branch_on_merge: false });
+    Object.assign(restored.retentionSourceRepository!, fork, { delete_branch_on_merge: false });
+    Object.assign(restored.priorCi.sourceRepository, fork);
+    f.save(restored);
+    if (fault === "a capture for the refused attempt") {
+      writeLocal(f, `merge-output.${record.attempt}.log`, "uncertain dispatch\n");
+    }
+    const captures = f.captures();
+    expectResult(f, f.adminPriorCi(f.path, true, refusalOid), reason);
+    expect(f.captures()).toEqual(captures);
+    expect(f.git(["rev-parse", outcomeRef])).toBe(refusalOid);
+    expect(f.state()).toMatchObject({ posts: 0, pr: { state: "OPEN", headRefOid: f.head } });
+    expectBranchesRetained();
+  });
+
+  it.each(["interrupted intent", "unrecorded local refusal", "lost provider response"])(
+    "does not retry fork admin on the same head: %s",
+    (fault) => {
+      const { f, expectBranchesRetained } = forkMatrixCandidate();
+      const state = f.state();
+      if (fault === "interrupted intent") {
+        state.crash = "intent";
+      } else if (fault === "unrecorded local refusal") {
+        state.forkMetadataAtIntent = { delete_branch_on_merge: true };
+        state.crash = "receipt";
+      } else {
+        state.mode = "unapplied";
+      }
+      f.save(state);
+      expect(f.adminPriorCi(f.path).status).not.toBe(0);
+      const oid = f.git(["rev-parse", outcomeRef]);
+      expect(f.record()).toMatchObject({ phase: "intent", accepted: false, head: f.head });
+      f.recover();
+      const resumed = f.state();
+      if (fault === "unrecorded local refusal") {
+        expect(resumed.retentionForkRepository.delete_branch_on_merge).toBe(true);
+        resumed.retentionForkRepository.delete_branch_on_merge = false;
+        resumed.retentionSourceRepository!.delete_branch_on_merge = false;
+      }
+      resumed.crash = "";
+      resumed.mode = "success";
+      f.save(resumed);
+      expectExit(f.run(), 1);
+      expectExit(f.adminPriorCi(f.path, true, oid), 1);
+      expect(f.git(["rev-parse", outcomeRef])).toBe(oid);
+      expect(f.state()).toMatchObject({
+        mutations: fault === "lost provider response" ? 1 : 0,
+        posts: 0,
+        pr: { state: "OPEN", mergeCommit: null },
+      });
+      expectBranchesRetained();
+    },
+  );
 
   it("lands same-repository matrix cancellation with independent UI failure attribution", () => {
     const f = mixedMatrixCandidate();

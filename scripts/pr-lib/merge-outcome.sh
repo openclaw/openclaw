@@ -290,6 +290,13 @@ merge_outcome_load_local() {
             (.evidenceSha256 | test("^[0-9a-f]{64}$")) and (.deltaSha256 | test("^[0-9a-f]{64}$")) and
             (.actor | type == "string" and length > 0) and
             (if .changeKind == "pre-existing-failure" then (.testedMerge | oid) else true end)) else true end) and
+        (if has("forkSource") then . as $record | .version == 1 and .route == "admin" and
+          .method == "squash" and .priorCiAdmin.dispatchTransport == "rest" and
+          (.forkSource | keys == ["ref","repository"] and (.ref | type == "string" and startswith("refs/heads/")) and
+            (.repository | keys == ["id","nameWithOwner","url"] and fork_repository($record.repo)))
+         else true end) and
+        (if has("forkDispatchRefusal") then has("forkSource") and .phase == "intent" and .accepted == false
+         else true end) and
         (.accepted | type == "boolean") and
         (if has("asyncMerge") then . as $record |
           .transport == "rest" and .route == "immediate" and .method == "squash" and
@@ -308,6 +315,9 @@ merge_outcome_load_local() {
       merge_outcome_stop "invalid retained repository identity"; return 1;
     }
     parents=$(GIT_NO_LAZY_FETCH=1 pr_git cat-file commit "$MERGE_OUTCOME_OID" | awk 'NF == 0 {exit} $1 == "parent" {printf "%s ", $2}') || return 1
+    if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+      merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" || return 1
+    fi
     if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
       local previous previous_record
       previous=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r '.previous // empty') || return 1
@@ -376,12 +386,18 @@ merge_outcome_load_local() {
       [ "$local_tree" = "$head_tree" ] || { merge_outcome_stop "local and hosted prepared trees differ"; return 1; }
     fi
     if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e 'has("recovery")' >/dev/null; then
+      local original
       retained=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .recovery.outcome)
       if ! GIT_NO_LAZY_FETCH=1 pr_git merge-base --is-ancestor "$retained" "$MERGE_OUTCOME_OID" ||
-        ! { GIT_NO_LAZY_FETCH=1 pr_git show "$retained:outcome.json" || exit 1; printf '\n%s\n' "$MERGE_OUTCOME_RECORD"; } | jq -se '
+        ! original=$(GIT_NO_LAZY_FETCH=1 pr_git show "$retained:outcome.json") ||
+        ! printf '%s\n%s\n' "$original" "$MERGE_OUTCOME_RECORD" | jq -se '
           select(length == 2) | .[1] as $next | .[0] |
           .phase == "intent" and
-          (if $next.recovery.providerRejection != null then
+          (if has("forkDispatchRefusal") then
+             ($next.recovery | keys == ["actor","attempt","outcome","reason"]) and
+             .forkSource != null and .forkSource == $next.forkSource and
+             .head == $next.head and .attempt != $next.attempt and $next.route == "admin"
+           elif $next.recovery.providerRejection != null then
              .accepted == false and .route == "admin" and $next.route == "admin" and
              .priorCiAdmin.dispatchTransport == "rest" and .head == $next.head
            elif $next.recovery.asyncFailure != null then
@@ -406,6 +422,9 @@ merge_outcome_load_local() {
           .base == $next.base and .method == $next.method and .attempt == $next.recovery.attempt
         ' >/dev/null; then
         merge_outcome_stop "invalid or unretained operator recovery provenance"; return 1
+      fi
+      if jq -e 'has("forkDispatchRefusal")' <<< "$original" >/dev/null; then
+        merge_outcome_verify_fork_refusal "$retained" "git:$MERGE_OUTCOME_OID" || return 1
       fi
     fi
     if printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '.recovery.providerRejection != null' >/dev/null; then
@@ -474,6 +493,24 @@ merge_outcome_load_local() {
     GIT_NO_LAZY_FETCH=1 pr_git show-ref --verify --quiet "$MERGE_OUTCOME_REF" 2>/dev/null || ref_status=$?
     [ "$ref_status" -eq 1 ] || { merge_outcome_stop "unreadable outcome ref"; return 1; }
   fi
+}
+
+merge_outcome_verify_fork_refusal() {
+  node "${BASH_SOURCE[0]%/*}/merge-prior-ci.mjs" fork-dispatch-refusal "$@" >/dev/null
+}
+
+merge_outcome_record_fork_refusal() {
+  local gate="$1" refused
+  refused=$(jq -ce --arg intent "$MERGE_OUTCOME_OID" --arg gate "$gate" '
+    select(.phase == "intent" and .accepted == false and .forkSource != null) |
+    .forkDispatchRefusal={intent:$intent,gate:$gate}' <<< "$MERGE_OUTCOME_RECORD") || return 1
+  merge_outcome_write "$refused" || return 1
+  merge_outcome_fork_refusal_guidance
+}
+
+merge_outcome_fork_refusal_guidance() {
+  echo "Native fork admin check refused before dispatch. After investigation, retry only with fresh admission: scripts/pr merge-recover ${MERGE_OUTCOME_REF##*/} $MERGE_OUTCOME_OID --confirmed-operator-recovery --admin-evidence <path> --confirmed-operator-admin" >&2
+  return 1
 }
 
 merge_outcome_write() {
@@ -547,7 +584,7 @@ merge_outcome_write() {
     if [ -n "$MERGE_OUTCOME_OID" ]; then
       prior_attempt=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .attempt) || return 1
       if printf '%s\n%s\n' "$record" "$MERGE_OUTCOME_RECORD" | jq -se --arg outcome "$MERGE_OUTCOME_OID" '
-          select(length == 2) | .[1] as $prior | .[0] |
+          select(length == 2) | .[1] as $prior | select($prior | has("forkDispatchRefusal") | not) | .[0] |
           (.recovery != null and
             ((.phase == "intent" and .recovery.outcome == $outcome and
                 .recovery.attempt == $prior.attempt) or
@@ -667,6 +704,12 @@ merge_outcome_write() {
   fi
   tree=$(printf '%s\n' "$entries" | pr_git mktree) || return 1
   next=$(printf 'Native PR merge outcome\n' | pr_git -c commit.gpgsign=false commit-tree "$tree" "${parents[@]}") || return 1
+  if jq -e 'has("forkDispatchRefusal")' <<< "$record" >/dev/null; then
+    merge_outcome_verify_fork_refusal "$next" .local || return 1
+  elif jq -e --arg previous "$MERGE_OUTCOME_OID" '.recovery.outcome == $previous' <<< "$record" >/dev/null &&
+    jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+    merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" "git:$next" .local || return 1
+  fi
   if pr_git symbolic-ref -q "$MERGE_OUTCOME_REF" >/dev/null 2>&1 ||
     ! pr_git update-ref --no-deref "$MERGE_OUTCOME_REF" "$next" "${MERGE_OUTCOME_OID:-$(pr_operation_lock_zero_oid)}"; then
     merge_outcome_stop "outcome owner changed; preserved successor, no dispatch or completion action"
@@ -1321,6 +1364,10 @@ merge_outcome_reconcile() {
       echo "Run scripts/pr merge-run $pr again to reconcile only; inspect GitHub queue/auto status if it does not complete."
       [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .accepted)" = true ] && return 0
     fi
+    if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+      merge_outcome_fork_refusal_guidance
+      return 1
+    fi
     merge_outcome_stop "prior dispatch unresolved (state=$state, phase=$phase); OPEN, process death, head changes, and elapsed time do not prove non-execution"
     return 1
   fi
@@ -1333,7 +1380,7 @@ merge_outcome_reconcile() {
   landed="$MERGE_LANDED"
   merge_outcome_stable "$pr" || return 1
   if [ "$phase" = intent ]; then
-    merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c --arg landed "$landed" '.phase="merged" | .landed=$landed')" || return 1
+    merge_outcome_write "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -c --arg landed "$landed" '.phase="merged" | .landed=$landed | del(.forkDispatchRefusal)')" || return 1
   elif [ "$landed" != "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .landed)" ]; then
     merge_outcome_stop "remote merge receipt differs from the retained receipt"; return 1
   fi

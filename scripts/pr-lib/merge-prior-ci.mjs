@@ -23,7 +23,7 @@ import {
 
 const oid = /^[0-9a-f]{40}$/;
 const attemptId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const mergeCapture = /^merge-output(?:\..+)?\.log$/u;
+const mergeCapture = /^merge-output(?:\..*)?\.log$/su;
 const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -48,6 +48,7 @@ function requireEvidence(condition, message) {
 function isUnacceptedPriorCiRestSquash(record) {
   return (
     record?.version === 1 &&
+    !Object.hasOwn(record, "forkDispatchRefusal") &&
     record.phase === "intent" &&
     record.accepted === false &&
     record.landed === null &&
@@ -135,6 +136,65 @@ function qualifyCaptureSet(source, label, expected, verify, allowExtra = false) 
     files[name] = entry.oid;
   }
   return files;
+}
+
+function verifyForkDispatchRefusal(outcome, ...sources) {
+  const label = "native fork pre-dispatch refusal";
+  requireEvidence(oid.test(outcome), label);
+  const record = (commit) => JSON.parse(git(["show", `${commit}:outcome.json`]));
+  const predecessor = (commit) =>
+    git(["rev-parse", `${commit}^@`])
+      .toString()
+      .trim()
+      .split("\n")
+      .at(-1);
+  const evidenceUnchanged = (before, after) =>
+    git(["diff-tree", "--quiet", before, after, "--", ":(top,exclude)outcome.json"]);
+  const captures = (source) =>
+    new Map(readCaptures(source, label).map(({ name, oid: blob }) => [name, blob]));
+  const { forkDispatchRefusal, ...unchanged } = record(outcome);
+  const intent = forkDispatchRefusal?.intent;
+  requireEvidence(
+    oid.test(intent) &&
+      ["fork-protection", "admin-authority", "deadline"].includes(forkDispatchRefusal.gate) &&
+      Object.keys(forkDispatchRefusal).length === 2 &&
+      isUnacceptedPriorCiRestSquash(unchanged) &&
+      unchanged.forkSource &&
+      predecessor(outcome) === intent &&
+      isDeepStrictEqual(unchanged, record(intent)),
+    `${label} did not directly succeed its unchanged original intent`,
+  );
+  evidenceUnchanged(intent, outcome);
+  const inherited = captures(`git:${intent}`);
+  requireEvidence(
+    (inherited.size === 0 || unchanged.recovery) &&
+      !inherited.has(`merge-output.${unchanged.attempt}.log`),
+    `${label} conflicts with a retained request capture`,
+  );
+  for (const source of sources) {
+    const actual = captures(source);
+    if (source !== ".local") {
+      const successor = source.slice(4);
+      const recovered = record(successor);
+      requireEvidence(
+        recovered.recovery?.outcome === outcome,
+        "recovery did not name the exact refusal",
+      );
+      if (recovered.phase === "intent" && !recovered.accepted) {
+        const first = recovered.forkDispatchRefusal?.intent ?? successor;
+        requireEvidence(
+          predecessor(first) === outcome,
+          "recovery did not consume the exact refusal",
+        );
+        evidenceUnchanged(outcome, first);
+      } else {
+        const capture = `merge-output.${recovered.attempt}.log`;
+        requireEvidence(!inherited.has(capture), "reused attempt capture in fork recovery");
+        actual.delete(capture);
+      }
+    }
+    requireEvidence(isDeepStrictEqual(inherited, actual), `${label} capture set changed`);
+  }
 }
 
 function qualifyProviderRejection(recordJson, outcome, source) {
@@ -1278,6 +1338,10 @@ async function verifyMode(mode, options) {
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   try {
     const [mode, ...args] = process.argv.slice(2);
+    if (mode === "fork-dispatch-refusal") {
+      verifyForkDispatchRefusal(...args);
+      process.exit(0);
+    }
     const result =
       mode === "verify-main-sources"
         ? verifyPriorCiSecurityMainSources(

@@ -653,6 +653,7 @@ merge_run() {
   local cancel_auto="${7:-false}" merged_head="${11:-}" observed_head="${12:-}"
   local refusal_directory="${8:-}" refusal="" qualified_refusal=false
   local provider_rejection="" stale_head_retirement="" async_failure="" qualified_pending_recovery=false
+  local refused_fork_source="" fork_source=""
   local retired_auto_admin=false stale_admin_head=false qualified_immediate_recovery=false
   local MERGE_REQUIRED_CHECKS_PASSED=false
   local retain_resources="${13:-false}" retention_resources="" retention_reader=retention default_fork_proof=""
@@ -760,6 +761,7 @@ merge_run() {
         --arg replacement "$replacement_head" --argjson admin "$MERGE_USE_PRIOR_CI_ADMIN" \
         --argjson auto "$auto_merge_requested" '
         .phase == "intent" and
+        (if has("forkDispatchRefusal") then $admin and $replacement == "" else true end) and
         (if $admin then .method == "squash" and
           (if $replacement != "" then .route == "auto" and .cancellation.state == "confirmed"
            else .accepted == false and .route == "admin" and .priorCiAdmin.dispatchTransport == "rest" end)
@@ -844,7 +846,12 @@ merge_run() {
       # still passes both live admin checks before the successor intent is written.
       retired_auto_admin=true
     else
-      provider_rejection=$(printf '%s\n' "$recovery_record" | node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" provider-rejection "$recovery_oid" .local) || return 1
+      if jq -e 'has("forkDispatchRefusal")' <<< "$recovery_record" >/dev/null; then
+        merge_outcome_verify_fork_refusal "$recovery_oid" .local || return 1
+        refused_fork_source=$(jq -ce .forkSource <<< "$recovery_record") || return 1
+      else
+        provider_rejection=$(printf '%s\n' "$recovery_record" | node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" provider-rejection "$recovery_oid" .local) || return 1
+      fi
       recovery_artifact_head=$(printf '%s\n' "$recovery_record" | jq -er .head) || return 1
     fi
     qualified_pending_recovery=true
@@ -1112,7 +1119,7 @@ merge_run() {
   fi
   if [ -n "$recovery_oid" ] && [ "$route" != immediate ] &&
     { { [ "$route" != admin ] ||
-        { [ -z "$provider_rejection" ] && [ "$retired_auto_admin" != true ]; }; } &&
+        { [ -z "$provider_rejection$refused_fork_source" ] && [ "$retired_auto_admin" != true ]; }; } &&
       { [ "$route" != auto ] || [ "$stale_admin_head" != true ]; }; }; then
     merge_outcome_stop "operator recovery requires current immediate admission, qualified admin admission, or qualified stale-head auto admission"
     return 1
@@ -1151,6 +1158,12 @@ merge_run() {
       true) default_fork_proof=$(merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA") || return 1 ;;
       *) merge_outcome_stop "cannot verify ownership of the acquired PR head"; return 1 ;;
     esac
+  fi
+  if [ "$MERGE_USE_PRIOR_CI_ADMIN" = true ] && [ -n "$default_fork_proof" ]; then
+    fork_source=$(jq -ce '{repository,ref}' <<< "$default_fork_proof") || return 1
+  fi
+  if [ -n "$refused_fork_source" ] && [ "$fork_source" != "$refused_fork_source" ]; then
+    merge_outcome_stop "fork admin recovery requires the original fork and branch"; return 1
   fi
   # Ordinary squash has one final authority observation before intent.
   # Special routes retain their separate admission and admin authority windows.
@@ -1397,6 +1410,9 @@ merge_run() {
     intent=$(printf '%s\n%s\n' "$intent" "$MERGE_PRIOR_CI_PROOF" | jq -cse '
       select(length == 2) | .[1] as $proof | .[0] | .priorCiAdmin=$proof') || return 1
   fi
+  if [ -n "$fork_source" ]; then
+    intent=$(jq -c --argjson source "$fork_source" '.forkSource=$source' <<< "$intent") || return 1
+  fi
   local async_dispatch=false
   if [ "$MERGE_TRANSPORT" = rest ] && [ "$route" = immediate ]; then
     async_dispatch=true
@@ -1462,15 +1478,20 @@ merge_run() {
     merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
   elif [ -n "$default_fork_proof" ]; then
     if [ "$route" = admin ] && [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then
-      merge_outcome_stop "admin authority deadline expired after intent; no merge dispatched"
+      echo "Admin authority deadline expired after intent; no merge dispatched." >&2
+      [ -z "$fork_source" ] || merge_outcome_record_fork_refusal deadline
       return 1
     fi
-    merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA" "$default_fork_proof" >/dev/null || return 1
+    if ! merge_outcome_default_fork_proof "$pr" "$PREP_HEAD_SHA" "$default_fork_proof" >/dev/null; then
+      [ -z "$fork_source" ] || merge_outcome_record_fork_refusal fork-protection
+      return 1
+    fi
     if [ "$route" = admin ]; then
       [ "$(pr_merge_now)" -lt "$authority_deadline" ] &&
         requalify_fork_prior_ci_dispatch "$pr" "$PREP_HEAD_SHA" &&
         [ "$(pr_merge_now)" -lt "$authority_deadline" ] || {
-          merge_outcome_stop "fork admin authority no longer matches its admitted snapshot or deadline; intent retained without dispatch"
+          echo "Fork admin authority no longer matches its admitted snapshot or deadline; intent retained without dispatch." >&2
+          [ -z "$fork_source" ] || merge_outcome_record_fork_refusal admin-authority
           return 1
         }
     fi
