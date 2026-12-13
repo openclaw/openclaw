@@ -86,43 +86,6 @@ it("forwards a personal node agent link's thinking and timeout to chat.send", as
   ]);
 });
 
-it("records a personal node voice transcript only after chat.send admits it", async () => {
-  forwarded.length = 0;
-  const { send } = personalNode();
-  const transcript = { text: "lights off", sessionKey: "agent:main:refused", eventId: "e-2" };
-  admission.ok = false;
-  try {
-    await send("voice.transcript", transcript, "voice-refused");
-  } finally {
-    admission.ok = true;
-  }
-  const retried = await send("voice.transcript", transcript, "voice-restored");
-  expect(forwarded.map((entry) => entry.method)).toEqual(["chat.send", "chat.send"]);
-  expect(retried).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({ reason: "accepted" }),
-    undefined,
-  );
-});
-
-it("deduplicates personal node voice transcripts on the canonical session key", async () => {
-  forwarded.length = 0;
-  const { send } = personalNode();
-  const transcript = { text: "open the door", eventId: "e-3" };
-  await send("voice.transcript", { ...transcript, sessionKey: "Agent:Main:Door" }, "voice-a");
-  const replay = await send(
-    "voice.transcript",
-    { ...transcript, sessionKey: "agent:main:door" },
-    "voice-b",
-  );
-  expect(forwarded.map((entry) => entry.method)).toEqual(["chat.send"]);
-  expect(replay).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({ reason: "dedupe" }),
-    undefined,
-  );
-});
-
 it("gives a personal node its own chat subscription on the owner's connection", async () => {
   forwarded.length = 0;
   const { send } = personalNode();
@@ -155,17 +118,64 @@ it("drops a personal node's chat subscription when the node disconnects", () => 
   expect([...subscribers.get("agent:main:node-only")]).toEqual([]);
 });
 
-it("sends a replayed personal node voice transcript only once", async () => {
+const voiceKeys = () =>
+  forwarded
+    .filter((entry) => entry.method === "chat.send")
+    .map((entry) => entry.params.idempotencyKey);
+
+it("gives replayed personal node voice transcripts one chat.send idempotency key", async () => {
   forwarded.length = 0;
   const { send } = personalNode();
   const transcript = { text: "turn on the lights", sessionKey: "agent:main:voice", eventId: "e-1" };
-  const first = await send("voice.transcript", transcript, "voice-1");
-  const replay = await send("voice.transcript", transcript, "voice-2");
-  expect(forwarded.map((entry) => entry.method)).toEqual(["chat.send"]);
-  expect(first).toHaveBeenCalledWith(true, expect.objectContaining({ handled: true }), undefined);
-  expect(replay).toHaveBeenCalledWith(
+  await send("voice.transcript", transcript, "voice-1");
+  await send("voice.transcript", transcript, "voice-2");
+  const [first, replay] = voiceKeys();
+  expect(first).toEqual(expect.stringMatching(/^personal-node-voice:/));
+  expect(replay).toBe(first);
+});
+
+it("reserves one chat.send idempotency key for overlapping personal node voice deliveries", async () => {
+  const { reservePersonalVoiceTranscript } = await import("../server-node-events.js");
+  const delivery = {
+    cfg: {},
+    payload: { eventId: "e-4" },
+    text: "close the blinds",
+    sessionKey: "agent:main:overlap",
+  };
+  const [first, second] = await Promise.all([
+    reservePersonalVoiceTranscript(delivery),
+    reservePersonalVoiceTranscript(delivery),
+  ]);
+  expect(first.idempotencyKey).toEqual(expect.stringMatching(/^personal-node-voice:/));
+  expect(second.idempotencyKey).toBe(first.idempotencyKey);
+});
+
+it("keys personal node voice deliveries on the canonical session key", async () => {
+  forwarded.length = 0;
+  const { send } = personalNode();
+  const transcript = { text: "open the door", eventId: "e-3" };
+  await send("voice.transcript", { ...transcript, sessionKey: "Agent:Main:Door" }, "voice-a");
+  await send("voice.transcript", { ...transcript, sessionKey: "agent:main:door" }, "voice-b");
+  const [first, second] = voiceKeys();
+  expect(second).toBe(first);
+});
+
+it("releases a refused personal node voice delivery so a retry is sent fresh", async () => {
+  forwarded.length = 0;
+  const { send } = personalNode();
+  const transcript = { text: "lights off", sessionKey: "agent:main:refused", eventId: "e-2" };
+  admission.ok = false;
+  try {
+    await send("voice.transcript", transcript, "voice-refused");
+  } finally {
+    admission.ok = true;
+  }
+  const retried = await send("voice.transcript", transcript, "voice-restored");
+  const [refused, fresh] = voiceKeys();
+  expect(fresh).not.toBe(refused);
+  expect(retried).toHaveBeenCalledWith(
     true,
-    expect.objectContaining({ handled: true, reason: "dedupe" }),
+    expect.objectContaining({ reason: "accepted" }),
     undefined,
   );
 });

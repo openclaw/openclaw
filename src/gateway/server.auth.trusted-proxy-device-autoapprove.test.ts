@@ -1214,6 +1214,24 @@ test("lets a signed-in native device enroll only its own personal node without p
         sessionKey: created.payload!.key,
       });
       expect(JSON.stringify(history.payload?.messages)).toContain("hello from a link");
+      const transcript = {
+        text: "spoken once",
+        sessionKey: created.payload!.key,
+        eventId: "voice-replay-1",
+      };
+      const deliveries = await Promise.all([
+        rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript }),
+        rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript }),
+      ]);
+      expect(deliveries.filter((delivery) => delivery.ok)).toHaveLength(1);
+      expect(deliveries.find((delivery) => !delivery.ok)?.error).toMatchObject({
+        code: "UNAVAILABLE",
+        message: "Chat input is being admitted; retry the same request.",
+      });
+      const voiceHistory = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
+        sessionKey: created.payload!.key,
+      });
+      expect(JSON.stringify(voiceHistory.payload?.messages).split("spoken once")).toHaveLength(2);
       expect(
         await rpcReq(node, "node.event", {
           event: "agent.request",

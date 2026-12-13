@@ -63,7 +63,10 @@ const MAX_RECENT_VOICE_TRANSCRIPTS = 200;
 const NODE_PRESENCE_PERSIST_MIN_INTERVAL_MS = 60_000;
 const MAX_RECENT_NODE_PRESENCE_KEYS = 1024;
 
-const recentVoiceTranscripts = new Map<string, { fingerprint: string; ts: number }>();
+const recentVoiceTranscripts = new Map<
+  string,
+  { fingerprint: string; ts: number; idempotencyKey?: string }
+>();
 type VoiceTranscriptReservationAdmission = { work: Promise<unknown> } | null;
 type VoiceTranscriptReservation = {
   fingerprint: string;
@@ -114,7 +117,12 @@ function resolveVoiceTranscriptFingerprint(obj: Record<string, unknown>, text: s
   return `text:${text}`;
 }
 
-type VoiceTranscriptReceipt = { sessionKey: string; fingerprint: string; now: number };
+type VoiceTranscriptReceipt = {
+  sessionKey: string;
+  fingerprint: string;
+  now: number;
+  idempotencyKey?: string;
+};
 
 function isRecentVoiceTranscript(params: VoiceTranscriptReceipt): boolean {
   // Voice providers can replay identical transcript fragments during reconnect.
@@ -134,13 +142,12 @@ function shouldDropDuplicateVoiceTranscript(params: VoiceTranscriptReceipt): boo
   return false;
 }
 
-/** Personal-node transcripts share this dedupe; the caller records only after chat.send admits. */
-export async function preparePersonalVoiceTranscript(params: {
+export async function reservePersonalVoiceTranscript(params: {
   cfg: OpenClawConfig;
   payload: Record<string, unknown>;
   text: string;
   sessionKey: string;
-}): Promise<{ duplicate: boolean; recordAdmitted: () => void }> {
+}): Promise<{ idempotencyKey: string; release: () => void }> {
   const { canonicalKey } = await loadGatewaySessionEntryReadOnlyInWorker({
     cfg: params.cfg,
     key: params.sessionKey,
@@ -151,9 +158,20 @@ export async function preparePersonalVoiceTranscript(params: {
     fingerprint: resolveVoiceTranscriptFingerprint(params.payload, params.text),
     now: Date.now(),
   };
+  const previous = recentVoiceTranscripts.get(canonicalKey);
+  if (previous?.idempotencyKey && isRecentVoiceTranscript(receipt)) {
+    return { idempotencyKey: previous.idempotencyKey, release: () => {} };
+  }
+  const idempotencyKey = `personal-node-voice:${randomUUID()}`;
+  recordVoiceTranscript({ ...receipt, idempotencyKey });
+  const reserved = recentVoiceTranscripts.get(canonicalKey);
   return {
-    duplicate: isRecentVoiceTranscript(receipt),
-    recordAdmitted: () => recordVoiceTranscript(receipt),
+    idempotencyKey,
+    release: () => {
+      if (recentVoiceTranscripts.get(canonicalKey) === reserved) {
+        recentVoiceTranscripts.delete(canonicalKey);
+      }
+    },
   };
 }
 
@@ -162,6 +180,7 @@ function recordVoiceTranscript(params: VoiceTranscriptReceipt): void {
   recentVoiceTranscripts.set(params.sessionKey, {
     fingerprint: params.fingerprint,
     ts: params.now,
+    ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
   });
 
   if (recentVoiceTranscripts.size > MAX_RECENT_VOICE_TRANSCRIPTS) {
