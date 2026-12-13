@@ -227,7 +227,6 @@ describe("registered message action source completion", () => {
         requesterAccountId: "default",
         toolContext: source,
       });
-      // The turn's reply operation keeps this fact so a later stall cannot answer again.
       const operation = createReplyOperation({
         sessionKey: identity.sessionKey,
         sessionId,

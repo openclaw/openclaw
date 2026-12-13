@@ -559,7 +559,6 @@ describe("SQLite report payload selection", () => {
     "keeps %s reporting independent of unselected compressed bodies",
     async (kind) => {
       const db = await seedReports();
-      // Unselected bodies are unavailable; their recorded navigation still supports report decisions.
       const changed = db
         .prepare(
           "UPDATE transcript_events SET event_zstd = x'010203' WHERE session_id = ? AND event_zstd IS NOT NULL AND seq != 3 AND seq != ?",
@@ -598,7 +597,6 @@ describe("SQLite report payload selection", () => {
       admitSqliteSchema(other);
       const selectReport = vi.fn((latest: { content: unknown } | undefined) => {
         if (selectReport.mock.calls.length === 1) {
-          // Force the actual selection-to-commit race without a timer or worker test hook.
           insertEvent(other, 6, {
             type: "custom_message",
             id: "competitor",

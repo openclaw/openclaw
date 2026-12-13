@@ -605,7 +605,11 @@ Unicode names and percent-encoded Markdown link destinations. Explicit Markdown
 file links also support spaces, emoji, and punctuation in filenames; for example,
 `[Read notes](notes/caf%C3%A9%20note.md)` opens the workspace file. Bare CSV
 filenames in authored links, such as `[Read inventory](inventory.csv)`, and code
-spans also open the file preview. Plain-text and inline-code file detection stays
+spans also open the file preview. Local `file:` and `sandbox:/` URLs, such as
+`[Open](file:///Users/me/workspace/hello.html)`, open the file they name; file URLs on
+another host stay plain text. When the attachment policy rejects a linked file's type,
+such as an HTML page the agent wrote in its workspace, the reply keeps the link instead
+of showing a failed attachment. Plain-text and inline-code file detection stays
 conservative to avoid turning prose into links. Unprefixed paths such as
 `src/index.ts` require a recognized file extension, so repository names such as
 `openclaw/openclaw.ai` remain text. For uncommon file extensions, use an explicit

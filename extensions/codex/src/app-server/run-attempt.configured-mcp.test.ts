@@ -402,7 +402,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       ]);
       expect(requestApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
       expect(waitForApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
-      // Codex drops decline meta, so the remedy must reach the operator via the card.
       if (testCase.delegate) {
         expect(requestApproval.mock.calls[0]?.[0]?.description).toContain(
           `openclaw mcp configure ${testCase.source === "bundle" ? "bundled" : "fake"} --approval approve`,

@@ -246,8 +246,6 @@ describe("executeAgentTurn: compaction events", () => {
     );
 
     expect(result.kind).toBe("success");
-    // Internal callbacks (Control UI etc.) and the user-channel notifyUser
-    // notices are independent audiences; both must fire when opted in.
     expect(onCompactionStart).toHaveBeenCalledTimes(1);
     expect(onCompactionEnd).toHaveBeenCalledTimes(1);
     expect(onBlockReply).toHaveBeenCalledTimes(2);

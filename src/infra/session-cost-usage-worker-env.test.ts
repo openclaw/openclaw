@@ -196,7 +196,6 @@ it("inventories retained usage by transcript recency and logical agent after wri
   await expect(run(prepared, { kind: "inventory", minMtimeMs: 2000 })).resolves.toMatchObject(
     inventory(["first", 2000], ["second", 2000]),
   );
-  // Admit the metadata-ordered batch before reading sizes; deferred transcripts stay queued.
   let batch = await run(prepared, { kind: "refresh", maxFiles: 1 });
   expect(batch).toMatchObject({
     kind: "refresh",
@@ -229,7 +228,6 @@ it("inventories retained usage by transcript recency and logical agent after wri
     kind: "summary",
     summary: { cacheStatus: { status: "fresh", cachedFiles: 3 } },
   });
-  // Restart discovery must not enqueue continuations for windows it can certify as fresh.
   await expect(run(prepared, { kind: "refresh", maxFiles: 1 })).resolves.toEqual({
     kind: "refresh",
     changed: false,
@@ -287,7 +285,6 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
               {
                 ...usageEvent,
                 id: "later",
-                // The rewrite left no turn to continue; the failed write continues the first turn.
                 parentId: index === 0 ? null : "usage",
                 message: {
                   ...usageEvent.message,
@@ -335,7 +332,6 @@ it("commits full-refresh repairs before expanding the next batch of transcripts"
       refreshing,
       "Full refresh did not yield a batch",
     );
-    // The first batch's 50 re-parses, plus the failed write's tail, caught up before it.
     expect(current.get()).toEqual({ count: 51 });
     release.resolve();
     await expect(refreshing).resolves.toBe("refreshed");
@@ -406,7 +402,6 @@ it("repairs usage rows behind their transcript even when the rollup row is curre
     appendUsage(target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent]);
   }
   await refreshed({ ...scope, config: {} });
-  // The next turn commits while its usage write fails, so the rows stop at `applied_seq`.
   database.db.exec(`CREATE TRIGGER fail_usage_write BEFORE UPDATE ON session_usage_quarters
     WHEN NEW.source_id IN (SELECT source_id FROM session_usage_sources WHERE session_id = 'lagging')
     BEGIN SELECT RAISE(ABORT, 'usage write failed'); END`);
@@ -566,7 +561,6 @@ test.each(["none", "cleanup", "after-open", "during-open"] as const)(
         : "shared-owner";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       setRuntimeConfigSnapshot({});
-      // Prepare shared schema while leaving the competing agent creation cold.
       openOpenClawStateDatabase({ env: state.env });
       const sessionFile = state.path("cache-creation.jsonl");
       await writeUsage(sessionFile, {
@@ -602,7 +596,6 @@ test.each(["none", "cleanup", "after-open", "during-open"] as const)(
             if (!reading && preparing(request, captureStage)) {
               const database = openOpenClawAgentDatabase({ agentId, env: state.env });
               replaceSessionEntrySync({ agentId, env: state.env, sessionKey }, entry);
-              // Hold a real peer receipt across the creator's refusal and complete cleanup.
               reading = withSessionHistoryWorkerDatabase(database, (owner) =>
                 owner.readExactEntries({ env: state.env, sessionKeys: [sessionKey] }),
               );

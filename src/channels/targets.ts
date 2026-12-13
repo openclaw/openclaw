@@ -38,7 +38,6 @@ export function ensureTargetId(params: {
   return params.candidate;
 }
 
-/** Tries mention, explicit prefixes, then @user shorthand in deterministic order. */
 export function parseMentionPrefixOrAtUserTarget(params: {
   raw: string;
   mentionPattern: RegExp;

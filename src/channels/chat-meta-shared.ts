@@ -12,7 +12,6 @@ export function buildChatChannelMetaById(): Record<ChatChannelId, ChatChannelMet
   const entries = new Map<ChatChannelId, ChatChannelMeta>();
 
   for (const entry of listBundledChannelCatalogEntries()) {
-    // generated chat-channel order so setup/status views stay stable.
     const id = normalizeOptionalString(entry.id);
     if (!id || !CHAT_CHANNEL_ID_SET.has(id)) {
       continue;

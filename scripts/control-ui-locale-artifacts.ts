@@ -183,6 +183,7 @@ export async function restoreControlUiLocaleArtifacts(params: {
   const changed = git(root, [
     "diff",
     "--name-only",
+    "--no-renames",
     "-z",
     identity.sourceCommit,
     sourceCommit,

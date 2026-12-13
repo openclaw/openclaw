@@ -5,7 +5,6 @@ const COMMON_SINGLE_ACCOUNT_PROMOTION_KEYS = [
   "name",
   "token",
   "tokenFile",
-  // Tencent's out-of-tree @wecom/wecom-openclaw-plugin still writes root
   "botId",
   "secret",
   "botToken",

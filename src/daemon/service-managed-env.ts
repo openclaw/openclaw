@@ -190,7 +190,6 @@ export function collectInlineServiceEnvKeys(
     ) {
       continue;
     }
-    // itself; file-only values must stay owned by the generated env file.
     inlineKeys.push(normalized);
   }
   return sortUniqueStrings(inlineKeys);

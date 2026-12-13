@@ -286,7 +286,7 @@ src/agents/cli-runner/cli-run-transcript.ts	29
 src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute.ts	3
 src/agents/cli-runner/history-boundary.ts	6
-src/agents/cli-runner/prepare.ts	3
+src/agents/cli-runner/prepare.ts	2
 src/agents/cli-runner/session-history.ts	4
 src/agents/cli-runner/types.ts	1
 src/agents/cli-session-store.ts	17
@@ -579,7 +579,6 @@ src/auto-reply/reply/dispatch-from-config.prepare-delivery.ts	3
 src/auto-reply/reply/dispatch-from-config.prepare-operation.ts	2
 src/auto-reply/reply/dispatch-from-config.transcript.ts	7
 src/auto-reply/reply/dispatch-native-subagent.ts	3
-src/auto-reply/reply/dispatch-session-refresh-error.ts	1
 src/auto-reply/reply/get-reply-run-admission.ts	2
 src/auto-reply/reply/get-reply-run-execute.ts	1
 src/auto-reply/reply/get-reply-run-helpers.ts	3
@@ -621,7 +620,6 @@ src/cli/daemon-cli/lifecycle-unmanaged.ts	3
 src/cli/daemon-cli/restart-health-diagnostics.ts	3
 src/cli/devices-cli.runtime.ts	1
 src/cli/gateway-cli/run-loop-request.ts	1
-src/cli/gateway-cli/run-loop-startup-failure.ts	1
 src/cli/gateway-cli/systemd-activation.ts	2
 src/cli/local-state-owner.ts	1
 src/cli/update-cli/shared.ts	1
@@ -638,7 +636,7 @@ src/cli/update-cli/update-command-migrate.ts	1
 src/cli/update-cli/update-command-migrated.ts	6
 src/cli/update-cli/update-command-resume.ts	2
 src/cli/update-cli/update-command-run.ts	2
-src/cli/update-cli/update-command-service-drain.ts	3
+src/cli/update-cli/update-command-service-drain.ts	2
 src/cli/update-cli/update-command-terminal-record.ts	4
 src/cli/update-cli/update-repair-command.ts	2
 src/cli/update-cli/update-repair-service.ts	2
@@ -747,7 +745,6 @@ src/gateway/config-reload.ts	1
 src/gateway/control-ui-assistant-media-http.ts	2
 src/gateway/control-ui-plugin-assets.ts	3
 src/gateway/control-ui-plugin-auth-cookie.ts	2
-src/gateway/control-ui-public-session-admission.ts	1
 src/gateway/control-ui-public-session-read.ts	2
 src/gateway/control-ui-session-path-resolve.ts	2
 src/gateway/control-ui-session-pr-read.ts	8
@@ -764,7 +761,6 @@ src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
 src/gateway/exec-approval-participation.ts	1
-src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
@@ -813,7 +809,7 @@ src/gateway/operator-approval-session-events.ts	4
 src/gateway/operator-approval-store.receipts.ts	1
 src/gateway/operator-approval-store.rows.ts	3
 src/gateway/operator-run-cancellation.ts	1
-src/gateway/plugin-command-scheduled-run.ts	9
+src/gateway/plugin-command-scheduled-run.ts	8
 src/gateway/question-manager.ts	3
 src/gateway/question-session-access.ts	4
 src/gateway/queued-chat-input-admission.ts	2
@@ -992,7 +988,7 @@ src/gateway/session-facts-read.ts	6
 src/gateway/session-file-workspace.ts	8
 src/gateway/session-group-catalog.kernel.ts	1
 src/gateway/session-history-delta-visibility.ts	2
-src/gateway/session-incognito-lifetime.ts	6
+src/gateway/session-incognito-lifetime.ts	5
 src/gateway/session-lifecycle-preparation.ts	8
 src/gateway/session-lifecycle-state.ts	7
 src/gateway/session-list-read-result.ts	6
@@ -1342,7 +1338,7 @@ src/plugin-sdk/session-store-runtime.ts	4
 src/plugin-sdk/session-transcript-hit.ts	2
 src/plugin-sdk/session-transcript-memory-hit.ts	3
 src/plugin-sdk/session-transcript-mirror-correlation.ts	1
-src/plugin-sdk/session-transcript-runtime.ts	7
+src/plugin-sdk/session-transcript-runtime.ts	6
 src/plugin-sdk/session-visibility-internal.ts	1
 src/plugin-sdk/session-visibility.ts	12
 src/plugin-sdk/test-helpers/agents/session-manager-file-fixture.ts	1

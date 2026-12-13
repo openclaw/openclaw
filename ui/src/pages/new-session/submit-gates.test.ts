@@ -9,7 +9,6 @@ import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
-// Keep the intentional silent gates in sync with submit-gates.ts.
 const SILENT_SUBMIT_GATES = ["submitting", "empty-draft"];
 const projectMethods = [
   "sessions.create",
@@ -158,7 +157,6 @@ describe("DraftSubmissionFlow submit gates", () => {
       },
     });
     expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
-    // The pending session itself can hold the device's only slot.
     freeSlots = 0;
     await gateway.refreshCloudProfiles();
     expect(place.deviceFolderAvailable).toBe(false);

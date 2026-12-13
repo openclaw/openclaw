@@ -593,7 +593,6 @@ it.each([
           return false;
         }
         const component = decodeURIComponent(request.url.pathname.split("/").at(-1)!);
-        // Model the server's complete-component byte limit, not JS string length.
         if (Buffer.byteLength(component) > 250) {
           response.writeHead(400);
           response.end();
@@ -649,7 +648,6 @@ it("preserves pre-existing data when the create-only rejection response is lost"
     const files = new Map<string, Buffer>();
     fixture.respond = (request, response) => {
       if (request.method === "MKCOL" && !request.url.pathname.endsWith("/OpenClaw")) {
-        // A pre-existing child implies its parent collection already exists.
         files.set(request.url.pathname + "/existing.pdf", existing);
         response.writeHead(405);
         response.end();
@@ -657,7 +655,6 @@ it("preserves pre-existing data when the create-only rejection response is lost"
       }
       if (request.method === "PUT") {
         files.set(request.url.pathname, existing);
-        // The server rejected this create-only PUT with 412, but no ack arrives.
         response.destroy();
         return true;
       }

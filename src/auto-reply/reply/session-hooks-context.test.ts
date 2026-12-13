@@ -1,4 +1,3 @@
-// Tests context passed to session lifecycle hooks.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -419,7 +418,6 @@ describe("session hook context wiring", () => {
     const completed = createDeferredCore();
     hookRunnerMocks.runSessionStart.mockImplementation(async () => {
       try {
-        // The plugin runtime's runWithWorkAdmission API requests this broad writer barrier.
         const admission = await beginSessionEffect({
           scope: storePath,
           identities: ["agent:main:dashboard:hook-target"],
@@ -440,7 +438,6 @@ describe("session hook context wiring", () => {
   });
 
   it("runs an unawaited session_start hook outside the reply turn that emitted it", async () => {
-    // The hook outlives the turn; resuming that retired admission would reject its own turn.
     const sessionKey = "agent:main:hook-after-turn";
     const storePath = await createStorePath("openclaw-session-hook-after-turn");
     await writeStore(storePath, {});

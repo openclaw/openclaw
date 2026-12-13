@@ -295,7 +295,6 @@ describe("createVerifiedSqliteSnapshot", () => {
         ? { sourceAcquisition: { mode: "isolated-process", stagingRoot: tempDir } as const }
         : {}),
       transform: (database) => {
-        // Refuse SQLite's unnamed temporary database at the native allocation boundary.
         database.setAuthorizer((action, file) =>
           action === sqlite.constants.SQLITE_ATTACH && file === ""
             ? sqlite.constants.SQLITE_DENY
@@ -584,7 +583,6 @@ describe("createVerifiedSqliteSnapshot", () => {
     let changed = false;
     durabilityTestState.publish = async (options, publish) => {
       const published = await publish(options);
-      // Mutate the actual publication, independent of acquisition paths or read counts.
       const bytes = await fs.readFile(options.targetPath);
       bytes.writeUInt32BE(8, 60);
       await fs.writeFile(options.targetPath, bytes);
@@ -650,8 +648,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           typeof identity.ino === "number" &&
           path.resolve(String(filePath)) === targetPath
         ) {
-          // Keep bigint observations native so the dependency can preserve the
-          // replacement even when the caller sees lossy or unknown numeric IDs.
           return Object.assign(identity, {
             dev: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.dev),
             ino: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.ino),
@@ -727,7 +723,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           replacementBytes = await fs.readFile(options.sourcePath);
         };
         if (phase === "before") {
-          // Keep the retired inode live so replacement guarantees a different identity.
           const originalSource = await fs.open(options.sourcePath, "r");
           try {
             await replaceStaging();

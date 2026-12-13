@@ -57,7 +57,6 @@ export type ChannelProgressDraftCompositorParams = {
   now?: () => number;
   setTimeoutFn?: typeof setTimeout;
   clearTimeoutFn?: typeof clearTimeout;
-  /** Channel-specific formatter policy; event/lifecycle ownership remains in the compositor. */
   buildProgressEventLine?: ChannelProgressDraftEventLineBuilder;
 };
 

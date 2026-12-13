@@ -10,7 +10,6 @@ export function resolveWebSearchProviderCredential(params: {
   const credentialRef = resolveSecretInputRef({ value: params.credentialValue }).ref;
   if (credentialRef) {
     if (credentialRef.source !== "env") {
-      // Web-search providers only accept concrete env-backed values at runtime.
       return undefined;
     }
     return normalizeSecretInput(process.env[credentialRef.id]) || undefined;

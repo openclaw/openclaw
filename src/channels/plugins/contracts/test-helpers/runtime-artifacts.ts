@@ -1,8 +1,3 @@
-/**
- * Bundled channel runtime artifact resolver.
- *
- * Resolves generated contract artifacts through runtime records with local workspace fallback.
- */
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { vi } from "vitest";
@@ -49,7 +44,6 @@ function resolveBundledChannelContractArtifactUrl(pluginId: string, entryBaseNam
   return pathToFileURL(location.modulePath).href;
 }
 
-/** Imports a generated bundled channel artifact through the contract boundary. */
 export async function importBundledChannelContractArtifact<T extends object>(
   pluginId: string,
   entryBaseName: string,

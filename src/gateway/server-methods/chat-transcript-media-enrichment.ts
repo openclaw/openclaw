@@ -13,7 +13,6 @@ import {
   type ResolvedAssistantTranscriptScope,
 } from "./chat-transcript-persistence.js";
 
-/** Enrich the committed occurrence even when input preparation changed the turn watermark. */
 export async function rewriteAssistantTranscriptMessageById(params: {
   messageId: string;
   runId: string;
