@@ -10,7 +10,6 @@ import type { HarnessToolLoopback } from "../agents/harness/host-tool-loopback.j
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 
 /** Verified facts captured once at ACP turn admission; retries reuse them. */
 type AcpTurnToolFacts = {
@@ -26,11 +25,6 @@ type AcpTurnToolFacts = {
   toolsAllow?: readonly string[];
   inputProvenance?: InputProvenance;
   spawnedBy?: string;
-  /**
-   * Verified channel owner decision for a turn sent from the target session's own chat,
-   * resolved the same way as ordinary channel dispatch. Omitted when no such decision exists.
-   */
-  resolveChannelSenderIsOwner?: () => Promise<boolean>;
   requester: {
     channel?: string;
     accountId?: string;
@@ -59,18 +53,7 @@ export type AcpTurnToolLoopbackBinder = {
 
 export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolLoopbackBinder {
   const { requester } = facts;
-  const operatorOwner = readAdmittedRunOperatorAuthority(facts.admittedRunContext)?.grant.owner;
-  // Delegated children keep their spawn-time authority; a chat owner does not lift it.
-  const delegated =
-    Boolean(facts.spawnedBy || facts.sessionEntry?.spawnedBy) ||
-    isSubagentSessionKey(facts.sessionKey);
-  const resolveChannelOwner = delegated ? undefined : facts.resolveChannelSenderIsOwner;
-  let channelOwner: Promise<boolean> | undefined;
-  // An explicit operator grant is a ceiling on the channel decision, never a substitute for it.
-  const resolveSenderIsOwner = async () =>
-    resolveChannelOwner
-      ? (await (channelOwner ??= resolveChannelOwner())) && operatorOwner !== false
-      : operatorOwner === true;
+  const senderIsOwner = readAdmittedRunOperatorAuthority(facts.admittedRunContext)?.grant.owner;
   const attemptFacts = Object.freeze({
     admittedRunContext: facts.admittedRunContext,
     runId: facts.runId,
@@ -83,6 +66,7 @@ export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolL
     toolsAllow: facts.toolsAllow ? [...facts.toolsAllow] : undefined,
     inputProvenance: facts.inputProvenance,
     spawnedBy: facts.spawnedBy,
+    senderIsOwner: senderIsOwner === true,
     messageChannel: requester.channel,
     agentAccountId: requester.accountId,
     currentChannelId: requester.to,
@@ -109,10 +93,8 @@ export function createAcpTurnToolLoopback(facts: AcpTurnToolFacts): AcpTurnToolL
           const pending = (async () => {
             const { openHarnessToolLoopback } =
               await import("../agents/harness/host-tool-loopback.js");
-            const senderIsOwner = await resolveSenderIsOwner();
-            assertActive();
             return await openHarnessToolLoopback({
-              attempt: { ...attemptFacts, senderIsOwner },
+              attempt: attemptFacts,
               config: facts.config,
               selection: request.tools,
               assertActive,
