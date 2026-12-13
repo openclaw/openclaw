@@ -295,12 +295,15 @@ export type ContinuationFoldAnnotationInput = {
   records: readonly { recordId: string; expectedRevision: number }[];
   targetSessionId?: string;
   targetChainId?: string;
+  /** Atomic initial state; `"held"` commits a durable hold in one INSERT with no `unpaid` window. */
+  initialState?: "unpaid" | "held";
+  initialPayer?: string;
   now: number;
 };
 
 export type ContinuationFoldAnnotationResult =
   | ({ outcome: "minted"; annotatedRecordIds: readonly string[] } & ContinuationCommitFacts)
-  | { outcome: "exists"; cohortId: string };
+  | { outcome: "exists"; cohortId: string; existingState?: ContinuationFoldCohortState };
 
 export type ContinuationFoldPaymentClaimInput = {
   ownerSessionKey: string;

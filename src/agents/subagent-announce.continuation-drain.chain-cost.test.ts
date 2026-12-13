@@ -823,9 +823,9 @@ describe("subagent-announce continuation drain (F7)", () => {
       "agent:main:main": { sessionId: "session-main", updatedAt: Date.now() },
     };
     loadSessionStoreMock.mockImplementation(() => store as unknown as Record<string, unknown>);
-    updateSessionEntryMock
-      .mockImplementationOnce(updateSessionEntryInStore)
-      .mockRejectedValueOnce(new Error("transient child token persist failure"));
+    updateSessionEntryMock.mockRejectedValueOnce(
+      new Error("transient child token persist failure"),
+    );
 
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost-child-noop",

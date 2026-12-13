@@ -13,6 +13,7 @@ const sessionGates = vi.hoisted(() => ({
   failNextFoldClaimFor: undefined as string | undefined,
   failNextListFoldCohorts: false,
   failNextAnnotateFoldFor: undefined as string | undefined,
+  failNextReleaseFold: false,
   failNextReadFor: undefined as string | undefined,
   failNextCostWriteFor: undefined as string | undefined,
   onNextPersistFor: undefined as string | undefined,
@@ -115,6 +116,15 @@ vi.mock("./custody/custody-store.js", async (importOriginal) => {
         throw new Error("injected-fold-claim-failure");
       }
       return await actual.claimContinuationFoldPayment(...args);
+    },
+    releaseContinuationFoldPayment: async (
+      ...args: Parameters<typeof actual.releaseContinuationFoldPayment>
+    ) => {
+      if (sessionGates.failNextReleaseFold) {
+        sessionGates.failNextReleaseFold = false;
+        throw new Error("injected-fold-release-failure");
+      }
+      return await actual.releaseContinuationFoldPayment(...args);
     },
   };
 });
@@ -275,6 +285,7 @@ beforeEach(() => {
   sessionGates.failNextFoldClaimFor = undefined;
   sessionGates.failNextListFoldCohorts = false;
   sessionGates.failNextAnnotateFoldFor = undefined;
+  sessionGates.failNextReleaseFold = false;
   sessionGates.failNextReadFor = undefined;
   sessionGates.failNextCostWriteFor = undefined;
   sessionGates.onNextPersistFor = undefined;
@@ -2084,5 +2095,235 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(sessionKey)?.continuationChainTokens).toBe(200);
     expect(entry(sessionKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
     expect(await cohortStates()).toContainEqual([cohortId, "held"]);
+  });
+
+  // --- r5b4 Round 6 controls (Astra R5 exact-head HOLD items) ---
+
+  it("increments requester only after child witness/receipt is durable, never on replay, and settles an already-receipted unpaid crash image", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    const { continuationFoldEventCohortId } = await import("./delegate-fold-payment.js");
+
+    // 1. Witness lookup failure must NOT increment requester before lookup.
+    const req1 = "agent:main:requester-r6-lookup";
+    const child1 = "agent:main:subagent:r6-lookup-child";
+    await seedChild(req1);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child1), agentId: "main" },
+      {
+        sessionId: "s-r6-1",
+        continuationChainId: "c-r6-1",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    sessionGates.failNextListFoldCohorts = true;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child1,
+      childRunId: "run-r6-1",
+      requesterSessionKey: req1,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(req1)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // 2. Original announce increments requester once (1000->1500); replays after replacement do NOT increment requester again.
+    const req2 = "agent:main:requester-r6-replay";
+    const child2 = "agent:main:subagent:r6-replay-child";
+    await seedChild(req2);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child2), agentId: "main" },
+      {
+        sessionId: "s-r6-2a",
+        continuationChainId: "c-r6-2a",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child2,
+      childRunId: "run-r6-2",
+      requesterSessionKey: req2,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(req2)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(child2)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    await upsertSessionEntryCore(
+      { ...chargeScope(child2), agentId: "main" },
+      {
+        sessionId: "s-r6-2b",
+        continuationChainId: "c-r6-2b",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+        continuationChainFoldReceipts: [],
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child2,
+      childRunId: "run-r6-2",
+      requesterSessionKey: req2,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(req2)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(entry(child2)?.continuationChainTokens).toBe(200);
+
+    // 3. R4 crash image: `unpaid` cohort for 500 + exact 500 receipt already on matching entry;
+    //    replay reporting 700 must settle original to `paid` (not `held`) with tokens staying 1,500.
+    const req3 = "agent:main:requester-r6-settled-image";
+    const child3 = "agent:main:subagent:r6-settled-image";
+    const cohort3 = continuationFoldEventCohortId(child3, "run-r6-3");
+    await seedChild(req3);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child3), agentId: "main" },
+      {
+        sessionId: "s-r6-3",
+        continuationChainId: "c-r6-3",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 700,
+        outputTokens: 0,
+      },
+    );
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: child3,
+      cohortId: cohort3,
+      amount: 500,
+      records: [],
+      targetSessionId: "s-r6-3",
+      targetChainId: "c-r6-3",
+      now: Date.now(),
+    });
+    await chargeContinuationChainFold(chargeScope(child3), [{ cohortId: cohort3, amount: 500 }]);
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child3,
+      childRunId: "run-r6-3",
+      requesterSessionKey: req3,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(child3)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+    expect(await cohortStates()).toContainEqual([cohort3, "paid"]);
+  });
+
+  it("commits lookup-failure hold atomically in one transaction so a crash cannot leave an unpaid row", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { continuationFoldEventCohortId } = await import("./delegate-fold-payment.js");
+    const req = "agent:main:requester-r6-atomic-hold";
+    const child = "agent:main:subagent:r6-atomic-hold";
+    const cohortId = continuationFoldEventCohortId(child, "run-r6-atomic");
+    await seedChild(req);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child), agentId: "main" },
+      {
+        sessionId: "s-r6-atomic",
+        continuationChainId: "c-r6-atomic",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    // Lookup fails AND any separate second-step release write would fail/crash:
+    sessionGates.failNextListFoldCohorts = true;
+    sessionGates.failNextReleaseFold = true;
+
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child,
+      childRunId: "run-r6-atomic",
+      requesterSessionKey: req,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+
+    // Cohort must ALREADY be `held` from the single atomic insert, never `unpaid`.
+    expect(await cohortStates()).toContainEqual([cohortId, "held"]);
+    await restart();
+    expect(entry(child)?.continuationChainTokens).toBe(BASE_TOKENS);
+  });
+
+  it("does not double-count spawn budget when witness lookup fails on an already-paid child", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const req = "agent:main:requester-r6-paid-lookup";
+    const child = "agent:main:subagent:r6-paid-lookup";
+    await seedChild(req);
+    await upsertSessionEntryCore(
+      { ...chargeScope(child), agentId: "main" },
+      {
+        sessionId: "s-r6-paid",
+        continuationChainId: "c-r6-paid",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    // First announce pays and records durable `paid` witness (child tokens = 1,500).
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child,
+      childRunId: "run-r6-paid",
+      requesterSessionKey: req,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(child)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    // Replay hits a witness lookup failure on the already-paid child: spawn basis must stay 1,500 (not 2,000).
+    sessionGates.failNextListFoldCohorts = true;
+    const replay = await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: child,
+      childRunId: "run-r6-paid",
+      requesterSessionKey: req,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    const spawnState = await replay.buildChildContinuationSpawnState(2);
+    expect(replay.childChainTokensToFold).toBe(0);
+    expect(spawnState.tokens).toBe(BASE_TOKENS + 500);
   });
 });

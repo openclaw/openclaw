@@ -117,9 +117,10 @@ function insertCohort(
   cohort: Pick<
     ContinuationFoldCohort,
     "cohortId" | "ownerSessionKey" | "amount" | "origin" | "targetSessionId" | "targetChainId"
-  >,
+  > & { initialState?: "unpaid" | "held"; initialPayer?: string },
   now: number,
 ): void {
+  const initialState = cohort.initialState ?? "unpaid";
   executeSqliteQuerySync(
     db,
     custodyDb(db)
@@ -129,8 +130,8 @@ function insertCohort(
         owner_session_key: cohort.ownerSessionKey,
         amount: cohort.amount,
         origin: cohort.origin,
-        state: "unpaid",
-        payer: null,
+        state: initialState,
+        payer: initialState === "held" ? (cohort.initialPayer ?? "witness-lookup-failed") : null,
         target_session_id: cohort.targetSessionId ?? null,
         target_chain_id: cohort.targetChainId ?? null,
         created_at: now,
@@ -247,8 +248,12 @@ export function annotateFoldCohortInDatabase(
   if (existing) {
     // Allow binding queued carrier rows onto an already-recorded `unpaid` intent (e.g. when
     // direct accounting recorded its durable intent before a transient agent-DB write failure).
-    if (existing.state !== "unpaid" || input.records.length === 0) {
-      return { outcome: "exists", cohortId: input.cohortId };
+    if (
+      existing.state !== "unpaid" ||
+      input.records.length === 0 ||
+      input.initialState === "held"
+    ) {
+      return { outcome: "exists", cohortId: input.cohortId, existingState: existing.state };
     }
   } else {
     insertCohort(
@@ -260,6 +265,8 @@ export function annotateFoldCohortInDatabase(
         origin: "event",
         ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
         ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
+        ...(input.initialState !== undefined ? { initialState: input.initialState } : {}),
+        ...(input.initialPayer !== undefined ? { initialPayer: input.initialPayer } : {}),
       },
       input.now,
     );
