@@ -1,3 +1,4 @@
+import { resolveLocalPathToCwd } from "../agents/sessions/tools/path-utils.js";
 import { readSessionFileDownloadWindow } from "../gateway/server-methods/session-file-download.js";
 import {
   getSessionWorkspaceFile,
@@ -24,9 +25,22 @@ export async function inspectSessionWorkspace(
     case "download":
       result = await readSessionFileDownloadWindow({ ...workspace, ...request, assertCurrent });
       break;
-    case "list":
-      result = await listSessionWorkspaceFiles({ ...workspace, ...request });
+    case "list": {
+      const listed = await listSessionWorkspaceFiles({
+        ...workspace,
+        ...request,
+        resolveActivity: resolveLocalPathToCwd,
+      });
+      // Session activity is best effort: rows past the inspection byte limit are omitted
+      // without an indicator, while the requested folder page (browser) stays exact.
+      let bytes = Buffer.byteLength(JSON.stringify(listed));
+      while (bytes > WORKSPACE_INSPECTION_MAX_BYTES && listed.files.length > 0) {
+        const dropped = listed.files.pop();
+        bytes -= Buffer.byteLength(JSON.stringify(dropped)) + 1;
+      }
+      result = listed;
       break;
+    }
     case "get":
       result = await getSessionWorkspaceFile({ ...workspace, ...request });
       break;

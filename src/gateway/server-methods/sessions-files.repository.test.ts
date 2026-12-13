@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { resolveLocalPathToCwd } from "../../agents/sessions/tools/path-utils.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -947,11 +948,84 @@ it("lists device-folder write and read activity resolved on the device", async (
   }
 });
 
-it("binds device activity rows to the device-resolved file and keeps exact reads free of history", async () => {
-  using connection = createSessionFileDownloadClient();
-  sessionKey = "agent:main:dashboard:device-folder-activity-actions";
-  writeFile("report.txt", "plain report\n");
-  writeFile("notes.txt", "device notes\n");
+it.each(["both siblings", "plain only"] as const)(
+  "opens and downloads the file the read tool selected for device activity (%s)",
+  async (variant) => {
+    using connection = createSessionFileDownloadClient();
+    sessionKey = `agent:main:dashboard:device-folder-activity-${variant === "plain only" ? "plain" : "both"}`;
+    writeFile("report.txt", "plain report\n");
+    if (variant === "both siblings") {
+      writeFile("@report.txt", "literal at\n");
+    }
+    writeFile("notes.txt", "device notes\n");
+    const toolSelected = fs.readFileSync(resolveLocalPathToCwd("@report.txt", workspace), "utf8");
+    expect(toolSelected).toBe(variant === "both siblings" ? "literal at\n" : "plain report\n");
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId,
+        deviceFolder: { deviceId: "paired-device", path: workspace },
+        spawnedCwd: gatewayRoot,
+        lifecycleRevision,
+        updatedAt: Date.now(),
+      },
+    );
+    mocks.visibleMessages = [
+      assistantToolCall("read", { path: "x".repeat(4097) }),
+      assistantToolCall("read", { path: "@report.txt" }),
+      assistantToolCall("write", { path: "notes.txt", content: "x" }),
+    ];
+    const inputs = () =>
+      run.mock.calls.map(
+        ([command]) => JSON.parse(command.input!) as { operation: string; files?: unknown[] },
+      );
+    const bytes = async (target: string) => {
+      const download = await files.ok("download", target, undefined, connection);
+      return Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString();
+    };
+    try {
+      const listed = await files.ok("list");
+      const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
+        path: string;
+      };
+      expect(read).toBeDefined();
+      expect((await files.ok("get", read.path)).file.content).toBe(toolSelected);
+      expect(await bytes(read.path)).toBe(toolSelected);
+      expect(listed.files.find((file: { kind: string }) => file.kind === "modified")?.path).toBe(
+        "notes.txt",
+      );
+      expect((await files.ok("get", "report.txt")).file.content).toBe("plain report\n");
+
+      run.mockClear();
+      expect((await files.ok("get", "notes.txt")).file.content).toBe("device notes\n");
+      await files.ok("assets", { path: "notes.txt", refs: [] });
+      expect(await bytes("notes.txt")).toBe("device notes\n");
+      for (const input of inputs()) {
+        expect(input.files ?? []).toEqual([]);
+      }
+      run.mockClear();
+      await files.ok("list");
+      expect(inputs().find((input) => input.operation === "list")?.files).toEqual([
+        { path: "notes.txt", kind: "modified" },
+        { path: "@report.txt", kind: "read" },
+      ]);
+    } finally {
+      mocks.visibleMessages = [];
+    }
+  },
+);
+
+it("keeps the device folder page when expanded activity exceeds the inspection bound", async () => {
+  sessionKey = "agent:main:dashboard:device-folder-activity-bound";
+  writeFile("README.md", "device readme\n");
+  const names = Array.from(
+    { length: 4800 },
+    (_, index) => `${String(index).padStart(5, "0")}-${"a".repeat(190)}.txt`,
+  );
+  fs.mkdirSync(path.join(workspace, "long"), { recursive: true });
+  for (const name of names) {
+    fs.writeFileSync(path.join(workspace, "long", name), "x");
+  }
   await upsertSessionEntryCore(
     { agentId: "main", sessionKey },
     {
@@ -962,58 +1036,22 @@ it("binds device activity rows to the device-resolved file and keeps exact reads
       updatedAt: Date.now(),
     },
   );
-  mocks.visibleMessages = [
-    assistantToolCall("read", { path: "x".repeat(4097) }),
-    assistantToolCall("read", { path: "@report.txt" }),
-    assistantToolCall("write", { path: "notes.txt", content: "x" }),
-  ];
-  const inputs = () =>
-    run.mock.calls.map(
-      ([command]) => JSON.parse(command.input!) as { operation: string; files?: unknown[] },
-    );
-  const bytes = async (target: string) => {
-    const download = await files.ok("download", target, undefined, connection);
-    return Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString();
-  };
-  const activityRow = async (kind: string) => {
-    const listed = await files.ok("list");
-    const row = listed.files.find((file: { kind: string }) => file.kind === kind);
-    expect(row).toBeDefined();
-    return row as { path: string; workspacePath: string };
-  };
+  mocks.visibleMessages = names.map((name) => assistantToolCall("read", { path: `long/${name}` }));
   try {
-    const read = await activityRow("read");
-    expect(read).toMatchObject({ path: "report.txt", workspacePath: "report.txt" });
-    expect((await files.ok("get", read.path)).file.content).toBe("plain report\n");
-    expect(await bytes(read.path)).toBe("plain report\n");
-    expect((await activityRow("modified")).path).toBe("notes.txt");
-
-    writeFile("@report.txt", "literal at\n");
-    const resolved = await activityRow("read");
-    const opened = (await files.ok("get", resolved.path)).file;
-    expect(opened.workspacePath).toBe(resolved.workspacePath);
-    expect(await bytes(resolved.path)).toBe(opened.content);
-    expect((await files.ok("get", "report.txt")).file.content).toBe("plain report\n");
-    expect((await files.ok("get", "@report.txt")).file.content).toBe("literal at\n");
-
-    run.mockClear();
-    expect((await files.ok("get", "notes.txt")).file.content).toBe("device notes\n");
-    await files.ok("assets", { path: "notes.txt", refs: [] });
-    expect(await bytes("notes.txt")).toBe("device notes\n");
-    for (const input of inputs()) {
-      expect(input.files ?? []).toEqual([]);
-    }
-    run.mockClear();
-    await files.ok("list");
-    const listInput = inputs().find((input) => input.operation === "list");
-    expect(listInput?.files).toEqual([
-      { path: "notes.txt", kind: "modified" },
-      { path: "@report.txt", kind: "read" },
-    ]);
+    const listed = await files.ok("list");
+    expect(listed.browser.entries.map((entry: { path: string }) => entry.path)).toEqual(
+      expect.arrayContaining(["README.md", "long"]),
+    );
+    expect(listed.files.length).toBeGreaterThan(0);
+    expect(listed.files.length).toBeLessThan(names.length);
+    const searched = await files.ok("list", { search: "README" });
+    expect(searched.browser.entries.map((entry: { path: string }) => entry.path)).toContain(
+      "README.md",
+    );
   } finally {
     mocks.visibleMessages = [];
   }
-});
+}, 120_000);
 
 it("opens home-relative files in a device folder below an @ directory", async () => {
   using connection = createSessionFileDownloadClient();

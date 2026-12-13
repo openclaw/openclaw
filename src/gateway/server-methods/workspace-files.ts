@@ -63,16 +63,19 @@ const SEARCH_INCOMPLETE_DIRS = new Set([
   "node_modules",
 ]);
 
+type ActivityPathResolver = (filePath: string, cwd: string) => string;
+
 function resolveTouchedFilePath(params: {
   root: string | undefined;
   fileRoot: string | undefined;
   filePath: string;
+  resolveActivity?: ActivityPathResolver;
 }): string | undefined {
   if (!params.root) {
     return undefined;
   }
   const base = params.fileRoot ?? params.root;
-  const resolved = resolveSessionToolPathToCwd(params.filePath, base);
+  const resolved = (params.resolveActivity ?? resolveSessionToolPathToCwd)(params.filePath, base);
   if (!isPathInside(params.root, resolved)) {
     return undefined;
   }
@@ -98,6 +101,7 @@ function buildSessionRelevanceMap(
   files: readonly TouchedFile[],
   root: string | undefined,
   fileRoot: string | undefined,
+  resolveActivity?: ActivityPathResolver,
 ): Map<string, SessionFileRelevance> {
   const relevance = new Map<string, SessionFileRelevance>();
   if (!root) {
@@ -107,7 +111,12 @@ function buildSessionRelevanceMap(
     return relevance;
   }
   for (const file of files) {
-    const resolved = resolveTouchedFilePath({ root, fileRoot, filePath: file.path });
+    const resolved = resolveTouchedFilePath({
+      root,
+      fileRoot,
+      filePath: file.path,
+      resolveActivity,
+    });
     if (!resolved) {
       continue;
     }
@@ -338,9 +347,18 @@ export async function listSessionWorkspaceFiles(
     path?: string;
     search?: string;
     assertCurrent?: () => void;
+    resolveActivity?: ActivityPathResolver;
   },
 ) {
   const root = params.root;
+  const { resolveActivity } = params;
+  const activityPath = (file: TouchedFile) =>
+    resolveTouchedFilePath({
+      root,
+      fileRoot: params.fileRoot,
+      filePath: file.path,
+      resolveActivity,
+    });
   const workspaceRoot = root ? await openWorkspaceRoot(params.readRoot ?? root) : undefined;
   const gitCheckout =
     workspaceRoot && "access" in workspaceRoot
@@ -350,15 +368,11 @@ export async function listSessionWorkspaceFiles(
         : undefined;
   const allowOutside =
     root &&
-    params.files.some(
-      (file) => !resolveTouchedFilePath({ root, fileRoot: params.fileRoot, filePath: file.path }),
-    ) &&
+    params.files.some((file) => !activityPath(file)) &&
     (await params.authorizeHostRead?.());
   const workspaceFiles =
     root && !allowOutside
-      ? params.files.filter((file) =>
-          Boolean(resolveTouchedFilePath({ root, fileRoot: params.fileRoot, filePath: file.path })),
-        )
+      ? params.files.filter((file) => Boolean(activityPath(file)))
       : params.files;
   const files = await Promise.all(
     workspaceFiles.map((file) =>
@@ -366,6 +380,7 @@ export async function listSessionWorkspaceFiles(
         workspaceRoot,
         assertCurrent: params.assertCurrent,
         authorizeHostRead: params.authorizeHostRead,
+        ...(resolveActivity && root ? { resolvedPath: activityPath(file) } : {}),
       }),
     ),
   );
@@ -375,7 +390,7 @@ export async function listSessionWorkspaceFiles(
       return undefined;
     }
     const search = normalizeOptionalString(requestedSearch);
-    const relevance = buildSessionRelevanceMap(workspaceFiles, root, fileRoot);
+    const relevance = buildSessionRelevanceMap(workspaceFiles, root, fileRoot, resolveActivity);
     const readRoot = workspaceRoot ?? root;
     if (search) {
       const { entries, truncated } = (
