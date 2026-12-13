@@ -63,6 +63,7 @@ function startMonitor(
 ) {
   const monitor = createMattermostIngressMonitor({
     accountId,
+    historyOwner: {},
     queue: ingressQueue,
     dispatch,
     runtime,

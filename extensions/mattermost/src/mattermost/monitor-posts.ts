@@ -111,7 +111,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
-    batch?: MattermostIngressPost[],
+    batch?: readonly { post: MattermostIngressPost; historyEdit?: { body: string } }[],
   ) => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
@@ -122,7 +122,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       monitor.logVerboseMessage("mattermost: drop post (missing message id)");
       return;
     }
-    const allMessageIds = batch?.map((part) => part.id) ?? [post.id];
+    const allMessageIds = batch?.map((part) => part.post.id) ?? [post.id];
     const senderId = post.user_id;
     if (senderId === botUserId) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
@@ -189,7 +189,10 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         channelHistoryEdits(monitor, channelId).track(
           entry,
           senderId,
-          batch?.map((part) => ({ messageId: part.id, body: pendingPostBody(part) })),
+          batch?.map(({ post: part, historyEdit }) => ({
+            messageId: part.id,
+            body: historyEdit?.body || pendingPostBody(part),
+          })),
         );
       }
       history.record({ limit: historyLimit, historyKey, entry });

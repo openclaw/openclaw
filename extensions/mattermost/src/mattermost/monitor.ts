@@ -210,6 +210,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
 
   type DebounceEntry = {
     post: MattermostIngressPost;
+    historyEdit?: { body: string };
     payload: MattermostEventPayload;
     turnAdoptionLifecycle: MattermostIngressLifecycle;
   };
@@ -263,10 +264,9 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
           if (!last) {
             return;
           }
-          if (entries.length === 1) {
-            await handlePost(last.post, last.payload, admissionLifecycle);
-          } else {
-            const mergedPost: MattermostIngressPost = {
+          let post = last.post;
+          if (entries.length > 1) {
+            post = {
               ...last.post,
               message: entries
                 .map((entry) => normalizeOptionalString(entry.post.message) ?? "")
@@ -274,13 +274,8 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
                 .join("\n"),
               file_ids: [],
             };
-            await handlePost(
-              mergedPost,
-              last.payload,
-              admissionLifecycle,
-              entries.map((entry) => entry.post),
-            );
           }
+          await handlePost(post, last.payload, admissionLifecycle, entries);
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {
             await cancel();
           } else {
@@ -307,14 +302,15 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
   });
   const ingress = createMattermostIngressMonitor({
     accountId: account.accountId,
+    historyOwner: monitor,
     runtime,
     abortSignal: opts.abortSignal,
-    dispatch: async (post, payload, turnAdoptionLifecycle) => {
+    dispatch: async (post, payload, turnAdoptionLifecycle, historyEdit) => {
       if (shutdown.signal.aborted || turnAdoptionLifecycle.abortSignal.aborted) {
         await fanInChannelIngressLifecycles([turnAdoptionLifecycle]).cancel();
         return { kind: "deferred" };
       }
-      const entry = { post, payload, turnAdoptionLifecycle };
+      const entry = { post, payload, turnAdoptionLifecycle, historyEdit };
       pendingPosts.add(entry);
       try {
         await debouncer.enqueue(entry);

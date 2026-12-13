@@ -383,10 +383,10 @@ export function activateCodexAttemptTurn(
       return {
         attachmentNote: attachment?.required ? undefined : attachment?.text,
         buildInput: () => {
-          const context = options.currentInboundContext;
+          const inboundContext = options.currentInboundContext;
           const currentText = prependCurrentInboundContext(
             text,
-            context?.consumeForSubmission?.() ?? context,
+            inboundContext?.consumeForSubmission?.() ?? inboundContext,
           );
           return buildCodexUserInput(
             attachment?.required ? `${currentText}\n\n${attachment.text}` : currentText,

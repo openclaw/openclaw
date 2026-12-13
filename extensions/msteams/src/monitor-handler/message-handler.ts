@@ -22,11 +22,7 @@ import {
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMSTeamsAccountConfig } from "../accounts.js";
 import { formatUnknownError } from "../errors.js";
-import {
-  extractMSTeamsConversationMessageId,
-  normalizeMSTeamsConversationId,
-  parseMSTeamsActivityTimestamp,
-} from "../inbound.js";
+import { parseMSTeamsActivityTimestamp } from "../inbound.js";
 import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
 import type { MSTeamsIngressLifecycle } from "../msteams-ingress.js";
 import { resolveMSTeamsReplyPolicy, resolveMSTeamsRouteConfig } from "../policy.js";
@@ -46,10 +42,42 @@ import { prepareMSTeamsInboundContent } from "./inbound-content.js";
 import {
   assembleMSTeamsInboundFacts,
   prepareMSTeamsDebounceEntry,
+  resolveMSTeamsConversationScope,
   type MSTeamsDebounceEntry,
 } from "./inbound-facts.js";
 import { resolveMSTeamsThreadContext } from "./thread-context.js";
 import { resolveMSTeamsRouteSessionKey } from "./thread-session.js";
+
+const pendingHistory = new WeakMap<
+  MSTeamsTurnContext,
+  { messageId: string; senderId: string; historyKey: string; body: string }
+>();
+
+export function trackMSTeamsPendingHistory(
+  owner: MSTeamsMessageHandlerDeps,
+  context: MSTeamsTurnContext,
+) {
+  const { activity } = context;
+  const messageId = activity.id;
+  const senderId = activity.from?.aadObjectId ?? activity.from?.id;
+  if (!messageId || !senderId || activity.type !== "message") {
+    return;
+  }
+  const { conversationType, historyKey } = resolveMSTeamsConversationScope(activity);
+  if (!historyKey || (conversationType === "personal" && !activity.conversation?.isGroup)) {
+    return;
+  }
+  const pending = pendingHistory.get(context);
+  if (
+    pending?.messageId === messageId &&
+    pending.senderId === senderId &&
+    pending.historyKey === historyKey
+  ) {
+    return;
+  }
+  const part = { messageId, senderId, historyKey, body: "" };
+  pendingHistory.set(context, channelHistoryEdits(owner, historyKey).track(part, senderId));
+}
 
 export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
   const {
@@ -185,10 +213,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       msteamsCfg: admittedMSTeamsCfg,
     } = admission;
 
-    const historyEdits = channelHistoryEdits(
-      conversationHistories,
-      JSON.stringify([conversationRef.tenantId, facts.historyKey]),
-    );
+    const historyEdits = channelHistoryEdits(deps, facts.historyKey);
     if (isEdit) {
       if (historyBody) {
         historyEdits.edit(activity.id, senderId, historyBody);
@@ -322,12 +347,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             entry: historyEdits.track(
               {
                 sender: senderName,
-                body: historyBody,
+                body: pendingHistory.get(context)?.body || historyBody,
                 timestamp: timestamp?.getTime(),
                 messageId: activity.id,
               },
               senderId,
-              batch?.map((part) => ({ messageId: part.context.activity.id, body: part.text })),
+              batch?.map((part) => ({
+                messageId: part.context.activity.id,
+                body: pendingHistory.get(part.context)?.body || part.text,
+              })),
             ),
           });
         }
@@ -625,18 +653,12 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     resolveDebounceMs,
     buildKey: (entry) => {
       const activity = entry.context.activity;
-      const rawConversationId = activity.conversation?.id ?? "";
-      const conversationId = normalizeMSTeamsConversationId(rawConversationId);
-      const threadId =
-        activity.conversation?.conversationType === "channel"
-          ? (extractMSTeamsConversationMessageId(rawConversationId) ?? activity.replyToId)
-          : undefined;
-      const senderId =
-        entry.context.activity.from?.aadObjectId ?? entry.context.activity.from?.id ?? "";
-      if (!senderId || !conversationId) {
+      const { historyKey } = resolveMSTeamsConversationScope(activity);
+      const senderId = activity.from?.aadObjectId ?? activity.from?.id;
+      if (!senderId || !historyKey) {
         return null;
       }
-      return JSON.stringify(["msteams", appId, conversationId, threadId ?? null, senderId]);
+      return JSON.stringify(["msteams", appId, historyKey, senderId]);
     },
     shouldDebounce: (entry) => {
       if (!entry.text.trim()) {
@@ -719,6 +741,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       ) {
         return;
       }
+    } else if (historyLimit > 0) {
+      trackMSTeamsPendingHistory(deps, context);
     }
     const entry = await prepareMSTeamsDebounceEntry({
       context,

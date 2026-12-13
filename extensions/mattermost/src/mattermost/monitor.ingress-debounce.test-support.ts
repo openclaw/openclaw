@@ -31,6 +31,7 @@ type Transport = {
   close: () => void;
   connectionCount: () => number;
   post: (post: Post) => Promise<void>;
+  edit: (post: Post) => Promise<void>;
 };
 type InboundDispatchParams = Parameters<typeof dispatchInboundMessage>[0];
 
@@ -241,6 +242,32 @@ export function registerMattermostIngressDebounceTests(harness: {
         clearRuntimeConfigSnapshot();
       }
     }
+  });
+
+  it("keeps ingress and debounce edits in group history without triggering a turn", async ({
+    signal,
+  }) => {
+    await using f = fixture(signal);
+    f.config.channels!.mattermost!.chatmode = "oncall";
+    const provider = await f.start();
+    const posting = f.post(provider, { id: "first", message: "one" });
+    await provider.edit({ id: "first", message: "@openclaw corrected" });
+    await posting;
+    await f.post(provider, { id: "second", message: "two" });
+    await provider.edit({ id: "second", message: "updated" });
+    await provider.edit({ id: "second", message: "unrelated", senderId: "user-2" });
+    await f.post(provider, { id: "third", message: "three" });
+    await f.flush("third");
+    await provider.edit({ id: "third", message: "after handoff" });
+    await f.post(provider, { id: "ask", message: "@openclaw summarize" });
+    await provider.edit({ id: "ask", message: "never mind" });
+    await f.flush("ask");
+    expect(contexts()).toMatchObject([
+      {
+        BodyForAgent: "summarize",
+        InboundHistory: [{ body: "@openclaw corrected\nupdated\nafter handoff" }],
+      },
+    ]);
   });
 
   it("keeps channel admission ordered across thread changes", async ({ signal }) => {

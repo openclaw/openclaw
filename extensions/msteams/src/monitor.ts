@@ -30,6 +30,7 @@ import { normalizeMSTeamsConversationId } from "./inbound.js";
 import { isMSTeamsInvokeAuthorized, createMSTeamsActivityHandler } from "./monitor-handler.js";
 import type { MSTeamsMessageHandlerDeps } from "./monitor-handler.types.js";
 import { createMSTeamsHandlerConfigReader } from "./monitor-handler/config.js";
+import { trackMSTeamsPendingHistory } from "./monitor-handler/message-handler.js";
 import { createMSTeamsIngress } from "./msteams-ingress.js";
 import { createMSTeamsPollStoreState, extractMSTeamsPollVote } from "./polls.js";
 import { resolveMSTeamsPrivateQaRuntime } from "./qa/private-runtime.js";
@@ -511,6 +512,7 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
       }
     }
     if (activity?.type === "message") {
+      trackMSTeamsPendingHistory(handlerDeps, adaptedCtx);
       await ingress.accept(activity, adaptedCtx);
       return;
     }

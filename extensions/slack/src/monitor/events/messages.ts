@@ -207,7 +207,7 @@ export function registerSlackMessageEvents(params: {
               }
               if (event.type === "message" && event.subtype === "message_changed") {
                 const edited = event.message;
-                if (typeof edited?.text === "string") {
+                if (edited && "text" in edited && typeof edited.text === "string") {
                   const { render } = await resolveSlackUserMentions([edited.text], (id) =>
                     ctx.resolveUserName(id, eventScope, "cache-only"),
                   );
