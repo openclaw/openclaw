@@ -78,7 +78,6 @@ function lifecycleHandler<T>(
                 ),
             }
           : undefined;
-      // Runtime application owns preparation through cleanup; its receipt is not final install success.
       const applyCapturedRuntime: PluginLifecycleRuntimeApply = logger
         ? (change) => withInstallActivity(logger, "runtime", () => applyRuntime(change))
         : applyRuntime;
@@ -101,7 +100,6 @@ function lifecycleHandler<T>(
         beforePersistentApply,
         ...(signal ? { signal } : {}),
       };
-      // A request must not wait on a config reload that is draining that request.
       const { application, plugin, pluginId, pluginIds, removed, warnings } =
         await withPluginLifecycleLeaseAsync({ signal, waitMs: 0 }, () => {
           entered = true;
@@ -118,7 +116,6 @@ function lifecycleHandler<T>(
           ok: true,
           restartRequired,
           runtime,
-          // Clients merge this row into plugins.list inventory; keep its catalog join.
           ...(plugin ? { plugin: { ...plugin, catalogId: pluginCatalogId(plugin) } } : {}),
           ...(pluginId ? { pluginId } : {}),
           ...(pluginIds ? { pluginIds } : {}),
@@ -136,7 +133,6 @@ function lifecycleHandler<T>(
         captured.application?.selectedEntries?.[plugin.id] &&
         !restartRequired
       ) {
-        // The install receipt is final, even when loading the chat runtime fails.
         try {
           const { continueChatAfterPluginInstall } = await import("./plugins-install-chat.js");
           await continueChatAfterPluginInstall(invocation, target, plugin);
@@ -179,10 +175,24 @@ export const pluginMutationHandlers: GatewayRequestHandlers = {
       return installManagedPlugin({
         request: params,
         ...lifecycle,
-        // The admin's install request accepts this staged surface, not new grants.
-        // The artifact owner rechecks it before commit; no second request is needed.
         onCapabilityConsent: async (review) => {
           lifecycle.beforePersistentApply();
+          const contracts = review.declared.contracts;
+          const selection = contracts.filter((item) =>
+            item.startsWith("selectDictationOnInstall: "),
+          );
+          if (params.enable !== false && params.mode !== "update" && selection.length) {
+            const approval = params.acknowledgeDictation;
+            if (
+              !approval ||
+              selection.length !== 1 ||
+              selection[0] !== `selectDictationOnInstall: ${approval.provider}` ||
+              approval.download !==
+                contracts.includes(`downloadDictationModelOnInstall: ${approval.provider}`)
+            ) {
+              return undefined;
+            }
+          }
           return { reviewToken: review.reviewToken };
         },
       });

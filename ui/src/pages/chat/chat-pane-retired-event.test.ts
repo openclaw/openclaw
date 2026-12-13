@@ -138,7 +138,6 @@ it.each([
         : { reason: "reset" }),
     });
 
-    // Recovery must not hide a transient stale append or reset.
     expect(state.chatMessages).toBe(messagesBefore);
     expectCurrentSession();
     await Promise.all(
@@ -199,7 +198,6 @@ it("a cursor reset to a reset transcript hides earlier question summaries and no
       data: { phase: "warning", message: "Session observer assessments stopped" },
     });
   };
-  // Notices ride the lazily loaded live-event runtime.
   const expectRows = (rows: string[]) =>
     vi.waitFor(() =>
       expect(

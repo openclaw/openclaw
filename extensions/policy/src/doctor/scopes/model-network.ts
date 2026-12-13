@@ -41,7 +41,6 @@ export function modelProviderFindings(
 ): readonly HealthFinding[] {
   const denied = new Set(readModelProviderPolicyList(policy, ["models", "providers", "deny"]));
   const allowed = new Set(readModelProviderPolicyList(policy, ["models", "providers", "allow"]));
-  // Provider declarations precede model refs in the attested findings order.
   return [...evidence.modelProviders, ...evidence.modelRefs].flatMap((entry) => {
     const isModelRef = "ref" in entry;
     const provider = isModelRef ? entry.provider : entry.id;

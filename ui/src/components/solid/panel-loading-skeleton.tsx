@@ -57,7 +57,6 @@ function widget(columns: number, rowSpan: number, widths: readonly LineWidth[]):
   );
 }
 
-// Immutable presentation data only; never shared JSX or DOM.
 const layouts: Readonly<
   Record<Exclude<PanelLoadingSkeletonVariant, "desktop">, readonly SkeletonNode[]>
 > = {

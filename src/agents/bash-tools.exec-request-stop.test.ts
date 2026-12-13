@@ -140,7 +140,6 @@ test.for([
           .spyOn(routedReplies, "routeReply")
           .mockResolvedValue({ ok: true, delivered: true });
         const dispatchActual = dispatch.dispatchInboundMessageWithRoutedChannelDispatcher;
-        // Model the Gateway's admitted destination actor scope, without replacing reply execution.
         const admittedDestination = vi
           .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
           .mockImplementation((params) =>

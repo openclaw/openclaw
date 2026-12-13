@@ -5,7 +5,6 @@ import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-p
 
 vi.mock("@aws-sdk/client-bedrock-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@aws-sdk/client-bedrock-runtime")>();
-  // Whole-module autospies mutate the Smithy prototype shared with control-plane clients.
   return { ...actual, BedrockRuntimeClient: vi.fn(actual.BedrockRuntimeClient) };
 });
 

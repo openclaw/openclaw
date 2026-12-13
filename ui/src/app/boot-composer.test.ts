@@ -60,7 +60,6 @@ describe("boot composer", () => {
     textarea.scrollTop = 43;
     adoptBootComposer(true);
 
-    // A native scroll event can still be queued when the next frame takes the editor.
     textarea.scrollLeft = 17;
     textarea.scrollTop = 67;
     const moving = bootComposerElement()!;

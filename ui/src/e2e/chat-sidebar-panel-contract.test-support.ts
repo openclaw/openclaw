@@ -6,7 +6,6 @@ export async function seedMainCompanionLayout(
   baseUrl: string,
   mainCompanionKey: string,
 ): Promise<void> {
-  // Main Companion retains Clear; side Companion uses its confirmed tab-close operation.
   await page.addInitScript(
     ({ key, sessionKey }) => {
       localStorage.setItem(

@@ -102,7 +102,12 @@ const controlUiPerformanceBudgets = {
   // over main 3c93b400fa7e (+248 B), with no added headroom.
   // One transcript scrollTop writer: measured 1,346,775 B (+370 B over paired base 27fe099d);
   // allow +500 B for observed merge-ref drift, with no added headroom.
-  chatBootJsGzipBytes: 1_344_632,
+  // Opening-socket error retry (#218104): measured 1,346,304 B (+15 B over paired base 2e3b88a8)
+  // plus 64 B headroom, less the 2,278 B math allowance added below.
+  // Atlassian account IDs kept out of the bare Telegram token rule (#218075): hosted paired
+  // build measured 1,349,275 B (+467 B over paired base 8d2c5d48, already over this cap)
+  // plus 64 B headroom, less the 2,278 B math allowance added below.
+  chatBootJsGzipBytes: 1_347_061,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -116,7 +121,13 @@ const controlUiPerformanceBudgets = {
   // over main 3c93b400fa7e (+380 B), with no added headroom.
   // One transcript scrollTop writer: hosted paired build measured +353 B over its merge base;
   // allow +500 B for observed merge-ref drift, with no added headroom.
-  newBootJsGzipBytes: 830_213,
+  // Opening-socket error retry (#218104): measured 829,348 B (+15 B over paired base 2e3b88a8)
+  // plus 64 B headroom.
+  // Inactive-agent unread from the shared roster window (#217699): measured 830,492 B
+  // (+364 B over paired base 97601790) plus 64 B headroom.
+  // Atlassian account IDs kept out of the bare Telegram token rule (#218075): hosted paired
+  // build measured 830,966 B (+467 B over paired base 8d2c5d48) plus 64 B headroom.
+  newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).

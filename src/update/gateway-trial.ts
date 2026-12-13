@@ -169,7 +169,13 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   // Ready releases prune by owned path; stale updater records do not gate preparation.
-  void collectReleases(prefix).catch(() => undefined);
+  void collectReleases(prefix)
+    .then(({ warnings }) => {
+      for (const warning of warnings) {
+        log.warn(warning);
+      }
+    })
+    .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
   // An app-published trial has no ledger run; its app reports the outcome.
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
@@ -279,6 +285,14 @@ export async function announceReady(buildId: string | null): Promise<void> {
       }
     });
     const confirmed = await promise;
+    if (confirmed?.phase === "committed" && confirmed.outcome?.status === "succeeded") {
+      try {
+        const { recordCommittedTrialConvergence } = await import("../state/state-upgrade.js");
+        await recordCommittedTrialConvergence();
+      } catch (error) {
+        log.warn(`Could not record committed startup convergence: ${String(error)}`);
+      }
+    }
     await settleRunFromTrial(confirmed ?? (await readTrial()));
   } finally {
     process.off("message", onMessage);

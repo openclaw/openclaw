@@ -66,7 +66,6 @@ async function mediaFixture(kind: WorkerSessionWorkspace["kind"], workspaceOnly 
               },
       },
       workspace,
-      // Remote cwd metadata must not grant access to the Gateway directory.
       remoteWorkspaceDir: kind === "device-folder" ? "/srv/project" : gatewayWorkspace,
       history,
       tunnel: {

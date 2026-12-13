@@ -1,4 +1,3 @@
-// Real grammY command handling and SQLite ingress, with a loopback Telegram API.
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import type { Message } from "grammy/types";
@@ -218,7 +217,6 @@ it.each(["none", "middleware", "handler"] as const)(
         expect(heldMenuResponse).toBeDefined();
         sendResult(heldMenuResponse!, menu);
         heldMenuResponse = undefined;
-        // Wait for the router, not a polling deadline, before checking ACK recovery.
         await handlerAnswerRead.promise;
         if (recovery === "handler") {
           const firstResponse = heldAnswerResponses.shift();

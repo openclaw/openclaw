@@ -15,7 +15,6 @@ import { getSessionRowProjection } from "./session-row-projection-access.js";
 
 type Target = NonNullable<ReturnType<typeof gitHubPublicApi.parseGitHubTarget>>;
 
-/** Private presentation borrows the current visible session's existing App reader. */
 export async function withControlUiSessionGitHubRead<T>(
   options: GatewayRequestHandlerOptions,
   agentId: string,

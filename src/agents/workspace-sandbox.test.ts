@@ -271,7 +271,6 @@ it.each(["realpath", "mkdir"] as const)(
           admittedRunContext,
         }),
       ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
-      // A revoked path lookup must not admit the following directory mutation.
       expect(mkdir).toHaveBeenCalledOnce();
     });
   },

@@ -99,12 +99,10 @@ suite.define(() => {
             ? createControlUiE2eArtifactDir("cron-run-suppression", artifactRoot)
             : undefined;
           if (artifactDir) {
-            // Only the synthetic suppressed row is captured, never the error row.
             await suppressed.screenshot({
               path: path.join(artifactDir, `${scope}-suppressed.png`),
             });
           }
-          // Keep both consumers observable in the original failing run.
           expect
             .soft(await suppressed.textContent(), `${scope} recorded suppression`)
             .toContain("Delivery suppression: silent");

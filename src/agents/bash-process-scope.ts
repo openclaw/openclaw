@@ -1,7 +1,6 @@
 import type { PreparedSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 
-/** Resolve the process-tool isolation key for exec/process session state. */
 export function resolveProcessToolScopeKey(params: {
   scopeKey?: string;
   sessionKey?: string;
@@ -16,7 +15,6 @@ export function resolveProcessToolScopeKey(params: {
   return agentId ? `agent:${agentId}` : undefined;
 }
 
-/** Resolve ancestor visibility only when needed, retaining its live authority. */
 export function createProcessToolScope(
   defaults: {
     scopeKey?: string;

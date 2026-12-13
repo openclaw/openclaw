@@ -35,7 +35,12 @@ it("preserves accepted user work while an automation backend is detached between
       sessionKey: "agent:main:steered-cron",
       sessionId: "steered-cron",
     };
-    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const runId = "steered-cron-attempt";
+    replaceSessionEntrySync(scope, {
+      sessionId: scope.sessionId,
+      lifecycleRunId: runId,
+      updatedAt: 1,
+    });
     const target = captureSessionTarget({
       ...scope,
       incarnation: scope.sessionId,
@@ -55,7 +60,6 @@ it("preserves accepted user work while an automation backend is detached between
     });
     bindSessionControllerSource(input, source);
     attachSessionControllerInputOperation(source, operation);
-    const runId = "steered-cron-attempt";
     const claim = claimAgentRunContext(
       runId,
       {
@@ -72,7 +76,7 @@ it("preserves accepted user work while an automation backend is detached between
       markReplyOperationUserReplyAccepted(operation, "required");
       operation.detachBackend(backend);
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toBeDefined();
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.sourceRunId).toBe(runId);
     } finally {
       operation.complete();
       releaseSessionControllerClaim(input.claim!);

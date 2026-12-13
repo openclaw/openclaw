@@ -268,7 +268,6 @@ test.each([
     let creationError: unknown;
     try {
       const result = await spawn({
-        // Sandbox rejection must not await unrelated automatic title generation.
         label: managedWorktree ? "Selected project child" : "Rejected project child",
         ...(source === "registered"
           ? { projectId: project.id }
@@ -377,10 +376,8 @@ test("visible worktree spawns keep the parent's project", async () => {
 
 test("visible worktree spawns with the default branch as base start at origin's current tip", async () => {
   const project = await registerProjectRegistry({ path: repository });
-  // A managed clone records origin's default branch, as `git clone` does.
   await git("remote", "set-head", "origin", "main");
   const localMain = (await git("rev-parse", "main")).stdout.trim();
-  // Origin moves on; nothing advances the clone's local main.
   const origin = (...args: string[]) =>
     execFileAsync("git", ["-C", `${repository}.git`, ...args]).then(({ stdout }) => stdout.trim());
   const remoteHead = await origin(
@@ -396,7 +393,6 @@ test("visible worktree spawns with the default branch as base start at origin's 
     "remote update",
   );
   await origin("update-ref", "refs/heads/main", remoteHead);
-  // The parent session starts in the project after origin has moved on.
   await createSession({ ...parentCreateParams, projectId: project.id });
   const { context, spawn } = await createVisibleSpawnTool();
   mockDispatch();
@@ -486,7 +482,6 @@ test.each(["startup", "source settlement"] as const)(
                 await withCommit(commit);
                 sourceSettled = true;
                 invocation.abort(new Error("Stop after child commit"));
-                // Model source settlement failure after the real child write has completed.
                 throw new Error("Source settlement stopped after child commit");
               },
             },
@@ -576,7 +571,6 @@ test.for(["invocation", "configured"] as const)(
             }
             const outcome = await options.acquire(...args);
             if (selectedSource && outcome.kind === "held") {
-              // Observe actual SQLite contention; do not replace acquisition or its cancellation.
               waiting.resolve();
             }
             return outcome;
@@ -921,8 +915,6 @@ test("publishes a failed worktree spawn only after its durable session failure",
         return;
       }
       publishedEntry = loadSessionEntry(target);
-      // The completion waiter observes the terminal after the spawn ACK registered
-      // its own later start time. Exercise the real registry projection as it settles.
       registryProjection = persistSubagentSessionTiming({
         runId: payload.runId,
         childSessionKey: key,

@@ -1,25 +1,28 @@
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 
+const CYBER_ACCESS_PROGRAM_DOWNGRADES: Record<CyberAccessProgram, readonly CyberAccessProgram[]> = {
+  standard: [],
+  daybreak_blue: ["standard"],
+  daybreak_red: ["daybreak_blue", "standard"],
+};
+
 export function resolveCompatibleCyberAccessProgram(
   programs: readonly CyberAccessProgram[] | undefined,
   selected: CyberAccessProgram | undefined,
   permitted?: readonly CyberAccessProgram[],
 ): CyberAccessProgram | undefined {
-  let effectivePrograms = programs;
-  if (programs && permitted && (selected === undefined || !programs.includes(selected))) {
-    const allowed = programs.filter((program) => permitted.includes(program));
-    if (programs.length > 0 && allowed.length === 0) {
-      return selected;
-    }
-    effectivePrograms = allowed;
-  }
-  if (
-    effectivePrograms === undefined ||
-    (selected !== undefined && effectivePrograms.includes(selected)) ||
-    (selected === undefined &&
-      (effectivePrograms.length === 0 || effectivePrograms.includes("standard")))
-  ) {
+  if (programs === undefined || selected === undefined) {
     return selected;
   }
-  return effectivePrograms.find((program) => program !== "standard") ?? "standard";
+  const supported: readonly CyberAccessProgram[] = programs.length === 0 ? ["standard"] : programs;
+  if (supported.includes(selected)) {
+    return selected;
+  }
+  const allowed = permitted
+    ? supported.filter((program) => permitted.includes(program))
+    : supported;
+  return (
+    CYBER_ACCESS_PROGRAM_DOWNGRADES[selected].find((candidate) => allowed.includes(candidate)) ??
+    selected
+  );
 }

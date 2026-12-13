@@ -143,7 +143,6 @@ it.each([
       } else if (outcome !== "allowed") {
         expect(admission.failure).toBe(withdrawn);
       }
-      // Acknowledgement remains deliverable after the commit grant.
       current = false;
     } finally {
       const finishing = admission.finish();
@@ -161,7 +160,6 @@ it.each(["reject", "handled failure"] as const)(
     const commandError = new Error("Synthetic command delivery failed");
     const nextOperation = vi.fn(async () => "continued");
     const operation = f.admitted(async () => {
-      // The broker publishes native settlement before delivering the command result.
       f.settled.resolve({ kind: "unknown", error: settlementError });
       if (completion === "handled failure") {
         await Promise.reject(commandError).catch(() => undefined);
@@ -226,7 +224,6 @@ it("joins retained settlement after the callback completes and closes further ad
   const drain = f.owner.drain().then(() => {
     drained = true;
   });
-  // An event-loop turn flushes promise continuations without timing a native operation.
   await setImmediate();
   expect(drained).toBe(false);
   await expect(Promise.resolve().then(() => f.run(nextOperation))).rejects.toThrow();

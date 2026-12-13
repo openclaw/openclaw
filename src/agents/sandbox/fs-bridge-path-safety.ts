@@ -48,20 +48,17 @@ export type PathSafetyCheck = {
   options: PathSafetyOptions;
 };
 
-/** Container entry pinned by mount root plus lexical parent and basename. */
 export type PinnedSandboxEntry = {
   mountRootPath: string;
   relativeParentPath: string;
   basename: string;
 };
 
-/** Entry anchored by canonical parent path after symlink resolution. */
 export type AnchoredSandboxEntry = {
   canonicalParentPath: string;
   basename: string;
 };
 
-/** Directory entry pinned relative to a container mount root. */
 export type PinnedSandboxDirectoryEntry = {
   mountRootPath: string;
   relativePath: string;
@@ -104,8 +101,6 @@ export class SandboxFsPathGuard {
   }
 
   async assertPathSafety(target: SandboxResolvedFsPath, options: PathSafetyOptions) {
-    // fs-safe pins one expected type. Select directory mutations explicitly;
-    // its descriptor/type checks still reject swaps after this observation.
     const allowedType =
       options.allowedType === "file-or-directory"
         ? (await this.pathIsExistingDirectory(target.hostPath))
@@ -141,9 +136,6 @@ export class SandboxFsPathGuard {
     }
     try {
       this.assertExpectedPolicyPath(resolved.target, opened.path, expectedPolicyPath);
-      // Resolve aliases in the container before opening host bytes: an
-      // intermediate hop can cross mounts even when its host endpoint does not.
-      // Reject a host alias changed after that resolution; keep the same FD.
       if (
         getSandboxHostPathPolicyKey(resolved.canonicalHostPath) !==
         getSandboxHostPathPolicyKey(opened.path)
@@ -193,9 +185,6 @@ export class SandboxFsPathGuard {
       identity: true,
       signal,
     });
-    // Identity coordinates callers; it must not authorize a read or prevent
-    // unlinking an unresolved/outside final symlink. Unmapped endpoints never
-    // borrow the hidden host path's identity.
     return resolved.canonicalHostPath ?? `container:${resolved.containerPath}`;
   }
 
@@ -287,7 +276,6 @@ export class SandboxFsPathGuard {
       allowFinalSymlinkForUnlink: options.aliasPolicy?.allowFinalSymlinkForUnlink === true,
       signal: options.signal,
     });
-    // Re-check the canonical path against mounts so symlinks cannot escape the sandbox root.
     const canonicalMount = this.resolveRequiredMount(canonicalContainerPath, options.action);
     if (
       options.requireWritable === "subtree" &&
@@ -299,7 +287,6 @@ export class SandboxFsPathGuard {
         `Sandbox subtree contains a container-only mount; cannot ${options.action}: ${target.containerPath}. Use exec to access this mount.`,
       );
     }
-    // Removing or moving a parent must not bypass a narrower read-only mount.
     if (
       options.requireWritable &&
       (!canonicalMount.writable ||
@@ -331,9 +318,6 @@ export class SandboxFsPathGuard {
       absolutePath: target.hostPath,
       rootPath: lexicalMount.hostRoot,
       boundaryLabel: "sandbox mount root",
-      // Follow in-mount symlink hops (fs-safe rejects them by default):
-      // escaping hops still fail with fs-safe's containment error, and the
-      // canonical container path is re-checked against mounts afterwards.
       rejectSymlinks: false,
       aliasPolicy: options?.aliasPolicy,
       allowedType: options?.allowedType,
@@ -376,7 +360,6 @@ export class SandboxFsPathGuard {
       allowFinalSymlinkForUnlink: false,
       signal,
     });
-    // Anchor mutations to the canonical parent; the basename is applied after boundary checks.
     this.resolveRequiredMount(canonicalParentPath, action);
     return {
       canonicalParentPath,
@@ -398,13 +381,6 @@ export class SandboxFsPathGuard {
     return { mountRootPath, relativeParentPath: relativePath, basename: anchoredTarget.basename };
   }
 
-  /**
-   * Resolves the canonical mutation destination so callers can authorize the
-   * real target before pinning. File-backed actions resolve the canonical
-   * parent and re-attach the requested basename; directory actions
-   * (`options.directory`) canonicalize the directory itself, which an
-   * existing alias may rename, and tolerate the mount root.
-   */
   async resolveCanonicalMutationTarget(
     target: SandboxResolvedFsPath,
     action: string,
@@ -431,7 +407,6 @@ export class SandboxFsPathGuard {
     action: string,
     signal?: AbortSignal,
   ): Promise<PinnedSandboxDirectoryEntry> {
-    // Resolve allowed aliases before no-follow descriptor traversal pins the directory.
     const containerPath = await this.resolveCanonicalContainerPath({
       containerPath: target.containerPath,
       allowFinalSymlinkForUnlink: false,
@@ -478,8 +453,6 @@ export class SandboxFsPathGuard {
   ): void {
     if (
       expectedPolicyPath !== undefined &&
-      // openRootFile already bound this admitted path to the returned FD.
-      // Re-resolving it here would observe a later pathname replacement.
       this.policyPathForCanonicalHostIdentity(target, observedPolicyPath) !==
         normalizeContainerPathCore(expectedPolicyPath)
     ) {
@@ -498,22 +471,17 @@ export class SandboxFsPathGuard {
     resolveIdentity?: boolean;
     signal?: AbortSignal;
   }): Promise<string> {
-    // Resolve the deepest existing path and append missing suffixes to handle create operations.
     const script = [
       "set -eu",
       'target="$1"',
       'allow_final="$2"',
       'identity="$3"',
       'suffix=""',
-      // Explicitly suppress the readlink delimiter and retain a sentinel so
-      // command substitution cannot discard newline bytes from the path.
       "read_canonical() {",
       '  canonical=$(readlink -n -f -- "$cursor" && printf .) || return',
       "  canonical=${canonical%.}",
       "}",
       'probe="$target"',
-      // Targets are normalized absolute paths; parameter expansion preserves
-      // path bytes that dirname/basename command substitution would strip.
       'if [ "$allow_final" = "1" ] && [ -L "$target" ]; then probe=${target%/*}; probe=${probe:-/}; fi',
       'cursor="$probe"',
       'while [ ! -e "$cursor" ] && [ ! -L "$cursor" ]; do',
@@ -524,8 +492,6 @@ export class SandboxFsPathGuard {
       '  cursor="$parent"',
       "done",
       'if [ "$identity" = "1" ]; then',
-      // Match the host identity owner's existing-ancestor fallback, including
-      // dangling links and loops, without relaxing read/mutation validation.
       "  while ! read_canonical; do",
       "    parent=${cursor%/*}; parent=${parent:-/}",
       '    if [ "$parent" = "$cursor" ]; then canonical="$target"; suffix=""; break; fi',
@@ -546,7 +512,6 @@ export class SandboxFsPathGuard {
       ],
       signal: params.signal,
     });
-    // Remove the record terminator, not significant whitespace in the path.
     const canonical = result.stdout.toString("utf8").replace(/\n$/, "");
     if (!canonical.startsWith("/")) {
       throw new Error(`Failed to resolve sandbox path: ${params.containerPath}`);

@@ -188,7 +188,6 @@ describe("authenticated immediate hook wake admission", () => {
 
   it("accepts a body over the former 256 KiB bound", async () => {
     const { handler, warn } = fixture();
-    // A 3 h meeting transcript (332,553 bytes) was rejected with 413 under 256 KiB.
     expectWake(await post(handler, "now", "hook-secret", "t".repeat(332_553)), 200, {
       ok: true,
       eventOutcome: "queued",

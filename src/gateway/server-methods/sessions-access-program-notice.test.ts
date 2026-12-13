@@ -75,7 +75,8 @@ beforeEach(() => {
 });
 it.each([
   ["daybreak_blue", "standard", ["standard"]],
-  ["standard", "daybreak_red", ["daybreak_red"]],
+  ["daybreak_red", "daybreak_blue", ["standard", "daybreak_blue"]],
+  ["daybreak_blue", "standard", ["standard", "daybreak_red"]],
   ["daybreak_blue", "standard", []],
 ] as const)("records unsupported %s falling back to %s", async (previous, program, programs) => {
   mocks.catalog.mockResolvedValue(catalog([...programs]));
@@ -95,6 +96,17 @@ it.each([
   );
   expect(mocks.lease.release).toHaveBeenCalledOnce();
 });
+it.each([
+  ["standard", "daybreak_red", ["daybreak_red"]],
+  ["daybreak_blue", "daybreak_red", ["standard", "daybreak_red"]],
+] as const)(
+  "does not label an explicit upgrade from %s to %s as automatic fallback",
+  async (previous, program, programs) => {
+    mocks.catalog.mockResolvedValue(catalog([...programs]));
+    await publishSessionPatchAccessProgramNotice(fixture(previous, program));
+    expect(mocks.persist).not.toHaveBeenCalled();
+  },
+);
 it("does not publish after its transcript lease is revoked during catalog preparation", async () => {
   mocks.catalog.mockImplementationOnce(async () => {
     mocks.lease.assertCurrent.mockImplementation(() => {

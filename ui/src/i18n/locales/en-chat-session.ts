@@ -3,7 +3,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerSessionNavigationEnglish } from "./en-session-navigation.ts";
 import { en } from "./en.ts";
 
-// This copy follows its lazy rendering consumers; shared labels stay in en.ts.
 const enChatSession = {
   chat: {
     settingErrors: {

@@ -57,7 +57,6 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
         undefined,
       );
     },
-    // The job's own scheduled run reads its scratch; the docs promise self-scoped access.
     { allowCurrentJob: true },
   ),
   "cron.scratch.set": scopedCronJobHandler(
@@ -67,9 +66,6 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
       const { params, respond, context, client } = request;
       const p = params;
       const defaultAgentId = context.cron.getDefaultAgentId();
-      // Scratch is appended to the run prompt, so a conversation may not write it under operator
-      // authority. The job's own run already holds that authority and may keep its notes. The
-      // final guard repeats the check on the locked job with a freshly read run claim.
       const operatorOnly = (
         candidate: CronJob | undefined,
         scope: CronCallerScope | undefined,

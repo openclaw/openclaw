@@ -39,7 +39,6 @@ function fixture(patch: Partial<typeof LEASE> = {}, source?: "inspect" | "list")
     }
     const { createdAt, ttlSeconds, leasePolicy, ...common } = state;
     if (argv[1] === "inspect") {
-      // Coordinator inspect omits the creation anchor and total TTL.
       return jsonResult(source === "inspect" ? state : { ...common, leasePolicy });
     }
     if (argv[1] === "list") {

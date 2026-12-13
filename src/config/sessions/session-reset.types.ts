@@ -8,7 +8,6 @@ import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-en
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** The reset builder runs once on the host; the full selected target is compared in the worker. */
 export type SessionResetCommit = {
   creationOperation?: SessionCreationOperation;
   agentId: string;
@@ -28,7 +27,6 @@ export type SessionResetCommitted = {
   publication: SessionEntryReplacementPublication;
 };
 
-/** Bundled reply projection data; hooks and live commit authority stay with the host. */
 export type ReplySessionInitializationUpsertDescriptor = {
   kind: "reply-initialization";
   expectedRevision: string;

@@ -6,7 +6,6 @@ import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-c
 import type { ContextEngineTurnOutboxWorkerOperations } from "./context-engine-turn-outbox.js";
 import { executeContextEngineTurnOutboxCommand } from "./context-engine-turn-outbox.kernel.worker.js";
 
-/** Borrows the canonical agent connection for one admitted outbox operation. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: SqliteWorkerDatabaseContext,

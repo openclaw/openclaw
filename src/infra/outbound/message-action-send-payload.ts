@@ -60,8 +60,6 @@ export function applySendPayloadPartsToActionParams(
   if (parts.message || !parts.payload.presentation) {
     actionParams.message = parts.message;
   } else {
-    // Presentation-only gateway handlers distinguish an omitted body from an
-    // explicit empty body when deciding whether to render semantic fallback.
     delete actionParams.message;
   }
   actionParams.media = parts.mediaUrl;
