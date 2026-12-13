@@ -475,6 +475,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 : { authProfileId: options.configuredFallbackProfileId }),
               classifyResult,
               allowTransientCooldownProbe: options.allowTransientCooldownProbe,
+              releaseUnstartedProbe: options.releaseUnstartedProbe,
               isFinalFallbackAttempt: options.isFinalFallbackAttempt,
               isFallbackRetry,
               modelRoutingProvenance: runOptions.forceFallbackRetry

@@ -11,7 +11,7 @@ import type { FailoverReason } from "./failover/signal.js";
 import { isAgentHarnessPreflightError } from "./harness/errors.js";
 import type {
   ModelFallbackAuthRuntime,
-  ModelFallbackRunOptions,
+  ModelFallbackProbeOptions,
 } from "./model-fallback-attempt.js";
 import type { ModelFallbackDecisionParams } from "./model-fallback-observation.js";
 import type { ModelFallbackCandidate, ModelCandidate } from "./model-fallback.types.js";
@@ -67,7 +67,7 @@ export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
 
 export type CooldownProbeAttempt = {
   skipCandidate?: true;
-  runOptions?: Pick<ModelFallbackRunOptions, "allowTransientCooldownProbe">;
+  runOptions?: ModelFallbackProbeOptions;
   attemptedDuringCooldown: boolean;
   transientProbeProviderForAttempt: string | null;
   probeReservation?: ProbeAttemptReservation;
@@ -182,7 +182,12 @@ export async function prepareCooldownProbeAttempt(params: {
 
   if (decision.markProbe) {
     // Reserve with the cooldown decision before observers can yield to another turn.
-    state.probeReservation = markProbeAttempt(now, probeThrottleKey);
+    const reservation = markProbeAttempt(now, probeThrottleKey);
+    state.probeReservation = reservation;
+    state.runOptions = {
+      ...state.runOptions,
+      releaseUnstartedProbe: () => releaseProbeAttempt(reservation),
+    };
   }
   state.attemptedDuringCooldown = true;
   try {

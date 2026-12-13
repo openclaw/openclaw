@@ -80,8 +80,13 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
   );
 }
 
-export type ModelFallbackRunOptions = {
+export type ModelFallbackProbeOptions = {
   allowTransientCooldownProbe?: boolean;
+  /** Release this reservation only when execution stopped before provider dispatch. */
+  releaseUnstartedProbe?: () => void;
+};
+
+export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -251,7 +256,10 @@ export async function runFallbackAttempt<T>(
 > {
   // Only the initial attempt may own a result after caller cancellation.
   if (params.attempt > 1) {
-    params.abortSignal?.throwIfAborted();
+    if (params.abortSignal?.aborted) {
+      params.options?.releaseUnstartedProbe?.();
+      params.abortSignal.throwIfAborted();
+    }
     // Give the next candidate its own budget without replacing parent cancellation.
     renewAgentRunDeadline(params.attribution?.runId);
   }

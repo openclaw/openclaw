@@ -52,7 +52,10 @@ import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
-import { PreparedModelRuntimePublicationSupersededError } from "../prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -368,6 +371,16 @@ async function runEmbeddedAgentForSession(
               }
               throwIfAborted();
               return admitRuntime(configuredGeneration);
+            })
+            .catch((error: unknown) => {
+              // A refreshed generation may already have executed tools. Only the first
+              // acquisition can prove that this candidate never entered execution.
+              if (!refreshed && error instanceof PreparedModelRuntimeOwnerNotPublishedError) {
+                if (error.admissionBlocked) {
+                  params.releaseUnstartedProbe?.();
+                }
+              }
+              throw error;
             })
             .finally(() => {
               noteLaneTaskProgress();
