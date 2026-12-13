@@ -6,6 +6,9 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayInstallation } from "./systemd-scope.js";
+import * as serviceFiles from "./systemd-service-files.js";
+import * as systemdSystem from "./systemd-system.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
@@ -130,6 +133,29 @@ it.each(selectionCases)(
     await expect(findScope(profile, override)).resolves.toEqual(found !== false ? selected : null);
   },
 );
+
+it("keeps the selected user unit but checks its current system name before writes", async () => {
+  const legacy = "openclaw-work";
+  const current = "openclaw-gateway-work";
+  const env = { HOME, OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: legacy };
+  files = [userPath(legacy), userPath(current), systemPath(current)];
+  vi.spyOn(serviceFiles, "readSystemdServiceExecStart").mockImplementation(async (_, options) => ({
+    environment: { HOME, OPENCLAW_PROFILE: "work" },
+    programArguments: ["/usr/bin/node", import.meta.filename, "gateway"],
+    sourcePath: options?.systemdReadTarget?.unitPath,
+  }));
+  await expect(findSystemdGatewayInstallation(env)).resolves.toMatchObject({
+    kind: "dueling",
+    user: { unitPath: userPath(legacy) },
+    system: { unitPath: systemPath(current) },
+  });
+  const check = vi.spyOn(systemdSystem, "assertNoSystemSystemdOwnership").mockResolvedValue();
+  await assertNoSystemGatewayOwnership(env);
+  expect(check.mock.calls.map(([unit]) => unit).sort()).toEqual([
+    `${current}.service`,
+    `${legacy}.service`,
+  ]);
+});
 
 const skippedUnit: SystemdServiceAccountMismatch = {
   unitName: "company-gateway.service",

@@ -17,7 +17,12 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { GATEWAY_SERVICE_KIND, isGatewayServiceEnv, NODE_SERVICE_KIND } from "./constants.js";
+import {
+  GATEWAY_SERVICE_KIND,
+  isGatewayServiceEnv,
+  NODE_SERVICE_KIND,
+  resolveGatewaySystemdServiceNameCandidates,
+} from "./constants.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import {
@@ -198,6 +203,16 @@ export function resolveSystemdTemplateInstanceName(
   return `${template}@${instance}.service`;
 }
 
+export function systemdGatewayOwnershipUnits(env: GatewayServiceEnv, selected: string): string[] {
+  if (isNamedProfile(env) && env.OPENCLAW_SERVICE_KIND?.trim() !== NODE_SERVICE_KIND) {
+    const [current, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
+    if (legacy && selected === `${legacy}.service`) {
+      return [`${current}.service`, selected];
+    }
+  }
+  return [selected];
+}
+
 export async function assertNoSystemGatewayOwnership(
   env: GatewayServiceEnv,
   timeoutMs?: number,
@@ -205,7 +220,17 @@ export async function assertNoSystemGatewayOwnership(
   if (env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return;
   }
-  await assertNoSystemSystemdOwnership(`${resolveSystemdServiceName(env)}.service`, timeoutMs);
+  const now = getServiceInspectionClock();
+  const deadline = timeoutMs && timeoutMs > 0 ? now() + timeoutMs : undefined;
+  for (const unit of systemdGatewayOwnershipUnits(
+    env,
+    `${resolveSystemdServiceName(env)}.service`,
+  )) {
+    await assertNoSystemSystemdOwnership(
+      unit,
+      deadline === undefined ? timeoutMs : Math.max(1, deadline - now()),
+    );
+  }
 }
 
 export async function admitUserUnitActivationPastUnverifiableOwnership(
@@ -546,17 +571,19 @@ export async function findSystemdGatewayInstallation(
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
       const user = await findSystemdGatewayScope(env, "user");
-      const system = await findSystemdGatewayScope(env, "system", options, !user);
-      if (user) {
+      if (!user) {
+        const system = await findSystemdGatewayScope(env, "system", options);
+        return system ? { kind: "system", system } : { kind: "none" };
+      }
+      const units = systemdGatewayOwnershipUnits(env, user.unitName);
+      for (const unit of units) {
+        const peer = units.length === 1 ? env : { ...env, OPENCLAW_SYSTEMD_UNIT: unit };
+        const system = await findSystemdGatewayScope(peer, "system", options, false);
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
           return { kind: "dueling", user, system };
         }
-        return { kind: "user", user };
       }
-      if (system) {
-        return { kind: "system", system };
-      }
-      return { kind: "none" };
+      return { kind: "user", user };
     },
   );
 }

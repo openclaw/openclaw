@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
 import { resolvePinnedDaemonRuntimePath } from "../../daemon/runtime-paths.js";
 import {
+  ServiceOwnershipRefusalError,
   formatServiceInspectionReason,
   ServiceStartRefusalError,
   type ServiceInspectionReason,
@@ -359,7 +360,11 @@ export function readGatewayServiceStateForUpdate(
         env: resolveUpdateServiceHeapEnv(state.env, env, state.command?.programArguments),
       }))
       .catch((error: unknown) => {
-        if (error instanceof ServiceStartRefusalError) {
+        if (
+          error instanceof ServiceStartRefusalError ||
+          (error instanceof ServiceOwnershipRefusalError &&
+            error.reason === "systemd-competing-managers")
+        ) {
           throw new GatewayServiceUpdateOwnershipError(
             error.message,
             error,
@@ -422,7 +427,8 @@ export async function readManagedGatewayServiceForUpdate(
       if (
         hasCommandProcessCleanupError(error) ||
         (error instanceof GatewayServiceUpdateOwnershipError &&
-          error.cause instanceof ServiceStartRefusalError)
+          (error.cause instanceof ServiceStartRefusalError ||
+            error.cause instanceof ServiceOwnershipRefusalError))
       ) {
         throw error;
       }

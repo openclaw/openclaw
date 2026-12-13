@@ -31,7 +31,7 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 import { execSystemctlUser, readSystemctlDetail } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import { assertNoSystemGatewayOwnership, systemdGatewayOwnershipUnits } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -254,7 +254,9 @@ export async function readSystemdDefinitionMutationCapability(
         options?.systemdReadTarget?.unitName ?? path.basename(resolveSystemdUnitPath(env));
       const { environment = env, ...readOptions } = options ?? {};
       const names =
-        selected === "openclaw-gateway.service" ? [selected, "openclaw.service"] : [selected];
+        selected === "openclaw-gateway.service"
+          ? [selected, "openclaw.service"]
+          : systemdGatewayOwnershipUnits(env, selected);
       const budget =
         options?.timeoutMs && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
           ? options.timeoutMs
@@ -272,6 +274,8 @@ export async function readSystemdDefinitionMutationCapability(
         }
         return value;
       };
+      const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
+      let unverifiedOwnership = false;
       for (const name of names) {
         try {
           await assertNoSystemSystemdOwnership(
@@ -288,34 +292,23 @@ export async function readSystemdDefinitionMutationCapability(
           if (owned) {
             return { kind: "sealed", reason: "system-owned" };
           }
-          const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
           if (!options?.requireLoaded || !isSystemSystemdOwnershipError(error)) {
             return unverified;
           }
-          const loaded = await inspect(env, environment, {
-            ...readOptions,
-            timeoutMs: remaining(),
-            requireLoaded: true,
-          }).then(
-            (inspection) => inspection.capability,
-            (inspectionError: unknown) => {
-              if (hasCommandProcessCleanupError(inspectionError)) {
-                throw inspectionError;
-              }
-              return undefined;
-            },
-          );
-          return loaded?.kind === "writable" ? loaded : unverified;
+          unverifiedOwnership = true;
         }
       }
       try {
-        return (await inspect(env, environment, { ...readOptions, timeoutMs: remaining() }))
-          .capability;
+        const { capability } = await inspect(env, environment, {
+          ...readOptions,
+          timeoutMs: remaining(),
+        });
+        return unverifiedOwnership && capability.kind !== "writable" ? unverified : capability;
       } catch (error) {
         if (hasCommandProcessCleanupError(error)) {
           throw error;
         }
-        return { kind: "unknown", reason: "inspection-failed" };
+        return unverifiedOwnership ? unverified : { kind: "unknown", reason: "inspection-failed" };
       }
     },
   );
