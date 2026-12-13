@@ -40,6 +40,8 @@ const representativeCorpusIds = new Set([
   "patterns-claude-cli-session-limit",
   "patterns-claude-cli-plain-limit",
   "patterns-claude-cli-five-hour-limit",
+  "claude-code-session-limit-reset",
+  "claude-code-model-limit-dated-reset",
   "retry-429-insufficient-quota-short",
   "billing-cloudflare-521",
   "retry-http-500",

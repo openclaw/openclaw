@@ -40,6 +40,15 @@ export const rateLimitOverloadCases = [
       status: 402,
     },
     { id: "billing-http402-rate-limit", message: "HTTP 402 Payment Required: rate limit exceeded" },
+    {
+      id: "claude-code-session-limit-reset",
+      message: "You've hit your session limit · resets 12:10am (Asia/Dhaka)",
+    },
+    {
+      id: "claude-code-model-limit-dated-reset",
+      message:
+        "You've hit your Fable limit · resets Dec 6 at 4am (Europe/Amsterdam). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+    },
   ]),
   ...messageRows(patternsSource, reason("rate_limit"), [
     {
