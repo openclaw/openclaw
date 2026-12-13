@@ -59,19 +59,18 @@ private struct ChatWorkspaceConflictSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let paths = self.conflict.paths.prefix(5)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 8) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(paths.enumerated()), id: \.offset) { index, path in
+                            ForEach(self.conflict.paths.indices, id: \.self) { index in
                                 if index > 0 { Divider().padding(.leading, 50) }
-                                self.pathRow(path)
+                                self.pathRow(self.conflict.paths[index])
                             }
                         }
                         .chatSectionSurface()
-                        Text(verbatim: Self.footer(remaining: self.conflict.totalCount - paths.count))
+                        Text("Local versions were kept for these paths. Other cloud changes were applied.")
                             .font(OpenClawChatTypography.settingsFootnote)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -94,7 +93,7 @@ private struct ChatWorkspaceConflictSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 OpenClawSheetCloseItem(identifier: "chat-workspace-conflict-close") { self.dismiss() }
-                ToolbarItem(placement: .principal) { self.header(count: self.conflict.totalCount) }
+                ToolbarItem(placement: .principal) { self.header }
             }
         }
         .openClawSheetHeaderEdge()
@@ -105,13 +104,11 @@ private struct ChatWorkspaceConflictSheet: View {
         .accessibilityIdentifier("chat-workspace-conflict-sheet")
     }
 
-    private func header(count: Int) -> some View {
+    private var header: some View {
         VStack(spacing: 1) {
             Text("Conflicts")
                 .font(OpenClawChatTypography.headline)
-            Text(verbatim: count == 1 ? String(localized: "1 path") : String(
-                format: String(localized: "%lld paths"),
-                count))
+            Text(verbatim: self.conflict.pathSummary)
                 .font(OpenClawChatTypography.caption)
                 .foregroundStyle(OpenClawChatTheme.muted)
                 .monospacedDigit()
@@ -136,17 +133,6 @@ private struct ChatWorkspaceConflictSheet: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 13)
         .frame(minHeight: 44)
-    }
-
-    private static let kept = String(
-        localized: "Local versions were kept for these paths; other cloud changes were applied.")
-
-    static func footer(remaining: Int) -> String {
-        switch remaining {
-        case 0: self.kept
-        case 1: String(format: String(localized: "+1 more path. %@"), self.kept)
-        default: String(format: String(localized: "+%lld more paths. %@"), remaining, self.kept)
-        }
     }
 }
 #endif

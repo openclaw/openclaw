@@ -1,3 +1,4 @@
+import Foundation
 import OpenClawKit
 
 struct ChatWorkspaceConflict {
@@ -6,6 +7,14 @@ struct ChatWorkspaceConflict {
     let paths: [String]
     let totalCount: Int
     let stagedResultRef: String
+
+    var pathSummary: String {
+        if self.paths.count < self.totalCount {
+            return String(format: String(localized: "%lld of %lld paths reported"), self.paths.count, self.totalCount)
+        }
+        return self.totalCount == 1 ? String(localized: "1 path") :
+            String(format: String(localized: "%lld paths"), self.totalCount)
+    }
 
     init?(_ message: OpenClawChatMessage) {
         guard message.role == "custom", message.customType == Self.customType,

@@ -15,6 +15,7 @@ final class ChatWorkspaceConflictTests: XCTestCase {
             let conflict = try XCTUnwrap(ChatWorkspaceConflict(row))
             XCTAssertEqual(conflict.paths, ["docs/index.md", "src/calendar.ts"])
             XCTAssertEqual(conflict.totalCount, 8)
+            XCTAssertEqual(conflict.pathSummary, "2 of 8 paths reported")
             XCTAssertEqual(conflict.stagedResultRef, "refs/openclaw/worker-results/calendar")
         }
 
