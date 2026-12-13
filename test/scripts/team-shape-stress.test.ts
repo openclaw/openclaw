@@ -1152,6 +1152,7 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
     churnMs: 6_000,
     operatorModelPolicy: false,
     workerHeapSnapshot: false,
+    memoryLimitBytes: null,
   });
   expect(
     parseStressOptions(["--output", "/unused", "--smoke-seconds", "1", "--agents", "8"]),
@@ -1181,7 +1182,24 @@ it("requires ten-minute evidence windows and marks explicit short runs as smoke"
       "2",
     ]),
   ).toMatchObject({ pairs: 3, aaPairs: 2 });
+  const heapPreload = fileURLToPath(
+    new URL("../../scripts/perf/sre-heap-ballast-preload.mjs", import.meta.url),
+  );
+  expect(
+    parseStressOptions([
+      "--output",
+      "/unused",
+      "--gateway-preload",
+      heapPreload,
+      "--memory-limit-mib",
+      "4096",
+    ]),
+  ).toMatchObject({ memoryLimitBytes: 4 * 1024 ** 3 });
   for (const args of [
+    ["--output", "/unused", "--gateway-preload", heapPreload],
+    ["--output", "/unused", "--memory-limit-mib", "0"],
+    ["--output", "/unused", "--memory-limit-mib", "1.5"],
+    ["--output", "/unused", "--memory-limit-mib", "9007199254740991"],
     [],
     ["--output"],
     ["--output", "/unused", "--unknown"],

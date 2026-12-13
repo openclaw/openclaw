@@ -3475,6 +3475,7 @@ if (values["default-state-dir"] && path.basename(root) !== ".openclaw") {
 }
 const env = {
   ...createGatewayBenchEnv(path.join(root, "home"), configPath, { startupTrace: false }),
+  OPENCLAW_MANAGED_MEMORY_SCOPE: process.env.OPENCLAW_MANAGED_MEMORY_SCOPE,
   ...(values["default-state-dir"]
     ? { OPENCLAW_HOME: path.dirname(root), OPENCLAW_STATE_DIR: undefined }
     : { OPENCLAW_STATE_DIR: root }),

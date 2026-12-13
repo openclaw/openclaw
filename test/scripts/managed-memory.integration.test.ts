@@ -9,6 +9,60 @@ import { hasSemanticTestBackend } from "./native-boundary-fixture.js";
 
 const available = process.platform === "linux" && hasSemanticTestBackend();
 
+it.runIf(available).for([false, true])(
+  "keeps measurement IPC inside the fresh scope and joins it (cancel: %s)",
+  { timeout: 20_000 },
+  async (cancel, { signal }) => {
+    const abort = new AbortController();
+    const leaf = [
+      "const {requireDedicatedHeapBoundary}=await import(" +
+        JSON.stringify(
+          new URL("../../scripts/perf/team-shape-heap-containment.ts", import.meta.url).href,
+        ) +
+        ");",
+      "requireDedicatedHeapBoundary();",
+      "process.on('message',m=>{if(m==='start')process.send('started');if(m==='stop'){process.disconnect();}});",
+    ].join("\n");
+    const driver = [
+      "const {spawn}=await import('node:child_process');",
+      "const child=spawn(process.execPath,['--input-type=module','-e'," +
+        JSON.stringify(leaf) +
+        "],{stdio:['ignore','inherit','inherit','ipc']});",
+      "child.on('message',m=>{if(m!=='started')process.exitCode=3;console.log('ipc-contained');" +
+        (cancel ? "" : "child.send('stop');") +
+        "});",
+      "child.on('exit',code=>{process.exitCode=code??1;});child.send('start');",
+    ].join("\n");
+    let unit = "";
+    let output = "";
+    const result = runManagedCommand({
+      bin: process.execPath,
+      args: ["--input-type=module", "-e", driver],
+      memoryLimitBytes: 256 * 1024 ** 2,
+      timeoutMs: 10_000,
+      signal: AbortSignal.any([signal, abort.signal]),
+      onMemoryScope(value) {
+        unit = value;
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      onReady(child) {
+        child.stdout!.on("data", (chunk) => {
+          output += String(chunk);
+          if (cancel && output.includes("ipc-contained")) abort.abort();
+        });
+      },
+    });
+    if (cancel) await expect(result).rejects.toMatchObject({ code: "ABORT_ERR" });
+    else expect(await result).toBe(0);
+    expect(output).toContain("ipc-contained");
+    const state = spawnSync("systemctl", ["--user", "show", "--property=LoadState", unit], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    expect(state.stdout).toContain("LoadState=not-found");
+  },
+);
+
 it.runIf(available)(
   "contains aggregate native allocations and joins the whole cgroup after OOM",
   async ({ signal }) => {

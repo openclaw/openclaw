@@ -81,6 +81,7 @@ export function parseStressOptions(args: string[]) {
       "fixture-only": { type: "boolean" },
       "operator-model-policy": { type: "boolean" },
       "gateway-preload": { type: "string" },
+      "memory-limit-mib": { type: "string" },
       "worker-heap-snapshot": { type: "boolean" },
       "knowledge-worker-heap": { type: "boolean" },
       "worktree-tool-churn": { type: "boolean" },
@@ -134,6 +135,22 @@ export function parseStressOptions(args: string[]) {
   if (port > 65535) {
     throw new Error("--port must be between 40000 and 65535");
   }
+  const memoryLimitBytes = values["memory-limit-mib"]
+    ? integer("memory-limit-mib", 1) * 1024 ** 2
+    : null;
+  if (memoryLimitBytes !== null && !Number.isSafeInteger(memoryLimitBytes)) {
+    throw new Error("--memory-limit-mib exceeds the safe byte range");
+  }
+  const gatewayPreload = values["gateway-preload"]
+    ? realpathSync(values["gateway-preload"])
+    : undefined;
+  if (
+    !values.help &&
+    gatewayPreload === fileURLToPath(new URL("./sre-heap-ballast-preload.mjs", import.meta.url)) &&
+    memoryLimitBytes === null
+  ) {
+    throw new Error("heap-limit requires --memory-limit-mib and a Linux systemd user manager");
+  }
   return {
     base: values.base ? path.resolve(values.base) : undefined,
     candidate: path.resolve(values.candidate),
@@ -158,7 +175,8 @@ export function parseStressOptions(args: string[]) {
     mode: values.mode,
     fixtureOnly: values["fixture-only"] ?? false,
     operatorModelPolicy: values["operator-model-policy"] ?? false,
-    gatewayPreload: values["gateway-preload"] ? path.resolve(values["gateway-preload"]) : undefined,
+    gatewayPreload,
+    memoryLimitBytes,
     workerHeapSnapshot: values["worker-heap-snapshot"] ?? false,
     knowledgeWorkerHeap: values["knowledge-worker-heap"] ?? false,
     worktreeToolChurn: values["worktree-tool-churn"] ?? false,
@@ -202,6 +220,7 @@ const noFault = (options: Record<string, unknown>) =>
   options.execIoStorm === false;
 const shapeFields = [
   "durationMs",
+  "memoryLimitBytes",
   "clients",
   "runs",
   "sessions",
@@ -445,13 +464,14 @@ async function freePort(excluded: Set<number>) {
   throw new Error("No free loopback port >=40000 found");
 }
 
-async function command(args: string[], logPath: string) {
+async function command(args: string[], logPath: string, memoryLimitBytes?: number) {
   const fd = openSync(logPath, "wx", 0o600);
   try {
     const exit = await runManagedCommand({
       bin: process.execPath,
       args,
       cwd: root,
+      memoryLimitBytes,
       stdio: ["ignore", fd, fd],
     });
     if (exit !== 0) {
@@ -470,6 +490,7 @@ async function main() {
   [--minutes 10 --pairs 2 --clients 65 --runs 4 --sessions 10800 --agents 4 --plugins 40]
   [--mode both|timing|allocation|retention --poll-ms 25000 --list-weight 16 --round-ms 60000 --churn-ms 6000]
   [--warmup-ms 60000 --seed 1711 --transcript-mib 128]
+  [--memory-limit-mib N: contain each measurement and its descendants; required for heap-limit]
   [--aa-pairs 0: insert a baseline/baseline control after each of the first N pairs]
   [--operator-model-policy --auth-availability-storm --oldgen-workload]
   [--operator-token-auth: authenticated operators via Gateway token auth (needed on current main)]
@@ -565,6 +586,11 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         "team-shape-stress-loader.mjs",
         "team-shape-stress-telemetry.ts",
         "team-shape-sre.ts",
+        "team-shape-heap-containment.ts",
+        "sre-heap-ballast-preload.mjs",
+        "sre-root-leak-preload.mjs",
+        "../lib/managed-memory.mts",
+        "../lib/managed-memory-launcher.mts",
         "team-shape-usability-targets.ts",
         "transcript-broadcast-measure.ts",
         "2312-oldgen-fixture.ts",
@@ -727,6 +753,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             ...(mode === "retention" ? ["--team-stress-retention-sampling"] : []),
           ],
           path.join(options.output, `${runName}.log`),
+          options.memoryLimitBytes ?? undefined,
         );
         const outputs = readdirSync(state).filter((name) => name.startsWith("broadcast-measure-"));
         if (outputs.length !== 1) {
