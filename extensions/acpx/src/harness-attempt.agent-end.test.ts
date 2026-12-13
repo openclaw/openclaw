@@ -5656,4 +5656,53 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
     expect(agentEnd).toHaveBeenCalledOnce();
   });
+
+  const noEffects = {
+    didSendViaMessagingTool: false,
+    acceptedSessionSpawns: [],
+    successfulCronAdds: 0,
+    toolCallCount: 1,
+  };
+
+  it.each([
+    { effect: "sent a message elsewhere", facts: { didSendViaMessagingTool: true } },
+    {
+      effect: "spawned a session",
+      facts: { acceptedSessionSpawns: [{ runId: "child-run", childSessionKey: "child" }] },
+    },
+    { effect: "added an automation", facts: { successfulCronAdds: 1 } },
+  ])("keeps the reply instead of revising after the turn $effect", async ({ facts }) => {
+    replyStream("Done.");
+    toolsMock.close.mockResolvedValue({ ...noEffects, ...facts });
+    const { agentEnd } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("still revises after a turn that only read", async () => {
+    replyStream("Draft answer.");
+    toolsMock.close.mockResolvedValue(noEffects);
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+  });
+
+  it("does not ask the hook to review the failed-tool notice", async () => {
+    failedToolStream();
+    const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runToolsTurn();
+
+    expect(beforeFinalize).not.toHaveBeenCalled();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual([
+      "Fixture ACP reported a failed tool operation and did not return an answer.",
+    ]);
+  });
 });
