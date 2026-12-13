@@ -283,15 +283,14 @@ export async function requeueWhatsAppQuestion(
       monitor.start();
       if (!restart) {
         await handler(inbound("note", "The delivery is Thursday."));
-        const receipt = `${"a".repeat(1_500)}omitted-middle${"z".repeat(1_000)} Bring the receipt.`;
-        const folded = inbound("receipt", `Dock 6\n${receipt}`);
-        folded.group = {
-          ...folded.group,
-          batchedMessages: [
-            { id: "dock", body: "Dock 6" },
-            { id: "receipt", body: receipt },
-          ],
-        };
+        const batchedMessages = [
+          { id: "dock", body: `Dock 6 ${"d".repeat(500)}` },
+          { id: "manifest", body: "a".repeat(1_000) },
+          { id: "gate", body: "omitted-middle" },
+          { id: "receipt", body: `${"z".repeat(1_000)} Bring the receipt.` },
+        ];
+        const folded = inbound("receipt", batchedMessages.map((part) => part.body).join("\n"));
+        folded.group = { ...folded.group, batchedMessages };
         await handler(folded);
         await monitor.admit({
           message: {
@@ -311,6 +310,7 @@ export async function requeueWhatsAppQuestion(
       expect(text).not.toContain("omitted-middle");
       if (restart) {
         await handler(inbound("dock", "Dock 7", "111", true));
+        await handler(inbound("gate", "Use gate B.", "111", true));
         await handler(inbound("note", "The delivery is Friday.", "111", true));
         await handler(inbound("note", "The delivery is Saturday.", "222", true));
       }

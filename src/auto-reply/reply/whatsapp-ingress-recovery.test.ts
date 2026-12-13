@@ -104,8 +104,9 @@ describe("WhatsApp ingress recovery into model input", () => {
       expect(prompts[0]).toContain("Which day @123?");
       expect(prompts[0]).toContain("Dock 7");
       expect(prompts[0]).toContain("…[omitted]…");
+      expect(prompts[0]).toContain("Use gate B.");
       expect(prompts[0]).toContain("Bring the receipt.");
-      expect(prompts[0]).not.toMatch(/Thursday|Saturday|Dock 6/);
+      expect(prompts[0]).not.toMatch(/Thursday|Saturday|Dock 6|omitted-middle/);
     } finally {
       clearFollowupQueue(key, "reset");
     }
