@@ -1305,6 +1305,26 @@ describe("delivery-queue recovery", () => {
     // Retained legacy mirror metadata never selects destination history on replay.
     expect(deliverInput).not.toHaveProperty("mirror");
   });
+  it.each([false, true])(
+    "recovers a queued send without restoring a receipt source (legacy field: %s)",
+    async (legacyField) => {
+      const source = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "old" };
+      const session = {
+        key: source.sessionKey,
+        agentId: source.agentId,
+        ...(legacyField ? { messageActionSource: source } : {}),
+      };
+      const id = await enqueue({ session: { key: source.sessionKey, agentId: source.agentId } });
+      setQueuedEntryState(tmpDir(), id, { retryCount: 0, session });
+      await recover({ deliver });
+      expect(deliver).toHaveBeenCalledOnce();
+      const delivery = mockCallRecord(deliver);
+      expect(delivery).not.toHaveProperty("messageActionSource");
+      expect(delivery.session).toEqual({ key: source.sessionKey, agentId: source.agentId });
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+    },
+  );
+
   it("continues past high-backoff entries and recovers ready entries behind them", async () => {
     const now = Date.now();
     const blockedId = await enqueue({ payloads: [{ text: "blocked" }] });

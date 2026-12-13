@@ -303,15 +303,6 @@ export async function executeSendAction(params: SendActionParams): Promise<{
       ? materializeMessagePresentationFallback({ payload: corePayload, text: params.message })
       : params.message;
   const deliveredPayloads: NormalizedOutboundPayload[] = [];
-  const { agentId, sessionKey, sessionId } = {
-    agentId: params.ctx.agentId,
-    sessionKey: params.ctx.input.sessionKey,
-    sessionId: params.ctx.input.sessionId,
-  };
-  const messageActionSource =
-    channelPlugin.actions?.forwardMessageActionSource && agentId && sessionKey && sessionId
-      ? { agentId, sessionKey, sessionId }
-      : undefined;
   const result = await sendMessage({
     cfg: params.ctx.cfg,
     to: params.to,
@@ -319,7 +310,10 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
-    session: messageActionSource ? { ...producerSession, messageActionSource } : producerSession,
+    session: producerSession,
+    messageActionSource: channelPlugin.actions?.forwardMessageActionSource
+      ? params.ctx.input.messageActionSource
+      : undefined,
     mediaUrl: params.mediaUrl || undefined,
     mediaUrls: params.mediaUrls,
     buffer: params.buffer,

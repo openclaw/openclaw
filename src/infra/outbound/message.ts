@@ -61,6 +61,7 @@ type MessageSendParams = Pick<
   | "runId"
   | "executionIdentityToken"
   | "gatewayClientScopes"
+  | "messageActionSource"
   | "gifPlayback"
   | "forceDocument"
   | "accountId"
@@ -368,6 +369,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         channel,
         to: resolvedTarget.to,
         session: outboundSession,
+        messageActionSource: params.messageActionSource,
         runId: params.runId,
         executionIdentityToken: params.executionIdentityToken,
         gatewayClientScopes: params.gatewayClientScopes,

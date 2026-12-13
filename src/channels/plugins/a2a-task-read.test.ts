@@ -137,7 +137,7 @@ function fixture(taskIdOverride?: string) {
   };
 }
 
-async function sendThroughCore(ctx: ChannelMessageActionContext) {
+async function sendThroughCore(ctx: ChannelMessageActionContext, attested = true) {
   const result = await runMessageAction({
     cfg: ctx.cfg,
     action: "send",
@@ -145,6 +145,10 @@ async function sendThroughCore(ctx: ChannelMessageActionContext) {
     agentId: ctx.agentId ?? undefined,
     sessionKey: ctx.sessionKey ?? undefined,
     sessionId: ctx.sessionId ?? undefined,
+    messageActionSource:
+      attested && ctx.agentId && ctx.sessionKey && ctx.sessionId
+        ? { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId }
+        : undefined,
     defaultAccountId: ctx.accountId ?? undefined,
     gatewayOwnedDelivery: true,
     skipQueue: true,
@@ -341,6 +345,14 @@ describe("A2A task reads through real host action admission", () => {
         agentId: f.context.agentId ?? undefined,
         sessionKey: f.context.sessionKey ?? undefined,
         sessionId: f.context.sessionId ?? undefined,
+        messageActionSource:
+          f.context.agentId && f.context.sessionKey && f.context.sessionId
+            ? {
+                agentId: f.context.agentId,
+                sessionKey: f.context.sessionKey,
+                sessionId: f.context.sessionId,
+              }
+            : undefined,
         defaultAccountId: "default",
         gatewayOwnedDelivery: true,
         skipQueue: true,
@@ -409,6 +421,20 @@ describe("A2A task reads through real host action admission", () => {
       "SendMessage receipt",
     );
     expect(f.methods).toEqual(["SendMessage"]);
+  });
+
+  it("delivers a complete but unattested sender tuple without granting or retaining read authority", async () => {
+    const f = fixture();
+    await expect(sendThroughCore(f.context)).resolves.toMatchObject({
+      details: { readAvailable: true },
+    });
+    await expect(sendThroughCore(f.context, false)).resolves.toMatchObject({
+      details: { readAvailable: false },
+    });
+    await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
+      "SendMessage receipt",
+    );
+    expect(f.methods).toEqual(["SendMessage", "SendMessage"]);
   });
 
   it("honors message_sending cancellation before A2A I/O and does not grant a receipt", async () => {

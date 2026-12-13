@@ -53,6 +53,7 @@ export type MessageActionInput = Pick<
   | "runId"
   | "executionIdentityToken"
   | "gatewayClientScopes"
+  | "messageActionSource"
   | "mediaAccess"
   | "deps"
   | "preparedMessageId"

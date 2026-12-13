@@ -156,6 +156,7 @@ export function resolveTrustedMessageActionToolContext(params: {
       sourceReplyFinal: boolean | undefined;
       sourceReplyToolCallId: string | undefined;
       runtimeAgentId: string | undefined;
+      messageActionSource?: { agentId: string; sessionKey: string; sessionId: string };
       messageActionAuthorization?: MessageActionAuthorization;
       messageActionConfig?: OpenClawConfig;
     } & ReturnType<typeof selectMessageActionRequesterIdentity>)
@@ -223,6 +224,16 @@ export function resolveTrustedMessageActionToolContext(params: {
     sourceReplyFinal: messageActionContext.sourceReplyFinal,
     sourceReplyToolCallId: messageActionContext.sourceReplyToolCallId,
     runtimeAgentId: identityAgentId,
+    ...(messageActionAuthorization?.sessionId &&
+    messageActionAuthorization.sessionId === messageActionContext.sessionId
+      ? {
+          messageActionSource: {
+            agentId: identityAgentId,
+            sessionKey: identity.sessionKey.trim(),
+            sessionId: messageActionAuthorization.sessionId,
+          },
+        }
+      : {}),
     messageActionAuthorization,
     messageActionConfig: messageActionAuthorization?.scheduled
       ? readMessageActionInvocationConfig(messageActionContext.turnCapability)

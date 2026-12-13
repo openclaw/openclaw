@@ -100,6 +100,42 @@ describe("stageAndEnqueueOutboundDelivery", () => {
     });
   });
 
+  it("keeps the live receipt source out of the queue snapshot", async () => {
+    const source = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "live" };
+    spool.stageQueuePayloadMedia.mockResolvedValueOnce({
+      status: "staged",
+      payloads,
+      artifacts: [],
+    });
+    storage.enqueueDelivery.mockResolvedValueOnce("queued");
+    await expect(
+      enqueue(undefined, {
+        messageActionSource: source,
+        session: { key: source.sessionKey, agentId: source.agentId },
+      }),
+    ).resolves.toMatchObject({ created: true });
+    const queued = storage.enqueueDelivery.mock.calls[0]![0];
+    expect(queued).not.toHaveProperty("messageActionSource");
+    expect(queued.session).toEqual({ key: source.sessionKey, agentId: source.agentId });
+  });
+
+  it("never restores a receipt source from reused queue custody", () => {
+    const source = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "old" };
+    const entry = {
+      id: "shared-intent",
+      ...counters,
+      channel: "matrix",
+      to: "original",
+      preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+      messageActionSource: source,
+    };
+    const restored = restoreQueuedDeliveryCustody(
+      { cfg: {}, channel: "matrix", to: "new", payloads, messageActionSource: source },
+      entry,
+    );
+    expect(restored).toMatchObject({ to: "original", messageActionSource: undefined });
+  });
+
   it.each(["checkpoint", "staging"])(
     "waits for %s before reading/enqueueing stable custody",
     async (gate) => {

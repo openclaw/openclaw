@@ -161,9 +161,9 @@ export const sendHandlers: GatewayRequestHandlers = {
       authority: messageAuthority,
       assertNewInputAllowed: assertClientUploadAllowed,
       replayResults: !mayReadA2a && !scopedRead && messageAuthority.assertReadCurrent === undefined,
-      resolveChannel: async (requestChannel) => {
+      resolveChannel: async (requestedChannel) => {
         const resolved = await resolveRequestedChannel({
-          requestChannel,
+          requestChannel: requestedChannel,
           unsupportedMessage: (input) => `unsupported channel: ${input}`,
           context,
           config: trustedContext.messageActionConfig,
@@ -332,6 +332,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 conversationReadOrigin,
                 sessionKey,
                 sessionId: normalizeOptionalString(request.sessionId),
+                messageActionSource: trustedContext.messageActionSource,
                 inboundEventKind,
                 agentId,
                 mediaAccess,
