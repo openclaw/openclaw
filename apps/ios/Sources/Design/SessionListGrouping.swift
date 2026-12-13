@@ -201,7 +201,9 @@ enum SessionListGrouping {
         if members.contains(where: { needsApproval($0) || self.isUnseenFailure($0) }) { return .group(.needsYou) }
         if members.contains(where: self.isWorking) { return .group(.working) }
         let session = family.session
-        if session.pinned != true, groupByProject, let project = ChatSessionSidebarModel.projectIdentity(for: session) {
+        if session.pinned != true, groupByProject,
+           let project = ChatSessionSidebarModel.projectIdentity(for: session, preferDeviceFolder: true)
+        {
             return .project(project)
         }
         return self.placement(session, needsApproval: false)

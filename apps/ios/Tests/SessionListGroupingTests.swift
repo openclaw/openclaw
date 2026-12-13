@@ -156,6 +156,7 @@ struct SessionListGroupingTests {
           "spawnedWorkspaceDir":"/stale/workspace"
         }
         """#.utf8))
+        #expect(ChatSessionSidebarModel.projectIdentity(for: session)?.name == "old-repo")
         let sections = SessionListGrouping.sections(
             [session], knownCategories: [], needsApproval: { _ in false }, groupByProject: true)
         #expect(Self.layout(sections) == ["project existing: device-chat"])
