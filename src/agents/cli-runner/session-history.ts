@@ -246,12 +246,15 @@ export async function prepareCliSessionHistoryInput(
         continue;
       }
       const at = end - caption.reference.length;
+      const limit = oversized ? Math.floor(tailBudget / 2) : tailBudget;
+      if (oversized && tailRaw.length - at > limit) {
+        continue;
+      }
       firstReference = at;
       if (caption.content === IMAGE_ATTACHMENT_MARKER) {
         continue;
       }
       const size = tailRaw.length + caption.content.length + 1;
-      const limit = oversized ? Math.floor(tailBudget / 2) : tailBudget;
       if (size > limit && size - at + truncationMarker.length + 1 > limit) {
         oversized ??= { index: i, fromEnd: tailRaw.length - at };
         continue;
