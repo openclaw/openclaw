@@ -47,7 +47,12 @@ import type { MessageActionDetails } from "./chat-message-markdown.types.ts";
 import { GroupMessageReactions } from "./chat-message-reaction-chips-view.tsx";
 import { messageReactionOptions } from "./chat-message-reaction-model.ts";
 import { ChatSendStatus, ChatSteerNow, ChatSteerRow } from "./chat-message-send-status-view.tsx";
-import { StreamGroupParts } from "./chat-message-stream-view.tsx";
+import {
+  prepareStreamBubble,
+  StreamGroupParts,
+  type StreamGroupOptions,
+  type StreamGroupPart,
+} from "./chat-message-stream-view.tsx";
 import type { AssistantMessageDisclosure } from "./chat-message-text-view.tsx";
 import { MessageMeta } from "./chat-message-timestamp-view.tsx";
 import {
@@ -106,7 +111,47 @@ function RowReactions(props: {
   );
 }
 
+export function FrameReply(props: {
+  part: MessageGroupData | Extract<StreamGroupPart, { kind: "stream" }>;
+  shell: MessageGroupData;
+  streamOptions: StreamGroupOptions;
+  groupOptions: (group: MessageGroupData) => NativeMessageGroupOptions;
+  footerReactionMessageKey?: string;
+}) {
+  const reply = createMemo(() => {
+    const part = props.part;
+    if (part.kind === "stream") {
+      const live = prepareStreamBubble(part, props.streamOptions);
+      return {
+        live,
+        group: props.shell,
+        item: { key: live.key, message: live.source.message, hasVisibleContent: true },
+        options: live.options,
+      };
+    }
+    return {
+      group: part,
+      item: part.messages[0]!,
+      options: {
+        ...resolveFileLinkOwnerOptions(part, props.groupOptions(part)),
+        isForwarded: hasForwardedSource(part),
+      },
+    };
+  });
+  return (
+    <PreparedMessage
+      group={reply().group}
+      item={reply().item}
+      index={0}
+      options={reply().options}
+      live={reply().live}
+      bubbleReactions={!reply().live && props.footerReactionMessageKey !== reply().item.key}
+    />
+  );
+}
+
 function PreparedMessage(props: {
+  live?: ReturnType<typeof prepareStreamBubble>;
   group: MessageGroupData;
   item: GroupMessage;
   index: number;
@@ -116,11 +161,15 @@ function PreparedMessage(props: {
   bubbleReactions?: boolean;
 }) {
   const prepared = createMemo(
-    () => props.prepared ?? prepareGroupMessage(props.group, props.item, props.options),
+    () =>
+      props.live ?? props.prepared ?? prepareGroupMessage(props.group, props.item, props.options),
   );
   const isStreaming = () =>
     props.group.isStreaming && props.index === props.group.messages.length - 1;
   const options = createMemo(() => {
+    if (props.live) {
+      return props.live.options;
+    }
     const actionDetails = prepared().actions;
     let assistantMessageDisclosure: AssistantMessageDisclosure | undefined;
     const fullMessage = actionDetails?.fullMessage;

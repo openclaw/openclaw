@@ -85,7 +85,13 @@ export function createMarkdownRef(
           value.incremental,
         );
       } else {
-        reconciler.update(content.messageKey, content.source, parts!, value.media);
+        reconciler.update(
+          content.messageKey,
+          content.source,
+          parts!,
+          value.media,
+          content.deferFormatting,
+        );
       }
       if (
         typeof content !== "string" &&
