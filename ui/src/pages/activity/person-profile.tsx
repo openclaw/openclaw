@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
+import { createMemo, createSignal, For, Loading, Show } from "solid-js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { IpLocation } from "../../components/ip-location.tsx";
@@ -14,6 +14,7 @@ import { projectPresenceConnections } from "../../lib/presence-connections.ts";
 import {
   presenceViewerActivity,
   presenceViewerLabel,
+  profilePresenceViewer,
   type PresenceViewer,
 } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
@@ -185,6 +186,10 @@ export function PersonProfileHeader(props: {
   const gateway = projectGateway(context.gateway);
   const profile = usePersonProfile(() => props.person.id);
   const role = () => profile()?.effectiveRole ?? profile()?.role;
+  const shown = () => {
+    const current = profile();
+    return props.person.name || !current ? props.person : profilePresenceViewer(current);
+  };
   const canManage = () =>
     context.config.current.openclawIdEnabled === true &&
     hasOperatorAdminAccess(gateway.read().snapshot.hello?.auth ?? null);
@@ -193,7 +198,7 @@ export function PersonProfileHeader(props: {
       <span class="activity-profile__avatar">
         <openclaw-viewer-avatar
           prop:identity={{ type: "profile", id: props.person.id }}
-          prop:user={props.person}
+          prop:user={shown()}
           prop:markAsViewer={false}
           variant="profile"
         />
@@ -201,7 +206,7 @@ export function PersonProfileHeader(props: {
       <div class="activity-profile__identity">
         <div class="activity-profile__name-line">
           <h1 class="activity-profile__name">
-            {presenceViewerLabel(props.person)}
+            {presenceViewerLabel(shown())}
             <Show when={role()}>
               {(current) => (
                 <span class="activity-profile__role" data-role={current()}>
@@ -301,9 +306,7 @@ function UsageSummary(props: { usage: PersonUsage; days: number }) {
 
 function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
   const height = () => (props.phone ? 32 : 40);
-  const curve = createMemo(() =>
-    usageCurve(props.usage.days, height(), props.phone && props.usage.days.length >= 90 ? 2 : 1),
-  );
+  const curve = createMemo(() => usageCurve(props.usage.days, height()));
   const [hover, setHover] = createSignal<number | null>(null);
   const joinedX = () =>
     props.usage.joinedIndex === null ? null : (curve().points[props.usage.joinedIndex]?.x ?? null);
@@ -463,8 +466,12 @@ export function PersonUsageBlock(props: {
   });
   // One report covers every period; switching periods only slices it.
   const reportDates = periodDates(PERSON_USAGE_REPORT_DAYS, Date.now());
+  const [attempt, setAttempt] = createSignal(0);
+  const personId = createMemo(() => props.person.id);
   const report = createMemo(() => {
     const current = client();
+    const id = personId();
+    attempt();
     return current
       ? requestSessionUsage(
           current,
@@ -476,17 +483,16 @@ export function PersonUsageBlock(props: {
           },
           { projection: "overview", limit: 1 },
         )
+          .then((result) => ({ creator: findPersonUsage(result, id) }))
+          .catch(() => null)
       : undefined;
   });
   const days = () => timeFilterDays(props.time);
+  const failed = () => report() === null;
   const usage = createMemo(() => {
     const result = report();
     return result
-      ? projectPersonUsage(
-          findPersonUsage(result, props.person.id),
-          reportDates.slice(-days()),
-          profile()?.createdAt,
-        )
+      ? projectPersonUsage(result.creator, reportDates.slice(-days()), profile()?.createdAt)
       : undefined;
   });
   function toggle() {
@@ -520,28 +526,34 @@ export function PersonUsageBlock(props: {
             {t("activity.profile.usage")}
             <Icon name="chevronDown" />
           </button>
-          <Errored
-            fallback={() => (
-              <span class="activity-profile__usage-summary">
-                {t("activity.profile.usageUnavailable")}
-              </span>
-            )}
-          >
-            <Loading fallback={<span class="activity-profile__usage-summary" />}>
-              <Show when={usage()}>
-                {(current) => <UsageSummary usage={current()} days={days()} />}
-              </Show>
-            </Loading>
-          </Errored>
+          <Loading fallback={<span class="activity-profile__usage-summary" />}>
+            <Show
+              when={usage()}
+              fallback={
+                <Show when={failed()}>
+                  <span class="activity-profile__usage-summary activity-profile__usage-failed">
+                    <span>{t("activity.profile.usageUnavailable")}</span>
+                    <button
+                      type="button"
+                      class="activity-feed__note-action"
+                      onClick={() => setAttempt((count) => count + 1)}
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </span>
+                </Show>
+              }
+            >
+              {(current) => <UsageSummary usage={current()} days={days()} />}
+            </Show>
+          </Loading>
         </div>
         <Show when={!collapsed()}>
-          <Errored fallback={reserved}>
-            <Loading fallback={reserved()}>
-              <Show when={usage()} fallback={reserved()}>
-                {(current) => <UsagePlot usage={current()} phone={phone()} hue={props.hue} />}
-              </Show>
-            </Loading>
-          </Errored>
+          <Loading fallback={reserved()}>
+            <Show when={usage()} fallback={reserved()}>
+              {(current) => <UsagePlot usage={current()} phone={phone()} hue={props.hue} />}
+            </Show>
+          </Loading>
         </Show>
       </section>
     </Show>

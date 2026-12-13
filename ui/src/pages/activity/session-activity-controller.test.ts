@@ -4,6 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
+  routeRunningReads,
   sessionActivityListing,
   useSessionActivityControllerFixture,
 } from "./session-activity-controller.test-support.ts";
@@ -225,6 +226,7 @@ describe("Activity recap generation", () => {
     vi.useRealTimers();
     request.mockRestore();
     request = vi.spyOn(client, "request");
+    routeRunningReads(client, request);
   });
 
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {
@@ -458,4 +460,27 @@ it("retains certified rows through a busy overlapping read without overflowing",
   expect(controller.loading).toBe(false);
   expect(request).toHaveBeenCalledTimes(2);
   await advance(5_001, 3);
+});
+
+it("shows running work that ranks behind the history window", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const finished = Array.from({ length: 100 }, (_, index) => ({
+    ...active,
+    key: `agent:work:done-${index}`,
+    sessionId: `done-${index}`,
+    hasActiveRun: false,
+    activeRunIds: [],
+    status: "done" as const,
+    updatedAt: 1_000 + index,
+  }));
+  const ongoing = { ...active, key: "agent:work:long-run", sessionId: "long-run", updatedAt: 1 };
+  routeRunningReads(client, request, [ongoing]);
+  request.mockResolvedValueOnce(
+    sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
+  );
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toHaveLength(101);
+  expect(controller.result?.sessions.filter((row) => row.hasActiveRun)).toEqual([ongoing]);
+  const reads = request.mock.calls.filter(([method]) => method === "sessions.list");
+  expect(reads).toHaveLength(1);
 });

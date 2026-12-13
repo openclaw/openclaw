@@ -324,11 +324,13 @@ export function SessionLinkView(props: {
           </p>
         </Show>
       </div>
-      <ActivitySessionImages
-        context={context}
-        sessionKey={props.row.key}
-        agentId={props.row.agentId ?? undefined}
-      />
+      <Show when={props.row.sessionId ?? props.row.key} keyed>
+        <ActivitySessionImages
+          context={context}
+          sessionKey={props.row.key}
+          agentId={props.row.agentId ?? undefined}
+        />
+      </Show>
       <Show when={activeObserverRunId()}>
         {(runId) => (
           <a

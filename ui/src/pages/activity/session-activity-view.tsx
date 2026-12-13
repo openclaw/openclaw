@@ -26,7 +26,11 @@ import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import { PeriodMenu, PersonProfileHeader, PersonUsageBlock, personHue } from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
-import { projectSessionActivity, type SessionActivityFilters } from "./session-activity.ts";
+import {
+  defaultTimeFilter,
+  projectSessionActivity,
+  type SessionActivityFilters,
+} from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 
@@ -151,6 +155,7 @@ function renderActivityLoading() {
 export function renderSessionActivityView(props: SessionActivityViewProps) {
   const request = createMemo(() => props.read);
   const read = createDeferred(() => request()?.promise);
+  const context = useApplication();
   const projection = createMemo(() => projectSessionActivity(props.result));
   // What is running comes first, then everything else, without day headings.
   const groups = createMemo(() => {
@@ -227,13 +232,22 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         ),
       ),
   );
-  const identity = createMemo(() =>
-    props.filters.personId
-      ? (onlineById().get(props.filters.personId) ??
-        projection().people.find((person) => person.id === props.filters.personId) ??
-        null)
-      : null,
-  );
+  const identity = createMemo<PresenceViewer | null>((previous) => {
+    const personId = props.filters.personId;
+    if (!personId || (props.error && !props.result)) {
+      return null;
+    }
+    const known =
+      onlineById().get(personId) ??
+      projection().people.find((person) => person.id === personId) ??
+      (previous?.id === personId ? previous : undefined);
+    return (
+      known ??
+      (props.result?.involvingProfileId === personId
+        ? { id: personId, identity: { type: "profile", id: personId }, watchedSessions: [] }
+        : null)
+    );
+  });
   const people = createMemo(() =>
     projection().people.map((person) => {
       const online = onlineById().get(person.id);
@@ -260,16 +274,15 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </>
     );
   }
-  const context = useApplication();
   const viewing = createMemo(() => new Set(identity()?.watchedSessions ?? []));
   const profileHue = createMemo(() => {
     const person = identity();
     return person ? personHue(person) : undefined;
   });
-  const searchInput = (label: string) => (
+  const searchInput = (label: () => string) => (
     <SessionsSearch
       class="activity-feed__search"
-      label={label}
+      label={label()}
       value={props.searchInputValue}
       onInput={(query) => changeFilters({ query })}
     />
@@ -328,11 +341,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     <div class={["activity-feed", { "activity-feed--profile": Boolean(props.filters.personId) }]}>
       <Show when={!props.filters.personId}>
         <div class="activity-feed__toolbar">
-          {searchInput(t("activityFeed.searchPlaceholder"))}
+          {searchInput(() => t("activityFeed.searchPlaceholder"))}
           <div class="activity-feed__feedback">{feedbackRegion()}</div>
           <PeopleControl
             view={props}
-            onPersonChange={(personId) => changeFilters({ personId })}
+            onPersonChange={(personId) =>
+              changeFilters({ personId, time: defaultTimeFilter(personId) })
+            }
             people={people()}
             totalSessions={projection().timeCount}
           />
@@ -358,42 +373,45 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
           </nav>
         </Show>
         {loadingRegion()}
-        <Show when={props.filters.personId && !props.result}>
+        <Show when={props.filters.personId && !identity()}>
           <div class="activity-feed__feedback activity-profile__feedback">{feedbackRegion()}</div>
         </Show>
-        {props.result && props.filters.personId ? (
-          identity() ? (
-            <For each={[identity()!]} keyed={(person) => person.id}>
-              {(person) => (
-                <>
-                  <PersonProfileHeader
-                    person={person()}
-                    presentationRevision={props.presentationRevision}
-                  />
-                  <PersonUsageBlock
-                    person={person()}
-                    time={props.filters.time}
-                    hue={profileHue() ?? 0}
-                  />
-                  <div class="activity-profile__toolbar">
-                    {searchInput(
-                      t("activity.profile.search", { name: presenceViewerLabel(person()) }),
-                    )}
-                    <div class="activity-feed__feedback activity-profile__feedback">
-                      {feedbackRegion()}
-                    </div>
-                    <PeriodMenu time={props.filters.time} onChange={selectTime} />
+        <Show when={props.filters.personId} keyed>
+          <Show
+            when={identity()}
+            fallback={
+              <Show when={props.result}>
+                <section class="activity-feed__not-found" role="status">
+                  <h2>{t("activityFeed.notFoundTitle")}</h2>
+                  <p>{t("activity.profile.notFound")}</p>
+                </section>
+              </Show>
+            }
+          >
+            {(person) => (
+              <>
+                <PersonProfileHeader
+                  person={person()}
+                  presentationRevision={props.presentationRevision}
+                />
+                <PersonUsageBlock
+                  person={person()}
+                  time={props.filters.time}
+                  hue={profileHue() ?? 0}
+                />
+                <div class="activity-profile__toolbar">
+                  {searchInput(() =>
+                    t("activity.profile.search", { name: presenceViewerLabel(person()) }),
+                  )}
+                  <div class="activity-feed__feedback activity-profile__feedback">
+                    {feedbackRegion()}
                   </div>
-                </>
-              )}
-            </For>
-          ) : (
-            <section class="activity-feed__not-found" role="status">
-              <h2>{t("activityFeed.notFoundTitle")}</h2>
-              <p>{t("activity.profile.notFound")}</p>
-            </section>
-          )
-        ) : undefined}
+                  <PeriodMenu time={props.filters.time} onChange={selectTime} />
+                </div>
+              </>
+            )}
+          </Show>
+        </Show>
         {props.result && (!props.filters.personId || identity()) ? sessionList() : undefined}
       </div>
     </div>

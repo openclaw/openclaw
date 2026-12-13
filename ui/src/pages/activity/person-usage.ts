@@ -138,17 +138,16 @@ function monotonePath(points: ReadonlyArray<readonly [number, number]>): string 
  * Tokens per day on a square-root scale, drawn in a 1000-wide viewBox of the given height.
  * A day without usage sits on the baseline; days before the join date draw nothing.
  */
-export function usageCurve(days: readonly PersonUsageDay[], height: number, step = 1): UsageCurve {
+export function usageCurve(days: readonly PersonUsageDay[], height: number): UsageCurve {
   const top = 2;
   const bottom = 1;
   const count = days.length;
   const max = Math.sqrt(Math.max(1, ...days.map((day) => day.tokens)));
   const x = (index: number) => (count === 1 ? 500 : (index / (count - 1)) * 1000);
   const y = (tokens: number) => top + (1 - Math.sqrt(tokens) / max) * (height - top - bottom);
-  const first = days.findIndex((day) => !day.absent);
   const drawn: Array<readonly [number, number]> = [];
   const points = days.map((day, index) => {
-    if (!day.absent && (index === first || (count - 1 - index) % step === 0)) {
+    if (!day.absent) {
       drawn.push([x(index), y(day.tokens)]);
     }
     return { x: x(index) / 1000, y: day.absent ? null : y(day.tokens) / height };

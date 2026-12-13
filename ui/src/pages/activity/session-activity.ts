@@ -38,7 +38,7 @@ export function timeFilterDays(time: ActivityTimeFilter): number {
 
 export type SessionActivityFilters = ReturnType<typeof parseSessionActivityFilters>;
 
-function defaultTimeFilter(personId: string | null): ActivityTimeFilter {
+export function defaultTimeFilter(personId: string | null): ActivityTimeFilter {
   return personId ? "30d" : "7d";
 }
 
@@ -136,6 +136,17 @@ export function reconcileSessionActivityRead(
     ...incoming,
     sessions: orderChanged ? sessions.toSorted(compareSessionActivity) : sessions,
   };
+}
+
+export function withActiveSessions(
+  history: SessionsListResult,
+  active: SessionsListResult,
+): SessionsListResult {
+  const held = new Set(history.sessions.map((row) => row.key));
+  const missing = active.sessions.filter((row) => row.hasActiveRun === true && !held.has(row.key));
+  return missing.length
+    ? { ...history, sessions: [...missing, ...history.sessions].toSorted(compareSessionActivity) }
+    : history;
 }
 
 export type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {

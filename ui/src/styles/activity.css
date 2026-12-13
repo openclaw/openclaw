@@ -1595,7 +1595,7 @@ openclaw-activity-page {
   margin-top: 0;
 }
 
-.activity-feed .activity-feed__note > span:has(+ .activity-feed__note-action)::after {
+.activity-feed span:has(+ .activity-feed__note-action)::after {
   content: "·";
   margin-inline: 6px;
   color: var(--muted);

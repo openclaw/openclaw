@@ -23,6 +23,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const DAY = 86_400_000;
+const NO_MATCH = "nothing matches this";
 const maya = { id: "profile-maya", identity: { type: "profile" as const, id: "profile-maya" } };
 const priya = { id: "profile-priya", identity: { type: "profile" as const, id: "profile-priya" } };
 const names = { [maya.id]: "Maya Okafor", [priya.id]: "Priya Raman" };
@@ -64,6 +65,7 @@ function fixture(now: number) {
     extra: Record<string, unknown> = {},
   ) => ({
     key: `agent:${rowAgents[name]}:${name}`,
+    sessionId: `${name}-1`,
     kind: "direct",
     label,
     displayName: label,
@@ -354,6 +356,10 @@ async function openProfile(page: Page, personId: string | null, themeMode: "ligh
     methodResponses: {
       "sessions.list": {
         cases: [
+          {
+            match: { involvingProfileId: priya.id, search: NO_MATCH },
+            response: { ...chatSessionListResponse([]), people: [], involvingProfileId: priya.id },
+          },
           ...[maya, priya].map((person) => ({
             match: { involvingProfileId: person.id },
             response: listing(
@@ -603,6 +609,7 @@ suite.define(() => {
           pathname: `/activity/${priya.id}`,
           routeId: "activity",
         });
+        expect(new URL(page.url()).search).toBe("");
       },
     ));
 
@@ -778,4 +785,81 @@ suite.define(() => {
       }
     }
   }
+
+  it("keeps the profile, its search and usage while a search matches nothing", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, priya.id, "light");
+        await settleUsage(page);
+        const usageReads = (await gateway.getRequests("sessions.usage")).length;
+        const search = page.locator(".activity-profile .sessions-search__input");
+        await search.click();
+        await search.pressSequentially(NO_MATCH);
+        await page.getByRole("status").filter({ hasText: "No sessions" }).waitFor();
+        expect(await search.evaluate((element) => element === document.activeElement)).toBe(true);
+        expect(await search.inputValue()).toBe(NO_MATCH);
+        expect(await page.locator(`[data-activity-identity="${priya.id}"]`).count()).toBe(1);
+        expect(await page.locator(".activity-profile__curve-line").count()).toBe(1);
+        expect(await page.locator(".activity-feed__not-found").count()).toBe(0);
+        expect((await gateway.getRequests("sessions.usage")).length).toBe(usageReads);
+        await search.fill("");
+        await page.locator("[data-activity-session]").first().waitFor();
+      },
+    ));
+
+  it("retries a failed usage read without leaving the profile", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await gateway.deferNext("sessions.usage");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await gateway.waitForRequest("sessions.usage");
+        await gateway.rejectDeferred("sessions.usage", { code: "UNAVAILABLE", message: "busy" });
+        const failed = page.locator(".activity-profile__usage-failed");
+        await failed.waitFor();
+        expect(await failed.textContent()).toContain("Usage unavailable");
+        const reads = (await gateway.getRequests("sessions.usage")).length;
+        await failed.getByRole("button", { name: "Retry" }).click();
+        await gateway.waitForRequest("sessions.usage", { after: reads });
+        await page.locator(".activity-profile__curve-line").waitFor();
+        expect(await page.locator("[data-activity-session]").count()).toBeGreaterThan(0);
+      },
+    ));
+
+  it("replaces a row's thumbnails when its session is reset under the same key", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await settleRows(page);
+        const key = "agent:lumen:inventory";
+        const row = page.locator(".activity-feed__session-row", {
+          has: page.locator(`[data-activity-session="${key}"]`),
+        });
+        await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(2);
+        const reads = (await gateway.getRequests("artifacts.list", { sessionKey: key })).length;
+        await gateway.setMethodResponse("artifacts.list", { artifacts: [] });
+        const now = Date.now();
+        const sessions = fixture(now).sessions.map((entry) =>
+          entry.key === key
+            ? Object.assign({}, entry, { sessionId: "inventory-2", updatedAt: now })
+            : entry,
+        );
+        await gateway.setMethodResponse("sessions.list", chatSessionListResponse(sessions));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          agentId: "lumen",
+          reason: "reset",
+          sessionKey: key,
+        });
+        await expect
+          .poll(
+            async () => (await gateway.getRequests("artifacts.list", { sessionKey: key })).length,
+          )
+          .toBeGreaterThan(reads);
+        await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(0);
+      },
+    ));
 });

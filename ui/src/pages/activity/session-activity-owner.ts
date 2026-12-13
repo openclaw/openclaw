@@ -17,6 +17,7 @@ import {
   readSessionActivityChange,
   reconcileSessionActivity,
   reconcileSessionActivityRead,
+  withActiveSessions,
   sessionActivityLocation,
   timeFilterDays,
   type SessionActivityFilters,
@@ -430,13 +431,18 @@ export function createSessionActivity(notify: () => void) {
     }
     const readRevision = ++historyRevision;
     notify();
-    void requestSessionListParams(client, request, () => pendingRequest === pending, {
-      signal: pending.controller.signal,
-    })
-      .then((result) => {
-        if (result && pendingRequest === pending) {
+    const current = () => pendingRequest === pending;
+    const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
+    void Promise.all([
+      requestSessionListParams(client, request, current, { signal: pending.controller.signal }),
+      requestSessionListParams(client, { ...activeRequest, activeOnly: true }, current, {
+        signal: pending.controller.signal,
+      }),
+    ])
+      .then(([result, active]) => {
+        if (result && active && current()) {
           currentResult = reconcileSessionActivityRead(
-            result,
+            withActiveSessions(result, active),
             currentResult,
             historyRows,
             readRevision,

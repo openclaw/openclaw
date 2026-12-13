@@ -119,6 +119,21 @@ describe("person usage", () => {
     expect(curve.area.endsWith("L1000.00 40 L0.00 40 Z")).toBe(true);
   });
 
+  it("draws every day of a 90-day curve, including a lone day with usage", () => {
+    const days = Array.from({ length: 90 }, (_, index) => ({
+      date: `d${index}`,
+      tokens: index === 44 ? 500 : 0,
+      sessions: index === 44 ? 1 : 0,
+      absent: false,
+    }));
+    const curve = usageCurve(days, 32);
+    const ys = [...curve.line.matchAll(/-?\d+\.\d+ (-?\d+\.\d+)/g)].map((match) =>
+      Number(match[1]),
+    );
+    expect(Math.min(...ys)).toBe(2);
+    expect(curve.line.match(/C/g)).toHaveLength(89);
+  });
+
   it("starts the line at the join day", () => {
     const days = [0, 0, 10, 20].map((tokens, index) => ({
       date: dates[index]!,

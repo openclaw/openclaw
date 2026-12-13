@@ -237,9 +237,11 @@ describe("ActivityPage gateway lifecycle", () => {
 
     page.setRouteLocation({ pathname: "/activity", search: "?q=alpha", hash: "" });
 
-    expect(request.mock.calls.filter(([method]) => method === "sessions.list")).toEqual([
-      ["sessions.list", expect.objectContaining({ search: "alpha" }), expect.anything()],
-    ]);
+    expect(
+      request.mock.calls.filter(
+        ([method, params]) => method === "sessions.list" && !asOptionalRecord(params)?.activeOnly,
+      ),
+    ).toEqual([["sessions.list", expect.objectContaining({ search: "alpha" }), expect.anything()]]);
   });
 
   it("keeps reading Activity across a session-scoped reconnect and clears it when read access is lost", async () => {
