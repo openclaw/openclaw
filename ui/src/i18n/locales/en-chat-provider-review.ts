@@ -1,13 +1,15 @@
 import type { TranslationMap } from "../lib/types.ts";
+import { registerChatSystemNoticeEnglish } from "./en-chat-system-notice.ts";
 import { en } from "./en.ts";
+
+const { pausedBody, queuedInputHeld } = registerChatSystemNoticeEnglish.catalog.chat.providerReview;
 
 const enChatProviderReview = {
   chat: {
     providerReview: {
       pausedTitle: "Session paused as a precaution",
       stoppedTitle: "Session stopped as a precaution",
-      pausedBody:
-        "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+      pausedBody,
       stoppedBody:
         "The provider stopped this session without reviewable findings. It can’t continue.",
       stoppedWithFindingsBody:
@@ -31,8 +33,7 @@ const enChatProviderReview = {
       queueStopped: "Queued messages remain held.",
       queueHoldFailed:
         "Couldn’t pause queued messages. Free browser storage and retry. No continuation was sent.",
-      queuedInputHeld:
-        "Held when the provider paused this session. Review the findings before retrying this message.",
+      queuedInputHeld,
     },
   },
 } satisfies TranslationMap;
