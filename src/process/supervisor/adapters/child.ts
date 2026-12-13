@@ -166,13 +166,9 @@ export async function createChildAdapter(
       });
   const argv0 = invocation.command === params.argv[0] ? params.argv0 : undefined;
   const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
-  const adjusted = params.exactEnv
+  const preparedSpawn = params.exactEnv
     ? { command: invocation.command, args: invocation.args, argv0, env: baseEnv, wrapped: false }
     : prepareOomScoreAdjustedSpawn(invocation.command, invocation.args, { env: baseEnv, argv0 });
-  const nativeTarget = params.onInputSubmitted && adjusted.wrapped;
-  const preparedSpawn = nativeTarget
-    ? { ...invocation, argv0: adjusted.argv0, env: adjusted.env, wrapped: false }
-    : adjusted;
   const stdinMode = params.stdinMode ?? (params.input !== undefined ? "pipe-closed" : "inherit");
 
   const requiresOwner = params.ownProcessTree || process.env.OPENCLAW_SERVICE_MARKER?.trim();
@@ -180,7 +176,9 @@ export async function createChildAdapter(
     process.platform !== "win32" &&
     params.ownedWorker === undefined &&
     (requiresOwner ||
-      (nativeTarget && (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
+      (params.onInputSubmitted &&
+        preparedSpawn.wrapped &&
+        (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
   ) {
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,

@@ -9,6 +9,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
 import { withCommandProcessScope } from "../exec-spawn.js";
+import { OOM_SCORE_WRAP_SCRIPT, OOM_SCORE_WRAP_SHELL } from "../linux-oom-score-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
 import { runWithSpawnBroker } from "../spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../spawn-broker/host.js";
@@ -255,7 +256,10 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
   stub.disconnectMock();
   stub.emitExit(1);
   const error = await outcome;
-  expect(start).toMatchObject({ command: "synthetic-command", args: ["prompt"] });
+  expect(start).toMatchObject({
+    command: OOM_SCORE_WRAP_SHELL,
+    args: ["-c", OOM_SCORE_WRAP_SCRIPT, "synthetic-command", "prompt"],
+  });
   expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toBe("spawn synthetic-command ENOENT");
