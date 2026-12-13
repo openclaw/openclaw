@@ -496,6 +496,23 @@ export function enqueueAutomationSystemEvent(
   if (!event) {
     throw new Error("Deferred automation event was not accepted");
   }
+  const durableKey = automation.durableKey;
+  if (durableKey !== undefined) {
+    const queue = getSessionQueue(options.sessionKey)?.queue;
+    const at = queue?.findIndex((pending) => {
+      const owner = turnOwners.get(pending)?.automation;
+      return (
+        owner?.jobId === automation.jobId &&
+        owner.receiverKey === automation.receiverKey &&
+        owner.durableKey !== undefined &&
+        owner.durableKey > durableKey
+      );
+    });
+    if (queue && at !== undefined && at >= 0) {
+      queue.splice(queue.indexOf(event), 1);
+      queue.splice(at, 0, event);
+    }
+  }
   turnOwners.set(event, { cancel: () => {}, started: false, automation });
   if (automation.onSettled) {
     receiptSettlements.set(event, automation.onSettled);

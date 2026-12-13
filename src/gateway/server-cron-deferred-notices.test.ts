@@ -303,6 +303,32 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "keeps an older overflow before a later notice (restart: %s)",
+  async (restart) => {
+    const job = cronTestJob({ ...receiver, id: "ordered-reminder" });
+    const firstAt = Date.parse("2030-01-03T09:00:00Z");
+    const secondAt = firstAt + 86_400_000;
+    const provisional = firstAt - 3_600_000;
+    const texts = ["a", "b", "c"].map((text) => text.repeat(1200));
+    const adapter = gateway();
+    for (const [index, at] of [firstAt, provisional, secondAt].entries()) {
+      await adapter.deferSessionEvent(texts[index]!, job, undefined, () => {}, at);
+    }
+    await adapter.rescheduleDeferredSessionEvents(job.id, provisional, firstAt);
+    if (restart) {
+      resetSystemEventsForTest();
+    }
+    expect(await occurrenceNotices(job, firstAt, true, adapter)).toEqual([texts[0]]);
+    if (restart) {
+      resetSystemEventsForTest();
+    }
+    expect(await occurrenceNotices(job, secondAt, true, adapter)).toEqual([texts[1]]);
+    expect(await occurrenceNotices(job, secondAt + 86_400_000, true, adapter)).toEqual([texts[2]]);
+    expect(await occurrenceNotices(job, secondAt + 2 * 86_400_000, true, adapter)).toEqual([]);
+  },
+);
+
 it("delivers a notice queued during an hourly run to its rescheduled one-shot", async () => {
   const adapter = gateway();
   const slot = Date.parse("2030-01-02T12:00:00Z");
