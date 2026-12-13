@@ -10,7 +10,6 @@ import {
   discordComponentRegistryState,
   getDiscordComponentRegistryPersistenceState,
   type DiscordRegistryPersistenceState,
-  type DiscordRegistryProjection,
   type DiscordRegistryStore,
   type PersistedDiscordRegistryEntry,
 } from "./components-registry-state.js";
@@ -148,38 +147,31 @@ function pruneUndefinedRegistryValues<T>(value: T): T {
 
 function normalizeRegistryEntries<
   T extends { id: string; messageId?: string; createdAt?: number; expiresAt?: number },
->(
-  entries: T[],
-  params: { now: number; ttlMs: number; messageId?: string },
-): DiscordRegistryProjection<T>[] {
+>(entries: T[], params: { now: number; ttlMs: number; messageId?: string }): T[] {
   return entries.map((entry) => {
     const createdAt = resolveDateTimestampMs(entry.createdAt, params.now);
     const expiresAt =
       asDateTimestampMs(entry.expiresAt) ??
       resolveExpiresAtMsFromDurationMs(params.ttlMs, { nowMs: createdAt }) ??
       0;
-    return {
-      entry: { ...entry, messageId: params.messageId ?? entry.messageId, createdAt, expiresAt },
-      mayBePersisted: false,
-    };
+    return { ...entry, messageId: params.messageId ?? entry.messageId, createdAt, expiresAt };
   });
 }
 
 function resolveEntry<T extends { expiresAt?: number }>(
-  store: Map<string, DiscordRegistryProjection<T>>,
+  store: Map<string, T>,
   id: string,
-): DiscordRegistryProjection<T> | null {
-  const projection = store.get(id);
-  if (!projection) {
+): T | null {
+  const entry = store.get(id);
+  if (!entry) {
     return null;
   }
-  const entry = projection.entry;
   const now = Date.now();
   if (entry.expiresAt !== undefined && !isFutureDateTimestampMs(entry.expiresAt, { nowMs: now })) {
     store.delete(id);
     return null;
   }
-  return projection;
+  return entry;
 }
 
 function readPersistedRegistryEntry<T extends { id: string }>(
@@ -192,7 +184,7 @@ function readPersistedRegistryEntry<T extends { id: string }>(
 }
 
 async function registerPersistentRegistryEntries<T extends { id: string }>(params: {
-  entries: DiscordRegistryProjection<T>[];
+  entries: T[];
   ttlMs: number;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<void> {
@@ -205,20 +197,23 @@ async function registerPersistentRegistryEntries<T extends { id: string }>(param
     return;
   }
   await Promise.all(
-    params.entries.map(async (projection) => {
+    params.entries.map(async (entry) => {
       try {
-        const persistedEntry = pruneUndefinedRegistryValues(projection.entry);
-        projection.mayBePersisted = true;
+        const persistedEntry = pruneUndefinedRegistryValues(entry);
+        discordComponentRegistryState.memoryOnlyEntries.delete(entry);
         await store.register(
-          projection.entry.id,
+          entry.id,
           { version: 1, entry: persistedEntry },
           { ttlMs: params.ttlMs },
         );
       } catch (error) {
-        projection.mayBePersisted = await store.lookup(projection.entry.id).then(
-          (entry) => entry !== undefined,
-          () => true,
+        const absent = await store.lookup(entry.id).then(
+          (persisted) => persisted === undefined,
+          () => false,
         );
+        if (absent) {
+          discordComponentRegistryState.memoryOnlyEntries.add(entry);
+        }
         disablePersistentComponentRegistry(state, error);
       }
     }),
@@ -285,22 +280,28 @@ export function registerDiscordComponentEntries(params: {
   const normalizedEntries = normalizeRegistryEntries(params.entries, entryOptions);
   const normalizedModals = normalizeRegistryEntries(params.modals, entryOptions);
   return discordComponentRegistryState.withRegistryLock(async () => {
-    for (const projection of normalizedEntries) {
+    for (const entry of normalizedEntries) {
       const store = discordComponentRegistryState.componentEntries;
-      projection.mayBePersisted = store.get(projection.entry.id)?.mayBePersisted ?? false;
-      store.set(projection.entry.id, projection);
+      const previous = store.get(entry.id);
+      if (!previous || discordComponentRegistryState.memoryOnlyEntries.has(previous)) {
+        discordComponentRegistryState.memoryOnlyEntries.add(entry);
+      }
+      store.set(entry.id, entry);
     }
-    for (const projection of normalizedModals) {
+    for (const entry of normalizedModals) {
       const store = discordComponentRegistryState.modalEntries;
-      projection.mayBePersisted = store.get(projection.entry.id)?.mayBePersisted ?? false;
-      store.set(projection.entry.id, projection);
+      const previous = store.get(entry.id);
+      if (!previous || discordComponentRegistryState.memoryOnlyEntries.has(previous)) {
+        discordComponentRegistryState.memoryOnlyEntries.add(entry);
+      }
+      store.set(entry.id, entry);
     }
     const pruneAt = Date.now();
     for (const store of [
       discordComponentRegistryState.componentEntries,
       discordComponentRegistryState.modalEntries,
     ]) {
-      for (const [id, { entry }] of store) {
+      for (const [id, entry] of store) {
         if (
           entry.expiresAt !== undefined &&
           !isFutureDateTimestampMs(entry.expiresAt, { nowMs: pruneAt })
@@ -327,14 +328,17 @@ export function registerDiscordComponentEntries(params: {
 async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }>(params: {
   id: string;
   consume?: boolean;
-  entries: Map<string, DiscordRegistryProjection<T>>;
+  entries: Map<string, T>;
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<T | null> {
   const inMemory = resolveEntry(params.entries, params.id);
-  if (inMemory && (params.consume === false || !inMemory.mayBePersisted)) {
-    return inMemory.entry;
+  if (
+    inMemory &&
+    (params.consume === false || discordComponentRegistryState.memoryOnlyEntries.has(inMemory))
+  ) {
+    return inMemory;
   }
-  return resolvePersistentRegistryEntry({ ...params, fallback: inMemory?.entry });
+  return resolvePersistentRegistryEntry({ ...params, fallback: inMemory ?? undefined });
 }
 
 export async function resolveDiscordComponentEntryWithPersistence(params: {
@@ -352,15 +356,19 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
       return entry;
     }
     const ids = resolveComponentConsumptionIds(entry);
-    const durableIds = ids.filter(
-      (id) => id !== params.id && entries.get(id)?.mayBePersisted !== false,
-    );
+    const durableIds = ids.filter((id) => {
+      const sibling = entries.get(id);
+      return (
+        id !== params.id &&
+        (!sibling || !discordComponentRegistryState.memoryOnlyEntries.has(sibling))
+      );
+    });
     const settled = await Promise.all(
       durableIds.map((id) => deletePersistentEntry({ id, openStore: getPersistentComponentStore })),
     );
     if (!settled.every(Boolean)) {
       if (!entries.has(params.id)) {
-        entries.set(params.id, { entry, mayBePersisted: true });
+        entries.set(params.id, entry);
       }
       return null;
     }

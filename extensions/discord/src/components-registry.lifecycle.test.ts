@@ -42,6 +42,11 @@ const unexpectedConversationBinding = (): never => {
   throw new Error("Unexpected conversation-binding request");
 };
 
+function writeLegacyProjection(id: string, expiresAt = Date.now() + 60_000) {
+  projection.componentEntries.set(id, { ...button(id), expiresAt });
+  projection.modalEntries.set(id, { ...modal(id), expiresAt });
+}
+
 function clearProjection() {
   projection.componentEntries.clear();
   projection.modalEntries.clear();
@@ -168,6 +173,58 @@ it("persists both registry families after the Discord instance is replaced", asy
   expect(await b.run(() => readBoth("before"))).toMatchObject([{ id: "before" }, { id: "before" }]);
   expect(await b.run(() => readBoth("after"))).toMatchObject([{ id: "after" }, { id: "after" }]);
   expect(await b.run(() => readBoth("stale-direct"))).toEqual([null, null]);
+});
+
+it("preserves raw live-package entries through reads, pruning, and replacement", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  await a.run(() => register("legacy"));
+  writeLegacyProjection("legacy");
+  writeLegacyProjection("expired", 1);
+  await a.dispose();
+  const b = f.instance();
+  expect(await b.run(() => readBoth("legacy"))).toMatchObject([{ id: "legacy" }, { id: "legacy" }]);
+  await b.run(() => register("unrelated"));
+  expect(projection.componentEntries.has("expired")).toBe(false);
+  expect(projection.modalEntries.has("expired")).toBe(false);
+  expect(await b.run(() => resolveComponent({ id: "legacy" }))).toMatchObject({ id: "legacy" });
+  expect(await b.run(() => resolveModal({ id: "legacy" }))).toMatchObject({ id: "legacy" });
+  await b.dispose();
+  clearProjection();
+  const c = f.instance();
+  expect(await c.run(() => readBoth("legacy"))).toEqual([null, null]);
+  expect(await c.run(() => readBoth("unrelated"))).toMatchObject([
+    { id: "unrelated" },
+    { id: "unrelated" },
+  ]);
+});
+
+it("does not give an old writer's replacement a previous object's memory-only status", async () => {
+  const f = await fixture();
+  const a = f.instance();
+  await a.run(async () => {
+    getDiscordComponentRegistryPersistenceState().persistentRegistryDisabled = true;
+    await register("reused");
+  });
+  await a.dispose();
+  const b = f.instance();
+  await b.run(async () => {
+    await register("seed");
+    const state = getDiscordComponentRegistryPersistenceState();
+    await state.persistentComponentStore?.register("reused", {
+      version: 1,
+      entry: button("reused"),
+    });
+    await state.persistentModalStore?.register("reused", {
+      version: 1,
+      entry: modal("reused"),
+    });
+  });
+  writeLegacyProjection("reused");
+  expect(await b.run(() => resolveComponent({ id: "reused" }))).toMatchObject({ id: "reused" });
+  expect(await b.run(() => resolveModal({ id: "reused" }))).toMatchObject({ id: "reused" });
+  clearProjection();
+  expect(await b.run(() => readBoth("reused"))).toEqual([null, null]);
 });
 
 it("keeps a late retired-owner failure from disabling its replacement", async () => {
