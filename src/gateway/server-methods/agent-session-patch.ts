@@ -80,11 +80,10 @@ export async function buildAgentSessionPatch(params: {
           policy: params.resetPolicy,
         })
     : undefined;
-  const currentSessionId = params.freshEntry?.sessionId?.trim();
-  const targetsCurrentSession =
-    currentSessionId &&
-    (currentSessionId === params.requestedSessionId ||
-      currentSessionId === params.expectedExistingSessionId);
+  const targetSessionId = params.requestedSessionId ?? params.expectedExistingSessionId;
+  const targetsCurrentSession = Boolean(
+    targetSessionId && params.freshEntry?.sessionId?.trim() === targetSessionId,
+  );
   const terminalCheck =
     params.isSystemGatewayRun || targetsCurrentSession
       ? undefined
@@ -96,7 +95,8 @@ export async function buildAgentSessionPatch(params: {
           mainKey: params.cfg.session?.mainKey,
           storePath: params.storePath,
         });
-  const failedSession = params.freshEntry?.status === "failed" && Boolean(currentSessionId);
+  const failedSession =
+    params.freshEntry?.status === "failed" && Boolean(params.freshEntry.sessionId?.trim());
   const needsMetadata = failedSession || terminalCheck !== undefined;
   // Transcript facts can change independently of the session row.
   const metadata =
