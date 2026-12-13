@@ -253,7 +253,22 @@ function candidateCorpusDays(candidate: SessionIngestionCandidate): string[] {
   return [...days];
 }
 
-export function openSessionCorpusLookup(workspaceDir: string) {
+export async function readAppliedSessionBackfillHashes(workspaceDir: string): Promise<Set<string>> {
+  const applied = new Set<string>();
+  for (const { value } of await readRewindEntries(workspaceDir)) {
+    if (!isSessionBackfillRewindBatch(value) || !value.applied) {
+      continue;
+    }
+    for (const item of value.candidates) {
+      if (isSessionBackfillRewindCandidate(item)) {
+        applied.add(item.hash);
+      }
+    }
+  }
+  return applied;
+}
+
+function openSessionCorpusLookup(workspaceDir: string) {
   const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
   const readDay = (day: string) =>
     readWorkspaceText(workspaceDir, path.join(corpusDir, day + ".txt")).catch(emptyIfMissing(""));
@@ -441,7 +456,7 @@ export function openSessionBackfillJournal(
         candidate.contentIndex < (options?.dreamingConsumedLine ?? 0) &&
         (await hasRenderedLine(candidate))
       ) {
-        return "applied";
+        return "unresolved";
       }
       return undefined;
     },
@@ -529,13 +544,10 @@ export async function rewindSessionBackfillIngestionState(params: {
   // non-backfill hash stays tracked, so later live-ingestion work remains skipped.
   for (const [stateKey, lastContentLine] of rewindLineByStateKey) {
     const current = files[stateKey];
-    if (current) {
+    if (current && current.backfillContentLine !== undefined) {
       files[stateKey] = {
         ...current,
-        backfillContentLine: Math.min(
-          current.backfillContentLine ?? current.lastContentLine,
-          lastContentLine,
-        ),
+        backfillContentLine: Math.min(current.backfillContentLine, lastContentLine),
       };
     }
   }

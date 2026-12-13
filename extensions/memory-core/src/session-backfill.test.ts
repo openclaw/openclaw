@@ -894,15 +894,22 @@ describe("runSessionBackfill", () => {
     const decAPath = path.join(dreamingFirst, "memory/.dreams/session-corpus/2026-12-04.txt");
     const octAPath = path.join(dreamingFirst, "memory/.dreams/session-corpus/2026-10-05.txt");
     const decABefore = await fs.readFile(decAPath, "utf8");
-    expect((await runBackfill(dreamingFirst)).candidateCount).toBe(1);
+    expect(await runBackfill(dreamingFirst)).toMatchObject({
+      candidateCount: 1,
+      legacyProgress: [{ source: "main:sessions/main/evict-a", firstLine: 3, count: 1 }],
+    });
     expect(await runBackfill(dreamingFirst, { apply: true })).toMatchObject({
       candidateCount: 1,
       stagedEntries: 1,
+      legacyProgress: [{ source: "main:sessions/main/evict-a", firstLine: 3, count: 1 }],
     });
     expect(await fs.readFile(decAPath, "utf8")).toBe(decABefore);
     const octABefore = await fs.readFile(octAPath, "utf8");
     await runSessionBackfill({ agentId: "main", workspaceDir: dreamingFirst, rollback: true });
-    expect((await runBackfill(dreamingFirst)).candidateCount).toBe(1);
+    expect(await runBackfill(dreamingFirst)).toMatchObject({
+      candidateCount: 1,
+      legacyProgress: [{ source: "main:sessions/main/evict-a", firstLine: 3, count: 1 }],
+    });
     expect(await runBackfill(dreamingFirst, { apply: true })).toMatchObject({
       candidateCount: 1,
       stagedEntries: 1,
@@ -919,9 +926,18 @@ describe("runSessionBackfill", () => {
     await seedCanonicalTranscript("evict-owner-only", [
       ownerMessage("Owner-only backfilled note in lookback.", "2026-12-04T11:00:00.000Z"),
     ]);
-    expect(await runBackfill(backfillFirst, { apply: true })).toMatchObject({ candidateCount: 2 });
+    await seedCanonicalTranscript("evict-range-blocked", [
+      ownerMessage("Older October blocker kept open for backfill.", "2026-10-05T10:00:00.000Z"),
+      ownerMessage("December turn applied behind October blocker.", "2026-12-04T12:00:00.000Z"),
+    ]);
+    expect(
+      await runBackfill(backfillFirst, { from: "2026-12-04", to: "2026-12-04", apply: true }),
+    ).toMatchObject({ candidateCount: 3 });
     const stateAfterB = await dreamingTestState.readSessionIngestionState(backfillFirst);
     expect(stateAfterB.files["main:sessions/main/evict-owner-only"]?.lastContentLine).toBe(1);
+    expect(stateAfterB.files["main:sessions/main/evict-range-blocked"]?.backfillContentLine).toBe(
+      0,
+    );
     await evictTrackedHashes(backfillFirst);
     expect(
       (
@@ -936,7 +952,129 @@ describe("runSessionBackfill", () => {
       ).failed,
     ).toBe(false);
     const decBPath = path.join(backfillFirst, "memory/.dreams/session-corpus/2026-12-04.txt");
-    expect((await fs.readFile(decBPath, "utf8")).trim().split("\n")).toHaveLength(3);
+    expect((await fs.readFile(decBPath, "utf8")).trim().split("\n")).toHaveLength(4);
+    expect(
+      await runBackfill(backfillFirst, { from: "2026-10-05", to: "2026-10-05" }),
+    ).toMatchObject({ candidateCount: 1 });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps legacy skipped history open after pre-backfill rollback and keeps distinct replaced turns eligible", async () => {
+    const pluginConfig = {
+      dreaming: {
+        enabled: true,
+        timezone: "UTC",
+        phases: { light: { enabled: true, lookbackDays: 7, limit: 20 }, rem: { enabled: false } },
+      },
+    };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const sweepAt = Date.parse("2026-12-05T12:00:00.000Z");
+
+    const legacyWs = await createIsolatedWorkspace("legacy-rollback-first-");
+    const cfgLegacy = { agents: { entries: { main: { workspace: legacyWs } } } };
+    await markSessionBackfillRewindBaseline({ workspaceDir: legacyWs, agentId: "main" });
+    await seedCanonicalTranscript("legacy-rb", [
+      ownerMessage("Skipped October note before legacy suffix.", "2026-10-05T10:00:00.000Z"),
+      ownerMessage("Dreaming December note inside lookback.", "2026-12-04T10:00:00.000Z"),
+    ]);
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: legacyWs,
+          pluginConfig,
+          cfg: cfgLegacy,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    await seedCanonicalTranscript("legacy-rb", [
+      ownerMessage("Later December suffix imported on old release.", "2026-12-04T11:00:00.000Z"),
+    ]);
+    expect(
+      await runBackfill(legacyWs, { from: "2026-12-04", to: "2026-12-04", apply: true }),
+    ).toMatchObject({ candidateCount: 1, stagedEntries: 1 });
+    const legacyState = await dreamingTestState.readSessionIngestionState(legacyWs);
+    const strippedFiles = Object.fromEntries(
+      Object.entries(legacyState.files).map(([k, f]) => {
+        const { backfillContentLine: _omit, ...rest } = f;
+        return [k, rest];
+      }),
+    );
+    await writeSessionIngestionState(legacyWs, { ...legacyState, files: strippedFiles });
+    await runSessionBackfill({ agentId: "main", workspaceDir: legacyWs, rollback: true });
+    const afterRbState = await dreamingTestState.readSessionIngestionState(legacyWs);
+    expect(afterRbState.files["main:sessions/main/legacy-rb"]?.backfillContentLine).toBeUndefined();
+    expect(await runBackfill(legacyWs, { from: "2026-10-05", to: "2026-10-05" })).toMatchObject({
+      candidateCount: 1,
+    });
+    expect(await runBackfill(legacyWs, { apply: true })).toMatchObject({
+      candidateCount: 2,
+      stagedEntries: 2,
+    });
+    const legacyDecPath = path.join(legacyWs, "memory/.dreams/session-corpus/2026-12-04.txt");
+    expect((await fs.readFile(legacyDecPath, "utf8")).trim().split("\n")).toHaveLength(2);
+
+    const replaceWs = await createIsolatedWorkspace("replace-same-ordinal-");
+    const cfgReplace = { agents: { entries: { main: { workspace: replaceWs } } } };
+    const repeatedTurn = ownerMessage(
+      "Keep router backup rotation quarterly.",
+      "2026-10-05T10:00:00.000Z",
+    );
+    await seedCanonicalTranscript("replace-turn", [repeatedTurn]);
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: replaceWs,
+          pluginConfig,
+          cfg: cfgReplace,
+          nowMs: Date.parse("2026-10-06T12:00:00.000Z"),
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
+    await closeOpenClawAgentDatabasesAsync(path.dirname(path.dirname(sessionsDir)));
+    const { DatabaseSync } = await import("node:sqlite");
+    const agentDbPath = path.join(path.dirname(sessionsDir), "agent", "openclaw-agent.sqlite");
+    const db = new DatabaseSync(agentDbPath);
+    try {
+      const row = db
+        .prepare(
+          `SELECT seq, event_json FROM transcript_events
+           WHERE session_id = 'replace-turn' AND message_role = 'user'`,
+        )
+        .get() as { seq: number; event_json: string } | undefined;
+      expect(row).toBeDefined();
+      const parsed = JSON.parse(row!.event_json) as Record<string, unknown>;
+      parsed.id = "restored-replacement-entry-id";
+      db.prepare(
+        `UPDATE transcript_events SET event_json = ? WHERE session_id = 'replace-turn' AND seq = ?`,
+      ).run(JSON.stringify(parsed), row!.seq);
+    } finally {
+      db.close();
+    }
+    await seedCanonicalTranscript("replace-turn", [
+      ownerMessage("Later December ping after turn replacement.", "2026-12-04T10:00:00.000Z"),
+    ]);
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: replaceWs,
+          pluginConfig,
+          cfg: cfgReplace,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    expect(await runBackfill(replaceWs, { from: "2026-10-05", to: "2026-10-05" })).toMatchObject({
+      candidateCount: 0,
+      legacyProgress: [{ source: "main:sessions/main/replace-turn", firstLine: 2, count: 1 }],
+    });
     expect(logger.error).not.toHaveBeenCalled();
   });
 });

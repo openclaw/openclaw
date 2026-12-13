@@ -38,7 +38,7 @@ import {
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
-import { openSessionCorpusLookup } from "./session-backfill-lifecycle.js";
+import { readAppliedSessionBackfillHashes } from "./session-backfill-lifecycle.js";
 import {
   appendSessionCorpusLines,
   mergeTrackedMessageHashes,
@@ -544,7 +544,7 @@ async function collectSessionIngestionBatches(params: {
 
   let remaining = SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP;
   const perFileCap = resolveSessionIngestionFileCap(sortedSources.length);
-  let corpusLookup: ReturnType<typeof openSessionCorpusLookup> | undefined;
+  const appliedBackfillHashes = await readAppliedSessionBackfillHashes(params.workspaceDir);
   for (const source of sortedSources) {
     if (remaining <= 0) {
       break;
@@ -554,6 +554,7 @@ async function collectSessionIngestionBatches(params: {
       source,
       previous: params.state.files[source.stateKey],
       seenMessages: nextSeenMessages,
+      ...(appliedBackfillHashes.size > 0 ? { extraSeenHashes: appliedBackfillHashes } : {}),
       timezone: params.timezone,
       maxCandidates: fileCap,
       classifyDay: (day) => (isDayWithinLookback(day, cutoffMs) ? "include" : "skip"),
@@ -565,33 +566,20 @@ async function collectSessionIngestionBatches(params: {
     if (scan.fileState) {
       nextFiles[source.stateKey] = scan.fileState;
     }
-    if (scan.status !== "scanned") {
+    if (scan.status !== "scanned" || scan.candidates.length === 0) {
       continue;
     }
-    const backfillConsumedLine = scan.preservedBackfillLine ?? 0;
-    const freshCandidates: typeof scan.candidates = [];
     for (const candidate of scan.candidates) {
-      if (
-        candidate.contentIndex < backfillConsumedLine &&
-        (await (corpusLookup ??= openSessionCorpusLookup(params.workspaceDir)).hasRenderedLine(
-          candidate,
-        ))
-      ) {
-        continue;
-      }
-      freshCandidates.push(candidate);
       const bucket = batchByDay.get(candidate.day) ?? [];
       bucket.push(candidate);
       batchByDay.set(candidate.day, bucket);
     }
-    if (freshCandidates.length > 0) {
-      const previousSeen = nextSeenMessages[source.scope] ?? [];
-      nextSeenMessages[source.scope] = mergeTrackedMessageHashes(
-        previousSeen,
-        freshCandidates.map((candidate) => candidate.hash),
-      );
-      remaining -= freshCandidates.length;
-    }
+    const previousSeen = nextSeenMessages[source.scope] ?? [];
+    nextSeenMessages[source.scope] = mergeTrackedMessageHashes(
+      previousSeen,
+      scan.candidates.map((candidate) => candidate.hash),
+    );
+    remaining -= scan.candidates.length;
   }
   const trimmedSeenMessages = trimTrackedSessionScopes(nextSeenMessages);
   const batches: DailyIngestionBatch[] = [];

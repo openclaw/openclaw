@@ -95,7 +95,6 @@ type SessionIngestionScan = {
   legacyMatch?: { firstLine: number; count: number };
   scannedEndIndex: number;
   preservedDreamingLine?: number;
-  preservedBackfillLine?: number;
   canAdvanceDreaming?: boolean;
   firstProvenanceSkipIndex?: number;
 };
@@ -339,6 +338,7 @@ export async function scanSessionIngestionSource(params: {
   previous?: SessionIngestionFileState;
   cursor?: "dreaming" | "backfill";
   seenMessages: Record<string, string[]>;
+  extraSeenHashes?: ReadonlySet<string>;
   timezone?: string;
   maxCandidates?: number;
   verifyContent?: boolean;
@@ -465,7 +465,6 @@ export async function scanSessionIngestionSource(params: {
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
     scannedEndIndex: scan.scannedEndIndex,
     preservedDreamingLine: preservedDreaming,
-    ...(preservedBackfill !== undefined ? { preservedBackfillLine: preservedBackfill } : {}),
     ...(isBackfill ? { canAdvanceDreaming } : {}),
     ...(scan.firstProvenanceSkipIndex !== undefined
       ? { firstProvenanceSkipIndex: scan.firstProvenanceSkipIndex }
@@ -566,7 +565,8 @@ async function scanSessionEntryLines(
           receiptSnippet,
         )
       : undefined;
-    const alreadySeen = recent.has(hash) || legacySeen?.has(hash);
+    const alreadySeen =
+      recent.has(hash) || legacySeen?.has(hash) || Boolean(params.extraSeenHashes?.has(hash));
     if (state.seen.has(hash) || (alreadySeen && !params.includePreviouslySeen)) {
       return;
     }
