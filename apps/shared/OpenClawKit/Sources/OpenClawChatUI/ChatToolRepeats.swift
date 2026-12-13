@@ -414,6 +414,12 @@ extension ChatTranscriptPresentation.HistorySource {
                     name: call.name,
                     arguments: call.args)
                 block.parentToolCallId = call.parentToolCallID
+                // A live refusal keeps its own place before history records the result.
+                if let details = call.result?.dictionaryValue?["details"],
+                   ChatToolActivity.permissionRequest(in: details) != nil
+                {
+                    block.details = details
+                }
                 return OpenClawChatMessage(
                     id: call.presentationID,
                     role: "assistant",

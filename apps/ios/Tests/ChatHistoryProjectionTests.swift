@@ -709,6 +709,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(self.checked(self.inputs(model)).rows.last?.workMessage?.rawText, "Task finished.")
     }
 
+    func testMacPermissionFailureStaysVisibleAfterTheAnswer() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Take a screenshot.","timestamp":1},
+          {"role":"assistant","provider":"openai","model":"test-model","timestamp":2,
+           "content":[{"type":"toolCall","id":"capture","name":"computer"}]},
+          {"role":"toolResult","toolCallId":"capture","toolName":"computer","isError":true,"timestamp":3,
+           "content":"Capture failed.","details":{"status":"error","permissionMissing":{
+             "nodeId":"mac-1","nodeName":"Field notebook","command":"screen.snapshot",
+             "capabilities":["screenRecording"],"state":"denied"}}},
+          {"role":"assistant","provider":"openai","model":"test-model","timestamp":4,
+           "phase":"final_answer","content":"I couldn’t take a screenshot."}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        let rows = self.checked(self.inputs(model)).rows
+        XCTAssertEqual(rows.compactMap(\.workMessage).map(\.id), [messages[0].id, messages[1].id, messages[3].id])
+        let refusal = try XCTUnwrap(rows[1].workMessage)
+        let request = try XCTUnwrap(ChatToolActivity.items(message: refusal).first?.permissionRequest)
+        XCTAssertEqual(request.nodeName, "Field notebook")
+        XCTAssertEqual(request.capabilities, ["screenRecording"])
+        XCTAssertEqual(request.state, .denied)
+
+        let repeated = AnyCodable(["permissionMissing": AnyCodable([
+            "nodeId": AnyCodable("mac-1"),
+            "command": AnyCodable("screen.snapshot"),
+            "capabilities": AnyCodable([AnyCodable("camera"), AnyCodable("camera")]),
+            "state": AnyCodable("denied"),
+        ])])
+        XCTAssertNil(ChatToolActivity.permissionRequest(in: repeated))
+    }
+
     func testDisplayFiltersSearchAndCollapsePreserveReceiptOrder() throws {
         let model = self.model()
         defer { model.detachTransport() }
