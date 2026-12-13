@@ -30,7 +30,6 @@ type StaleChunkReloadDeps = {
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   reload?: () => void;
   canReload?: () => boolean;
-  checkServingBuild?: boolean;
   preloadError?: Error;
 };
 
@@ -39,7 +38,6 @@ type RecoveryState = {
   attemptedAt: number;
   pending?: Promise<boolean>;
   controller?: AbortController;
-  checkServingBuild?: boolean;
   preloadErrors?: Set<Error>;
 };
 
@@ -197,7 +195,7 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   if (deps.buildId === undefined && recovery?.pending && recovery.buildId !== buildId) {
     return false;
   }
-  const supersedesClassification = recovery?.checkServingBuild && !deps.checkServingBuild;
+  const supersedesClassification = recovery?.preloadErrors && !deps.preloadError;
   if (
     recovery?.buildId === buildId &&
     !recovery.pending &&
@@ -213,14 +211,14 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
       buildId,
       attemptedAt: now,
       controller,
-      checkServingBuild: deps.checkServingBuild,
+      preloadErrors: deps.preloadError ? new Set() : undefined,
     };
     recoveryByStorage.set(storageIdentity, target);
     const wait = () =>
       waitForReachableControlUiDocument(
         {
           timeoutMs: deps.buildId === undefined ? Infinity : undefined,
-          checkServingBuild: deps.checkServingBuild,
+          preloadError: deps.preloadError,
         },
         () =>
           recoveryByStorage.get(storageIdentity) === target &&
@@ -236,8 +234,8 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
       delayMs > 0 ? sleepWithAbort(delayMs, controller.signal).then(wait, () => false) : wait();
     recovery = target;
   }
-  if (deps.preloadError && recovery.checkServingBuild) {
-    (recovery.preloadErrors ??= new Set()).add(deps.preloadError);
+  if (deps.preloadError) {
+    recovery.preloadErrors?.add(deps.preloadError);
   }
   try {
     if (!(await recovery.pending)) {
@@ -245,7 +243,7 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
     }
   } finally {
     recovery.pending = undefined;
-    recovery.preloadErrors = undefined;
+    recovery.preloadErrors?.clear();
     recovery.attemptedAt = Date.now();
   }
   const reload = deps.reload ?? reloadControlUiDocument;
@@ -326,7 +324,7 @@ async function waitForReachableControlUiDocument(
     }
     if (reachable) {
       await refreshFailedAssets();
-      return !deps.checkServingBuild || !reachable.sameBuild;
+      return !deps.preloadError || !reachable.sameBuild;
     }
     const remainingWait = deadline - performance.now();
     if (remainingWait <= 0) {
@@ -472,7 +470,6 @@ export function installStaleChunkReloadListener(): () => void {
   const stop = listen(window, "vite:preloadError", (event: Event & { payload?: unknown }) => {
     if (isStaleChunkImportError(event.payload)) {
       void scheduleStaleChunkReload({
-        checkServingBuild: true,
         preloadError: event.payload,
         canReload: () => active,
       });
