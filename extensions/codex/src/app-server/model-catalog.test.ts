@@ -141,7 +141,6 @@ describe("Codex app-server model catalog", () => {
           id: "synthetic-reasoning-model",
           model: "codex-execution-model",
           displayName: "Synthetic reasoning model",
-          serviceTiers: [],
           inputModalities: ["text", "image", "unknown"],
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
         },
@@ -167,7 +166,6 @@ describe("Codex app-server model catalog", () => {
         params: { codexAppServerRuntimeModel: "codex-execution-model" },
         compat: {
           supportsReasoningEffort: true,
-          supportedServiceTiers: [],
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
         },
       },
@@ -226,6 +224,20 @@ describe("Codex app-server model catalog", () => {
       expect(probeCodexNativeAuth).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    [[], undefined],
+    [["-c", 'model_catalog_json="/fixture/models.json"'], []],
+    [['--config=model_catalog_json = "/fixture/models.json"'], []],
+  ] as const)("publishes a tier ceiling only for pinned catalogs: %j", async (args, expected) => {
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const catalog = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { args: ["app-server", ...args] },
+    });
+    expect(catalog[0]?.compat?.supportedServiceTiers).toEqual(expected);
+  });
 
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
     const authOrder = ["openai:work", "openai:sharing"];
