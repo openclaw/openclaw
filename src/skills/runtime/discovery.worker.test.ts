@@ -123,7 +123,6 @@ it("refreshes every agent from admitted metadata without inventory fallback in a
       description: `Workspace ${index}`,
     });
   }
-  // Only replace the thread transport; refresh and the worker execute their real owners.
   vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(async (input) =>
     worker(structuredClone(input)),
   );
@@ -289,7 +288,6 @@ it("reads deferred plugin files once while choosing different names for each wor
   await scan([requests[1]!]);
   expect(opened.mock.calls.filter(([params]) => params.absolutePath === red)).toHaveLength(0);
 
-  // Same size and mtime, different file and declared name.
   const replacement = `${red}.new`;
   await fs.writeFile(
     replacement,

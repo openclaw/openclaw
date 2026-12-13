@@ -1,4 +1,3 @@
-// Gmail Windows tests cover gog watcher command invocation on Windows.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";

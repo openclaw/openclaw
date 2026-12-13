@@ -119,6 +119,7 @@ export function createSessionRowSelection(
   const groups = new Map<string, Map<string, IndexedTarget>>();
   const winners = new Map<string, IndexedTarget>();
   const sharedPinRank = ([key]: SessionEntryPair) => winners.get(key)?.row.selection.pinnedAt ?? 0;
+  const unpinnedRank = () => 0;
   const duplicates = new Set<string>();
   const orders = new Map<
     string,
@@ -126,6 +127,7 @@ export function createSessionRowSelection(
       sortBy: NonNullable<SessionsListParams["sortBy"]>;
       archived: SessionsListParams["archived"];
       entries: SessionEntryPair[];
+      ignoreSharedPins: boolean;
     }
   >();
   let partitions:
@@ -335,13 +337,13 @@ export function createSessionRowSelection(
         changedInvolvements.delete(key);
       }
     }
-    for (const { sortBy, archived, entries } of orders.values()) {
+    for (const { sortBy, archived, entries, ignoreSharedPins } of orders.values()) {
       const locate = (pair: SessionEntryPair) => {
         let lo = 0,
           hi = entries.length;
         while (lo < hi) {
           const mid = (lo + hi) >>> 1;
-          if (compareSessionEntryPairs(entries[mid]!, pair, sortBy) < 0) {
+          if (compareSessionEntryPairs(entries[mid]!, pair, sortBy, ignoreSharedPins) < 0) {
             lo = mid + 1;
           } else {
             hi = mid;
@@ -410,6 +412,7 @@ export function createSessionRowSelection(
       sortBy?: SessionsListParams["sortBy"],
       candidates?: Iterable<Pick<SelectionTarget, "key" | "agentId">>,
       residentOrder?: Iterable<Pick<SelectionTarget, "key" | "agentId" | "storeTarget">>,
+      ignoreSharedPins = false,
     ) {
       assertCanonical();
       if (!candidates && !partitions) {
@@ -427,7 +430,7 @@ export function createSessionRowSelection(
         sharedPinRank,
         partitions: candidates ? undefined : partitions,
         entries(this: void, archived: SessionsListParams["archived"]) {
-          const orderKey = `${sortBy}:${archived ?? false}`;
+          const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}`;
           let entries = !candidates && sortBy && orders.get(orderKey)?.entries;
           if (!entries) {
             const targets = (
@@ -450,10 +453,15 @@ export function createSessionRowSelection(
             );
             entries = targets.map((target) => target.pair);
             if (sortBy) {
-              const rank = sortBy === "updatedAt" ? sharedPinRank : undefined;
+              const rank =
+                sortBy === "updatedAt"
+                  ? ignoreSharedPins
+                    ? unpinnedRank
+                    : sharedPinRank
+                  : undefined;
               entries = sortAndLimitSessionEntries(entries, undefined, sortBy, rank);
               if (!candidates) {
-                orders.set(orderKey, { sortBy, archived, entries });
+                orders.set(orderKey, { sortBy, archived, entries, ignoreSharedPins });
               }
             }
           }

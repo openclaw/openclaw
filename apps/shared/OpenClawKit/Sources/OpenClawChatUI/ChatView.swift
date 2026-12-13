@@ -335,7 +335,7 @@ extension OpenClawChatView {
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 self.composer
                     .chatBehaviorProbe(.composer)
-                    .chatColumn(column, inset: inset)
+                    .chatColumn(margin: column.composerMargin, inset: inset)
                     .padding(.bottom, bottom)
                     #if os(iOS)
                     .background {
