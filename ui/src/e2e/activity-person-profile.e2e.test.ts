@@ -826,6 +826,31 @@ suite.define(() => {
       },
     ));
 
+  it("recovers a timed-out report instead of showing zero for an active creator", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await gateway.deferNext("sessions.usage");
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await gateway.waitForRequest("sessions.usage");
+        const { usage } = fixture(Date.now());
+        await gateway.resolveDeferred("sessions.usage", {
+          ...usage,
+          partial: { reason: "time-budget", message: "Incomplete usage" },
+          aggregates: { ...usage.aggregates, byCreator: [] },
+        });
+        const summary = page.locator(".activity-profile__usage-summary");
+        await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
+        const reads = await gateway.getRequests("sessions.usage");
+        expect(reads.at(-1)?.params).toMatchObject({
+          creatorKey: JSON.stringify(["profile", priya.id]),
+        });
+        await page.locator(".activity-profile__curve-line").waitFor();
+      },
+    ));
+
   it("retries a failed usage read without leaving the profile", () =>
     suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
