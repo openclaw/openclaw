@@ -715,6 +715,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public var isTruncated = false
     public internal(set) var role: String
     #if os(iOS)
+    var installerAutomationReceipt: ChatAutomationReceipt?
+    var createdAutomations: [OpenClawCreatedAutomation]?
     private var decodedNestedToolActivity = false
     #endif
 
@@ -1000,6 +1002,15 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     mimeType: mimeType,
                     fileName: (mediaPath as NSString).lastPathComponent)
             }
+        #if os(iOS)
+        if self.role == "assistant", self.provider == "openclaw", self.model == "gateway-injected",
+           decodedContent.count == 1, let type = decodedContent.first?.type,
+           ["automation_creation_plan", "automation_creation_result"].contains(type)
+        {
+            self.installerAutomationReceipt = (try? container.decode([ChatAutomationReceipt].self, forKey: .content))?
+                .first
+        }
+        #endif
         self.content = Self.preparingLocalImages(decodedContent + mediaAttachments + audioAttachments, for: self.role)
         #if os(iOS)
         if self.role == "assistant", self.content.count == 1, self.content.first?.type == "text",
@@ -1088,6 +1099,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     truncated: self.isTruncated ? true : nil,
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
+                    catalogSource: self.sourceMetadata?.catalogSource,
                     importedFrom: self.sourceMetadata?.importedFrom,
                     senderIdentity: self.sourceMetadata?.senderIdentity,
                     senderId: self.sourceMetadata?.senderId,
@@ -1127,6 +1139,12 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
             var abort = container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
             try abort.encode(true, forKey: .aborted)
         }
+        #if os(iOS)
+        if let receipt = self.installerAutomationReceipt {
+            try container.encode([receipt], forKey: .content)
+            return
+        }
+        #endif
         try container.encode(self.privateCommandRedactedContent ?? self.content, forKey: .content)
     }
 
