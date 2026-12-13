@@ -70,7 +70,9 @@ function delayedRetryStarter(delayMs: number) {
   let starts = 0;
   return async <T>(start: () => T): Promise<Awaited<T>> => {
     if (++starts === 2) {
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delayMs);
+      });
     }
     return await start();
   };
@@ -158,7 +160,9 @@ it("preserves the configured timeout after initial admission waits", async () =>
     {
       timeoutMs: 10_000,
       startRun: async <T>(start: () => T): Promise<Awaited<T>> => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 5_000));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5_000);
+        });
         return await start();
       },
     },

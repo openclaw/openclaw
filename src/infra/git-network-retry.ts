@@ -95,7 +95,8 @@ export async function withGitNetworkRetry<T extends GitNetworkResult>(
     signal: null,
     termination: "signal",
   });
-  const attempt = (timeoutMs: number | undefined, previousResult?: T) => {
+  const attempt = (previousResult?: T) => {
+    let timeoutMs = options.timeoutMs;
     const start = () => {
       // The starter can wait before invoking us. Recheck retries here so that
       // waiting cannot grant extra time or restart a cancelled operation.
@@ -113,7 +114,7 @@ export async function withGitNetworkRetry<T extends GitNetworkResult>(
     };
     return options.startRun ? options.startRun(start) : start();
   };
-  let result = await attempt(options.timeoutMs);
+  let result = await attempt();
   const delays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   for (const [index, delayMs] of delays.entries()) {
     if (!operation || !isTransientGitFailure(result)) {
@@ -147,7 +148,7 @@ export async function withGitNetworkRetry<T extends GitNetworkResult>(
     if (remainingMs <= 0) {
       break;
     }
-    result = await attempt(options.timeoutMs, result);
+    result = await attempt(result);
   }
   return result;
 }

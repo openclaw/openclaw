@@ -54,7 +54,7 @@ it.each(["deadline", "cancellation"] as const)(
               ALL_PROXY: "",
               all_proxy: "",
             },
-            startRun: async (start) => {
+            startRun: async <T>(start: () => T): Promise<Awaited<T>> => {
               if (++starts === 2) {
                 // Reading the real trace also makes this an asynchronous starter.
                 expect(await traceStarts(trace, "ls-remote")).toHaveLength(1);
