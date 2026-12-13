@@ -17,7 +17,12 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { GATEWAY_SERVICE_KIND, isGatewayServiceEnv, NODE_SERVICE_KIND } from "./constants.js";
+import {
+  GATEWAY_SERVICE_KIND,
+  isGatewayServiceEnv,
+  LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES,
+  NODE_SERVICE_KIND,
+} from "./constants.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import {
@@ -45,6 +50,7 @@ import {
   resolveInstalledSystemdServiceNameCandidates,
   resolveSystemdServiceName,
   resolveSystemdUnitPathForName,
+  shouldCleanupLegacySystemdGateway,
 } from "./systemd-service-files.js";
 import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
 import {
@@ -106,6 +112,12 @@ export async function isSystemdServiceAbsent(
   }
   const absentPaths = [
     "/run/systemd",
+    ...(shouldCleanupLegacySystemdGateway(env)
+      ? LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.flatMap((name) => {
+          const unitPath = resolveSystemdUnitPathForName(env, name);
+          return [unitPath, `${unitPath}.bak`];
+        })
+      : []),
     ...runtimeRoots.map((dir) => path.posix.join(dir, "systemd")),
     ...userRoots.flatMap((dir) =>
       ["user", "user.control", "user.attached"].map((scope) =>

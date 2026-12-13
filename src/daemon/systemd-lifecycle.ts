@@ -186,7 +186,7 @@ async function findLegacySystemdUnits(
 
 function legacySystemdOwnershipError(unitName: string): Error {
   return new Error(
-    `Legacy Gateway service ${unitName} could not be safely removed. Inspect \`systemctl --user cat ${unitName}\`, resolve its ownership or pending configuration changes, and retry uninstall before deleting Gateway data.`,
+    `Legacy service ${unitName} is still running or its ownership could not be verified. Inspect \`systemctl --user cat ${unitName}\`, resolve its ownership or pending configuration changes, and retry uninstall before deleting Gateway data.`,
   );
 }
 
@@ -252,7 +252,7 @@ export async function uninstallLegacySystemdUnits({
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
-    if (unit.backupOnly && !unit.owned) {
+    if (!unit.owned) {
       await assertLegacySystemdRuntimeQuiescent(env, unitName);
       continue;
     }
@@ -282,15 +282,7 @@ export async function uninstallLegacySystemdUnits({
       command &&
       (hasGatewayServiceMarker(command.environment) ||
         Boolean(detectGatewayCommandMarker(command.programArguments)));
-    if (!unit.owned) {
-      if (effectiveOwned || command?.reloadPending) {
-        throw legacySystemdOwnershipError(unitName);
-      }
-      if (!command) {
-        await assertLegacySystemdRuntimeQuiescent(env, unitName);
-      }
-      continue;
-    }
+
     if (
       !command ||
       !effectiveOwned ||

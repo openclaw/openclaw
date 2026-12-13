@@ -60,6 +60,7 @@ vi.mock("./exec-file.js", async () => {
 });
 
 import * as systemdExec from "./systemd-exec.js";
+import { isSystemdServiceAbsent } from "./systemd-scope.js";
 import * as systemdServiceFiles from "./systemd-service-files.js";
 import { resolveSystemdUnitPath } from "./systemd-service-files.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "./systemd-user-transport.js";
@@ -1977,6 +1978,46 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each(["", ".bak"])("does not skip managerless legacy artifacts: %s", async (suffix) => {
+    const env = { HOME: tempDirs.make("openclaw-managerless-legacy-") };
+    const unitPath = path.join(env.HOME, `.config/systemd/user/clawdbot-gateway.service${suffix}`);
+    await writeUnit(unitPath, legacyGatewayUnit("2026.6.35"));
+    const lstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation(async (pathname, options) => {
+      if (pathLikeToString(pathname) === unitPath) {
+        return lstat(pathname, options);
+      }
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+
+    await expect(isSystemdServiceAbsent(env)).resolves.toBe(false);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")("preserves a quiescent legacy mask", async () => {
+    const env = { HOME: tempDirs.make("openclaw-masked-legacy-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    await fs.mkdir(path.dirname(unitPath), { recursive: true });
+    await fs.symlink("/dev/null", unitPath);
+    versionFixture.useLegacyStateResponse = true;
+    const inspect = vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart");
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(
+        args.includes("list-units")
+          ? "clawdbot-gateway.service masked inactive dead fixture\n"
+          : args.includes("--property=LoadState,ActiveState,MainPID,Job")
+            ? "LoadState=masked\nActiveState=inactive\nMainPID=0\nJob=\n"
+            : "",
+      ),
+    );
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toEqual([]);
+    expect((await fs.lstat(unitPath)).isSymbolicLink()).toBe(true);
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it.each(["absent", "quiescent", "not-found-active", "pending-job", "unavailable"])(
     "checks exact fileless legacy runtime without loading it: %s",
     async (kind) => {
@@ -2069,12 +2110,16 @@ describe("uninstallLegacySystemdUnits", () => {
     const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
     const definition = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
     await writeUnit(unitPath, definition);
-    vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
-      programArguments: ["/usr/bin/clawdbot", "gateway"],
-      sourcePath: unitPath,
-      reloadPending: true,
-    });
-    execFileMock.mockResolvedValue(nativeExit());
+    versionFixture.useLegacyStateResponse = true;
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(
+        args.includes("list-units")
+          ? "clawdbot-gateway.service loaded active running fixture\n"
+          : args.includes("--property=LoadState,ActiveState,MainPID,Job")
+            ? "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
+            : "",
+      ),
+    );
 
     await expect(
       uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),

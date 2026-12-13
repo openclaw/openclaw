@@ -10,7 +10,6 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
-  resolveGatewayProfileSuffix,
   resolveGatewayServiceDescription,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
@@ -56,6 +55,7 @@ import { uninstallLegacySystemdUnits } from "./systemd-lifecycle.js";
 import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
+  shouldCleanupLegacySystemdGateway,
   readSystemdServiceExecStart,
   resolveLegacyNodeSystemdEnvironmentFilePath,
   resolveSystemdEnvironmentFilePath,
@@ -610,11 +610,7 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  if (
-    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-    !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
-    !isNodeSystemdEnvironment(env)
-  ) {
+  if (shouldCleanupLegacySystemdGateway(env)) {
     await uninstallLegacySystemdUnits({ env, stdout });
   }
   const installed = await findSystemdGatewayScope(env, "user");

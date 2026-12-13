@@ -6,6 +6,7 @@ import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
+  resolveGatewayProfileSuffix,
   resolveGatewaySystemdServiceName,
   resolveGatewaySystemdServiceNameCandidates,
 } from "./constants.js";
@@ -650,4 +651,12 @@ export function resolveLegacyNodeSystemdEnvironmentFilePath(params: {
 
 export function isNodeSystemdEnvironment(env: GatewayServiceEnv): boolean {
   return env.OPENCLAW_SERVICE_KIND?.trim() === "node";
+}
+
+export function shouldCleanupLegacySystemdGateway(env: GatewayServiceEnv): boolean {
+  return (
+    !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+    !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE) &&
+    !isNodeSystemdEnvironment(env)
+  );
 }
