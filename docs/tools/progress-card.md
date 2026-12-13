@@ -15,13 +15,13 @@ The card is durable session state. A reconnect or page reload reads the latest c
 
 ## Adoption
 
-Create a card only for substantial work with at least two meaningful sequential steps. Skip greetings, quick questions, and single-step requests; do not invent steps to justify a card. The checklist remains optional: eligible work can use Markdown, a plan, or both. Existing cards can still be updated when progress meaningfully changes or cleared when requested.
+Create a card only for substantial work with at least two meaningful sequential steps. Skip greetings, quick questions, and single-step requests; do not invent steps to justify a card. For sequential work, keep the remaining actionable steps in `plan` on every replacement. A progress bar measures work; it does not replace the checklist. Existing cards can still be updated when progress meaningfully changes or cleared when requested.
 
 OpenClaw adds a short progress-card reminder only for non-main, non-sub-agent sessions when a web, iOS, Android, or macOS card renderer is paired with the Gateway and the run is not using the agent's utility model. Channel-only deployments such as a WhatsApp-only Gateway do not receive the reminder.
 
 The reminder says:
 
-> Create a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. For measurable work with a known total, prefer a leading progress bar labeled with what is measured and observed completed/total counts; never invent percentages. Update or clear existing cards as needed.
+> Create a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. For measurable work with a known total, prefer a leading progress bar labeled with what is measured and observed completed/total counts; never invent percentages. Include remaining actionable steps in plan on every update, even with a bar. If nothing can proceed, record the blocker and resume condition in markdown without a plan.
 
 The reminder does not override tool policy. `tools.updatePlan: false` or a matching `tools.deny` entry still removes `progress_card` from the run entirely.
 
@@ -55,7 +55,7 @@ For genuinely sequential work, a checklist can show the current phase:
 
 Every call is a replacement, not a patch. Omitting `markdown` removes the previous note; omitting `plan` removes the previous checklist.
 
-The tool returns a short receipt such as `Progress card updated (rev 4, 1/3 done)` or `Progress card updated (rev 4)` when there is no plan. Its structured result contains the revision and completed/total step counts, or `null` without a plan. Successful writes also update channel previews from the complete plan state. Failed or blocked writes leave the previous plan in place. Active channel previews retain a safe failure notice.
+The tool returns a short receipt such as `Progress card updated (rev 4, 1/3 done)` or, for a note without a plan, a reminder to include any actionable steps and continue. Its structured result contains the revision and completed/total step counts, or `null` without a plan. Successful writes also update channel previews from the complete plan state. Failed or blocked writes leave the previous plan in place. Active channel previews retain a safe failure notice.
 
 ## After an answer with unfinished steps
 
@@ -77,7 +77,7 @@ authority again when it starts. A follow-up turn never queues another one.
 The follow-up is skipped when the person sends a new message first, stops the
 session, or resets it, and when the session has an active Goal (the Goal's own
 continuation takes the next turn). Scheduled and cron turns, `openclaw agent`,
-session forks, Talk, and subagent runs do not queue a follow-up. Old cards do not
+session forks, Talk, and subagent runs do not queue a follow-up. A pending child result or an armed command exit takes precedence over a plan check. Old cards do not
 restart idle work. Completed, cleared, and note-only replacements do not request a
 follow-up. Other agent harnesses retain their own finalization policies.
 

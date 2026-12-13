@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setExitWakeRecorder } from "../../agents/bash-process-registry.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
@@ -147,6 +148,22 @@ describe("Plan follow-up after a delivered answer", () => {
     vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
     expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+
+  it("leaves an armed command exit to wake its own chat", async () => {
+    const { params } = planFixture();
+    setExitWakeRecorder({
+      backgrounded: vi.fn(),
+      exited: vi.fn(),
+      hasPendingWake: ({ sessionKey, agentId }) =>
+        sessionKey === params.sessionKey && agentId === params.base.run.agentId,
+    });
+    try {
+      expect(await enqueueTurnSuccessor({ ...params, goalActive: false })).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    } finally {
+      setExitWakeRecorder(undefined);
+    }
   });
 
   it("still checks the plan after an acknowledged compaction successor", async () => {

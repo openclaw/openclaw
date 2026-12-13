@@ -1,5 +1,6 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { hasExecYieldWake } from "../../agents/bash-process-registry.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
@@ -531,6 +532,7 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
     !endedNormally(params.result) ||
     !endedWithNothingPending(params.result) ||
     !isSourceCurrent(params) ||
+    hasExecYieldWake({ agentId: params.base.run.agentId, sessionKey: params.sessionKey }) ||
     (await hasPendingWork(params))
   ) {
     return false;
