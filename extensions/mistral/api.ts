@@ -30,10 +30,7 @@ export function resolveMistralCompatPatch(model: MistralReasoningModel) {
 
 export function applyMistralModelCompat<T extends MistralReasoningModel>(model: T): T {
   const compat = asOptionalObjectRecord(model.compat);
-  const patch =
-    compat?.supportsReasoningEffort === false
-      ? { ...MISTRAL_MODEL_TRANSPORT_PATCH, supportsReasoningEffort: false }
-      : resolveMistralCompatPatch(model);
+  const patch = resolveMistralCompatPatch(model);
   if (Object.entries(patch).every(([key, value]) => compat?.[key] === value)) {
     return model;
   }

@@ -9,7 +9,6 @@ const ADAPTIVE_EFFORT = "high";
 
 export type MistralReasoningModel = {
   id?: string;
-  reasoning?: boolean;
   thinkingLevelMap?: unknown;
   compat?: unknown;
 };
@@ -61,6 +60,9 @@ export function resolveMistralReasoningCompat(
   model: MistralReasoningModel,
 ): MistralReasoningCompat {
   const compat = asOptionalObjectRecord(model.compat);
+  if (compat?.supportsReasoningEffort === false) {
+    return { supportsReasoningEffort: false };
+  }
   const authored = readEffortMap(compat?.reasoningEffortMap);
   if (authored) {
     return { supportsReasoningEffort: true, reasoningEffortMap: authored };
@@ -78,14 +80,5 @@ export function resolveMistralReasoningCompat(
   if (bundled) {
     return { supportsReasoningEffort: true, reasoningEffortMap: bundled };
   }
-  // Past the facts above, an authored opt-in or opt-out wins over the fallback below.
-  if (typeof compat?.supportsReasoningEffort === "boolean") {
-    return { supportsReasoningEffort: compat.supportsReasoningEffort };
-  }
-  // No effort list is known, so the transport sends the selected level unchanged and
-  // omits `off` rather than inventing a wire value this model may reject.
-  if (model.reasoning === true) {
-    return { supportsReasoningEffort: true };
-  }
-  return { supportsReasoningEffort: false };
+  return { supportsReasoningEffort: compat?.supportsReasoningEffort === true };
 }

@@ -227,8 +227,8 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     Other Mistral reasoning models, such as a model your account lists that this plugin
     does not ship metadata for, use the effort metadata on their model row:
     `compat.reasoningEffortMap`, `thinkingLevelMap`, or `compat.supportedReasoningEfforts`.
-    A reasoning model whose row declares none of these sends the selected level unchanged
-    and omits the parameter at **off**.
+    A reasoning model whose row declares none of these sends no `reasoning_effort`.
+    Set `compat.supportsReasoningEffort: true` on that model to send the selected level unchanged.
 
     To pick a mapping per model, set `compat.reasoningEffortMap` (or `thinkingLevelMap` plus
     `compat.supportsReasoningEffort: true`) on that model in `openclaw.json`. Set

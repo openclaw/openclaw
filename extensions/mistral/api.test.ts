@@ -206,13 +206,11 @@ describe("applyMistralModelCompat", () => {
     });
   });
 
-  // No effort list is known, so the transport sends the selected level unchanged and
-  // omits `off` instead of guessing a value this model may reject.
-  it("lets a hosted reasoning row send the selected level when no effort list is known", () => {
+  it("sends no effort for a reasoning row without effort metadata", () => {
     const normalized = normalizedModel({ id: "mistral-future-reasoner", reasoning: true });
     expect(normalized.compat).toEqual({
       ...transportCompat,
-      supportsReasoningEffort: true,
+      supportsReasoningEffort: false,
     });
   });
 
@@ -271,7 +269,6 @@ describe("mistral reasoning_effort request shape", () => {
     expect(params).toMatchObject({ model: "mistral-large-4", reasoning_effort: "high" });
   });
 
-  // Large 4 rejects `none` with HTTP 400, so off must omit the parameter entirely.
   it("omits the parameter for off on a hosted row that does not accept none", () => {
     const params = mistralRequestParams(
       {
@@ -284,16 +281,10 @@ describe("mistral reasoning_effort request shape", () => {
     expect(params).not.toHaveProperty("reasoning_effort");
   });
 
-  it("sends the selected level for a hosted row with no published effort metadata", () => {
-    expect(mistralRequestParams({ id: "mistral-future-reasoner", reasoning: true }, "high")).toMatchObject({
-      reasoning_effort: "high",
-    });
-  });
-
-  it("omits the parameter for off on a hosted row with no published effort metadata", () => {
-    expect(mistralRequestParams({ id: "mistral-future-reasoner", reasoning: true }, "off")).not.toHaveProperty(
-      "reasoning_effort",
-    );
+  it("omits the parameter for a reasoning row without effort metadata", () => {
+    expect(
+      mistralRequestParams({ id: "mistral-future-reasoner", reasoning: true }, "high"),
+    ).not.toHaveProperty("reasoning_effort");
   });
 
   it("omits the parameter for a model that does not reason", () => {
