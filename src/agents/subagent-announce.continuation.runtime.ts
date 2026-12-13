@@ -266,10 +266,13 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
   if (!continuationEnabled) {
     return {
       findings: params.findings,
-      skipAnnounceDelivery: params.skipAnnounceDelivery,
+      skipAnnounceDelivery: Boolean(params.skipAnnounceDelivery),
       continuationEnabled,
       isContinuationChainDelegate: accounting.isContinuationChainDelegate,
       ownerAgentId: childOwnerAgentId,
+      originDelegateFlowStatus: undefined,
+      bracketElectionResolved: undefined,
+      bracketElectionUnresolved: undefined,
     };
   }
 
@@ -426,7 +429,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       )?.status;
       bracketDrainArmed = true;
     } else if (signal.postCompaction) {
-      let staged: Awaited<ReturnType<typeof stagePostCompactionDelegate>>;
+      let staged: Awaited<ReturnType<typeof stagePostCompactionDelegate>> | undefined;
       try {
         staged = await stagePostCompactionDelegate(
           params.childSessionKey,

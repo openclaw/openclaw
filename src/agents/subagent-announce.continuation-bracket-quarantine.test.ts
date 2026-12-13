@@ -2592,12 +2592,17 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(getSubagentRunByRunId(visibleRun.runId)?.continuationBracketPresence).toBeUndefined();
 
       // 3. Unresolved child agent ID must return authoritativeSourceUnavailable=true, never preview as authoritative.
+      const visibleEntry = getSubagentRunByRunId(visibleRun.runId)!;
       const unresolvedChild = {
-        ...getSubagentRunByRunId(visibleRun.runId)!,
+        ...visibleEntry,
         childAgentId: undefined,
         childSessionKey: "malformed-session-key",
+        completion: {
+          ...visibleEntry.completion,
+          terminalReply: { disposition: "visible" as const, text: "Plain visible answer." },
+        },
         execution: {
-          ...getSubagentRunByRunId(visibleRun.runId)!.execution,
+          ...visibleEntry.execution,
           transcriptTarget: undefined,
         },
       };
