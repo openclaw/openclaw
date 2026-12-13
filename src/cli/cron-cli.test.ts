@@ -627,7 +627,7 @@ it("names the resolved session target in the edit command for keyless --session 
   expect(stderr).toContain("openclaw automations edit job-1 --session isolated`");
 });
 
-it("quotes shell-expanded values and keeps the profile hint in the edit command", async () => {
+it("quotes shell-expanded and dash-prefixed values and keeps the profile hint in the edit command", async () => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");
   try {
     const { stderr } = await addDeclared(
@@ -636,9 +636,10 @@ it("quotes shell-expanded values and keeps the profile hint in the edit command"
       "=release",
       "--description",
       "test --dev mode",
+      "--session-key=--dev",
     );
     expect(stderr).toContain(
-      "openclaw --profile work automations edit job-1 --name '=release' --description 'test --dev mode'`",
+      "openclaw --profile work automations edit job-1 --name '=release' --description 'test --dev mode' --session-key=--dev`",
     );
   } finally {
     vi.unstubAllEnvs();

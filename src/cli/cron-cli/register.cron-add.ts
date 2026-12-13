@@ -79,7 +79,9 @@ function warnUnappliedDeclarationOptions(
   const kept = unapplied.map(
     ({ flag, stored }) => `${flag} (kept ${JSON.stringify(stored ?? null)})`,
   );
-  const editArgs = unapplied.map(({ flag, value }) => `${flag} ${formatEditArg(value)}`);
+  const editArgs = unapplied.map(
+    ({ flag, value }) => `${flag}${value.startsWith("-") ? "=" : " "}${formatEditArg(value)}`,
+  );
   defaultRuntime.error(
     theme.warn(
       `--declaration-key matched existing job ${jobId}; these options were not applied: ${kept.join(", ")}. ` +
