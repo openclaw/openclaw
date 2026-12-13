@@ -54,7 +54,6 @@ type CommandResult = {
   stdout: string;
 };
 
-// Keep private command output out of Error serialization and routine Mantis reports.
 const commandRecoveryLeases = new WeakMap<Error, string[]>();
 
 export type CommandRunner = typeof defaultCommandRunner;
@@ -94,8 +93,6 @@ export async function defaultCommandRunner(
         }
       });
     }
-    // Abort emits error before termination. Wait for close so native lease rollback
-    // can finish and its final diagnostics are captured; exit 0 cannot erase abort.
     child.on("error", (error) => {
       spawnError ??= error;
     });
@@ -110,8 +107,6 @@ export async function defaultCommandRunner(
         new Error(
           `${command} ${args.join(" ")} failed with ${detail}${output.stderr ? `\n${output.stderr.trimEnd()}` : ""}`,
         );
-      // These native acquisition markers identify recovery candidates, not ready
-      // leases. Inspect the full output so verbose bootstrap cannot erase them.
       const recoveryLeaseCandidates: string[] = [];
       for (const match of output.stderr.matchAll(
         /^(?:leased (cbx_[a-f0-9]{12}) slug=|provisioned lease=(cbx_[a-f0-9]{12}) server=)/gmu,
@@ -327,7 +322,6 @@ async function sshCommand(params: Parameters<typeof copyCrabboxArtifacts>[0]) {
   }
 
   let lastError: unknown;
-  // Select the transport before rsync so a copy failure never replays the operation on another port.
   for (const port of candidates) {
     const command = sshCommandForPort(params.inspect, port);
     try {

@@ -5,8 +5,6 @@ import { testWorkerDescriptor } from "../node-host/node-worker-supervisor.test-s
 import { parseWorkerLaunchPlan } from "./launch-descriptor.js";
 import { parseWorkerLaunchPlan as parseLegacyPlan } from "./launch-descriptor.pre-prompt-context.test-support.js";
 
-// Exact pre-change parser from c828f7ed1d560295f78166a98fb54687dc162b28.
-// This exercises historical parsing with current test dependencies, not an old node binary.
 it("pins the real pre-prompt-context parser fixture", () => {
   const source = readFileSync(
     new URL("./launch-descriptor.pre-prompt-context.test-support.ts", import.meta.url),

@@ -1,5 +1,3 @@
-// Session transcript and query helpers shared by memory engines.
-
 export { extractKeywords } from "./host/query-expansion.js";
 export {
   buildSessionEntry,

@@ -1,10 +1,8 @@
-// Defines the narrowed context and event envelope for node-originated handlers.
 import type { NodePairingGeneration } from "../infra/device-pairing.js";
 import type { NodeRegistry } from "./node-registry.js";
 import type { NodePresenceActivityUpdate } from "./node-registry.presence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Runtime context available to node event handlers. */
 export type NodeEventContext = Pick<
   GatewayRequestContext,
   | "deps"
@@ -38,7 +36,6 @@ export type NodeEventContext = Pick<
   logGateway: { warn: (msg: string) => void };
 };
 
-/** Raw event envelope received from connected node clients. */
 export type NodeEvent = {
   event: string;
   payloadJSON?: string | null;
@@ -52,7 +49,6 @@ export type NodeEventHandleResult = {
 };
 
 export type NodeEventHandlerOptions = {
-  /** Publish the decided result before an actor source drains its accepted work. */
   onResult?: (result: NodeEventHandleResult) => void;
   connId?: string;
   deviceId?: string;
@@ -60,7 +56,6 @@ export type NodeEventHandlerOptions = {
   presenceAllowed?: boolean;
   isConnectionCurrent?: () => boolean | Promise<boolean>;
   assertSessionEventCurrent?: () => void;
-  /** Retained pairing authority, independent of transport lifetime, checked at turn selection. */
   assertAgentTurnCurrent?: () => void;
   resolveApnsRegistrationGeneration?: () => string | null | Promise<string | null>;
   assertApnsRegistrationCurrent?: () => void;

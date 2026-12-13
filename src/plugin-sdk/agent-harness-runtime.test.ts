@@ -37,6 +37,7 @@ import {
   buildAgentHarnessUserInputAnswers as buildAnswers,
   classifyAgentHarnessTerminalOutcome as classifyOutcome,
   clearActiveEmbeddedRun as clear,
+  compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
@@ -222,6 +223,22 @@ it.each([
 });
 
 describe("agent harness runtime SDK facade", () => {
+  it("keeps skill descriptions by default for SDK callers", () => {
+    const catalog = `<available_skills>
+  <skill>
+    <name>release-notes</name>
+    <description>Draft release notes.</description>
+    <location>/skills/release-notes/SKILL.md</location>
+  </skill>
+</available_skills>`;
+    expect(compactCatalogForSkillRead(catalog)).toBe(
+      '<available_skills>\n- "release-notes": Draft release notes.\n</available_skills>',
+    );
+    expect(compactCatalogForSkillRead(catalog, false)).toBe(
+      '<available_skills>\n- "release-notes"\n</available_skills>',
+    );
+  });
+
   it("keeps the published attempt runtime update error identical to the host error", () => {
     const error = new attemptRuntime.AgentHarnessRuntimeUpdateRequiredError("Update required");
     expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);
@@ -399,7 +416,6 @@ describe("agent harness runtime SDK facade", () => {
       Omit<ForkV2, "assertCurrent"> extends ForkV2 ? true : false
     >().toEqualTypeOf<false>();
 
-    // V1 injection remains supported inside a host-admitted harness attempt.
     const queueMessage = async (_text: string, _options?: QueueOptions) => {};
     expectTypeOf({
       queueMessage,
@@ -536,7 +552,6 @@ describe("agent harness active-run SDK controls", () => {
     const abort = vi.fn();
     const handle = nativeSink(kind, queueMessage, true, { abort });
     const effect = await aliasEffect("sdk-detached");
-    // The alias must be released before checking detached abort, not at test teardown.
     try {
       register("sdk-detached", handle);
       expect(queue("sdk-detached", "steer")).toBe(true);

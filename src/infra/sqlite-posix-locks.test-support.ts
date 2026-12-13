@@ -7,8 +7,6 @@ type PosixLock = {
   type: string;
 };
 
-// Query from another process: a raw close in the owner releases its POSIX locks.
-// Unlike /proc/locks' chunked global listing, F_GETLK queries the specific file.
 export function readMainDatabasePosixLocks(pathname: string): PosixLock[] {
   return readPosixLocks(pathname, 1073741826, 510);
 }

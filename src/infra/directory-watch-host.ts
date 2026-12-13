@@ -22,14 +22,6 @@ type Host = {
   retired: number;
 };
 
-// Node recursive Linux watches synchronously scan and stat their trees on changes.
-// The same helper also isolates native watch admission on every platform.
-// libuv on macOS rebuilds the loop's shared FSEventStream synchronously on every
-// directory-watch close, waiting on fseventsd; under load one close can block for
-// seconds, and Node's exit cleanup closes leftover watchers the same way. A helper
-// process owns those streams and never closes one on macOS: a close only retires
-// its id, and the helper exits without teardown once its input ends.
-
 type WatchRequest = { id: number; path: string; recursive: boolean } | { id: number };
 type WatchReply =
   | { id: number; event: string; filename?: string }
@@ -40,9 +32,6 @@ const state = resolveGlobalSingleton<{
   nextId: number;
   remote?: (path: string, listener: Listener, recursive: boolean) => DirectoryWatch;
 }>(Symbol.for("openclaw.directoryWatchHost"), () => ({ nextId: 0 }));
-// Retired native watches stay open until their helper exits; past this many the
-// live watches move to a fresh helper, whose single stream build replaces one
-// rebuild per close.
 const MAX_RETIRED_WATCHES = 64;
 
 function reportWatchError(
@@ -54,7 +43,6 @@ function reportWatchError(
   try {
     watch.emit("error", error, pathUnavailable);
   } finally {
-    // An error handler may immediately watch the nearest parent on this helper.
     if (host && state.host === host && !host.watches.size) {
       state.host = undefined;
       host.child.stdin.end();
@@ -64,7 +52,6 @@ function reportWatchError(
 
 function startHost(): Host {
   const env = { ...process.env, NODE_OPTIONS: undefined };
-  // The caller passes its PID so a helper that starts after it died still exits.
   const child = spawn(
     process.execPath,
     [
@@ -73,14 +60,10 @@ function startHost(): Host {
     ],
     {
       stdio: ["pipe", "pipe", "ignore"],
-      // Terminal signals reach the caller first; the helper exits when its input ends
-      // or its caller is gone.
       detached: true,
       env,
     },
   );
-  // Under memory pressure the kernel should end this recoverable helper, not its caller:
-  // lost watches fall back to scans and the next watch starts a fresh helper.
   if (shouldAdjustChildOomScore({ env })) {
     raiseChildOomScoreInBackground(child.pid);
   }
@@ -131,7 +114,6 @@ function register(target: Host, id: number, watch: HostedWatch): void {
   );
 }
 
-/** Non-persistent native directory watch whose teardown never waits on FSEvents. */
 export function watchDirectory(
   directoryPath: string,
   listener: Listener,
@@ -153,7 +135,6 @@ export function watchDirectory(
   return Object.assign(watch, {
     close() {
       watch.removeAllListeners("change");
-      // Live watches always sit in the current helper; a lost one is in none.
       const current = state.host;
       if (!current?.watches.delete(id)) {
         return;
@@ -167,7 +148,6 @@ export function watchDirectory(
       }
       state.host = undefined;
       if (current.watches.size) {
-        // Each moved watch invalidates once when live again, covering the handoff.
         const next = (state.host = startHost());
         for (const [movedId, moved] of current.watches) {
           register(next, movedId, moved);
@@ -179,7 +159,6 @@ export function watchDirectory(
   });
 }
 
-/** Give an owned worker access to this isolate's host without starting a helper. */
 export function createDirectoryWatchChannel(): { port: MessagePort; close(): void } {
   const { port1, port2 } = new MessageChannel();
   const watches = new Map<number, DirectoryWatch>();
@@ -189,7 +168,6 @@ export function createDirectoryWatchChannel(): { port: MessagePort; close(): voi
     pending.length = 0;
   };
   const post = (reply: WatchReply) => {
-    // A stdout chunk delivers many events synchronously; preserve them in one worker message.
     if (!pending.length) {
       queueMicrotask(flush);
     }
@@ -225,7 +203,6 @@ export function createDirectoryWatchChannel(): { port: MessagePort; close(): voi
   return { port: port2, close };
 }
 
-/** Bind before the worker admits work. The port owns all subscriptions until the worker exits. */
 export function installDirectoryWatchPort(port: MessagePort): void {
   const watches = new Map<number, EventEmitter>();
   let closed = false;

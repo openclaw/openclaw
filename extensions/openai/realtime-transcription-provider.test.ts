@@ -29,7 +29,6 @@ const { FakeWebSocket, providerAuthMocks, ssrfMocks } = await vi.hoisted(async (
   };
 });
 
-// Intercept the shared transport constructor, not Bun's bare ws adapter.
 vi.mock("../../packages/gateway-client/src/websocket.js", () => ({
   WebSocket: FakeWebSocket,
 }));

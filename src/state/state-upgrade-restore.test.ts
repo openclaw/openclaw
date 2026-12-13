@@ -75,7 +75,6 @@ async function prepareNextTrial(
 }
 
 function value(file: string): string {
-  // No companion file can supply a missing committed frame to this assertion.
   using db = new DatabaseSync(`${pathToFileURL(file).href}?immutable=1`, { readOnly: true });
   return String(db.prepare("SELECT value FROM witness").get()?.value);
 }
@@ -84,7 +83,6 @@ it("removes obsolete SQLite images without inspecting bytes and keeps exact pend
   const f = await fixture();
   const suffixes = ["old", "old.convergence", "old.tmp-123", "pending.convergence", "pinned"];
   for (const suffix of suffixes) {
-    // Deliberately not databases: any attempt to inspect an image must fail.
     fs.writeFileSync(`${f.file}.pre-${suffix}`, "unopened recovery bytes");
   }
   const pending = `${f.file}.pre-pending.convergence`;
@@ -352,7 +350,6 @@ it("narrows unused legacy-import stores before runtime while preserving boot-cre
     ensureOpenClawAgentSchema(later, "later", laterPath);
     later.exec("CREATE TABLE witness(value TEXT); INSERT INTO witness VALUES ('later-base')");
   }
-  // A failed candidate can leave committed WAL companions for the old launcher to remove.
   const crashed = spawnSync(process.execPath, [
     "--input-type=module",
     "-e",

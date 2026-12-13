@@ -1,4 +1,3 @@
-// Managed image record store tests cover typed-column authority and atomic mutations.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -217,7 +216,6 @@ describe("managed image record SQLite store", () => {
     try {
       await racePromiseWithAbortSignal(entered.promise, test.signal);
       claiming = claimManagedImageRecordCleanupIfCurrent(initial, stateDir);
-      // An actual independent reader completes while the accepted mutation still waits.
       expect(await readManagedImageRecord(initial.attachmentId, stateDir)).toEqual(initial);
       expect(held).toHaveBeenCalledTimes(1);
       release.resolve();

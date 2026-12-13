@@ -32,13 +32,11 @@ it.each(["0", "1"])(
     await setImmediate();
     await gc();
     const before = process.memoryUsage().heapUsed;
-    // Independent flat strings expose sliced-preview and full-row cache retention.
     for (let batch = 0; batch < 4; batch++) {
       await register(
         ...Array.from({ length: 16 }, (_, index) => {
           const resultText = randomBytes(96 * 1024).toString("base64");
           return entry(`retained-${batch * 16 + index}`, {
-            // A short-task row also catches equality-elided payload removal after compaction.
             task:
               batch === 0 && index === 1 ? "short task" : randomBytes(96 * 1024).toString("base64"),
             execution: {

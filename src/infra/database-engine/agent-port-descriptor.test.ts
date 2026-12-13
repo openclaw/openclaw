@@ -307,3 +307,15 @@ it("ports retained cold navigation without decoding absent payloads", async () =
   expect(inspected.tables.session_transcript_active_events?.rows).toBe(1);
   expect(inspected.tables.session_transcript_active_event_facts).toBeUndefined();
 });
+
+it.each([45, 47, currentVersion])("projects the archive catalog at schema %i", async (version) => {
+  const descriptor = await loadAgentPortDescriptor(version);
+  const expected = version === currentVersion;
+  for (const name of ["trajectory_archive_runs", "trajectory_archive_state"]) {
+    expect(descriptor.tables.some((table) => table.name === name)).toBe(expected);
+    expect(descriptor.expectedCatalog.some((fact) => fact.table === name)).toBe(expected);
+    expect(descriptor.preData.includes(name)).toBe(expected);
+    expect(descriptor.sqlite.includes(name)).toBe(expected);
+  }
+  expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
+});

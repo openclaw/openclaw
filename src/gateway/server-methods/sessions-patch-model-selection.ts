@@ -11,8 +11,12 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { resolveSessionRuntimeExecutionMetadata } from "../../agents/cli-runtime-execution.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
-import { resolveAgentHarnessSessionExecutionRestriction } from "../../agents/harness/execution-environment.js";
+import {
+  resolveAgentHarnessSessionExecutionRestriction,
+  type AgentHarnessExecutionMetadata,
+} from "../../agents/harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -46,7 +50,6 @@ import type { SessionWorkerPlacementContext } from "../worker-environments/sessi
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
 
-/** Recheck the composed model and Access selection immediately before its effect. */
 export function createSessionAccessProgramValidation(params: {
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   entry: SessionEntry;
@@ -74,8 +77,6 @@ export function persistSessionPatchModelSelection(params: {
   sessionKey: string;
   targetAgentId: string;
 }): void {
-  // Combined execution-policy recovery is explicitly scoped to this chat, even
-  // when ordinary model selections normally update agent/global defaults.
   if (
     isSessionStatusModelPatchOrigin() ||
     typeof params.patch.model !== "string" ||
@@ -108,7 +109,6 @@ export function persistSessionPatchModelSelection(params: {
   });
 }
 
-/** Refresh only after commit, while this patch still holds session mutation ordering. */
 export function refreshSessionPatchQueuedSelection(params: {
   cfg: OpenClawConfig;
   entry: SessionEntry;
@@ -125,13 +125,10 @@ export function refreshSessionPatchQueuedSelection(params: {
   const { cfg, entry, sessionKey, agentId } = params;
   const model = resolveSessionModelRef(cfg, entry, agentId);
   if (!model) {
-    // Queued work cannot run without a model; its dispatch reports the missing model.
     return;
   }
   refreshQueuedFollowupSession({
     key: sessionKey,
-    // A preference-only edit must not replace a queued route/account or clear its
-    // fallback provenance. Model changes still retarget waiting work as before.
     ...(modelSelectionChanged
       ? {
           nextProvider: model.provider,
@@ -168,7 +165,6 @@ export function resolveSessionPatchModelSelection(params: {
   agentId: string;
   catalog: ModelCatalogEntry[];
   raw: string;
-  /** Provider for a bare model id; omitted uses the core bare-id provider. */
   defaultProvider?: string;
   defaultModel: string | undefined;
   subagentModelHint?: string;
@@ -220,7 +216,6 @@ export function resolveSessionPatchModelSelection(params: {
   };
 }
 
-/** Bind a canonical selection to the original operator through preparation and commit. */
 export function prepareSessionPatchModelSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -268,7 +263,6 @@ export function prepareSessionPatchModelSelection(params: {
   return { ok: true, selection: { ...params.selection, ...selected }, validate };
 }
 
-/** Native selection and session operations expose the same per-chat recovery contract. */
 export function resolveSessionNativeRuntimeRestriction(params: {
   operation: "fork" | "selection" | "send";
   cfg: OpenClawConfig;
@@ -279,7 +273,7 @@ export function resolveSessionNativeRuntimeRestriction(params: {
     typeof resolveAgentHarnessSessionExecutionRestriction
   >[0]["preparedSessionCapabilityEntry"];
   persistedEntry: SessionEntry | undefined;
-  harness: AgentHarnessImplementation;
+  harness: AgentHarnessExecutionMetadata;
   provider?: string;
   modelId?: string;
   callerCanConsent: boolean;
@@ -291,7 +285,6 @@ export function resolveSessionNativeRuntimeRestriction(params: {
   }
   const optional =
     restriction.reason !== "sandbox-required" && restriction.reason !== "remote-execution";
-  // Creation has no persisted chat to authorize; its first send owns optional recovery.
   const persisted = params.persistedEntry;
   if (params.operation === "selection" && !persisted && optional) {
     return undefined;
@@ -320,7 +313,6 @@ export function resolveSessionNativeRuntimeRestriction(params: {
   return errorShape(ErrorCodes.INVALID_REQUEST, restriction.message, { details });
 }
 
-/** Bind runtime availability and placement checks to the selection's commit guard. */
 export async function prepareSessionPatchRuntimeSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -330,7 +322,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   catalog?: readonly ModelCatalogEntry[];
   callerCanConsent?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Creation admits inherited defaults even when no selection fields were supplied. */
   validateInheritedRuntime?: boolean;
   expectedEntry?: SessionEntry;
   hydrateThinkingCatalog?: boolean;
@@ -364,7 +355,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     return { ok: false, error: modelError };
   }
   const model = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
-  // A runtime choice needs a model; clearing or inheriting with none has nothing to admit.
   if (!model && preparesRuntimeSelection) {
     return invalid(NO_MODEL_CONFIGURED_MESSAGE);
   }
@@ -390,7 +380,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       previousModel.model === model.model &&
       params.expectedEntry?.authProfileOverride === params.entry.authProfileOverride;
     if (!preparesRuntimeSelection || preservesRuntimeSelection) {
-      // Resets and inherited choices still admit a runtime; recheck its current registry at commit.
       readSelectedHarness = () =>
         getRegisteredAgentHarness(
           resolveEffectiveAgentRuntime({
@@ -431,7 +420,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       }
       applyModelRuntimeDirective(params.entry, choice.runtime);
       validateRuntime = choice.validateRuntimeSelection;
-      const harness = choice.harness;
       if (
         choice.runtime.kind === "set" &&
         choice.runtime.runtime !== "openclaw" &&
@@ -442,6 +430,16 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         params.entry.sandboxMode = "off";
       }
       if (grantingConsent) {
+        const harness =
+          choice.harness ??
+          resolveSessionRuntimeExecutionMetadata({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            sessionKey: params.placement?.sessionKey ?? params.patch.key,
+            provider: model.provider,
+            modelId: model.model,
+            sessionEntry: params.entry,
+          });
         if (
           !harness ||
           harness.executionEnvironment !== "host-only" ||
@@ -451,24 +449,34 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         }
         params.entry.nativeRuntimeConsent = harness.id;
       }
-      if (harness) {
-        const environment = await prepareSessionCapabilityRead(() =>
-          resolveSessionNativeRuntimeRestriction({
-            operation: "selection",
-            cfg: params.cfg,
-            agentId: params.agentId,
-            sessionKey: params.placement?.sessionKey ?? params.patch.key,
-            entry: params.entry,
-            persistedEntry: params.expectedEntry,
-            harness,
-            provider: model.provider,
-            modelId: model.model,
-            callerCanConsent: params.callerCanConsent === true,
-          }),
-        );
-        validateEnvironment = environment.read;
-        releaseEnvironment = environment.release;
-      }
+    }
+    const harness =
+      selectedHarness ??
+      resolveSessionRuntimeExecutionMetadata({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.placement?.sessionKey ?? params.patch.key,
+        provider: model.provider,
+        modelId: model.model,
+        sessionEntry: params.entry,
+      });
+    if (harness) {
+      const environment = await prepareSessionCapabilityRead(() =>
+        resolveSessionNativeRuntimeRestriction({
+          operation: "selection",
+          cfg: params.cfg,
+          agentId: params.agentId,
+          sessionKey: params.placement?.sessionKey ?? params.patch.key,
+          entry: params.entry,
+          persistedEntry: params.expectedEntry,
+          harness,
+          provider: model.provider,
+          modelId: model.model,
+          callerCanConsent: params.callerCanConsent === true,
+        }),
+      );
+      validateEnvironment = environment.read;
+      releaseEnvironment = environment.release;
     }
   }
   const placementParams = params.placement && {

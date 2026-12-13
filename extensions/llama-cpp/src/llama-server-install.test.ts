@@ -214,7 +214,6 @@ async function mockStreamingDownload() {
     body: ReadableStreamDefaultController<Uint8Array>;
     signal: AbortSignal;
   }>();
-  // Keep the real guard's timer and caller-signal composition; fake only network I/O.
   mocks.fetchWithSsrFGuard.mockImplementation((params) =>
     fetchWithSsrFGuard({
       ...params,
@@ -278,7 +277,6 @@ async function archiveFixture(
   const asset = {
     ...selectLlamaServerAsset(options.zip ? "win32" : "linux", "x64"),
     regularFileAliases: options.aliases ?? [],
-    // Isolate archive admission from the host's glibc/macOS floor.
     platform: "win32" as const,
     dependencies: [],
   };
@@ -301,7 +299,6 @@ async function archiveFixture(
           path.posix.join(TEST_ARCHIVE_ROOT, file),
         )
       : [TEST_ARCHIVE_ROOT];
-    // node-tar's async hard-link queue can close gzip twice for tiny fixtures.
     tar.createSync({ file: archivePath, cwd: stage, gzip: true }, entries);
     bytes = await fs.readFile(archivePath);
   }
@@ -356,8 +353,6 @@ describe("managed installer archive admission", () => {
         await fs.utimes(target, old, old);
       }
     }
-    // The parent directory can be old while a nested extraction or dependency
-    // download is still writing.
     const activeTree = path.join(destDir, `.extract-${randomUUID()}`);
     await fs.mkdir(path.join(activeTree, "nested"), { recursive: true });
     await fs.writeFile(path.join(activeTree, "nested", "active"), "bytes");
@@ -532,7 +527,6 @@ describe("cached file integrity", () => {
     expect(await sha256File(destination)).toBe(expectedDigest);
     expect(await sha256File(destination)).toBe(expectedDigest);
     expect(scans).toHaveBeenCalledTimes(1);
-    // Preserve length and mtime: inode/ctime changes must still invalidate verification.
     const previous = await fs.stat(destination);
     const replacement = `${destination}.replacement`;
     await fs.writeFile(replacement, "GGUFcorrupt!");
@@ -662,7 +656,6 @@ describe("downloadVerifiedFile", () => {
       expectedSize: payload.byteLength,
       onProgress,
     });
-    // Observe rejection immediately, including the old total deadline during the loop.
     const result = pending.catch((error: unknown) => error);
     const { body, signal } = await started.promise;
     for (const chunk of chunks) {
@@ -946,7 +939,6 @@ describe("ensureLlamaServerInstalled", () => {
     const started = createDeferred<void>();
     const versionReply = createDeferred<string>();
     mockCommand((file) => {
-      // macOS hosts probe the product version first; hold only the server probe.
       if (file === "/usr/bin/sw_vers") {
         return "26.0\n";
       }
@@ -971,7 +963,6 @@ describe("ensureLlamaServerInstalled", () => {
     const { command: publishedCommand } = resolveManagedLlamaServerPaths(asset);
     mockCommand(async (command, args, options) => {
       calls.push([command === publishedCommand, args, options.timeout]);
-      // Measured Metal initialization took 23 seconds even for an installed runtime.
       if (options.timeout !== undefined && options.timeout < 23_000) {
         throw Object.assign(new Error("version initialization timed out"), {
           cmd: [command, ...args].join(" "),
@@ -1220,6 +1211,24 @@ describe("macOS runtime floor", () => {
 });
 
 describe("CUDA runtime selection", () => {
+  it("selects the pinned Linux runtime only for the speed-up with its required driver", () => {
+    const device = { driverVersion: "570.26", computeCapability: 8.9 };
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device] }),
+    ).toThrow(/Setup can't use your NVIDIA graphics card/u);
+    expect(
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device], speedUp: true })
+        .name,
+    ).toContain("ubuntu-cuda-12.8-x64");
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", {
+        kind: "cuda",
+        devices: [{ ...device, driverVersion: "570.25" }],
+        speedUp: true,
+      }),
+    ).toThrow(/driver 570\.26/u);
+  });
+
   it("checks the upstream driver and device contract", () => {
     expect(() =>
       selectLlamaServerAsset("win32", "x64", {

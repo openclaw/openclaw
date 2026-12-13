@@ -3,8 +3,6 @@ import { describe, expect, it } from "vitest";
 import { getProcessInstanceStartTime, isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { createSpawnBrokerHost } from "./host.js";
 
-// This fixture uses Linux birth identity for its own failure cleanup. It proves
-// the real process boundary, not simulated coverage for other platforms.
 describe.runIf(process.platform === "linux" && !process.versions.bun)(
   "detached broker cleanup",
   () => {
@@ -72,8 +70,6 @@ child.once("message", () => {
           }
           expect(isPidDefinitelyDead(descendantPid)).toBe(false);
           await host.close();
-          // Root exit is insufficient: close must retain the escalation and join
-          // the detached descendant even after public command custody has ended.
           expect(isPidDefinitelyDead(descendantPid)).toBe(true);
           expect(() => process.kill(-child.pid!, 0)).toThrow();
         } finally {

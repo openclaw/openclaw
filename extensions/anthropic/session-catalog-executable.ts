@@ -36,8 +36,6 @@ function isBrokenClaudeNpmShim(executable: string): boolean {
   if (isFailedClaudeNpmPlaceholder(shim.source)) {
     return true;
   }
-  // npm's cross-platform command shims call the package binary through
-  // $basedir or %dp0%; inspect that bounded target without executing the shim.
   const normalizedSource = shim.source.replaceAll("\\", "/");
   const baseDirectories = new Set([path.dirname(executable), path.dirname(shim.realPath)]);
   for (const match of normalizedSource.matchAll(CLAUDE_PACKAGE_SHIM_TARGET)) {
@@ -108,8 +106,6 @@ function resolveNativeReplacement(env: NodeJS.ProcessEnv): string | undefined {
   if (cachedNativeReplacement?.key === cacheKey) {
     return cachedNativeReplacement.executable;
   }
-  // Claude installations are process-stable metadata. Cache the lookup so
-  // catalog requests do not poll the filesystem; installs take effect on restart.
   const executable =
     resolveExecutableFromDirectory(path.join(homeDir, ".local", "bin"), env) ??
     resolveClaudeDesktopExecutable(homeDir, env);
@@ -117,9 +113,6 @@ function resolveNativeReplacement(env: NodeJS.ProcessEnv): string | undefined {
   return executable;
 }
 
-// Anthropic's failed npm postinstall leaves an executable placeholder that can
-// never launch. Keep normal shell wrappers, but replace that known failure with
-// a native installer or Claude Desktop binary and retain the user's shell PATH.
 export function resolveClaudeTerminalExecutable(
   env: NodeJS.ProcessEnv = process.env,
   options: { pathStrategy?: "direct" | "prefer" } = {},

@@ -93,7 +93,6 @@ function sendOAuthJson(response: ServerResponse, body: unknown, status = 200): v
   response.end(JSON.stringify(body));
 }
 
-/** `inject` puts server-controlled text into the authorize query or a registration error. */
 async function startAuthorizationServer(inject?: {
   authorizeQuery?: string;
   registerError?: string;
@@ -248,7 +247,6 @@ describe("MCP OAuth provider", () => {
       try {
         const url = `${fixture.issuer}/mcp`;
         const { storeKey } = operatorMcpOAuthIdentity("docs", url);
-        // Signed in earlier by the offline CLI loopback; its last refresh outcome is unknown.
         const saved = {
           tokens: { access_token: "synthetic-access", refresh_token: "r", token_type: "Bearer" },
           clientInformation: {
@@ -267,7 +265,6 @@ describe("MCP OAuth provider", () => {
         const authorizationUrl = new URL(link.authorizationUrl);
         expect(authorizationUrl.searchParams.get("client_id")).toBe("fixture-client");
         expect(authorizationUrl.searchParams.get("redirect_uri")).toBe(link.redirectUrl);
-        // An abandoned link leaves the saved tokens and their sign-in requirement in place.
         expect(await readStoreFor(storeKey)).toMatchObject({
           tokens: saved.tokens,
           refreshClaim: saved.refreshClaim,
@@ -374,7 +371,6 @@ describe("MCP OAuth provider", () => {
       await expect(missingToken({ mcp: { servers: { "Remote Docs": { url } } } })).rejects.toThrow(
         `MCP server "Remote Docs" requires OAuth authorization. ${loginInstruction}`,
       );
-      // Plugin-declared servers are not listed in Settings → MCP; they sign in from their plugin page.
       await expect(missingToken({})).rejects.toThrow(
         `MCP server "Remote Docs" requires OAuth authorization. Select Connect on the plugin's page in Settings, or from the Gateway's terminal: run openclaw mcp login 'Remote Docs' (works while the Gateway runs), or ask the agent to connect in a direct chat.`,
       );

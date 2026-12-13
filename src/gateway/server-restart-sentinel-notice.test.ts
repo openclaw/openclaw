@@ -1,4 +1,3 @@
-// Exercises restart-notice retries against the real SQLite outbound queue.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -260,8 +259,6 @@ describe("restart sentinel notice recovery", () => {
         await successor(run, "finished");
       }
       await notify(run, "finished");
-      // Wording belongs to infra/update-run-notice.test.ts; this boundary proves that
-      // each milestone reaches only the configured recipient and is durable once.
       expect(sendBatch).toHaveBeenCalledTimes(permitted ? 4 : 0);
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
         destination === "owner" ? true : permitted ? undefined : false,

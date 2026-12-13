@@ -1,4 +1,3 @@
-/** Tests bundled plugin config secret collectors. */
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";

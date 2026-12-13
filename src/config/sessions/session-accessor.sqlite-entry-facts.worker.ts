@@ -21,7 +21,6 @@ import type { SessionMember } from "./session-membership-facts.types.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "./session-transcript-worker.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-// The aggregate crosses JSON instead of node:sqlite's integer conversion boundary.
 function readInteger(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw new RangeError("Session fact integer cannot be represented safely");
@@ -37,7 +36,6 @@ function readRows(value: string): unknown[][] {
   return rows;
 }
 
-/** One statement snapshot owns the entry, participant aggregates and membership records. */
 export function readExactSessionEntryFactsInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   sessionKeys: readonly string[],
@@ -98,7 +96,6 @@ export function readExactSessionEntryFactsInDatabase(
       .select([participants.as("participant_records_json"), membership.as("members_json")])
       .where("session_nodes.session_key", "in", sqliteStringSet(lookupKeys)),
   ).rows;
-  // Folded aliases guard the logical read even when only the requested spelling is returned.
   const byKey = new Map(
     rows.map((row) => [
       row.session_key,

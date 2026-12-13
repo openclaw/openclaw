@@ -8,7 +8,7 @@ const enChatCommandResults = {
       forkUnavailable: "Couldn’t fork this session. Try again.",
       notConnected: "Reconnect to continue.",
       cannotRunDisconnected: "Reconnect to use /{name}.",
-      failedUnexpectedly: "Command `/{name}` failed unexpectedly.",
+      failedUnexpectedly: "OpenClaw couldn’t finish `/{name}`.",
       failed: "Couldn’t use /{name}. Try again.",
       unknownCommand: "Couldn’t find `{command}`. Type `/` to see available commands.",
       options: "Options: {options}.",
@@ -24,6 +24,7 @@ const enChatCommandResults = {
         failedWithReason: "Couldn’t compact this session. Try again.\n\n{reason}",
         skipped: "Compaction skipped.",
         skippedWithReason: "Compaction skipped.\n\n{reason}",
+        sentWithReason: "Compaction sent.\n\n{reason}",
       },
       model: {
         current: "**Current model:** {model}",
@@ -56,7 +57,7 @@ const enChatCommandResults = {
         reset: "Fast mode reset to default.",
         resetFailed: "Couldn’t reset fast mode. Try again.\n\n{error}",
         unrecognized:
-          "Couldn’t change fast mode to “{mode}”. Choose on, off, auto, default, or status.",
+          "“{mode}” isn’t a fast mode option. Use on, off, auto, or default to change it, or status to check it.",
         setAuto: "Fast mode set to auto.",
         enabled: "Fast mode enabled.",
         disabled: "Fast mode disabled.",

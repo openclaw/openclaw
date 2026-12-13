@@ -1,4 +1,3 @@
-// Msteams tests cover shared inbound request deadlines.
 import { describe, expect, it, vi } from "vitest";
 import {
   resolveMSTeamsSharePointUploadTimeoutMs,

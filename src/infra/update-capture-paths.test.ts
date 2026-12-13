@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { assertNotUpdateCapturePath } from "./update-capture-paths.js";
 
-// These bytes are the producer contract, not an inferred JSON schema.
 const markerName = ".openclaw-private-update-capture";
 const markerContent = "openclaw-private-update-capture-v1\n";
 const directoryLink = process.platform === "win32" ? "junction" : "dir";

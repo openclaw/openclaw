@@ -6,7 +6,7 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/pro
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { insertRepositoryGitHubPublicationAsync } from "../../gateway/github-publication-request-async.js";
-import { prepareGitHubPublicationRequesterV2 } from "../../gateway/github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "../../gateway/github-publication-requester.js";
 import { publishOperatorRoleConfigChange } from "../../gateway/operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "../../gateway/operator-scopes.js";
 import { createOperatorWsClient } from "../../gateway/server/ws-connection/authenticated-request-dispatch.test-support.js";
@@ -22,7 +22,6 @@ import { storageProcessTestEntrypoints } from "../storage-process-runtime.test-s
 import { mixedAgentConnection } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFactsForPath } from "./physical-facts.js";
 
-/** Only the WebSocket transport is synthetic; identity, role and session policy are production owners. */
 export async function preparePublicationAuthority(
   session: { agentId: string; sessionKey: string },
   signal: AbortSignal,
@@ -76,10 +75,9 @@ export async function preparePublicationAuthority(
       },
     };
     contexts.add(context);
-    const captured = await prepareGitHubPublicationRequesterV2(
-      { client, context, signal },
-      session,
-    );
+    const captured = await admitGitHubPublicationRequester(session, {
+      request: { client, context, signal },
+    });
     onTestFinished(captured.release);
     return captured.requester;
   };
@@ -106,7 +104,6 @@ export async function preparePublicationAuthority(
   };
 }
 
-/** Hold the real source writer lock across dispatch, then revoke the authenticated principal. */
 export async function denyWhileSourceReserved(
   row: Parameters<typeof insertRepositoryGitHubPublicationAsync>[0],
   source: Parameters<typeof insertRepositoryGitHubPublicationAsync>[1],
@@ -131,7 +128,6 @@ export async function denyWhileSourceReserved(
     let hostAdmissionObserved = false;
     authority.observeHostAdmission(() => {
       hostAdmissionObserved = true;
-      // Negative control: the old two-read condition precedes native acquisition.
       expect(retry.hasRetried()).toBe(false);
     });
     inserting = insertRepositoryGitHubPublicationAsync(row, source);
@@ -147,8 +143,6 @@ export async function denyWhileSourceReserved(
     expect(hostAdmissionObserved).toBe(true);
     expect(retry.hasRetried()).toBe(true);
     expect(settled).toBe(false);
-    // A durable profile edit shares this writer's FIFO lane. Commit a runtime policy change
-    // through the production publication owner instead; it can revoke while that lane waits.
     authority.revoke();
     retry.release();
     if (postgres) {
@@ -178,7 +172,6 @@ type PublicationRetryProbe = {
   release(): void;
 };
 
-/** Bind only a test backend decorator; all policy, SQL, admission and settlement stay real. */
 export async function withPublicationRetryProbe<T>(
   signal: AbortSignal,
   run: (retry: PublicationRetryProbe) => Promise<T>,

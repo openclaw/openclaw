@@ -1,31 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-diff-metadata-measure.ts
- *   --mode latency|timing|allocation [--iterations 3200] [--clients 64]
- * Add --method files --viewer shared (or solo) for sessions.files.list. That
- * workload keeps the actual handler, metadata retention and workspace authority;
- * it replaces loadSessionFiles (transcript/repository/file I/O) with an empty
- * file inventory. Storage replies use the production snapshot decoder with a
- * 500-file baseline and 64 KiB report. Accept identical replies, one metadata
- * read/request, no unused full snapshots, and lower CPU/allocation. Files latency
- * reports the same injected storage wait without the diff polling contract.
- * --workspace <synthetic-checkout> runs the actual file listing and Git-root
- * detection; only touched-transcript reads are stubbed alongside metadata. Use
- * --iterations 200 --clients 1; compare the printed response hashes across arms.
- * This is a local checkout, without managed-workspace checkpoint settlement.
- * Run base/candidate serially in alternating order, at least five samples each.
- * For base, set OPENCLAW_BENCH_BASELINE_DIR to a directory containing the three
- * ownerFiles below at the baseline revision, preserving their relative paths.
- *
- * Default diff mode exercises the actual handler, retained metadata lifetime and workspace
- * policy with 10k synthetic sessions/40 agents. Loader hooks replace ONLY the
- * metadata storage reply and Git result: this is an owner benchmark, not a
- * Gateway/SQLite/Git load test. Latency injects 2.2-second storage waits;
- * timing/allocation use separate passes with an asynchronous immediate reply.
- * Acceptance: 64 pending polls share one metadata read and return computing in
- * about two seconds, then yield the same diff on the next poll 500ms later.
- * Report uncontended --clients 1
- * alongside fanout CPU/allocation; do not hide any cost shifted to warm callers.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

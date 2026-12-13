@@ -45,9 +45,7 @@ export async function modelsAuthActivateCommand(
         current.configRevisionHash === current.appliedConfigHash &&
         splitTrailingAuthProfile(resolveAgentEffectiveModelPrimary(current.config, agentId) ?? "")
           .profile === opts.profileId.trim();
-    } catch {
-      // A lost acknowledgement cannot turn the completed save into a failed save.
-    }
+    } catch {}
   }
   runtime.log(
     applied
