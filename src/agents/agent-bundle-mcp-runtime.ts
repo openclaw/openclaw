@@ -153,7 +153,7 @@ function createServerMcpRuntime(
   const failIfDisposed = () => {
     if (retiredCatalog) {
       throw new Error(
-        `bundle-mcp runtime disposed for session ${params.sessionId}. Rediscover this MCP tool on the next turn.`,
+        `bundle-mcp runtime disposed for session ${params.sessionId}. Retry MCP discovery on the next turn.`,
       );
     }
   };
