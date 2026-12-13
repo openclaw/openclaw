@@ -5,6 +5,7 @@ import {
   canCronScheduleReachActiveHours,
   firstCronActiveTimeInRange,
   isCronWithinActiveHours,
+  lastRunInIntervalCycleMs,
 } from "../active-hours.js";
 import { isCronJobActive, noteActiveCronJobDeferredNotice } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
@@ -135,6 +136,16 @@ export function resolveDeferredReceiver(
             : computeJobNextRunAtMs(job, opening - 1);
         if (later !== undefined && isCronWithinActiveHours(activeHours, later, userTimezone)) {
           return { ...occurrence, runAtMs: later };
+        }
+      }
+      if (schedule.kind === "every") {
+        const repeat = lastRunInIntervalCycleMs(runAt, schedule.everyMs);
+        if (
+          repeat !== undefined &&
+          repeat > runAt &&
+          isCronWithinActiveHours(activeHours, repeat, userTimezone)
+        ) {
+          return { ...occurrence, runAtMs: repeat };
         }
       }
     }

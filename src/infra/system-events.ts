@@ -436,6 +436,7 @@ export function enqueueAutomationSystemEvent(
   text: string,
   options: SystemEventOptions,
   automation: AutomationNoticeOwner,
+  mode: "admit" | "restore" = "admit",
 ): "queued" | "coalesced" {
   automation.assertCurrent();
   if (
@@ -447,8 +448,7 @@ export function enqueueAutomationSystemEvent(
     return "coalesced";
   }
   const coalescing = automation.separateTurn ? undefined : automation.coalescing;
-  let coalesced = false;
-  if (coalescing) {
+  if (mode === "admit" && coalescing) {
     coalescing.assertCurrent();
     for (const event of getSessionQueue(requireSessionKey(options.sessionKey))?.queue ?? []) {
       const owner = turnOwners.get(event);
@@ -468,29 +468,24 @@ export function enqueueAutomationSystemEvent(
         continue;
       }
       coalescing.assertCurrent();
-      coalesced = true;
-      break;
+      return "coalesced";
     }
   }
-  let pendingChars = coalesced ? 0 : estimateStringChars(text.trim());
-  let separatorChars = coalesced ? 0 : 1;
-  for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
-    const owner = turnOwners.get(pending)?.automation;
-    if (
-      !automation.separateTurn &&
-      !owner?.separateTurn &&
-      owner?.jobId === automation.jobId &&
-      owner.notBeforeRunAtMs === automation.notBeforeRunAtMs
-    ) {
-      pendingChars += separatorChars + estimateStringChars(pending.text);
-      separatorChars = 1;
+  let pendingChars = estimateStringChars(text.trim());
+  if (mode === "admit" && !automation.separateTurn) {
+    for (const pending of getSessionQueue(options.sessionKey)?.queue ?? []) {
+      const owner = turnOwners.get(pending)?.automation;
+      if (
+        !owner?.separateTurn &&
+        owner?.jobId === automation.jobId &&
+        owner.notBeforeRunAtMs === automation.notBeforeRunAtMs
+      ) {
+        pendingChars += 1 + estimateStringChars(pending.text);
+      }
     }
   }
   if (pendingChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
     throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
-  }
-  if (coalesced) {
-    return "coalesced";
   }
   const event = enqueueOwnedSystemEventEntry(text, options, {
     allowDuplicate: true,

@@ -251,6 +251,22 @@ describe("wake (cron timer)", () => {
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(earlier.id);
   });
 
+  it("keeps a paced interval whose local clock phase repeats after missed openings", async () => {
+    const runningAtMs = Date.parse("2030-01-07T09:00:00+05:30");
+    const job = receiverJob({
+      schedule: { kind: "every", everyMs: 18 * 3_600_000, anchorMs: runningAtMs },
+      activeHours: { start: "09:00", end: "10:00", timezone: "Asia/Kolkata" },
+      pacing: { max: "24h" },
+      state: { nextRunAtMs: runningAtMs, runningAtMs },
+    });
+    const { state, deferSessionEvent } = createState([job]);
+    state.deps.nowMs = () => runningAtMs + 60_000;
+    expect(
+      await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" }),
+    ).toEqual({ ok: true });
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(job.id);
+  });
+
   it("does not rely on an unconfirmed staggered check outside UTC", async () => {
     const timezone = "America/New_York";
     const runningAtMs = Date.parse("2030-01-02T14:15:00Z");

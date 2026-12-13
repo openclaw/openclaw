@@ -1,4 +1,5 @@
 /// <reference lib="esnext.temporal" />
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { CronPattern } from "croner";
 import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveCronTimezone } from "./expression.js";
@@ -48,6 +49,22 @@ function containsMinute({ start, end }: CronActiveHours, minute: string) {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
 
+function intervalPhaseStepMs(everyMs: number) {
+  let periodMs = 86_400_000;
+  let intervalMs = Math.floor(everyMs);
+  while (intervalMs > 0) {
+    const remainder = periodMs % intervalMs;
+    periodMs = intervalMs;
+    intervalMs = remainder;
+  }
+  return periodMs;
+}
+
+export function lastRunInIntervalCycleMs(firstRunMs: number, everyMs: number) {
+  const slots = 86_400_000 / intervalPhaseStepMs(everyMs);
+  return asDateTimestampMs(firstRunMs + (slots - 1) * Math.floor(everyMs));
+}
+
 export function canCronScheduleReachActiveHours(
   schedule: CronSchedule,
   active: CronActiveHours,
@@ -73,13 +90,7 @@ export function canCronScheduleReachActiveHours(
     ) {
       return isCronWithinActiveHours(active, runAtMs, userTimezone) || "unknown";
     }
-    let periodMs = 86_400_000;
-    let intervalMs = Math.floor(schedule.everyMs);
-    while (intervalMs > 0) {
-      const remainder = periodMs % intervalMs;
-      periodMs = intervalMs;
-      intervalMs = remainder;
-    }
+    const periodMs = intervalPhaseStepMs(schedule.everyMs);
     const cycleReachesWindow = (phaseMs: number) =>
       (((Math.floor(phaseMs) - startMs) % periodMs) + periodMs) % periodMs < windowMs;
     return cycleReachesWindow(runAtMs) || cycleReachesWindow(schedule.anchorMs);
