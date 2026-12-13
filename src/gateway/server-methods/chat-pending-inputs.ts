@@ -11,6 +11,7 @@ import {
   isRpcSourceQueued,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { isSessionControllerInputBehindStuckRun } from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -173,7 +174,7 @@ export async function readChatPendingInputs(
           if (display.queued && !source.input.injection) {
             display.steerOutcome = source.input.steerOutcome;
           }
-          if (display.queued && source.input.queuedBehindStuckRun) {
+          if (display.queued && isSessionControllerInputBehindStuckRun(source.input)) {
             display.stuck = true;
           }
         }
