@@ -363,7 +363,6 @@ export async function renderSessionEntry(
     false;
   const sessionKind = opts.sessionKind ?? "unknown";
   const allowArchiveRecordCronClassification = isUsageCountedSessionArchiveTranscriptPath(absPath);
-  // A heartbeat owns every generated response until the next user turn. The
   let insideHeartbeatTurn = false;
   let insideRecalledMemoryTurn = false;
   let turnOrigin: MemoryOriginClass = "untrusted";
@@ -404,7 +403,6 @@ export async function renderSessionEntry(
     if (identifiesDreamingNarrative || identifiesCronRun) {
       generatedByDreamingNarrative ||= identifiesDreamingNarrative;
       generatedByCronRun ||= identifiesCronRun;
-      // Generated transcripts export nothing; earlier lines no longer belong to this entry.
       hasher.reset();
       originClasses.clear();
       nextLine = 0;
