@@ -2665,6 +2665,26 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(replayParts(text).at(-1)).toBe("[User]: Use B");
   });
 
+  it("keeps a fitting newest correction ahead of an earlier attachment description", async () => {
+    const fixed = await fixedPromptBytes();
+    const runtime = missed([
+      { role: "user", content: `OLDER ${"x".repeat(5_000)}`, timestamp: 10 },
+      { role: "user", content: "Use B", timestamp: 11 },
+    ]);
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareContextMedia: async ({ message }) =>
+        typeof message.content === "string" && message.content.startsWith("OLDER")
+          ? { text: "[Image attachment]", images: [] }
+          : { images: [] },
+    };
+    await runAttempt(input, runtime, ["fixture"], "fixture", fixed + 60);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(fixed + 60);
+    expect(text).toContain("[User]: Use B");
+  });
+
   it("skips fresh seed preparation when the fixed prompt exhausts the text limit", async () => {
     const prompt = `${"Q".repeat(50_000)}END-OF-PROMPT`;
     const input = makeInput({ prompt });

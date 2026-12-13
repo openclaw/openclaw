@@ -775,9 +775,21 @@ export async function runAcpHarnessAttempt(params: {
     const occupiedTokens = measured?.state === "available" ? measured.promptTokens : 0;
     const replayTokens = historyTokens(occupiedTokens);
     const serializedReplay = previous.length ? serializeReplay(previous) : undefined;
-    const replay = serializedReplay
+    const newestText = serializedReplay?.turns.at(-1)?.text;
+    const hasNewest = (text: string | undefined) =>
+      newestText === undefined || (text !== undefined && text.endsWith(newestText));
+    const reserveReplay = serializedReplay
       ? boundReplayContext(serializedReplay, historyBytes, replayTokens)
       : undefined;
+    const fullReplay =
+      serializedReplay && !hasNewest(reserveReplay)
+        ? boundReplayContext(
+            serializedReplay,
+            Math.max(0, textAllowanceBytes),
+            Math.max(0, textAllowanceTokens(occupiedTokens)),
+          )
+        : undefined;
+    const replay = hasNewest(fullReplay) && fullReplay !== undefined ? fullReplay : reserveReplay;
     const promptParts = [
       instructions,
       replay === undefined ? undefined : `${CONTEXT_HEADER}${replay}`,
@@ -869,9 +881,7 @@ export async function runAcpHarnessAttempt(params: {
         remainingBytes + reservedWindowBytes >= noticeBytes &&
         textBytes + reservedTextBytes >= noticeBytes &&
         remainingTokens + reservedTokens >= noticeTokens;
-      const newestText = serializedReplay?.turns.at(-1)?.text;
-      const replayHasNewest =
-        newestText === undefined || (replay !== undefined && replay.endsWith(newestText));
+      const replayHasNewest = hasNewest(replay);
       let noticeIndex = historyIndex;
       if (serializedReplay && !(mediaOmitted && noticeFits() && replayHasNewest)) {
         const replaySize = replay === undefined ? 0 : Buffer.byteLength(replay);
@@ -887,7 +897,12 @@ export async function runAcpHarnessAttempt(params: {
             ),
           replayCost + remainingTokens + reservedTokens,
         );
-        if (reclaimed !== undefined && Buffer.byteLength(reclaimed) > replaySize) {
+        if (
+          reclaimed !== undefined &&
+          (hasNewest(reclaimed) !== replayHasNewest
+            ? hasNewest(reclaimed)
+            : Buffer.byteLength(reclaimed) > replaySize)
+        ) {
           promptParts.splice(
             replay === undefined ? historyIndex : historyIndex - 1,
             replay === undefined ? 0 : 1,
