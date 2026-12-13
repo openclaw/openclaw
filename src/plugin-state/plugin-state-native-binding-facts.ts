@@ -76,6 +76,7 @@ export async function capturePluginStateNativeBindingFacts(
       ...scope,
       env: options.env,
       context,
+      assertPluginActive: store.assertPluginActive,
       assertActive: store.assertCurrent,
       sessionEntryCurrent: store.sessionEntryCurrent,
     });
@@ -111,6 +112,7 @@ export async function capturePluginStateNativeBindingFacts(
         }
         if (authority) {
           assertPublicationCurrent();
+          store.assertPluginActive?.();
           store.assertCurrent?.();
         }
         (context.assertPublicationCurrent ?? context.admission.assertCurrent)();

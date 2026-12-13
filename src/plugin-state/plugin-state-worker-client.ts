@@ -73,6 +73,7 @@ import { selectRuntimeHealthClearKeys } from "./runtime-health-records.js";
 type HostAdmission = {
   context?: OpenClawStateWorkerContext;
   env?: NodeJS.ProcessEnv;
+  assertPluginActive?: () => void;
   assertActive?: () => void;
   assertCurrent?: () => void;
   signal?: AbortSignal;
@@ -94,7 +95,14 @@ async function execute<Key extends keyof PluginStateWorkerOperations>(
 }
 
 async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
-  { env, assertActive, sessionEntryCurrent, context: capturedContext, signal }: HostAdmission,
+  {
+    env,
+    assertPluginActive,
+    assertActive,
+    sessionEntryCurrent,
+    context: capturedContext,
+    signal,
+  }: HostAdmission,
   command: { type: Key; input: PluginStateWorkerOperations[Key]["input"] },
   missing?: () => PluginStateWorkerRequests[Key]["output"],
   checks: {
@@ -114,12 +122,14 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           assertCurrent: ([entry]) => sessionEntryCurrent.assertCurrent(entry),
         }
       : sessionEntryCurrent;
-  const assertAdmission = assertCurrent
-    ? () => {
-        assertActive?.();
-        assertCurrent();
-      }
-    : assertActive;
+  const assertActionCurrent = () => {
+    assertActive?.();
+    assertCurrent?.();
+  };
+  const assertAdmission = () => {
+    assertPluginActive?.();
+    assertActionCurrent();
+  };
   assertAdmission?.();
   const databasePath =
     capturedContext?.admission.databasePath ?? resolveOpenClawStateSqlitePath(env ?? process.env);
@@ -451,7 +461,10 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     }
     const assertWriteCurrent = (request: SqliteWorkerAdmissionRequest) => {
       context.admission.assertCurrent();
-      assertAdmission?.();
+      if (request.stage === "transaction") {
+        assertPluginActive?.();
+      }
+      assertActionCurrent();
       assertSessionEntriesCurrentAdmission(request, currentEntries);
     };
     const baseAdmission: SqliteWorkerAdmissionFactory =
@@ -519,9 +532,17 @@ export function executePluginStateOperationInWorker(
     onCommitted: (facts: PluginStateOperationCommit["pluginStateOperation"]) => void;
   },
 ): Promise<PluginStateOperationResult> {
-  const { env, assertActive, assertCurrent, sessionEntryCurrent, context, ...input } = params;
+  const {
+    env,
+    assertPluginActive,
+    assertActive,
+    assertCurrent,
+    sessionEntryCurrent,
+    context,
+    ...input
+  } = params;
   return execute(
-    { env, assertActive, sessionEntryCurrent, context },
+    { env, assertPluginActive, assertActive, sessionEntryCurrent, context },
     { type: "pluginState.executeOperation", input },
     input.writeStores.length === 0
       ? (options.missing ??
@@ -548,15 +569,24 @@ function createOperation<Key extends keyof PluginStateWorkerOperations>(
 ) {
   return (params: Input<Key>): Promise<PluginStateWorkerRequests[Key]["output"]> => {
     const input = { ...params };
-    const { env, assertActive, assertCurrent, sessionEntryCurrent, context, signal } = input;
+    const {
+      env,
+      assertPluginActive,
+      assertActive,
+      assertCurrent,
+      sessionEntryCurrent,
+      context,
+      signal,
+    } = input;
     delete input.context;
     delete input.env;
+    delete input.assertPluginActive;
     delete input.assertActive;
     delete input.assertCurrent;
     delete input.sessionEntryCurrent;
     delete input.signal;
     return execute(
-      { env, assertActive, sessionEntryCurrent, context, signal },
+      { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal },
       { type, input },
       missing,
       {
@@ -604,14 +634,16 @@ export const lookupPluginStateInWorker = createOperation(
 export async function lookupManyPluginStateInWorker(
   params: Input<"pluginState.lookupMany">,
 ): Promise<Array<Result<unknown, PluginStateStoreError>>> {
-  const { env, assertActive, sessionEntryCurrent, context, signal, ...input } = params;
+  const { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal, ...input } =
+    params;
+  assertPluginActive?.();
   params.assertActive?.();
   if (input.keys.length === 0) {
     return [];
   }
   input.keys = [...input.keys];
   const results = await execute(
-    { env, assertActive, sessionEntryCurrent, context, signal },
+    { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal },
     { type: "pluginState.lookupMany", input },
     () => input.keys.map(() => ok<unknown, PluginStateWorkerFailure>(undefined)),
     { readDependency: { pluginId: input.pluginId, namespace: input.namespace, keys: input.keys } },
@@ -631,10 +663,18 @@ export const clearPluginStateInWorker = createOperation("pluginState.clear");
 export function clearRuntimeHealthInWorker(
   params: Input<"pluginState.clearRuntimeHealth"> & { assertCurrent?: () => void },
 ): Promise<void> {
-  const { env, assertActive, assertCurrent, sessionEntryCurrent, context, signal, ...input } =
-    params;
+  const {
+    env,
+    assertPluginActive,
+    assertActive,
+    assertCurrent,
+    sessionEntryCurrent,
+    context,
+    signal,
+    ...input
+  } = params;
   return execute(
-    { env, assertActive, sessionEntryCurrent, context, signal },
+    { env, assertPluginActive, assertActive, sessionEntryCurrent, context, signal },
     { type: "pluginState.clearRuntimeHealth", input },
     undefined,
     { assertCurrent, existingOnly: { missing: () => undefined } },

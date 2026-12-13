@@ -152,7 +152,7 @@ function createKeyedStoreForPluginId<T>(
       warningPluginId,
     ));
   const asyncStore: Required<PluginStateKeyedStore<T>> = {
-    ...createAsyncKeyedStore<T>(prepared, assertActive, undefined, moduleSource),
+    ...createAsyncKeyedStore<T>(prepared, undefined, undefined, moduleSource, assertActive),
     withCurrent: ({ assertCurrent, sessionEntryCurrent }) => {
       if (typeof assertCurrent !== "function") {
         throw invalidInput("Plugin state action authority requires assertCurrent.");
@@ -164,9 +164,10 @@ function createKeyedStoreForPluginId<T>(
       assertBoundCurrent();
       return createAsyncKeyedStore<T>(
         prepared,
-        assertBoundCurrent,
+        assertCurrent,
         sessionEntryCurrent,
         moduleSource,
+        assertActive,
       );
     },
     /** @deprecated Use observe and compareAndApply; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
@@ -178,9 +179,10 @@ function createKeyedStoreForPluginId<T>(
     asyncStore,
     prepared,
     createReadAvailabilityAssertion(prepared, assertActive),
-    assertActive,
+    undefined,
     undefined,
     moduleSource,
+    assertActive,
   );
 }
 
@@ -189,12 +191,19 @@ function createAsyncKeyedStore<T>(
   assertActive?: () => void,
   sessionEntryCurrent?: SessionEntryCurrentCheck | SessionEntriesCurrentCheck,
   moduleSource?: PluginStateOperationModuleSource,
+  assertPluginActive?: () => void,
 ): Required<PluginStateKeyedStore<T, 2>> {
+  const assertStoreActive = () => {
+    assertPluginActive?.();
+    assertActive?.();
+  };
+  assertStoreActive();
   const scope = {
     pluginId: prepared.pluginId,
     namespace: prepared.namespace,
     env: prepared.env,
     assertActive,
+    assertPluginActive,
     sessionEntryCurrent,
   };
 
@@ -370,7 +379,7 @@ function createAsyncKeyedStore<T>(
       return (await listPluginStateInKeyRangeInWorker(params)) as PluginStateEntry<T>[];
     },
     moveEntriesFrom: async (source) => {
-      assertActive?.();
+      assertStoreActive();
       if (!isRetainedPluginStateNamespace(prepared.namespace)) {
         throw invalidInput("Plugin state moves require a retained destination.");
       }
@@ -407,10 +416,11 @@ function createAsyncKeyedStore<T>(
   return bindPluginStateNativeBindingStore(
     store,
     prepared,
-    createReadAvailabilityAssertion(prepared, assertActive),
+    createReadAvailabilityAssertion(prepared, assertStoreActive),
     assertActive,
     sessionEntryCurrent,
     moduleSource,
+    assertPluginActive,
   );
 }
 
@@ -469,17 +479,12 @@ export function createPluginStateRuntimeStores(
       options: OpenAsyncKeyedStoreOptions,
       authority?: PluginStateActionAuthority,
     ) =>
-      createPluginStateKeyedStoreV2<T>(
-        pluginId,
-        options,
-        {
-          assertCurrent: () => {
-            assertRuntimeCurrent();
-            authority?.assertCurrent();
-          },
-          sessionEntryCurrent: authority?.sessionEntryCurrent,
-        },
+      createAsyncKeyedStore<T>(
+        prepareKeyedStoreOptions(pluginId, options),
+        authority?.assertCurrent,
+        authority?.sessionEntryCurrent,
         captureModuleSource?.(),
+        assertRuntimeCurrent,
       ),
     openSyncKeyedStore: <T>(options: OpenKeyedStoreOptions) => {
       warnPluginSdkDeprecation({

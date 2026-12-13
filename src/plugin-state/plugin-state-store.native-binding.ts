@@ -19,6 +19,7 @@ export type PluginStateOperationModuleSource = {
 
 type PluginStateStoreBinding = {
   options: PreparedKeyedStoreOptions;
+  assertPluginActive?: () => void;
   assertCurrent?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck | SessionEntriesCurrentCheck;
   moduleSource?: PluginStateOperationModuleSource;
@@ -37,8 +38,16 @@ export function bindPluginStateNativeBindingStore<T extends object>(
   assertCurrent?: () => void,
   sessionEntryCurrent?: SessionEntryCurrentCheck | SessionEntriesCurrentCheck,
   moduleSource?: PluginStateOperationModuleSource,
+  assertPluginActive?: () => void,
 ): T {
-  stores.set(store, { options, assertReadable, assertCurrent, sessionEntryCurrent, moduleSource });
+  stores.set(store, {
+    options,
+    assertReadable,
+    assertCurrent,
+    sessionEntryCurrent,
+    moduleSource,
+    assertPluginActive,
+  });
   return store;
 }
 
