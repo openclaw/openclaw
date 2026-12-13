@@ -111,9 +111,10 @@ export function mergeCronDelivery(
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
   } else if (
     next.threadId != null &&
-    next.to &&
+    "to" in patch &&
     next.to !== existing?.to &&
-    (!existing?.to ||
+    (!next.to ||
+      !existing?.to ||
       next.channel !== existing.channel ||
       !canKeepRecipientThread(existing.to, next.to, next.channel))
   ) {
