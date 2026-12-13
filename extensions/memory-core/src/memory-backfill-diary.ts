@@ -148,7 +148,7 @@ const RECENT_DIARY_CONTEXT_LIMIT = 3;
 const RECENT_DIARY_CONTEXT_MAX_CHARS = 360;
 
 function ensureDiarySection(existing: string): string {
-  const markers = [...existing.matchAll(/<!--\s*openclaw:dreaming:diary\b/gi)];
+  const markers = [...existing.matchAll(/<!--\s*openclaw\s*:\s*dreaming\s*:\s*diary\b/gi)];
   if (markers.length > 0) {
     if (
       markers.length !== 2 ||

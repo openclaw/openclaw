@@ -61,6 +61,11 @@ it.each(["keep", "export", "discard"] as const)(
       const damaged = path.join(workspace, "memory", "2026-12-06.md");
       const bridged = `${generated.replace("end -->", "end  -->")}\n## Ops\nKeep this.\n${generated.replace("start -->", "start  -->")}`;
       await fs.writeFile(damaged, bridged);
+      const spaced = path.join(workspace, "memory", "2026-12-05.md");
+      const spacedMarkers = bridged
+        .replace("light:end  -->", " light:end -->")
+        .replace("light:start  -->", " light:start -->");
+      await fs.writeFile(spaced, spacedMarkers);
       await fs.writeFile(daily, authored + generated);
       const generatedReport = path.join(workspace, "memory", "dreaming", "rem", "generated.md");
       await fs.mkdir(path.dirname(generatedReport), { recursive: true });
@@ -80,6 +85,7 @@ it.each(["keep", "export", "discard"] as const)(
         '{"role":"user","text":"Original"}\n',
       );
       await settleRetiredDreamingOutput(workspace, store, choice);
+      expect(await fs.readFile(spaced, "utf8")).toBe(spacedMarkers);
       expect(await fs.readFile(damaged, "utf8")).toBe(bridged);
       expect(await fs.readFile(ambiguous, "utf8")).toBe(malformed);
       expect(await fs.readFile(daily, "utf8")).toBe(

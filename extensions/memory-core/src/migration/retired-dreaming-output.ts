@@ -167,7 +167,7 @@ async function textFile(filePath: string) {
 
 function extractOutput(original: string) {
   const sections: string[] = [];
-  const markers = original.matchAll(/<!--\s*openclaw:dreaming:(?:light|rem|deep|diary)\b/gi);
+  const markers = original.matchAll(/<!--/g);
   const fence = /<!-- openclaw:dreaming:(light|rem|deep|diary):(start|end) -->/y;
   let pending: RegExpMatchArray | undefined;
   let cursor = 0;
@@ -176,6 +176,15 @@ function extractOutput(original: string) {
     fence.lastIndex = candidate.index;
     const marker = fence.exec(original);
     if (!marker) {
+      // An intervening comment could be an annotation or a damaged closing fence.
+      if (
+        (!pending || pending[1] === "diary") &&
+        !/^\s*openclaw\s*:\s*dreaming\s*:\s*(?:light|rem|deep|diary)\b/i.test(
+          original.slice(candidate.index + 4),
+        )
+      ) {
+        continue;
+      }
       return { remaining: original, output: "" };
     }
     if (!pending && marker[2] === "start") {
