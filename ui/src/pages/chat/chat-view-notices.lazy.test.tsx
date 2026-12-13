@@ -15,9 +15,20 @@ import {
   renderChatTopbarNotices as ChatTopbarNotices,
   type ChatViewNoticesProps,
 } from "./chat-view-notices.tsx";
+import { createChatTranscript } from "./components/chat-transcript-controller.ts";
+import { TranscriptSearchState } from "./components/chat-transcript-search-state.ts";
+import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
 
 const content = vi.hoisted(() => ({
   read: vi.fn<() => Promise<string>>(),
+  findError: new TypeError("Importing a module script failed"),
+}));
+
+// mock-isolation: Exercise Find's own boundary with an independent import failure.
+vi.mock("./components/chat-transcript-search-content.tsx", () => ({
+  TranscriptSearchContent: () => {
+    throw content.findError;
+  },
 }));
 
 // mock-isolation: Fail the optional renderer without loading its rich UI; keep the production topbar fallback.
@@ -75,9 +86,16 @@ it("keeps request guidance visible and loading diagnostics separate during recov
   expect(view.queryByRole("alert")).toBeNull();
 });
 
-it.each(["automatic", "manual", "composer still open"])(
-  "keeps pending reloads scoped to the remaining notices: %s",
-  async (trigger) => {
+it.each([
+  ["automatic", 0],
+  ["manual", 0],
+  ["composer still open", 1],
+  ["Find still open", 1],
+  ["Find also closed", 0],
+  ["other preload pending", 1],
+] as const)(
+  "keeps pending reloads scoped to the remaining failures: %s",
+  async (trigger, reloads) => {
     const error = new TypeError("Failed to fetch dynamically imported module");
     content.read.mockRejectedValue(error);
     const view = mountNotices({ error: "Request failed", onDismissError: () => view.publish({}) });
@@ -89,6 +107,13 @@ it.each(["automatic", "manual", "composer still open"])(
       ));
       await waitForSolid(() => composer.getByRole("button", { name: "Reload" }));
     }
+    const search = new TranscriptSearchState();
+    if (trigger === "Find still open" || trigger === "Find also closed") {
+      search.toggle();
+      const chat = { transcript: createChatTranscript(() => "find") };
+      const find = mountSolid(() => <TranscriptSearch search={search} chat={chat} />);
+      await waitForSolid(() => find.getByRole("button", { name: "Reload" }));
+    }
     const replace = stubDocumentNavigation();
     const response = Promise.withResolvers<Response>();
     const probe = vi.fn(() => response.promise);
@@ -96,6 +121,9 @@ it.each(["automatic", "manual", "composer still open"])(
     if (trigger !== "manual") {
       onTestFinished(installStaleChunkReloadListener());
       dispatchPreloadError(error);
+      if (search.snapshot.open || trigger === "other preload pending") {
+        dispatchPreloadError(content.findError);
+      }
     } else {
       reload.click();
     }
@@ -103,13 +131,17 @@ it.each(["automatic", "manual", "composer still open"])(
     dismiss.click();
     flush();
     expect(reload.isConnected).toBe(false);
+    if (trigger === "Find also closed") {
+      search.close();
+      flush();
+    }
     response.resolve(
       new Response(
         '<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO={"buildId":"new-build"};</script>',
       ),
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(replace).toHaveBeenCalledTimes(trigger === "composer still open" ? 1 : 0);
+    expect(replace).toHaveBeenCalledTimes(reloads);
   },
 );
 

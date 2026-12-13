@@ -5,7 +5,6 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
-import { cancelStaleChunkRecovery } from "../../app/stale-chunk-reload.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -37,16 +36,6 @@ const ChatTopbarNoticesContent = lazy(loadChatNotices, {
 const ChatComposerNoticesContent = lazy(loadChatNotices, {
   export: "ChatComposerNoticesContent",
 });
-
-let staleNotices = 0;
-function retainNoticeRecovery() {
-  staleNotices++;
-  return () => {
-    if (--staleNotices === 0) {
-      cancelStaleChunkRecovery();
-    }
-  };
-}
 
 export type ChatPlacementStartupNoticeProps = {
   placementStartup?: ApplicationPlacementStartupStatus | null;
@@ -142,7 +131,7 @@ export function renderChatTopbarNotices(
           props.error
         }
       >
-        <ChatLazyBoundary renderError={renderNoticeLoadError} onStale={retainNoticeRecovery}>
+        <ChatLazyBoundary renderError={renderNoticeLoadError}>
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>
@@ -168,7 +157,7 @@ export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
           props.placementStartup
         }
       >
-        <ChatLazyBoundary onStale={retainNoticeRecovery}>
+        <ChatLazyBoundary>
           <ChatComposerNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>

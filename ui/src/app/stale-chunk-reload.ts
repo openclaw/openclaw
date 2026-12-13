@@ -43,6 +43,7 @@ type StaleChunkReloadDeps = {
   reload?: () => void;
   canReload?: () => boolean;
   checkServingBuild?: boolean;
+  preloadError?: Error;
 };
 
 type RecoveryState = {
@@ -51,6 +52,7 @@ type RecoveryState = {
   pending?: Promise<boolean>;
   controller?: AbortController;
   checkServingBuild?: boolean;
+  preloadErrors?: Set<Error>;
 };
 
 const recoveryByStorage = new WeakMap<object, RecoveryState>();
@@ -281,12 +283,16 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
       delayMs > 0 ? sleepWithAbort(delayMs, controller.signal).then(wait, () => false) : wait();
     recovery = target;
   }
+  if (deps.preloadError && recovery.checkServingBuild) {
+    (recovery.preloadErrors ??= new Set()).add(deps.preloadError);
+  }
   try {
     if (!(await recovery.pending)) {
       return false;
     }
   } finally {
     recovery.pending = undefined;
+    recovery.preloadErrors = undefined;
     recovery.attemptedAt = Date.now();
   }
   // A reload resets the in-memory state, so without a persisted guard a broken
@@ -454,6 +460,24 @@ function waitForRecoverySignal(delayMs: number, signal?: AbortSignal): Promise<v
   });
 }
 
+let mountedFailures = 0;
+
+export function retainStaleChunkRecovery(error: unknown) {
+  if (!isStaleChunkImportError(error)) {
+    return undefined;
+  }
+  mountedFailures++;
+  return () => {
+    mountedFailures--;
+    const storage = getSafeSessionStorage();
+    const errors = recoveryByStorage.get(storage ?? unavailableStorage)?.preloadErrors;
+    errors?.delete(error);
+    if (!mountedFailures && errors?.size === 0) {
+      cancelStaleChunkRecovery(storage);
+    }
+  };
+}
+
 /**
  * A dismissed failure surface retires pending recovery for the running build. Gateway
  * build targets keep theirs, and surfaces still showing a failure re-arm on render.
@@ -519,8 +543,11 @@ export function installStaleChunkReloadListener(): () => void {
   }
   const stop = listen(window, "vite:preloadError", (event: Event & { payload?: unknown }) => {
     if (isStaleChunkImportError(event.payload)) {
-      // The existing target owns classification too, so dismissals retire the whole recovery.
-      void scheduleStaleChunkReload({ checkServingBuild: true, canReload: () => active });
+      void scheduleStaleChunkReload({
+        checkServingBuild: true,
+        preloadError: event.payload,
+        canReload: () => active,
+      });
     }
   });
   return () => {

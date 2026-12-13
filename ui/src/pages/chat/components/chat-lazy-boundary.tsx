@@ -2,6 +2,7 @@ import { Errored, Loading, onSettled, type Element } from "solid-js";
 import { subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import {
   isStaleChunkImportError,
+  retainStaleChunkRecovery,
   retryStaleChunkReloadWhenReachable,
 } from "../../../app/stale-chunk-reload.ts";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
@@ -12,7 +13,6 @@ export function ChatLazyBoundary(props: {
   fallback?: Element;
   errorContent?: Element;
   renderError?: (error: () => unknown, stale: () => boolean, retry: () => void) => Element;
-  onStale?: () => () => void;
   onClose?: () => void;
 }) {
   return (
@@ -28,7 +28,7 @@ export function ChatLazyBoundary(props: {
           }
         });
         onSettled(() => {
-          const release = stale() ? props.onStale?.() : undefined;
+          const release = retainStaleChunkRecovery(error());
           return () => {
             active = false;
             stopAuthRestored();
