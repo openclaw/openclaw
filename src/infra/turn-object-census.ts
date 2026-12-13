@@ -23,6 +23,12 @@ type Row = Counts & {
   outcome?: CensusOutcome;
   liveSettled: number;
 };
+type Registration = Counts & {
+  scope: Scope;
+  token: string;
+  row: Row;
+  live: number;
+};
 type Scope = {
   harness?: CensusHarness;
   trigger: CensusTrigger;
@@ -30,21 +36,31 @@ type Scope = {
   expired: boolean;
   settledAt?: number;
   live: number;
-  counts: Map<CensusKind, Counts>;
+  rows?: Map<CensusKind, Row>;
+  counts: Map<CensusKind, Registration>;
 };
 
 const settledAgeMs = 10 * 60_000;
 
 function createTurnObjectCensus() {
-  const rows = new Map<string, Row>();
+  const rowsByLabels = new Map<string, Map<CensusKind, Row>>();
   const pendingAge = new Set<Scope>();
-  const registrations = new Map<string, { scope: Scope; kind: CensusKind }>();
+  const registrations = new Map<string, Registration>();
   let nextId = 0;
   let enabled = false;
 
   function row(scope: Scope, kind: CensusKind): Row {
-    const key = `${kind}:${scope.harness ?? ""}:${scope.trigger}:${scope.outcome ?? ""}`;
-    let counts = rows.get(key);
+    let rows = scope.rows;
+    if (!rows) {
+      const key = `${scope.harness ?? ""}:${scope.trigger}:${scope.outcome ?? ""}`;
+      rows = rowsByLabels.get(key);
+      if (!rows) {
+        rows = new Map();
+        rowsByLabels.set(key, rows);
+      }
+      scope.rows = rows;
+    }
+    let counts = rows.get(kind);
     if (!counts) {
       counts = {
         kind,
@@ -55,7 +71,7 @@ function createTurnObjectCensus() {
         finalized: 0,
         liveSettled: 0,
       };
-      rows.set(key, counts);
+      rows.set(kind, counts);
     }
     return counts;
   }
@@ -65,14 +81,14 @@ function createTurnObjectCensus() {
     if (!registration) {
       return;
     }
-    registrations.delete(token);
-    const { scope, kind } = registration;
-    const counts = row(scope, kind);
+    if (--registration.live === 0) {
+      registrations.delete(token);
+    }
+    const { scope, row: counts } = registration;
+    registration.finalized++;
     counts.finalized++;
     if (scope.expired) {
       counts.liveSettled--;
-    } else {
-      scope.counts.get(kind)!.finalized++;
     }
     if (--scope.live === 0 && scope.settledAt !== undefined) {
       pendingAge.delete(scope);
@@ -87,10 +103,9 @@ function createTurnObjectCensus() {
       }
       pendingAge.delete(scope);
       scope.expired = true;
-      for (const [kind, local] of scope.counts) {
-        row(scope, kind).liveSettled += local.created - local.finalized;
+      for (const registration of scope.counts.values()) {
+        registration.row.liveSettled += registration.live;
       }
-      scope.counts.clear();
     }
   }
 
@@ -105,24 +120,29 @@ function createTurnObjectCensus() {
     if (!scope || !target) {
       return;
     }
-    const token = String(++nextId);
-    registry.register(target, token);
-    registrations.set(token, { scope, kind });
-    const counts = row(scope, kind);
-    counts.created++;
+    let registration = scope.counts.get(kind);
+    if (!registration) {
+      registration = {
+        scope,
+        token: String(++nextId),
+        row: row(scope, kind),
+        live: 0,
+        created: 0,
+        finalized: 0,
+      };
+      scope.counts.set(kind, registration);
+    }
+    if (registration.live++ === 0) {
+      registrations.set(registration.token, registration);
+    }
+    registry.register(target, registration.token);
+    registration.row.created++;
+    registration.created++;
     scope.live++;
     if (scope.expired) {
-      counts.liveSettled++;
-      return;
-    }
-    if (scope.live === 1 && scope.settledAt !== undefined) {
+      registration.row.liveSettled++;
+    } else if (scope.live === 1 && scope.settledAt !== undefined) {
       pendingAge.add(scope);
-    }
-    const local = scope.counts.get(kind);
-    if (local) {
-      local.created++;
-    } else {
-      scope.counts.set(kind, { created: 1, finalized: 0 });
     }
   }
 
@@ -138,18 +158,16 @@ function createTurnObjectCensus() {
     if (scope.harness === harness && scope.trigger === trigger && scope.outcome === outcome) {
       return;
     }
-    for (const [kind, local] of scope.counts) {
-      const previous = row(scope, kind);
-      previous.created -= local.created;
-      previous.finalized -= local.finalized;
-    }
     scope.harness = harness;
     scope.trigger = trigger;
     scope.outcome = outcome;
-    for (const [kind, local] of scope.counts) {
-      const current = row(scope, kind);
-      current.created += local.created;
-      current.finalized += local.finalized;
+    scope.rows = undefined;
+    for (const [kind, registration] of scope.counts) {
+      registration.row.created -= registration.created;
+      registration.row.finalized -= registration.finalized;
+      registration.row = row(scope, kind);
+      registration.row.created += registration.created;
+      registration.row.finalized += registration.finalized;
     }
   }
 
@@ -168,10 +186,12 @@ function createTurnObjectCensus() {
 
   function snapshot() {
     ageSettled(performance.now() - settledAgeMs);
-    return Array.from(rows.values(), (counts) => ({
-      ...counts,
-      live: counts.created - counts.finalized,
-    }));
+    return Array.from(rowsByLabels.values()).flatMap((rows) =>
+      Array.from(rows.values(), (counts) => ({
+        ...counts,
+        live: counts.created - counts.finalized,
+      })),
+    );
   }
 
   return {

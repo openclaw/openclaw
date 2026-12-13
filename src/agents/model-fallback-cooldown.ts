@@ -11,7 +11,7 @@ import type { FailoverReason } from "./failover/signal.js";
 import { isAgentHarnessPreflightError } from "./harness/errors.js";
 import type {
   ModelFallbackAuthRuntime,
-  ModelFallbackRunOptions,
+  ModelFallbackProbeOptions,
 } from "./model-fallback-attempt.js";
 import type { ModelFallbackDecisionParams } from "./model-fallback-observation.js";
 import type { ModelFallbackCandidate, ModelCandidate } from "./model-fallback.types.js";
@@ -29,7 +29,7 @@ const PROBE_MARGIN_MS = 2 * 60 * 1000;
 const PROBE_SCOPE_DELIMITER = "::";
 const MAX_PROBE_KEYS = 256;
 
-export function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
+function resolveProbeThrottleKey(provider: string, agentDir?: string): string {
   const scope = normalizeOptionalString(agentDir) ?? "";
   return scope ? `${scope}${PROBE_SCOPE_DELIMITER}${provider}` : provider;
 }
@@ -39,7 +39,7 @@ function isProbeThrottleOpen(now: number, throttleKey: string): boolean {
   return now - lastProbe >= MIN_PROBE_INTERVAL_MS;
 }
 
-export function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
+function markProbeAttempt(now: number, throttleKey: string): ProbeAttemptReservation {
   const token = Symbol("probe-attempt");
   lastProbeAttempt.delete(throttleKey);
   lastProbeAttempt.set(throttleKey, { at: now, token });
@@ -67,7 +67,7 @@ export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
 
 export type CooldownProbeAttempt = {
   skipCandidate?: true;
-  runOptions?: Pick<ModelFallbackRunOptions, "allowTransientCooldownProbe">;
+  runOptions?: ModelFallbackProbeOptions;
   attemptedDuringCooldown: boolean;
   transientProbeProviderForAttempt: string | null;
   probeReservation?: ProbeAttemptReservation;
@@ -182,7 +182,12 @@ export async function prepareCooldownProbeAttempt(params: {
 
   if (decision.markProbe) {
     // Reserve with the cooldown decision before observers can yield to another turn.
-    state.probeReservation = markProbeAttempt(now, probeThrottleKey);
+    const reservation = markProbeAttempt(now, probeThrottleKey);
+    state.probeReservation = reservation;
+    state.runOptions = {
+      ...state.runOptions,
+      releaseUnstartedProbe: () => releaseProbeAttempt(reservation),
+    };
   }
   state.attemptedDuringCooldown = true;
   try {
@@ -205,7 +210,7 @@ type CooldownDecision =
   | { type: "attempt"; reason: FailoverReason; markProbe: boolean }
   | { type: "suspend_session"; reason: FailoverReason };
 
-export function resolveCooldownDecision(params: {
+function resolveCooldownDecision(params: {
   candidate: ModelCandidate;
   isPrimary: boolean;
   requestedModel: boolean;
