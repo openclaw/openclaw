@@ -78,7 +78,6 @@ async function failUnderAuthority(
     async (lease) => {
       if (authority === "loss" || authority === "loss and abort") {
         fixture.loseRenewal = true;
-        // Drive the real owner's renewal callback against the fake store.
         vi.advanceTimersByTime(10_000);
         expect(lease.signal.aborted).toBe(true);
         loss = lease.signal.reason;
@@ -144,7 +143,6 @@ it.each([
         expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_ABORTED", cause: abortCause }),
       );
     } else {
-      // Lease loss takes precedence when both authorities fire.
       expect(causes).toContain(loss);
     }
   }
