@@ -63,11 +63,19 @@ export function resolveDraftDefaultModelTarget(params: {
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
 }) {
   const { agent, defaults, catalog, modelSelectionPolicy: policy } = params;
-  return resolveDraftModelTarget(
-    policy?.restricted ? policy.defaultModel : (agent?.model?.primary ?? defaults?.model),
-    policy?.restricted || agent?.model?.primary ? undefined : defaults?.modelProvider,
-    catalog,
-  );
+  const model = policy?.restricted
+    ? policy.defaultModel
+    : (agent?.model?.primary ?? defaults?.model);
+  const provider =
+    policy?.restricted || agent?.model?.primary ? undefined : defaults?.modelProvider;
+  if (provider && model && !model.includes("/")) {
+    return resolveDraftModelTarget(
+      buildQualifiedChatModelValue(model, provider),
+      undefined,
+      catalog,
+    );
+  }
+  return resolveDraftModelTarget(model, provider, catalog);
 }
 
 export function resolveDraftAccessProgram(
@@ -117,7 +125,6 @@ export function resolveDraftModelControls(params: {
     metadata.catalog,
   );
   const modelCatalogState: ChatModelCatalogState = {
-    // Agent defaults and the catalog hydrate independently; both must identify this draft.
     hasSnapshot: agent !== undefined && metadata.hasSnapshot,
     initialized: !metadata.retired && (metadata.initialized ?? metadata.hasSnapshot),
     refreshFailed: metadata.refreshFailed,
@@ -164,7 +171,6 @@ function resolveDraftThinkingTarget(
   agent?: GatewayAgentRow,
   selection?: { thinkingLevel?: string; agentRuntime?: string },
 ): ChatThinkingTarget {
-  // Keep configured-base metadata in the catalog so it cannot hide Gateway defaults.
   const runtimeEntry = selection?.agentRuntime ? target?.entry : undefined;
   return {
     model: target?.model ?? agent?.model?.primary,
@@ -275,7 +281,6 @@ export function resolveDraftModelSelectionBlockedReason(params: {
   if (agentRuntime && metadata.hasSnapshot && !entry) {
     return t("chat.modelControls.modelsUnavailable");
   }
-  // Explicit model/runtime and personal-account choices retain Gateway availability checks.
   if (model && entry?.manualSelectionAllowed === false) {
     return t("chat.modelControls.modelsUnavailable");
   }
@@ -319,7 +324,6 @@ export function resolveDraftAgentRuntime(params: {
   const model = params.model || (policy?.restricted ? (policy.defaultModel ?? "") : "");
   let runtime: ModelCatalogEntry["agentRuntime"];
   if (model) {
-    // Explicit models without runtime metadata cannot borrow their agent's default runtime.
     runtime = resolveDraftModelTarget(model, undefined, params.catalog, params.agentRuntime)?.entry
       ?.agentRuntime;
   } else if (!policy?.restricted) {
@@ -328,7 +332,6 @@ export function resolveDraftAgentRuntime(params: {
       target?.entry?.agentRuntime ?? params.agent?.agentRuntime ?? params.defaults?.agentRuntime;
   }
   const runtimeId = runtime?.id.trim();
-  // Unresolved policies leave placement eligibility to the Gateway dispatch owner.
   if (!runtime || !runtimeId || runtimeId === "auto" || runtimeId === "default") {
     return undefined;
   }
@@ -361,8 +364,6 @@ export function reconcileDraftModelSelection(params: {
       selectedTarget.entry.available === false ||
       selectedTarget.entry.manualSelectionAllowed === false)
   ) {
-    // An explicit runtime is execution intent. A disappearing account/runtime must
-    // block that draft, not silently replace its host with the default model.
     if (params.agentRuntime && params.agentRuntime !== "openclaw") {
       return {
         model: requestedModel,

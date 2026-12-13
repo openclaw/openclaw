@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
-import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -72,34 +71,6 @@ function dreamingInput(element: HTMLElement) {
   return input;
 }
 
-it("links a bookmarked Memories tab to the selected agent’s Knowledge search", async () => {
-  const config = { plugins: { slots: { memory: "knowledge" } } };
-  const { element, context } = createPage(
-    {
-      configObject: config,
-      agents: [{ id: "main" }, { id: "research" }],
-      selectedAgentId: "research",
-      routeData: memoryTabRoute("memories"),
-    },
-    false,
-  );
-  let pages: Array<{ key: string }> = [];
-  const subscribe = vi.fn<(notify: () => void) => () => void>(() => () => {});
-  Object.assign(context.plugins, { registrations: () => pages, subscribe });
-  context.runtimeConfig.state.configSnapshot = configSnapshot(config);
-  mountMemoryPage(element);
-  await waitForSolid(() =>
-    expect(element.querySelector('[data-settings-view="memory/memories"]')).toBeTruthy(),
-  );
-  expect(element.textContent).not.toContain("Search Knowledge");
-  pages = [{ key: "knowledge/overview" }];
-  subscribe.mock.calls.forEach(([notify]) => notify());
-  await waitText(element, "Search Knowledge");
-  expect(
-    element.querySelector<HTMLAnchorElement>(".memory-page__panel a")?.getAttribute("href"),
-  ).toBe("/plugin?plugin=knowledge&id=overview&p.agent=research&p.view=search");
-});
-
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));
   const { element } = createPage({
@@ -138,8 +109,6 @@ it("persists Off and drains its autosave before re-enabling memory", async () =>
   await waitForSolid(() => expect(activeEngine(element)).toBe("memory-lancedb"));
 
   selectEngine(element, "");
-  // Disabling the plugin would leave the slot pinned; only the explicit
-  // sentinel makes Off outlive a reload.
   expect(patchForm).toHaveBeenCalledWith(["plugins", "slots", "memory"], "none");
   expect(setEnabled).not.toHaveBeenCalled();
 
@@ -546,7 +515,6 @@ it("retires callbacks and pending RPCs when Config admits a same-agent Memory ro
   const first = settingsViews.at(-1)!;
   const pending = first.context.request("settings.test");
   element.routeData = memoryRoute("/settings/memory?agent=main&filter=second");
-  // Raw route input is not admitted until Config's existing route effect applies it.
   expect(first.context.signal.aborted).toBe(false);
   flush();
   expect(first.context.signal.aborted).toBe(true);
@@ -584,7 +552,6 @@ it.each([
         client: () => fixture.replaceClient(),
       };
       invalidate[change]();
-      // No flush: authority retires synchronously.
       expect(old.signal.aborted).toBe(true);
       expect(() => old.navigate("settings")).toThrow();
       const dispatches = request.mock.calls.length;

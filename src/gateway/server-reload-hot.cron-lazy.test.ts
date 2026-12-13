@@ -29,7 +29,6 @@ vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
-  // Each case needs a cold import to suspend the first requested cron rebuild.
   vi.resetModules();
   buildGatewayCronService.mockReset();
   vi.doMock("./server-cron.js", () => ({ buildGatewayCronService }));
@@ -121,7 +120,6 @@ describe("cron reload loading", { concurrent: false }, () => {
     expect(fixture.previousCron.stop).toHaveBeenCalledOnce();
   });
 
-  // Each await rechecks the same ownership guard; cover every cause and await point.
   it.each([
     { phase: "load", action: "stop", plugins: false },
     { phase: "handoff", action: "replace", plugins: false },
@@ -191,7 +189,6 @@ describe("cron reload loading", { concurrent: false }, () => {
           replacement?.stopRestartRetries();
         },
       };
-      // Observe the owning await, not a timer or an assumed import microtask count.
       expect(
         await Promise.race([entered.promise.then(() => "entered"), settled.then(() => "settled")]),
       ).toBe("entered");
@@ -224,7 +221,6 @@ describe("cron reload loading", { concurrent: false }, () => {
     vi.doMock("./server-cron.js", () => {
       throw failure;
     });
-    // Vitest wraps mock factory failures and preserves the original error as cause.
     await expect(
       fixture.handlers.applyHotReload(fixture.plan, fixture.nextConfig),
     ).rejects.toSatisfy((error: unknown) => error instanceof Error && error.cause === failure);

@@ -14,7 +14,7 @@ import { sessionCreatorProfileId } from "../config/sessions/session-entry-proven
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
-  prepareGitHubPublicationTaskRequester,
+  admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import type { PublicationSessionRead } from "./github-publication-session.types.js";
@@ -25,7 +25,6 @@ import { createGatewaySession } from "./session-create-service.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
-/** Local publication owns a task checkout, never the initiating conversation's workspace. */
 export async function prepareGitHubPublicationTaskWorkspace(params: {
   options: GatewayRequestHandlerOptions;
   parent: PublicationSessionRead & { entry: InternalSessionEntry };
@@ -61,15 +60,12 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
     sessionId: parent.entry.sessionId,
     lifecycleRevision: parent.entry.lifecycleRevision ?? null,
   };
-  // One task owns each checkout's publication for this conversation, so later
-  // publications from the checkout update the same branch and PR.
   const participant = requester.snapshot.participation?.ceiling.profileId;
   const hash = createHash("sha256")
     .update(`${origin.sessionKey}\0${source}${participant ? `\0${participant}` : ""}`)
     .digest("hex");
   const label = `github-publication-${hash.slice(0, 32)}`;
   const incognito = parent.entry.incognito === true || isIncognitoSessionKey(parent.canonicalKey);
-  // Accepted retries retain their original task, including renamed and older tasks.
   const receipt = await readSharedGitHubPublication(origin, {
     idempotencyKey: params.idempotencyKey,
   });
@@ -99,16 +95,10 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       })
     : undefined;
   assertPreparationCurrent();
-  // A retry must not republish an accepted request whose task was deleted.
   if (receipt && !existing?.entry) {
     throw new Error("The original publication task is unavailable; inspect its existing receipt.");
   }
   if (!existing?.entry) {
-    // No task is keyed to this checkout, but an existing one may still own it:
-    // - Earlier versions keyed tasks by invocation. Reuse their recorded checkout custody
-    //   instead of opening another PR after an upgrade.
-    // - A task's own checkout is the only place its PR branch is checked out, so follow-up
-    //   work lands there. It publishes as that task; as a source it would open a second PR.
     const children = await listSessionChildEntriesReadOnly({
       agentId: parent.agentId,
       sessionKey: parent.canonicalKey,
@@ -182,21 +172,15 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
     throw new Error("Commit the task changes before publishing this checkout.");
   }
   if (existing?.entry) {
-    // Access to the conversation does not imply access to a task created by
-    // another requester. Authorize its mutation before synchronizing the checkout.
-    const prepared = await prepareGitHubPublicationTaskRequester(
-      requester,
+    const prepared = await admitGitHubPublicationRequester(
       { agentId: parent.agentId, sessionKey: existing.canonicalKey },
-      origin,
-      getConfig,
+      { transfer: requester, origin, getCommittedRuntimeConfig: getConfig },
     );
     using _ = { [Symbol.dispose]: prepared.release };
     gitOptions.beforeRun = createWorkspaceFilesystemSource(filesystem, () => {
       assertCurrent();
       prepared.requester.assertCurrent();
     });
-    // Merge the source commit with its exact tree: the task branch fast-forwards and
-    // its PR shows the source's changes even after a rebase or amend.
     const cwd = existing.entry.spawnedCwd!;
     const format = "--format=%H%n%T%n%an%n%ae%n%cn%n%ce";
     const [head, tree, an, ae, cn, ce] = (
@@ -213,11 +197,8 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       }
       return ancestry.code === 0;
     };
-    // The history the task branch must keep, when the source no longer carries it.
     let retained: string | undefined;
     if (cwd === source) {
-      // Commits made in the task's own checkout are already on its branch. A rebase or
-      // amend there drops the published head, which the push must still descend from.
       const published = await readSharedGitHubPublication(
         {
           agentId: parent.agentId,
@@ -231,8 +212,6 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
         retained = published.head_commit;
       }
     } else if (
-      // A rebase can change ancestry without changing a single file. Retain that
-      // ancestry too, so GitHub's merge-base diff excludes changes already upstream.
       !(await contains(head!, "HEAD")) ||
       tree !== (await requireGit(cwd, ["rev-parse", "HEAD^{tree}"], gitOptions))
     ) {

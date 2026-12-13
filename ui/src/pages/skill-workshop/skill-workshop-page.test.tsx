@@ -90,7 +90,6 @@ const button = (page: HTMLElement, name: string, pressed?: boolean) =>
   queryByRole<HTMLButtonElement>(page, "button", { name, pressed });
 const title = (page: HTMLElement) => text(page, ".sw-detail h1");
 const summary = (page: HTMLElement) => text(page, ".plugin-catalog-detail__summary");
-/** Learned skills lists every skill; a row opens that skill's page. */
 async function openSkill(page: HTMLElement, name: string) {
   const view = await waitForSolid(() => {
     const match = queryByRole<HTMLButtonElement>(page, "button", { name: /^Learned skills/ });
@@ -107,7 +106,6 @@ async function openSkill(page: HTMLElement, name: string) {
   });
   row.click();
 }
-/** Learning mode and the learning session sit behind the header gear. */
 const openLearning = (page: HTMLElement) => click(page, "Skill Workshop learning mode");
 async function click(page: HTMLElement, label: string | RegExp) {
   const control = await waitForSolid(() =>
@@ -192,7 +190,6 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
   }
   const page = await mount(context);
   if (config) {
-    // Workshop loads the config editor lazily before it can read from the Gateway.
     await vi.dynamicImportSettled();
   }
   await waitForSolid(() => expect(read).toHaveBeenCalledOnce());
@@ -223,7 +220,6 @@ it.each([
 ] as const)("gates undo: $reason", async ({ versionId, scopes, action }) => {
   const request = gateway({ read: skillRead }, [{ ...change, versionId, action }]);
   const page = await mount(request, { ...mutationAccess, scopes: [...scopes] });
-  // Workshop History is read-only; the row opens the skill's own History.
   await waitText(page, change.summary);
   expect(button(page, "History", true)).not.toBeNull();
   expect(button(page, "Undo")).toBeNull();
@@ -333,7 +329,6 @@ describe("without the skill-workshop plugin", () => {
     );
     enable.focus();
     enable.click();
-    // Busy, but still focusable so keyboard users keep their place.
     await waitForSolid(() => expect(enable.getAttribute("aria-disabled")).toBe("true"));
     expect(enable.disabled).toBe(false);
     expect(document.activeElement).toBe(enable);
@@ -441,7 +436,6 @@ describe("without the skill-workshop plugin", () => {
 
     await waitText(page, "An admin can turn it on from Plugins.");
     expect(button(page, "Turn on Skill Workshop")).toBeNull();
-    // Non-admins are not told to turn it on themselves.
     expect(page.textContent).not.toContain("Turn it on to let");
   });
 
@@ -735,7 +729,6 @@ it("reviews a draft as a diff against the live skill, applies it, and follows th
   const context = createContext(request, draftAccess);
   const page = await mount(context);
   await click(page, "Drafts 1");
-  // The selected draft opens its diff in place on the list.
   await waitForSolid(() => {
     expect(text(page, ".sw-list__rows .sw-tag")).toBe("Update");
     expect(text(page, ".sw-diff__key--remove")).toBe("Live skill");
@@ -758,7 +751,6 @@ it("reviews a draft as a diff against the live skill, applies it, and follows th
     expect(button(page, "Apply")).toBeNull();
   });
   getByRole<HTMLAnchorElement>(page, "link", { name: "Skill workshop" }).click();
-  // Back on the start page the queue stays open, now empty.
   await waitForSolid(() => expect(button(page, "Drafts 0", true)).not.toBeNull());
 });
 
@@ -869,12 +861,10 @@ it("names the open page in the URL so Back returns to the list and a reload keep
     search: `?skill=${SKILL}`,
   });
 
-  // Back: the router drops the query and notifies the page.
   context.navigate("skill-workshop", { search: "" });
   await waitForSolid(() => expect(page.querySelector(".sw-detail")).toBeNull());
   expect(page.querySelector(".sw-library")).not.toBeNull();
 
-  // A reload on a draft page opens that draft again.
   const reloaded = await mount(
     createContext(request, { ...draftAccess, search: `?draft=${draft.id}` }),
   );

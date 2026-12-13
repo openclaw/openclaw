@@ -2,7 +2,6 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 
 export const DEFAULT_MAX_CAPTURED_OUTPUT_CHARS = 1024 * 1024;
 
-/** Keep the newest captured output within its cap, marking any truncation. */
 export function appendSupervisorCapturedOutput(
   current: string,
   chunk: string,

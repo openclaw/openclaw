@@ -112,8 +112,6 @@ export function createPlacementTransitionOps(runtime: PlacementStoreRuntime) {
             ) {
               throw new Error("Retained repository activation lost its hydrated exact disk owner");
             }
-            // The existing repository publication commits with the active postimage.
-            // No routable placement may escape before its disk authority is durable.
             bindSessionRepositoryWorkspaceDiskInDatabase(
               db,
               {
@@ -138,8 +136,6 @@ export function createPlacementTransitionOps(runtime: PlacementStoreRuntime) {
             move.source.environmentId === current.environmentId &&
             move.source.ownerEpoch === current.activeOwnerEpoch
           ) {
-            // Stop supersedes this source's Move only after safe teardown commits.
-            // The reclaimed tuple and exact intent retirement share this transaction.
             createPlacementMoveOps({
               ...runtime,
               read: () => db,
@@ -186,7 +182,6 @@ export function createPlacementTransitionOps(runtime: PlacementStoreRuntime) {
         ) {
           throw new Error(`Cannot reconcile stale worker placement for session ${sessionId}`);
         }
-        // A same-generation claim replacement must not inherit this caller's teardown.
         if (
           (input.requireUnclaimed && current.turnClaim) ||
           (input.expectedTurnClaim &&
@@ -199,8 +194,6 @@ export function createPlacementTransitionOps(runtime: PlacementStoreRuntime) {
             `Cannot reconcile session ${sessionId} with a pending cloud workspace result`,
           );
         }
-        // Clear the last claim in the same CAS that opens post-worker
-        // reconciliation. Pending results block this authority fence.
         const claim = current.turnClaim;
         if (claim?.owner === "local" && input.forceLocalClaim !== true) {
           throw new Error(`Cannot reconcile session ${sessionId} while its local turn is active`);

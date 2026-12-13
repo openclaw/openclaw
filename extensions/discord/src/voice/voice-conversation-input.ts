@@ -5,7 +5,6 @@ import type { DiscordVoiceAudioReceipt, DiscordVoiceSegmentOutcome } from "./rec
 import type { VoiceRealtimeSpeakerTurn } from "./session.js";
 
 const MAX_PENDING_CONVERSATIONS = 8;
-// Encoded packet limits do not bound the decoded audio waiting for authorization.
 const MAX_PENDING_CONVERSATION_AUDIO_BYTES = 1024 * 1024;
 const MAX_CONVERSATION_TEXT_BYTES = 1024 * 1024;
 const MAX_CONVERSATION_SEGMENTS = 1_000;
@@ -185,7 +184,6 @@ class DiscordVoiceConversationInput {
     this.segments = [];
     const turn = this.turn;
     this.turn = undefined;
-    // Revoke authority and release waiters before provider teardown can call back or throw.
     this.cancelled.resolve();
     try {
       turn?.close("incomplete-input");

@@ -1,5 +1,3 @@
-// Lingering keeps user services alive after logout on Linux hosts.
-
 import { note } from "../../packages/terminal-core/src/note.js";
 import {
   enableSystemdUserLinger,
@@ -15,8 +13,6 @@ type LingerPrompter = {
 };
 
 async function readGatewayServiceLingerStatus(env: NodeJS.ProcessEnv) {
-  // Keep loginctl on the same account as systemctl; under sudo-to-root,
-  // falling back to USER would inspect or repair root instead of the service owner.
   const user = resolveSystemdUserServiceAccount(env);
   if (!user) {
     return null;

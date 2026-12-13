@@ -14,7 +14,6 @@ import { PluginSetupPreparationRequiredError } from "../plugins/plugin-setup-mod
 import { normalizeAccountId } from "../routing/account-id.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 
-/** Resolve installed setup contracts without activating channel runtimes during Doctor. */
 export function createCommandOwnerChannelResolver(cfg: OpenClawConfig) {
   let plugins: ReturnType<typeof resolveReadOnlyChannelPluginsForConfig>["plugins"] | undefined;
   return (channel: string) => {
@@ -32,7 +31,6 @@ export function createCommandOwnerChannelResolver(cfg: OpenClawConfig) {
         if (error instanceof PluginSetupPreparationRequiredError) {
           throw error;
         }
-        // Discovery failures already have Doctor diagnostics; never drop an unknown kind.
         plugins = [];
       }
     }
@@ -41,7 +39,6 @@ export function createCommandOwnerChannelResolver(cfg: OpenClawConfig) {
   };
 }
 
-/** Preserve plugin-owned target kinds while normalizing legacy owner envelopes. */
 export function migrateLegacyCommandOwners(cfg: OpenClawConfig, changes: string[]): OpenClawConfig {
   const owners = cfg.commands?.ownerAllowFrom;
   if (!Array.isArray(owners)) {
@@ -50,8 +47,6 @@ export function migrateLegacyCommandOwners(cfg: OpenClawConfig, changes: string[
   let changed = false;
   const resolveChannel = createCommandOwnerChannelResolver(cfg);
   const ownerAllowFrom = owners.map((entry, index) => {
-    // Only the old channel:user:id envelope is unambiguous. Keep native IDs containing
-    // colons (for example Matrix and workspace-qualified Slack IDs) untouched.
     const legacy =
       typeof entry === "string" ? /^([^:]+):user:([^:\s*]+)$/i.exec(entry.trim()) : null;
     const channel = legacy && normalizeChatChannelId(legacy[1]);
@@ -59,7 +54,6 @@ export function migrateLegacyCommandOwners(cfg: OpenClawConfig, changes: string[
       return entry;
     }
     const plugin = resolveChannel(channel);
-    // Without a channel contract, dropping the kind could turn a DM into a shared target.
     if (!plugin || plugin.messaging?.directTargetStyle === "user-prefixed") {
       return entry;
     }
@@ -86,7 +80,6 @@ export function hasConfiguredCommandOwners(cfg: OpenClawConfig): boolean {
   return resolveConfiguredCommandOwners(cfg).length > 0;
 }
 
-/** Formats a channel sender id into the commands.ownerAllowFrom entry shape. */
 export function formatCommandOwnerFromChannelSender(params: {
   channel: PairingChannel;
   accountId?: string | null;
@@ -110,7 +103,6 @@ export function formatCommandOwnerFromChannelSender(params: {
     : `account:${params.channel}:${normalizeAccountId(params.accountId)}:${id}`;
 }
 
-/** Gives admitted senders an operator-run command without granting owner authority. */
 export function formatCommandOwnerHint(params: {
   cfg?: OpenClawConfig;
   channel?: string | null;

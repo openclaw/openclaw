@@ -87,7 +87,6 @@ export function applyProviderRenames(
         ? inheritedBaseUrls.get(pair)
         : getRecord(pair?.remote)?.baseUrl;
     const rename = renames.find(({ from }) => ref.startsWith(`${from}/`));
-    // An explicit endpoint owns this route independently of the chat provider.
     if (
       rename &&
       typeof baseUrl === "string" &&
@@ -102,8 +101,6 @@ export function applyProviderRenames(
     // SAFETY: The walker preserves the config shape, changing only model-reference strings and map keys.
     .value as OpenClawConfig;
   let updatedEntries: NonNullable<OpenClawConfig["agents"]>["entries"];
-  // Partial overrides have no provider/model pair for the walker. Pin only fields
-  // whose effective route would otherwise change when the shared defaults migrate.
   for (const [agentId, agent] of agentEntries) {
     const search = agent.memory?.search;
     const provider = search?.provider ?? memoryDefaults?.provider;
@@ -179,7 +176,6 @@ function rewriteRenamedSessionModelPair<ProviderKey extends string, ModelKey ext
   if (typeof model !== "string") {
     return false;
   }
-  // A different explicit provider owns slash-containing model IDs as raw IDs.
   if (provider && !renames.some((rename) => rename.from === provider)) {
     return false;
   }

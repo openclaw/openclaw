@@ -1,4 +1,3 @@
-// Canonical durable approval presentation safety tests.
 import { describe, expect, it } from "vitest";
 import { prepareExecApprovalPresentation as prepare } from "./approval-presentation.js";
 import { escapeApprovalReviewText } from "./exec-approval-text-sanitize.js";

@@ -73,7 +73,6 @@ it("BTW live context ownership keeps same-ID conversations separate through nati
     await ask(alpha, 0, "alpha");
     await ask(beta, 1, "beta");
     alpha.detach();
-    // A retained producer cannot publish over the surviving physical conversation.
     runs.updateActiveEmbeddedRunSnapshot(alpha.attachment, {
       transcriptLeafId: "stale-alpha-leaf",
       messages: [{ role: "user", content: "alpha private history", timestamp: 2 }],

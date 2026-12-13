@@ -343,6 +343,7 @@ if ("currentRevision" in workerNode) {
 }
 
 type SendParams = Parameters<typeof sendDurableMessageBatch>[0];
+type BatchObserverRemainsPrivate = RequireNever<Extract<keyof SendParams, "onDeliveryBatch">>;
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
 // Database context stays private even when public aliases derive from core types.
 type SendContextIsPrivate = RequireNever<Extract<keyof SendParams, PrivateQueueContextKeys>>;

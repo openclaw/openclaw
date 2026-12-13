@@ -1,4 +1,3 @@
-// Interruption mapping must never downgrade settled or intentionally-unrequested delivery.
 import { describe, expect, it } from "vitest";
 import type { CronJob } from "../types.js";
 import { resolveInterruptedRunProgress } from "./timer-job-runner.interruption.js";

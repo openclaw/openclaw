@@ -21,8 +21,6 @@ export function createStubChildAdapter(options?: {
 }): StubChildAdapter {
   const stdoutSubscribers: StubOutputSubscriber[] = [];
   const stderrSubscribers: StubOutputSubscriber[] = [];
-  // Mirror onDecodedOutput: one stream chunk reaches the raw subscriber before
-  // its decoded sibling, so a single emit exercises both supervisor paths.
   const emitOutput = (subscribers: StubOutputSubscriber[], chunk: string) => {
     for (const subscriber of subscribers) {
       subscriber.onRaw?.(Buffer.from(chunk));

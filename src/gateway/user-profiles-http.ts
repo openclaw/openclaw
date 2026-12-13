@@ -19,14 +19,12 @@ import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js"
 
 const GRAVATAR_BASE_URL = "https://www.gravatar.com/avatar";
 const REMOTE_AVATAR_FETCH_TIMEOUT_MS = 5_000;
-// Bound the total wait across GitHub and linked-email lookups, not each lookup alone.
 const REMOTE_AVATAR_TOTAL_TIMEOUT_MS = 6_000;
 const REMOTE_AVATAR_CACHE_MAX_ENTRIES = 256;
 const REMOTE_AVATAR_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const REMOTE_AVATAR_HIT_TTL_MS = 24 * 60 * 60_000;
 const REMOTE_AVATAR_MISS_TTL_MS = 15 * 60_000;
 const MAX_REMOTE_AVATAR_BYTES = 1_000_000;
-// Bound upstream disclosure when every earlier linked email misses.
 const MAX_GRAVATAR_EMAIL_LOOKUPS = 8;
 const REMOTE_AVATAR_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 
@@ -74,9 +72,7 @@ function cacheRemoteAvatar(
 async function cancelRemoteAvatarBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
   try {
     await body?.cancel();
-  } catch {
-    // The response is already unusable; cancellation is only best-effort cleanup.
-  }
+  } catch {}
 }
 
 async function fetchRemoteAvatar(url: string): Promise<RemoteAvatarResult> {
@@ -145,8 +141,6 @@ function sendAvatar(
       ? "private, max-age=31536000, immutable"
       : "private, max-age=0, must-revalidate";
   if (matchesHttpIfNoneMatch(req.headers["if-none-match"], avatar.etag)) {
-    // Carry the success cache policy so a 304 does not inherit the miss-path
-    // no-store and force the client to re-download an unchanged avatar.
     res.writeHead(304, { ETag: avatar.etag, "Cache-Control": cacheControl });
     res.end();
     return;
@@ -160,7 +154,6 @@ function sendAvatar(
   res.end(req.method === "HEAD" ? undefined : avatar.bytes);
 }
 
-/** Serves a profile avatar to authenticated Control UI readers. */
 export async function handleUserProfileAvatarHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -195,8 +188,6 @@ export async function handleUserProfileAvatarHttpRequest(
     sendMethodNotAllowed(res, "GET, HEAD");
     return true;
   }
-  // Personal avatars share the Control UI read boundary: paired device tokens
-  // must retain their approved scopes rather than be treated as shared secrets.
   const authResult = await authorizeControlUiReadRequestOrReply({
     ...opts,
     req,
@@ -209,12 +200,8 @@ export async function handleUserProfileAvatarHttpRequest(
   if (!authResult) {
     return true;
   }
-  // Cached misses would hide a later uploaded image behind the unversioned route.
   res.setHeader("Cache-Control", "no-store");
   const profileId = parsed.value;
-  // Exact-ID avatar reads expose shared presentation, not the profile directory.
-  // Session readers can render known people without users.list access to private
-  // emails, roles or account metadata; this endpoint never enumerates profiles.
   if (!profileId) {
     sendJson(res, 404, { ok: false, error: { type: "not_found" } });
     return true;
@@ -242,7 +229,6 @@ export async function handleUserProfileAvatarHttpRequest(
         sendAvatar(req, res, { ...uploaded, bytes: bytes?.bytes, etag }, etag.slice(1, -1));
         return true;
       }
-      // A legacy owner tombstone must never borrow the host photo after a merge.
       const hostAvatar =
         profileId === GATEWAY_OWNER_PROFILE_ID && profile.id === profileId && !profile.mergedInto
           ? await resolveHostAccountAvatar()
@@ -280,10 +266,6 @@ export async function handleUserProfileAvatarHttpRequest(
     return true;
   }
 
-  // Resolve linked emails sequentially and stop at the first hit: the primary
-  // email keeps precedence, and a secondary email's hash is disclosed to
-  // Gravatar only once the earlier one is a definite miss. Shared fetches own
-  // their upstream timeout; each HTTP waiter owns its deadline and disconnect.
   const hashes = emails
     .slice(0, MAX_GRAVATAR_EMAIL_LOOKUPS)
     .map((email) => createHash("sha256").update(email.trim().toLowerCase()).digest("hex"));

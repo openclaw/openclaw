@@ -138,7 +138,6 @@ describe("ACP command authority", () => {
             releaseBoundary.resolve();
           }
           const result = await commandRun;
-          // The owner decision is fixed when the command starts; a started command finishes.
           const applied = senderId !== "ordinary-member";
           expect(effects).toEqual(applied ? [effect] : []);
           const after = manager.resolveSession(target);
@@ -275,7 +274,6 @@ it("/acp steer waits for the target's running turn, then returns its output", as
     try {
       await entered.promise;
       steer = runAcpCommand(f, "/acp steer tighten logging");
-      // The steer waits in the target session's mailbox behind the running turn.
       await vi.waitFor(() =>
         expect(
           [...sessionControllerMailboxes()]

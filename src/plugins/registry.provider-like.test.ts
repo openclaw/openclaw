@@ -196,7 +196,6 @@ describe("text catalog composition", () => {
         builder.registry.modelCatalogProviders[0],
         "catalog reservation",
       ).provider;
-      // Automatic rows are intentionally not an oracle; the explicit API contribution is.
       for (const [source, rows, hook] of [
         ["static", await provider.staticCatalog?.(catalogContext), staticCatalog],
         ["live", await provider.liveCatalog?.(catalogContext), liveCatalog],

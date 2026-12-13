@@ -187,8 +187,6 @@ export async function waitForPhoneProofServiceWorker(
   page: Page,
   expected: PhoneRecoveryObservation["serviceWorker"],
 ): Promise<ServiceWorkerObservation> {
-  // Playwright's waitForFunction treats an async predicate's Promise as truthy.
-  // Poll and return the same snapshot so activation cannot race a second read.
   return vi.waitFor(
     async () => {
       const observation = await observePhoneProofServiceWorker(page);
@@ -313,9 +311,7 @@ export async function installPhoneRecoveryRequestObserver(
                 });
                 sessionStorage.setItem(requestLedgerKey, JSON.stringify(existing));
               }
-            } catch {
-              // Non-JSON WebSocket traffic is outside this mock Gateway proof.
-            }
+            } catch {}
           }
           return Reflect.apply(originalSend, this, [data]);
         };
@@ -363,7 +359,6 @@ async function mountLoginGate(page: Page, lastError: string | null): Promise<voi
   await page.waitForFunction(() => window.openclawControlUi?.snapshot().booted === true);
   await page.evaluate(async (failureMessage) => {
     await customElements.whenDefined("openclaw-login-gate");
-    // This remaining Lit component owns its fixture props; keep all real root callbacks.
     const gate = document.querySelector("openclaw-login-gate") as
       | (HTMLElement & { props: Record<string, unknown>; updateComplete: Promise<unknown> })
       | null;
