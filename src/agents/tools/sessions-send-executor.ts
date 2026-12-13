@@ -22,7 +22,7 @@ import {
   normalizeAgentId,
 } from "../../routing/session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
-import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
@@ -49,7 +49,7 @@ import {
 } from "./sessions-helpers.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
-import { sendFailure } from "./sessions-send-helpers.js";
+import { isIsolatedCronRequesterSessionKey, sendFailure } from "./sessions-send-helpers.js";
 import {
   finishSessionsSendReply,
   prepareSessionsSendReplyContext,
@@ -413,7 +413,6 @@ export async function executeSessionsSend(
     );
   }
   const expectedSessionId = opts?.expectedTargetSessionId ?? access.expectedSessionId;
-  // A durable parent's binding is not temporary, but explicit invocation ceilings remain.
   const persistentChildAccess =
     access.basis === "parent-lineage" && opts?.expectedTargetSessionId === undefined;
   if (mode === "notify" && expectedSessionId && !persistentChildAccess) {
@@ -429,6 +428,7 @@ export async function executeSessionsSend(
     cfg,
     storePath: opts?.expectedTargetStorePath,
     agentId: targetAgentId,
+    ...access,
     expectedSessionId,
     ...(opts?.signal ? { signal: opts.signal } : {}),
     targetSessionKey: resolvedKey,
@@ -442,9 +442,7 @@ export async function executeSessionsSend(
         );
       }
       // Cron script payloads use :trigger and share the run requester's no-detached-reply contract.
-      const isIsolatedCronRequester =
-        isCronRunSessionKey(requesterSessionKey) ||
-        /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
+      const isIsolatedCronRequester = isIsolatedCronRequesterSessionKey(requesterSessionKey);
       let targetSession = await readSession(resolvedKey, targetAgentId);
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
       const inputProvenance = {
