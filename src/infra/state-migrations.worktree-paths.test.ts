@@ -98,7 +98,6 @@ it.skipIf(process.platform === "win32")(
       beforeCleanupOutcome.exec("ALTER TABLE worktrees DROP COLUMN run_end_cleanup_json;");
     }
 
-    // Doctor must accept the absent additive column before its read-only SELECT *.
     const detected = await detect();
     expect(detected.preview).toContain(
       "- Managed worktrees: canonicalize 2 persisted paths for symlinked state directories",
