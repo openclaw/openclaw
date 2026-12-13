@@ -20,9 +20,10 @@ export async function readSessionFileDownloadWindow(
   if (!file || file.missing || !file.workspacePath) {
     return { status: "missing" as const, reason };
   }
+  // The resolved name is literal; a leading @ must not read as a file-reference marker again.
   const target = await resolveSessionFileReadTarget(
     { ...params, fileRoot: params.root },
-    file.workspacePath,
+    file.workspacePath.startsWith("@") ? `./${file.workspacePath}` : file.workspacePath,
   );
   params.assertCurrent();
   if (!target || target === "outside_session_boundary") {

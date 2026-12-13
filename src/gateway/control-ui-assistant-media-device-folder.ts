@@ -53,12 +53,17 @@ export function deviceFolderRelativePath(source: string, folder: DeviceFolder): 
     return undefined;
   }
   const relative = paths.relative(folder.path, paths.resolve(source));
-  return relative &&
-    relative !== ".." &&
-    !relative.startsWith(`..${paths.sep}`) &&
-    !paths.isAbsolute(relative)
-    ? relative.split(paths.sep).join("/")
-    : undefined;
+  if (
+    !relative ||
+    relative === ".." ||
+    relative.startsWith(`..${paths.sep}`) ||
+    paths.isAbsolute(relative)
+  ) {
+    return undefined;
+  }
+  const workspacePath = relative.split(paths.sep).join("/");
+  // Workspace reads treat a leading @ as a file-reference marker; keep the literal name.
+  return workspacePath.startsWith("@") ? `./${workspacePath}` : workspacePath;
 }
 
 class DeviceFolderMediaError extends Error {

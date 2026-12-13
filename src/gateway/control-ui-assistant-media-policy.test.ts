@@ -537,6 +537,23 @@ it.each([
   await expectBytes(source, { ticket, context }, PNG, "image/png");
 });
 
+it("reads the literal @-prefixed device file, not its unprefixed sibling", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("@report.png", deviceRoot);
+  await image("report.png", deviceRoot, "sibling decoy");
+  const context = deviceContext(deviceRoot);
+  const source = `${project}/@report.png`;
+  await expectMetadata(
+    source,
+    { available: true, mimeType: "image/png", sizeBytes: PNG.length },
+    { context },
+  );
+  const ticket = await mediaTicket(source, { context });
+  await expectBytes(source, { ticket, context }, PNG, "image/png");
+});
+
 it("matches message-scoped device-folder media by the device's path rules", async () => {
   entry.permissionMode = "full";
   const folder = "C:\\work\\project";

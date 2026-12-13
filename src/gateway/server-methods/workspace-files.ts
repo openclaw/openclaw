@@ -170,11 +170,13 @@ async function toSessionFileEntry(
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
+    /** An already-resolved absolute path; it is not parsed as a reference again. */
+    resolvedPath?: string;
   } = {},
 ): Promise<SessionFileEntry | undefined> {
   const target = await resolveSessionFileReadTarget(
     { root, fileRoot, readRoot: opts.readRoot, authorizeHostRead: opts.authorizeHostRead },
-    touched.path,
+    opts.resolvedPath ?? touched.path,
   );
   const base = {
     path: touched.path,
@@ -486,7 +488,7 @@ export async function getSessionWorkspaceFile(
           },
           params.root,
           params.root,
-          options,
+          { ...options, resolvedPath: candidate },
         );
         if (file && !file.missing) {
           return { root: params.root, file };
