@@ -1011,8 +1011,8 @@ class TalkModeManager internal constructor(
       if (owner != null && agentId != null && owner != agentId) return
       if (resolved != null) {
         if (sessionKey != resolved || (resolved == "global" && runId != pendingRunId && agentId == null)) return
-      } else if (selected && owner != null) {
-        // A new row has no lookup result. Only this call's own final can establish its address.
+      } else if (selected && owner != null && (sessionKey != active || runId == pendingRunId)) {
+        // Exact typed replies can play immediately; only our own final may bind a canonical alias.
         if (runId != pendingRunId || sessionKey.isNullOrBlank()) return
         if (sessionKey.startsWith("agent:") && !sessionKey.startsWith("agent:$owner:")) return
         if (state == "final") resolvedCallKey = sessionKey
@@ -1329,9 +1329,15 @@ class TalkModeManager internal constructor(
     val supportsVoiceSelection = listOf("talk.voice.get", "talk.voice.set", "talk.voice.complete").all(lease::supportsMethod)
     val transportGeneration = change?.gatewayGeneration ?: gatewayGeneration.get()
     val pinned = callSessionKey
-    // Fixed stores use their persisted owner for an exact legacy key (src/talk/agent-target.ts).
-    val stored = if (change == null) selectedChatKey?.let { resolveChatKey(lease, pinned, it) } else null
-    val sessionKey = change?.sessionKey ?: stored?.takeIf { it == selectedChatKey } ?: pinned
+    // Relay creation can qualify a bare key even when sessions.resolve confirmed its owner.
+    if (change == null) {
+      val selected = selectedChatKey
+      if (selected != null && resolveChatKey(lease, pinned, selected) == selected) {
+        disableRealtimeModeAndNotifyOwner(generation, nativeText("Select an agent conversation to start Talk."))
+        return
+      }
+    }
+    val sessionKey = change?.sessionKey ?: pinned
     val create: suspend (String?) -> String = { requestedLanguage ->
       val params =
         buildJsonObject {
@@ -2818,7 +2824,10 @@ class TalkModeManager internal constructor(
         lease.request("sessions.resolve", params.toString())
       } catch (err: GatewayRequestRejected) {
         if (err.gatewayError.code != "INVALID_REQUEST") throw err
-        if (err.gatewayError.message.contains("unexpected property 'agentId'")) return null
+        if (err.gatewayError.message.contains("unexpected property 'agentId'")) {
+          check(raw == key) { "Select an agent conversation to start Talk." }
+          return null
+        }
         if (!err.gatewayError.message.contains("allowMissing")) throw err
         val legacy = JsonObject(params - "allowMissing")
         try {

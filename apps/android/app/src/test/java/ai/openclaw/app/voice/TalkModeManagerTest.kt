@@ -130,7 +130,26 @@ class TalkModeManagerTest {
   fun relayCreationDuringPushToTalkFinalizationKeepsTheCallOwner() = checkTalkSelection("custom", "custom", "custom", finishingPtt = true)
 
   @Test
-  fun relayUsesExactLegacyRowWhenGatewayConfirmsTheOwner() = checkTalkSelection("Legacy", "custom", "custom", legacy = true)
+  fun relayRefusesConfirmedBareRowBeforeOpeningItsQualifiedTwin() =
+    runBlocking {
+      val destinations = ConcurrentLinkedQueue<String>()
+      withStartedTalk(responseForRequest = { request, _ ->
+        val method = request.getValue("method").jsonPrimitive.content
+        if (method == "talk.session.create") {
+          val params = request.getValue("params").jsonObject
+          destinations.add(params.getValue("sessionKey").jsonPrimitive.content)
+        }
+        if (method == "sessions.resolve") """{"ok":true,"key":"Legacy","agentId":"scout"}""" else null
+      }) { proof ->
+        proof.manager.stopAllCapture()
+        proof.drainCancelledCapture()
+        proof.manager.setEnabled(true, sessionKey = "agent:scout:Legacy", selectedKey = "Legacy")
+        awaitTalkWork(proof) { !proof.manager.isEnabled.value }
+        val notice = proof.manager.failureNotice.value
+        assertEquals("Select an agent conversation to start Talk.", notice?.text)
+        assertEquals(listOf("main"), destinations.toList())
+      }
+    }
 
   private fun checkTalkSelection(
     first: String,
@@ -138,7 +157,6 @@ class TalkModeManagerTest {
     expectedSuffix: String,
     mainSessionKey: String = "agent:main:workbench",
     finishingPtt: Boolean = false,
-    legacy: Boolean = false,
   ) = runBlocking {
     val destinations = ConcurrentLinkedQueue<String>()
     val app = RuntimeEnvironment.getApplication()
@@ -155,13 +173,6 @@ class TalkModeManagerTest {
           manager.setMainSessionKey("agent:main:phone")
         },
         responseForRequest = { request, _ ->
-          if (legacy && request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
-            val params = request.getValue("params").jsonObject
-            if (params["key"] == JsonPrimitive("Legacy") && params["agentId"] == JsonPrimitive("scout")) {
-              return@withStartedTalk """{"ok":true,"key":"Legacy","agentId":"scout"}"""
-            }
-            return@withStartedTalk """{"ok":false}"""
-          }
           if (request.getValue("method").jsonPrimitive.content == "talk.session.create") {
             val params = request.getValue("params").jsonObject
             destinations.add(params.getValue("sessionKey").jsonPrimitive.content)
@@ -170,7 +181,7 @@ class TalkModeManagerTest {
         },
       ) { proof ->
         if (finishingPtt) setPrivateField(proof.manager, "finishingPttCaptureId", null)
-        assertEquals(listOf(if (legacy) first else "agent:scout:$expectedSuffix"), destinations.toList())
+        assertEquals(listOf("agent:scout:$expectedSuffix"), destinations.toList())
         runtime.setTalkModeEnabled(false)
         proof.drainCancelledCapture()
         runtime.setTalkModeEnabled(true)
@@ -2059,6 +2070,41 @@ class TalkModeManagerTest {
         assertEquals(0L, playbackGeneration(proof.manager).get())
         proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"Legacy\""))
         assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun typedReplyBeforeFirstVoiceTurnRequiresTheExactPinnedKey() =
+    runBlocking {
+      withNativeTalk(enable = { it.setEnabled(true, sessionKey = "agent:ops:New") }) { proof, _ ->
+        proof.manager.ttsOnAllResponses = true
+        val event = chatFinalPayload("typed", "reply")
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"agent:ops:new\""))
+        assertEquals(0L, playbackGeneration(proof.manager).get())
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"agent:ops:New\""))
+        assertEquals(1L, playbackGeneration(proof.manager).get())
+      }
+    }
+
+  @Test
+  fun unsupportedOwnerLookupCannotOpenTheQualifiedTwin() =
+    runBlocking {
+      val creates = ConcurrentLinkedQueue<String>()
+      withStartedTalk(interceptRequest = { request, socket ->
+        val method = request.getValue("method").jsonPrimitive.content
+        if (method == "talk.session.create") creates.add(method)
+        if (method != "sessions.resolve") return@withStartedTalk false
+        val id = request.getValue("id").jsonPrimitive.content
+        socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"unexpected property 'agentId'"}}""")
+        true
+      }) { proof ->
+        proof.manager.stopAllCapture()
+        proof.drainCancelledCapture()
+        proof.manager.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy")
+        awaitTalkWork(proof) { !proof.manager.isEnabled.value }
+        assertEquals(1, creates.size)
+        val notice = proof.manager.failureNotice.value
+        assertTrue(notice?.text.orEmpty().contains("Select an agent conversation"))
       }
     }
 
