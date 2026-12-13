@@ -19,6 +19,7 @@ import { createParkedProjection } from "../../../lib/reactive/parked-projection.
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { contextGrowthSteps } from "../chat-context-growth.ts";
+import { transcriptMessageSourceKey } from "../chat-thread-item-identity.ts";
 import { getContextNoticeViewModel } from "./chat-composer-context-model.ts";
 import { ContextCompactButton, type ContextCompactProps } from "./chat-context-compact.tsx";
 import {
@@ -56,19 +57,24 @@ function ContextEmpty(props: { message: string; onRetry?: () => void }) {
   );
 }
 
-function stepGroups({ steps, latestStart }: ReturnType<typeof contextGrowthSteps>): ContextGroup[] {
+type EntryKey = string | object;
+
+function stepGroups({
+  steps,
+  latestStart,
+}: ReturnType<typeof contextGrowthSteps>): ContextGroup<EntryKey>[] {
   return (
     [
-      ["latest-steps", latestStart, steps.length],
-      ["earlier-steps", 0, latestStart],
+      ["latest-steps", steps.slice(latestStart)],
+      ["earlier-steps", steps.slice(0, latestStart)],
     ] as const
-  ).map(([kind, start, end]) => ({
+  ).map(([kind, group]) => ({
     key: kind,
     kind,
     tokens: null,
-    entries: steps
-      .slice(start, end)
-      .map((step, index) => {
+    entries: group
+      .toSorted((a, b) => b.tokens - a.tokens)
+      .map((step) => {
         const card = step.cards[0]!;
         const view = resolveToolCallView(card);
         const verb = resolveToolRowVerb(view, "succeeded");
@@ -79,7 +85,7 @@ function stepGroups({ steps, latestStart }: ReturnType<typeof contextGrowthSteps
               ? t("chat.toolCards.ranCommand", { command: commandPreview(view.command) })
               : resolveToolDisplay(card).label;
         return {
-          key: `${kind}:${start + index}`,
+          key: transcriptMessageSourceKey(step.source) ?? step.source,
           name:
             step.cards.length > 1
               ? t("chat.sessionDetails.contextStepMore", {
@@ -89,13 +95,15 @@ function stepGroups({ steps, latestStart }: ReturnType<typeof contextGrowthSteps
               : name,
           tokens: step.tokens,
         };
-      })
-      .toSorted((a, b) => b.tokens - a.tokens),
+      }),
   }));
 }
 
-function ContextEntries(props: { entries: ContextEntry[]; group?: ContextGroup }) {
-  const name = (entry: ContextEntry) => {
+function ContextEntries(props: {
+  entries: ContextEntry<EntryKey>[];
+  group?: ContextGroup<EntryKey>;
+}) {
+  const name = (entry: ContextEntry<EntryKey>) => {
     const prefix = props.group?.kind === "mcp" && props.group.name ? props.group.name + "." : "";
     return prefix && entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
   };
@@ -122,8 +130,8 @@ function ContextEntries(props: { entries: ContextEntry[]; group?: ContextGroup }
 }
 
 function ContextList(props: {
-  entries: ContextEntry[];
-  groups?: ContextGroup[];
+  entries: ContextEntry<EntryKey>[];
+  groups?: ContextGroup<EntryKey>[];
   category: string;
   kind: string;
 }) {
@@ -220,8 +228,8 @@ function ContextList(props: {
 
 function ContextInspector(props: {
   usage: Usage;
-  categories: ContextCategory[];
-  deferred: ContextGroup[];
+  categories: ContextCategory<EntryKey>[];
+  deferred: ContextGroup<EntryKey>[];
   loading: boolean;
   refreshing: boolean;
   connected: boolean;
@@ -512,7 +520,7 @@ function ChatContextPage(props: {
           const steps = createMemo(() =>
             stepGroups(contextGrowthSteps(props.details.messages ?? [])),
           );
-          const categories = createMemo<ContextCategory[]>(() =>
+          const categories = createMemo<ContextCategory<EntryKey>[]>(() =>
             result().report
               ? buildContextBudgetCategories(result().report!, usage()!.used).map((category) =>
                   category.id === "messages"

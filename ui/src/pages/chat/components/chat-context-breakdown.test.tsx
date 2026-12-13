@@ -568,3 +568,96 @@ it.each([20, 100, 400])(
     }
   },
 );
+
+it("retains measured rows when older steps with reused call IDs are prepended", async () => {
+  const user = { role: "user", content: "Check again." };
+  const system = { role: "system", content: "Continue." };
+  const result = { role: "toolResult", toolCallId: "reused", content: "ok" };
+  const step = (path: string, delta: number, identity?: { id: string } | { seq: number }) => [
+    {
+      role: "assistant",
+      __openclaw: identity,
+      content: [{ type: "toolCall", id: "reused", name: "read", arguments: { path } }],
+      usage: { input: 100 },
+    },
+    result,
+    system,
+    { role: "assistant", content: [], usage: { input: 100 + delta } },
+  ];
+  const a = step("A.txt", 7);
+  const b = step("B.txt", 7, { id: "message-b" });
+  const c = step("C.txt", 9, { seq: 37 });
+  const [messages, setMessages] = createSignal([user, ...a, ...b, user, ...c]);
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", {
+    get messages() {
+      return messages();
+    },
+  });
+  const groups = () =>
+    Array.from(
+      view.container.querySelectorAll('[data-context-section="messages"] .chat-context__source'),
+    );
+  const rows = (group: Element) => Array.from(group.querySelectorAll(".chat-context__entry"));
+  const contents = () =>
+    groups().map((group) =>
+      Array.from(
+        group.querySelectorAll(".chat-context__source-heading, .chat-context__entry"),
+        (row) => row.textContent,
+      ),
+    );
+  try {
+    await refresh(gateway);
+    flush();
+    const button = categoryButton(view.container, "messages");
+    button.click();
+    flush();
+    expect(contents()).toEqual([
+      ["Since your last message", "Read C.txt9"],
+      ["Earlier in this chat", "Read A.txt7", "Read B.txt7"],
+    ]);
+    const [aRow, bRow] = rows(groups()[1]!);
+    setMessages((held) => [...held, result, system, user]);
+    flush();
+    expect(contents()).toEqual([
+      ["Earlier in this chat", "Read C.txt9", "Read A.txt7", "Read B.txt7"],
+    ]);
+    const [cRow, heldA, heldB] = rows(groups()[0]!);
+    expect(heldA).toBe(aRow);
+    expect(heldB).toBe(bRow);
+
+    setMessages([
+      user,
+      ...step("Older.txt", 2),
+      user,
+      ...a,
+      ...structuredClone(b),
+      user,
+      ...structuredClone(c),
+      result,
+      system,
+      user,
+    ]);
+    flush();
+    const earlier = [
+      "Earlier in this chat",
+      "Read C.txt9",
+      "Read A.txt7",
+      "Read B.txt7",
+      "Read Older.txt2",
+    ];
+    expect(contents()).toEqual([earlier]);
+    const after = rows(groups()[0]!);
+    expect([cRow, aRow, bRow].map((row, i) => row === after[i])).toEqual([true, true, true]);
+    setMessages((held) => [...held, ...step("New.txt", 5)]);
+    flush();
+    expect(contents()).toEqual([["Since your last message", "Read New.txt5"], earlier]);
+    const previousRows = rows(groups()[1]!);
+    expect(after.every((row, i) => row === previousRows[i])).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});

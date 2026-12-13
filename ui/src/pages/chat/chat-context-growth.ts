@@ -4,7 +4,7 @@ import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 
-type ContextGrowthStep = { cards: ToolCard[]; tokens: number };
+type ContextGrowthStep = { source: object; cards: ToolCard[]; tokens: number };
 type ContextGrowth = ReadonlyMap<string, { tokens: number; shared: boolean }>;
 const growthIndex = createTranscriptMemo<ContextGrowth>();
 
@@ -23,7 +23,7 @@ function promptTokens(message: Record<string, unknown>): number | undefined {
 export function contextGrowthSteps(messages: readonly unknown[]) {
   let steps: ContextGrowthStep[] = [];
   let latestStart = 0;
-  let open: { cards: ToolCard[]; prompt: number } | undefined;
+  let open: { source: object; cards: ToolCard[]; prompt: number } | undefined;
   for (const message of messages) {
     const record = asNullableRecord(message);
     if (
@@ -43,10 +43,10 @@ export function contextGrowthSteps(messages: readonly unknown[]) {
         continue;
       }
       if (open && prompt > open.prompt) {
-        steps.push({ cards: open.cards, tokens: prompt - open.prompt });
+        steps.push({ source: open.source, cards: open.cards, tokens: prompt - open.prompt });
       }
       const cards = extractToolCardsCached(message).filter((card) => card.callId);
-      open = cards.length ? { cards, prompt } : undefined;
+      open = cards.length ? { source: record, cards, prompt } : undefined;
     }
   }
   return { steps, latestStart };
