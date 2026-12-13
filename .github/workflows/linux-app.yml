@@ -18,6 +18,11 @@ on:
         description: "Run only Windows desktop validation and installer packaging"
         type: boolean
         default: false
+      linux_arch:
+        description: "Native architecture for Linux validation and bundles"
+        type: choice
+        options: [x64, arm64]
+        default: x64
       desktop_runtime:
         description: "Runtime for the Linux bundles; AOT requires a prebuilt standalone artifact"
         type: choice
@@ -28,7 +33,7 @@ on:
         type: string
         default: ""
       aot_artifact_name:
-        description: "Artifact with the Linux x64 standalone manifest, executable, and runtime at its root"
+        description: "Artifact with the standalone manifest, executable, and runtime for the selected Linux architecture at its root"
         type: string
         default: ""
 
@@ -37,6 +42,8 @@ concurrency:
   group: >-
     ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.event.action != 'converted_to_draft'
       && format('{0}-passive-draft-{1}', github.workflow, github.run_id)
+      || github.event_name == 'workflow_dispatch' && inputs.linux_arch == 'arm64'
+      && format('linux-app-{0}-{1}-arm64', github.workflow, github.sha)
       || format('linux-app-{0}-{1}', github.workflow, github.event.pull_request.number || github.sha) }}
   cancel-in-progress: true
 
@@ -51,7 +58,7 @@ jobs:
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'workflow_dispatch' || !inputs.windows_only) }}
     name: Build Linux companion
     # Match the release build base for native tests and manually built bundles.
-    runs-on: ubuntu-22.04
+    runs-on: ${{ inputs.linux_arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     # Leave room for cold source packaging and the native desktop proof afterward.
     timeout-minutes: 105
     permissions:
@@ -117,9 +124,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/linux/src-tauri/target
-          key: linux-app-v2-${{ runner.os }}-${{ hashFiles('apps/linux/src-tauri/Cargo.lock') }}
+          key: linux-app-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/linux/src-tauri/Cargo.lock') }}
           restore-keys: |
-            linux-app-v2-${{ runner.os }}-
+            linux-app-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
@@ -371,13 +378,16 @@ jobs:
             echo "Expected one AppImage, found ${#appimages[@]}"
             exit 1
           fi
+          shell_image="archlinux@sha256:4e77cf2ea5f410e6f8be5abf93ccf17ce2436e87a138c167208356711a405dbd"
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            shell_image="debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f"
+          fi
           xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
             /usr/bin/python3 apps/linux/tests/packaged_runtime_smoke.py \
             "${appimages[0]}" \
             --output "${RUNNER_TEMP}/linux-packaged-runtime" \
             --require-fuse \
-            --shell-container \
-              "archlinux@sha256:4e77cf2ea5f410e6f8be5abf93ccf17ce2436e87a138c167208356711a405dbd"
+            --shell-container "$shell_image"
 
       - name: Upload packaged runtime failure evidence
         if: github.event_name == 'workflow_dispatch' && failure() && steps.packaged-runtime.outcome == 'failure'
@@ -392,7 +402,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openclaw-linux-companion
+          name: openclaw-linux-companion${{ runner.arch == 'ARM64' && '-arm64' || '' }}
           retention-days: 14
           if-no-files-found: error
           path: |
