@@ -114,9 +114,11 @@ export async function resolveXWorkOrigin(
   runtime: PluginRuntime,
   sessionKey: string,
   cfg?: OpenClawConfig,
+  assertPromptActive?: () => void,
 ): Promise<XWorkOrigin | undefined> {
   const store = openXWorkOrigins(runtime);
   const direct = await store.lookup(sessionKey);
+  assertPromptActive?.();
   if (direct || !parseAgentSessionKey(sessionKey)?.rest.startsWith("dashboard:")) {
     return direct;
   }
@@ -131,11 +133,13 @@ export async function resolveXWorkOrigin(
         agentId: parseAgentSessionKey(currentKey)?.agentId,
       }),
     });
+    assertPromptActive?.();
     if (entry?.createdVia !== "spawn" || !entry.spawnedBy) {
       return undefined;
     }
     currentKey = entry.spawnedBy;
     const origin = await store.lookup(currentKey);
+    assertPromptActive?.();
     if (origin) {
       await store.registerIfAbsent(sessionKey, origin);
       return origin;
@@ -153,7 +157,12 @@ export function registerXWorkOriginGuidance(api: Pick<OpenClawPluginApi, "on" | 
     if (!ctx.sessionKey) {
       return undefined;
     }
-    const origin = await resolveXWorkOrigin(api.runtime, ctx.sessionKey);
+    const origin = await resolveXWorkOrigin(
+      api.runtime,
+      ctx.sessionKey,
+      undefined,
+      ctx.hookInvocation?.assertActive,
+    );
     return origin ? { appendSystemContext: originGuidance(origin) } : undefined;
   });
 }
