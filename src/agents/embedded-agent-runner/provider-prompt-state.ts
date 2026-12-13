@@ -464,6 +464,9 @@ export function wrapStreamFnWithProviderPromptState(params: {
       options?.signal?.throwIfAborted();
       const wirePayload = finalizePayload ? finalizePayload(finalPayload) : finalPayload;
       options?.signal?.throwIfAborted();
+      if (params.persistent && !summary) {
+        state.persistentReasoning?.validateFinalPayload(wirePayload);
+      }
       const encoded = await recordProviderPrompt({
         state,
         model,

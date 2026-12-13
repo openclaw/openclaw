@@ -763,6 +763,47 @@ export class PersistentResponsesTurn {
     this.#waiverRequirements = requirements;
   }
 
+  validateFinalPayload(payload: unknown) {
+    if (!this.#waiverRequirements) {
+      return;
+    }
+    if (!isRecord(payload)) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    if (payload.previous_response_id) {
+      return;
+    }
+    if (!Array.isArray(payload.input)) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    const input = payload.input;
+    const updateIndex = input.findLastIndex(
+      (item) =>
+        isRecord(item) &&
+        item.type === "configuration_update" &&
+        isRecord(item.reasoning) &&
+        isRecord(item.reasoning.experimental) &&
+        isRecord(item.reasoning.experimental.persistent),
+    );
+    const hasUserAfterUpdate =
+      updateIndex >= 0 &&
+      input.slice(updateIndex + 1).some((item) => isRecord(item) && item.role === "user");
+    if (
+      updateIndex < 0 ||
+      !hasUserAfterUpdate ||
+      !hasSurvivingCompletedReply(input.slice(0, updateIndex), this.#waiverRequirements)
+    ) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    assertNoOrphanedReminder(input);
+  }
+
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
     if (!request.previous_response_id && this.#transitionIndex === undefined) {

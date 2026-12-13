@@ -355,13 +355,19 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     const key = message.turnId || message.responseId;
     const offset = input.length;
     input.push(...output);
+    const timing = readResponsesInputReplayState(message)?.timing;
+    const hasTiming = Boolean(
+      replayTimingItems(timing, context)?.some(
+        (entry) => isRecord(entry) && isTimingItem(entry.item),
+      ),
+    );
     let requirements = completedReplyRequirementsByInput.get(input);
     for (const item of output) {
       if (("role" in item && item.role === "assistant") || item.type === "function_call") {
         const canonical = canonicalResponsesInputFingerprint(item);
         const count = (replyCounts.get(canonical) ?? 0) + 1;
         replyCounts.set(canonical, count);
-        if (message.stopReason === "stop") {
+        if (message.stopReason === "stop" && !hasTiming) {
           if (!requirements) {
             requirements = [];
             completedReplyRequirementsByInput.set(input, requirements);
@@ -370,7 +376,6 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
         }
       }
     }
-    const timing = readResponsesInputReplayState(message)?.timing;
     if (timing) {
       restoreTiming(input, offset, timing, context);
     }

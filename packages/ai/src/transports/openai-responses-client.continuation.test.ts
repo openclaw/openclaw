@@ -585,8 +585,10 @@ describe("native OpenAI Responses SSE continuation", () => {
     "ordinary uncompacted switch after length reply",
     "onPayload strips fixed-effort reply",
     "onPayload strips completed reply after truncated reply",
+    "onPayload strips completed reply after timed stop reply and truncated reply",
     "onPayload strips later stop reply with identical content to earlier length reply",
     "onPayload strips final text after fixed-effort tool call",
+    "transformPayload moves configuration_update after the new user message",
     "thinking-only reply",
     "partial length reply",
     "aborted reply",
@@ -608,10 +610,16 @@ describe("native OpenAI Responses SSE continuation", () => {
       provider: requestModel.provider,
       api: requestModel.api,
       model: requestModel.id,
-      stopReason: "toolUse" as const,
+      stopReason:
+        scenario === "onPayload strips completed reply after timed stop reply and truncated reply"
+          ? ("stop" as const)
+          : ("toolUse" as const),
       timestamp: 1,
       usage,
-      content: [{ type: "toolCall" as const, id: "call_compacted", name: "lookup", arguments: {} }],
+      content:
+        scenario === "onPayload strips completed reply after timed stop reply and truncated reply"
+          ? [{ type: "text" as const, text: "Earlier timed Persistent reply." }]
+          : [{ type: "toolCall" as const, id: "call_compacted", name: "lookup", arguments: {} }],
       openclawResponsesInputReplay: {
         timing: {
           ...buildProviderReplayContext(requestModel, { sessionId: "session-1" }),
@@ -655,14 +663,18 @@ describe("native OpenAI Responses SSE continuation", () => {
         : []),
       userMessage("summary"),
       retained,
-      {
-        role: "toolResult",
-        toolName: "lookup",
-        toolCallId: "call_compacted",
-        content: [{ type: "text", text: "done" }],
-        timestamp: 2,
-        isError: false,
-      },
+      ...(scenario === "onPayload strips completed reply after timed stop reply and truncated reply"
+        ? []
+        : [
+            {
+              role: "toolResult" as const,
+              toolName: "lookup",
+              toolCallId: "call_compacted",
+              content: [{ type: "text" as const, text: "done" }],
+              timestamp: 2,
+              isError: false,
+            },
+          ]),
     ];
     if (scenario === "ordinary uncompacted switch after length reply") {
       messages.length = 0;
@@ -684,6 +696,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     } else {
       if (
         scenario === "onPayload strips completed reply after truncated reply" ||
+        scenario ===
+          "onPayload strips completed reply after timed stop reply and truncated reply" ||
         scenario ===
           "onPayload strips later stop reply with identical content to earlier length reply"
       ) {
@@ -716,8 +730,11 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "onPayload strips fixed-effort reply" ||
           scenario === "onPayload strips completed reply after truncated reply" ||
           scenario ===
+            "onPayload strips completed reply after timed stop reply and truncated reply" ||
+          scenario ===
             "onPayload strips later stop reply with identical content to earlier length reply" ||
           scenario === "onPayload strips final text after fixed-effort tool call" ||
+          scenario === "transformPayload moves configuration_update after the new user message" ||
           scenario === "thinking-only reply"
             ? ("stop" as const)
             : scenario === "partial length reply"
@@ -789,10 +806,38 @@ describe("native OpenAI Responses SSE continuation", () => {
       persistent: true,
       readBranch: () => branch,
       effectiveContextTokenBudget: 272_000,
+      ...(scenario === "transformPayload moves configuration_update after the new user message"
+        ? {
+            transformPayload: (payload: unknown) => {
+              if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                return payload;
+              }
+              const input = (payload as { input?: unknown }).input;
+              if (!Array.isArray(input)) {
+                return payload;
+              }
+              const updateIndex = input.findIndex(
+                (item) =>
+                  item &&
+                  typeof item === "object" &&
+                  "type" in item &&
+                  item.type === "configuration_update",
+              );
+              if (updateIndex < 0) {
+                return payload;
+              }
+              const reordered = input.slice();
+              const [update] = reordered.splice(updateIndex, 1);
+              reordered.push(update);
+              return { ...payload, input: reordered };
+            },
+          }
+        : {}),
     });
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
       scenario === "onPayload strips completed reply after truncated reply" ||
+      scenario === "onPayload strips completed reply after timed stop reply and truncated reply" ||
       scenario ===
         "onPayload strips later stop reply with identical content to earlier length reply" ||
       scenario === "onPayload strips final text after fixed-effort tool call";
@@ -836,7 +881,10 @@ describe("native OpenAI Responses SSE continuation", () => {
     };
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
-    if (stripsFixedReply) {
+    if (
+      stripsFixedReply ||
+      scenario === "transformPayload moves configuration_update after the new user message"
+    ) {
       const answer = await send();
       expect(answer.stopReason).toBe("error");
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
