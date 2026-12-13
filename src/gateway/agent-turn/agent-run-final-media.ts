@@ -203,17 +203,19 @@ export async function finalizeAgentRunMedia(
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
       }
-      const deliversCurrentInput = (withheld?: ReadonlySet<AssistantDisplayContentBlock>) =>
-        committedMedia ||
-        uncommitted.some(
-          (entry) =>
-            answersCurrentInput(entry) &&
-            entry.parts.mediaUrls.some((url) =>
-              mediaBySource
-                ?.get(normalizeMediaReferenceForComparison(url))
-                ?.some((block) => isManagedMediaBlock(block) && !withheld?.has(block)),
-            ),
-        );
+      const currentInputMedia = uncommitted
+        .filter(answersCurrentInput)
+        .flatMap((entry) => entry.parts.mediaUrls);
+      const reportCurrentInputDelivery = (withheld?: ReadonlySet<AssistantDisplayContentBlock>) => {
+        const delivered = currentInputMedia.filter((url) =>
+          mediaBySource
+            ?.get(normalizeMediaReferenceForComparison(url))
+            ?.some((block) => isManagedMediaBlock(block) && !withheld?.has(block)),
+        ).length;
+        if (committedMedia || delivered > 0) {
+          reportDelivery(delivered === currentInputMedia.length ? "complete" : "partial");
+        }
+      };
       let retained = false;
       try {
         const rewritten = await withSessionTranscriptWriteAssertion(
@@ -288,9 +290,7 @@ export async function finalizeAgentRunMedia(
                   readSource: prepared.readSource,
                   rewritten: [withdrawn],
                 });
-                if (deliversCurrentInput(unowned)) {
-                  reportDelivery("partial");
-                }
+                reportCurrentInputDelivery(unowned);
               }
             } catch (withdrawError) {
               throw createSqliteLifecycleAggregateError(
@@ -307,9 +307,7 @@ export async function finalizeAgentRunMedia(
           readSource: prepared.readSource,
           rewritten: [rewritten],
         });
-        if (deliversCurrentInput()) {
-          reportDelivery("complete");
-        }
+        reportCurrentInputDelivery();
       } catch (error) {
         retained ||= hasSqliteWorkerOutcomeUnknown(error);
         throw error;

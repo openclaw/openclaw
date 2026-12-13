@@ -310,10 +310,7 @@ export function createTalkClientAgentRuntime(params: {
               try {
                 await media.finalize(reply);
               } catch (error) {
-                if (
-                  error instanceof SessionTranscriptWriterClaimReboundError ||
-                  !isMediaCurrent()
-                ) {
+                if (losesTalkMediaAuthority(error) || !isMediaCurrent()) {
                   throw error;
                 }
                 talkLog.warn(
@@ -381,4 +378,11 @@ export function createTalkClientAgentRuntime(params: {
     value: runEmbeddedAgent,
   });
   return agentRuntime;
+}
+
+function losesTalkMediaAuthority(error: unknown): boolean {
+  return (
+    error instanceof SessionTranscriptWriterClaimReboundError ||
+    (error instanceof AggregateError && error.errors.some(losesTalkMediaAuthority))
+  );
 }

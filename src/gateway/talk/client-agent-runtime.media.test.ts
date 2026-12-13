@@ -9,7 +9,7 @@ import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import { setRuntimeConfigSnapshot } from "../../config/io.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   appendTranscriptMessageSync,
   loadTranscriptEventsSync,
@@ -401,6 +401,53 @@ it("reports a partial chat media delivery for a media-only reply when a later ow
       );
     },
   ));
+
+it("reports a partial chat media delivery when one current-input image cannot be prepared", () =>
+  withOpenClawTestState({ label: "talk-consult-media-prepare-partial" }, async (state) => {
+    const storedPath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(storedPath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: storedPath }, { path: path.join(state.workspaceDir, "missing.png") }],
+    );
+
+    expect(managedImages).toHaveLength(1);
+    const blocks = Array.isArray(displayContent) ? displayContent : [];
+    expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
+      "image",
+      "attachment_error",
+    ]);
+    expect(chatMediaDelivery).toBe("partial");
+  }));
+
+it("fails the Talk consult when media authority changes while an ownership failure is withdrawn", () =>
+  withOpenClawTestState({ label: "talk-consult-media-withdraw-rebound" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    const recordWrite = vi.fn((): never => {
+      setRuntimeConfigSnapshot({
+        ...getRuntimeConfig(),
+        agents: { entries: { main: { workspace: path.join(state.workspaceDir, "moved") } } },
+      });
+      throw new Error("managed media record write failed");
+    });
+    managedRecords.fail = recordWrite;
+
+    await expect(
+      runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
+        caption: "Here is the chart.",
+      }),
+    ).rejects.toMatchObject({
+      errors: expect.arrayContaining([
+        expect.objectContaining({ message: "managed media record write failed" }),
+        expect.objectContaining({ name: "SessionTranscriptWriterClaimReboundError" }),
+      ]),
+    });
+    expect(recordWrite).toHaveBeenCalledOnce();
+  }));
 
 it("does not report chat media delivery when only an earlier steered input's image keeps its ownership", () =>
   withOpenClawTestState({ label: "talk-consult-media-record-partial-steered" }, async (state) => {
