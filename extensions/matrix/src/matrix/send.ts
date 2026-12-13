@@ -1,5 +1,9 @@
 import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -242,6 +246,11 @@ export async function sendMessageMatrix(
             mediaAccess: opts.mediaAccess,
             mediaLocalRoots: opts.mediaLocalRoots,
             mediaReadFile: opts.mediaReadFile,
+          }).catch((cause: unknown) => {
+            if (cause instanceof PlatformMessageNotDispatchedError) {
+              throw cause;
+            }
+            throw new PlatformMessageNotDispatchedError(formatErrorMessage(cause), { cause });
           });
           const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
             contentType: media.contentType,

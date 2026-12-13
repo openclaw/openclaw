@@ -462,6 +462,17 @@ function makeAacTimingFixture(mediaTicks: number, edits: readonly (number | unde
 }
 
 describe("sendMessageMatrix media", () => {
+  it("marks a failed media load as safe to retry before room dispatch", async () => {
+    const cause = new Error("Media origin unavailable");
+    loadOutboundMediaFromUrlMock.mockRejectedValueOnce(cause);
+    await expect(send("", { mediaUrl: "photo.png" })).rejects.toMatchObject({
+      name: "PlatformMessageNotDispatchedError",
+      retryable: true,
+      cause,
+    });
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     { name: "edited AAC audio", mediaTicks: 26_624, edits: [24_000], voice: false, duration: 500 },
     { name: "edited AAC voice", mediaTicks: 26_624, edits: [24_000], voice: true, duration: 500 },
