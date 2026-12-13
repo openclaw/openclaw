@@ -561,7 +561,9 @@ it("warns when a keyed add leaves explicit options on the existing job unapplied
   ]) {
     expect(stderr).toContain(kept);
   }
-  expect(stderr).toContain("openclaw automations edit job-1");
+  expect(stderr).toContain(
+    "openclaw automations edit job-1 --name second --description 'new text' --session session:other --session-key agent:main:two --wake next-heartbeat",
+  );
 });
 
 it.each([
@@ -589,6 +591,40 @@ it.each([
   } else {
     expect(stderr).not.toContain("--declaration-key matched");
   }
+});
+
+it.each([
+  { job: declaredJob, warning: '--description (kept "old text")' },
+  { job: { ...declaredJob, description: undefined }, warning: undefined },
+])(
+  "compares an explicitly blank keyed --description with the stored one (%j)",
+  async ({ job, warning }) => {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job },
+      "--name",
+      "first",
+      "--description",
+      "",
+    );
+    if (warning) {
+      expect(stderr).toContain(warning);
+      expect(stderr).toContain("openclaw automations edit job-1 --description ''");
+    } else {
+      expect(stderr).not.toContain("--declaration-key matched");
+    }
+  },
+);
+
+it("names the resolved session target in the edit command for keyless --session current", async () => {
+  const { stderr } = await addDeclared(
+    { created: false, updated: true, job: { ...declaredJob, sessionTarget: "current" } },
+    "--name",
+    "first",
+    "--session",
+    "current",
+  );
+  expect(stderr).toContain('--session (kept "current")');
+  expect(stderr).toContain("openclaw automations edit job-1 --session isolated`");
 });
 
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {

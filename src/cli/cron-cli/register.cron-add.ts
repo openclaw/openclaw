@@ -9,6 +9,8 @@ import { resolveCronCurrentSessionTarget } from "../../cron/session-target.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
+import { shellEscape } from "../../shared/shell-quote.js";
+import { formatCliCommand } from "../command-format.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
@@ -49,6 +51,10 @@ const DECLARATION_UNRECONCILED_FIELDS = {
   "--wake": "wakeMode",
 } as const;
 
+function formatEditArg(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : shellEscape(value);
+}
+
 function warnUnappliedDeclarationOptions(
   res: unknown,
   requested: ReadonlyArray<
@@ -64,16 +70,20 @@ function warnUnappliedDeclarationOptions(
       return [];
     }
     const stored = job[DECLARATION_UNRECONCILED_FIELDS[flag]];
-    return stored === value ? [] : [`${flag} (kept ${JSON.stringify(stored ?? null)})`];
+    return (stored ?? "") === value ? [] : [{ flag, value, stored }];
   });
   if (unapplied.length === 0) {
     return;
   }
   const jobId = typeof job.id === "string" ? job.id : "<jobId>";
+  const kept = unapplied.map(
+    ({ flag, stored }) => `${flag} (kept ${JSON.stringify(stored ?? null)})`,
+  );
+  const editArgs = unapplied.map(({ flag, value }) => `${flag} ${formatEditArg(value)}`);
   defaultRuntime.error(
     theme.warn(
-      `--declaration-key matched existing job ${jobId}; these options were not applied: ${unapplied.join(", ")}. ` +
-        `Use \`openclaw automations edit ${jobId}\` to change them.`,
+      `--declaration-key matched existing job ${jobId}; these options were not applied: ${kept.join(", ")}. ` +
+        `To apply them, run \`${formatCliCommand(`openclaw automations edit ${formatEditArg(jobId)} ${editArgs.join(" ")}`)}\`.`,
     ),
   );
 }
@@ -452,7 +462,10 @@ export function registerCronAddCommand(cron: Command) {
             if (declarationKey) {
               warnUnappliedDeclarationOptions(res, [
                 ["--name", name],
-                ["--description", description],
+                [
+                  "--description",
+                  typeof opts.description === "string" ? (description ?? "") : undefined,
+                ],
                 [
                   "--session",
                   sessionSource === "cli"
