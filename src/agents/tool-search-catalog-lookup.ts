@@ -1,9 +1,8 @@
-import { UnknownToolIdError } from "./tool-input-error.js";
+import { AmbiguousToolIdError, UnknownToolIdError } from "./tool-input-error.js";
 import { visibleCatalogEntries } from "./tool-search-catalog.js";
 import type { CatalogVisibilityOptions } from "./tool-search-protocol.js";
 import { formatUnknownToolIdError, type ToolLookupErrorOptions } from "./tool-search-recovery.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogSession } from "./tool-search-types.js";
-import { ToolInputError } from "./tools/common.js";
 
 export function findToolSearchCatalogEntry(
   catalog: ToolSearchCatalogSession,
@@ -20,7 +19,10 @@ export function findToolSearchCatalogEntry(
   const namedEntries =
     match === "exact-id" ? [] : entries.filter((candidate) => candidate.name === needle);
   if (namedEntries.length > 1 || namedEntries[0]?.requiresExactId) {
-    throw new ToolInputError(`Ambiguous tool name: ${needle}; use an exact tool id.`);
+    // AmbiguousToolIdError is a recoverable miss too: the lookup rejected before an entry
+    // resolved, so nothing ran. The model is told to retry with an exact id; a later
+    // successful exact-id dispatch clears the retained failure.
+    throw new AmbiguousToolIdError(`Ambiguous tool name: ${needle}; use an exact tool id.`);
   }
   const namedEntry = namedEntries[0];
   if (!namedEntry) {

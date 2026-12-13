@@ -32,6 +32,18 @@ export class UnknownToolIdError extends ToolInputError {
   }
 }
 
+/**
+ * A dispatcher whose catalog id named more than one tool. Like an unknown id, nothing ran:
+ * the lookup rejected before an entry resolved. The model is told to retry with an exact id,
+ * so this counts as a recoverable miss too — a later successful exact-id dispatch clears it.
+ */
+export class AmbiguousToolIdError extends ToolInputError {
+  constructor(message: string) {
+    super(message);
+    this.name = "AmbiguousToolIdError";
+  }
+}
+
 export function isTrustedToolInputError(error: unknown): boolean {
   return typeof error === "object" && error !== null && trustedToolInputErrors.has(error);
 }

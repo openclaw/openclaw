@@ -14,7 +14,7 @@ import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { recordUnresolvedDispatchTarget } from "./agent-tools.before-tool-call.state.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
-import { UnknownToolIdError } from "./tool-input-error.js";
+import { AmbiguousToolIdError, UnknownToolIdError } from "./tool-input-error.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
 import {
@@ -436,10 +436,11 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
               })
             : controlResult;
         } catch (error) {
-          // A catalog miss means the id named no tool and nothing ran. Record that positive
-          // signal so the terminal observer recovers this dispatch on a later successful call.
-          // A resolved target that throws is NOT a miss and keeps its failure pending.
-          if (error instanceof UnknownToolIdError) {
+          // A catalog miss (unknown id, or an ambiguous name the catalog told the model to
+          // retry with an exact id) means nothing ran. Record that positive signal so the
+          // terminal observer recovers this dispatch on a later successful call. A resolved
+          // target that throws is NOT a miss and keeps its failure pending.
+          if (error instanceof UnknownToolIdError || error instanceof AmbiguousToolIdError) {
             recordUnresolvedDispatchTarget(toolCallId, ctx.runId);
           }
           throw formatToolSearchControlError(error, runtime, toolCallId, signal ?? ctx.abortSignal);
