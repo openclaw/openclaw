@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
 import {
@@ -13,6 +14,7 @@ import { parseKeyValueOutput } from "./runtime-parse.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import { hasGatewayServiceLauncherOverride } from "./service-types.js";
 import type {
+  GatewayServiceCommandConfig,
   GatewayServiceControlArgs,
   GatewayServiceEnv,
   GatewayServiceManageArgs,
@@ -44,6 +46,7 @@ import {
 } from "./systemd-service-files.js";
 import { activateSystemdServiceIdentity } from "./systemd-service-identity.js";
 import { readSystemdGatewayStopTimeout } from "./systemd-stop-policy.js";
+import { splitSystemdLogicalLines } from "./systemd-unit.js";
 
 export function assertSystemdServiceActionAllowed(
   target: SystemdServiceReadTarget | null | undefined,
@@ -296,6 +299,70 @@ async function assertLegacySystemdRuntimeQuiescent(
   }
 }
 
+async function assertLegacySystemdProcessOwnership(
+  env: GatewayServiceEnv,
+  unitName: string,
+): Promise<void> {
+  const state = await readLegacySystemdUnitState(env, unitName);
+  if (isLegacySystemdRuntimeQuiescent(state)) {
+    await assertLegacySystemdRuntimeQuiescent(env, unitName);
+    return;
+  }
+  const pid = Number(state.mainpid);
+  if (
+    state.activestate !== "active" ||
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    (state.job !== "" && state.job !== "0")
+  ) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  const programArguments = readGatewayLockProcessCmdline(pid, "linux", 5000);
+  const rawEnvironment = await fs.readFile(`/proc/${pid}/environ`, "utf8").catch(() => null);
+  if (!programArguments || rawEnvironment === null) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  const environment: GatewayServiceEnv = {};
+  for (const assignment of rawEnvironment.split("\0")) {
+    const separator = assignment.indexOf("=");
+    if (separator > 0) {
+      environment[assignment.slice(0, separator)] = assignment.slice(separator + 1);
+    }
+  }
+  const profile = resolveGatewayCommandProfile({ programArguments, environment });
+  const after = await readLegacySystemdUnitState(env, unitName);
+  if (
+    profile.kind !== "resolved" ||
+    profile.profile !== "default" ||
+    !(await detectGatewayCommandMarker(programArguments, environment, {
+      allowMissingEntrypoint: false,
+    })) ||
+    after.mainpid !== state.mainpid ||
+    after.activestate !== state.activestate ||
+    after.job !== state.job
+  ) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+}
+
+async function assertLegacySystemdDisableScope(
+  unit: LegacySystemdCandidate,
+  command: GatewayServiceCommandConfig,
+): Promise<void> {
+  for (const file of command.definitionPaths ?? [unit.unitPath]) {
+    const contents = file === unit.unitPath ? unit.definition : await fs.readFile(file, "utf8");
+    let section = "";
+    for (const line of splitSystemdLogicalLines(contents ?? "")) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("[")) {
+        section = trimmed;
+      } else if (section === "[Install]" && /^Also\s*=\s*\S/.test(trimmed)) {
+        throw legacySystemdOwnershipError(`${unit.name}.service`);
+      }
+    }
+  }
+}
+
 export async function uninstallLegacySystemdUnits({
   env,
   stdout,
@@ -377,6 +444,8 @@ export async function uninstallLegacySystemdUnits({
     const ownedBackup =
       backup !== undefined &&
       (await detectDefaultSystemdGatewayServiceMarker(backup, inheritedEnvironment));
+    await assertLegacySystemdDisableScope(unit, command);
+    await assertLegacySystemdProcessOwnership(env, unitName);
     await disableAndStopSystemdUserUnitForRemoval(env, unitName);
     await assertLegacySystemdRuntimeQuiescent(env, unitName);
 

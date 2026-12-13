@@ -47,11 +47,14 @@ type SystemdExecution = { path: string; programArguments: readonly string[] };
 
 function hasUnresolvedProfileCarrier(args: string[]): boolean {
   const executable = normalizeExecutableToken(args[0] ?? "");
+  const environment = parseEnvInvocationPrelude(args);
   return (
     executable === "sudo" ||
     executable === "doas" ||
-    args.some((arg) => isEnvAssignmentToken(arg) && arg.startsWith("OPENCLAW_PROFILE=")) ||
-    Boolean(parseEnvInvocationPrelude(args)?.assignmentKeys.includes("OPENCLAW_PROFILE"))
+    args.some(
+      (arg) => isEnvAssignmentToken(arg) && /^(?:OPENCLAW_PROFILE|NODE_OPTIONS)=/.test(arg),
+    ) ||
+    (executable === "env" && (!environment || environment.usesModifiers))
   );
 }
 
@@ -277,6 +280,7 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
 export async function detectGatewayCommandMarker(
   programArguments: string[],
   environment: GatewayServiceEnv,
+  options: { allowMissingEntrypoint?: boolean } = {},
 ): Promise<Marker | null> {
   const args = resolveGatewayCommandArgv(programArguments, true);
   if (!args || !hasGatewaySubcommandArg(args)) {
@@ -307,7 +311,10 @@ export async function detectGatewayCommandMarker(
   if (subcommand !== undefined && subcommand !== "run") {
     return null;
   }
-  if (classifyOpenClawArgv(args, { command: "gateway" }).kind === "openclaw") {
+  if (
+    classifyOpenClawArgv(args, { command: "gateway", requirePackageIdentity: true }).kind ===
+    "openclaw"
+  ) {
     return "openclaw";
   }
   const entrypoint = args[entryIndex]!;
@@ -322,7 +329,7 @@ export async function detectGatewayCommandMarker(
       entry,
     );
   const marker = direct?.[1] ?? packaged?.[1];
-  if (packaged) {
+  if (direct || packaged) {
     if (!path.isAbsolute(entrypoint)) {
       return null;
     }
@@ -330,17 +337,21 @@ export async function detectGatewayCommandMarker(
     try {
       resolved = await fs.realpath(entrypoint);
     } catch (error) {
-      return hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")
+      return options.allowMissingEntrypoint !== false &&
+        (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR"))
         ? marker === "openclaw" || marker === "clawdbot"
           ? marker
           : null
         : null;
     }
     const suffix =
-      /(?:^|\/)(dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/.exec(
+      /(?:^|\/)((?:openclaw|clawdbot)\.mjs|dist\/(?:entry|index)\.m?js|src\/(?:entry|index)\.ts|scripts\/run-node\.mjs)$/.exec(
         resolved.replaceAll("\\", "/"),
       )?.[1];
     if (!suffix) {
+      return null;
+    }
+    if (!(await fs.stat(resolved).catch(() => null))?.isFile()) {
       return null;
     }
     const identity = readProcessPackageIdentity(resolved.slice(0, -suffix.length));
@@ -349,7 +360,7 @@ export async function detectGatewayCommandMarker(
       ? identity.name
       : null;
   }
-  return marker === "openclaw" || marker === "clawdbot" ? marker : null;
+  return null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {

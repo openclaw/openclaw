@@ -122,6 +122,7 @@ esac
 printf "%s\\n" "$*" >> "$HOME/systemctl.calls"
 case " $* " in
 *" status "*|*" --version "*) kill -TERM $$ ;;
+*" show --property=LoadState,ActiveState,MainPID,Job clawdbot-gateway.service "*) printf 'LoadState=not-found\nActiveState=inactive\nMainPID=0\nJob=\n' ;;
 ${enabled}
 *" disable "*) ${disable} ;;
 esac`,

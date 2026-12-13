@@ -26,6 +26,14 @@ export function createSystemdExecFixture(
       return nativeExit(JSON.stringify({ type: "as", data: [] }));
     }
     if (
+      command === "systemctl" &&
+      !version.useLegacyStateResponse &&
+      args.includes("--property=LoadState,ActiveState,MainPID,Job") &&
+      args.at(-1) === "clawdbot-gateway.service"
+    ) {
+      return nativeExit("LoadState=not-found\nActiveState=inactive\nMainPID=0\nJob=\n");
+    }
+    if (
       command === "busctl" &&
       !version.useLegacyStateResponse &&
       args.includes("GetUnit") &&

@@ -4,6 +4,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as gatewayLockProcess from "../infra/gateway-lock-process.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import type { ExecResult } from "./exec-file.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
@@ -2025,6 +2026,140 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each(["openclaw", "clawdbot", "openclaw.mjs", "clawdbot.mjs"])(
+    "preserves an existing unverified direct launcher: %s",
+    async (name) => {
+      const env = { HOME: tempDirs.make("openclaw-direct-identity-") };
+      const entry = path.join(env.HOME, "bin", name);
+      await writeUnit(entry, '#!/bin/sh\nexec openclaw --profile work "$@"\n', 0o755);
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit(`ExecStart=${entry} gateway run`);
+      await writeUnit(unitPath, definition);
+      await writeUnit(`${unitPath}.bak`, definition);
+      execFileMock.mockResolvedValue(nativeExit());
+
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).resolves.toEqual([]);
+      await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+    },
+  );
+
+  it.each([
+    "NODE_OPTIONS=--require=/profile.cjs",
+    "-S 'NODE_OPTIONS=--import=/profile.mjs /usr/bin/clawdbot gateway run'",
+    "--unset=OPENCLAW_PROFILE",
+  ])("preserves unresolved env launcher state: %s", async (carrier) => {
+    const env = { HOME: tempDirs.make("openclaw-carrier-identity-") };
+    const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+    const command = carrier.startsWith("-S") ? carrier : `${carrier} /usr/bin/clawdbot gateway run`;
+    const definition = legacyCleanupUnit(`ExecStart=/usr/bin/env ${command}`);
+    await writeUnit(unitPath, definition);
+    await writeUnit(`${unitPath}.bak`, definition);
+    execFileMock.mockResolvedValue(nativeExit());
+
+    await expect(
+      uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+    ).resolves.toEqual([]);
+    await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+    expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+  });
+
+  it.each(["default", "work", "preload", "unreadable"])(
+    "uses the running process identity when the manager environment changed: %s",
+    async (kind) => {
+      const env = { HOME: tempDirs.make("openclaw-live-profile-") };
+      const entry = path.join(env.HOME, "clawdbot/dist/index.js");
+      await writeUnit(entry, "");
+      await writeUnit(path.join(env.HOME, "clawdbot/package.json"), '{"name":"clawdbot"}');
+      const programArguments = [process.execPath, entry, "gateway", "run"];
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyCleanupUnit(`ExecStart=${programArguments.join(" ")}`);
+      await writeUnit(unitPath, definition);
+      await writeUnit(`${unitPath}.bak`, definition);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments,
+        sourcePath: unitPath,
+      });
+      vi.spyOn(gatewayLockProcess, "readGatewayLockProcessCmdline").mockReturnValue(
+        programArguments,
+      );
+      vi.spyOn(fs, "readFile").mockImplementation(async (pathname, options) => {
+        if (pathLikeToString(pathname) === "/proc/321/environ") {
+          if (kind === "unreadable") {
+            throw Object.assign(new Error("unreadable process environment"), { code: "EACCES" });
+          }
+          return kind === "work"
+            ? "OPENCLAW_PROFILE=work\0"
+            : kind === "preload"
+              ? "NODE_OPTIONS=--require=/profile.cjs\0"
+              : "";
+        }
+        return originalReadFile(pathname, options);
+      });
+      versionFixture.useLegacyStateResponse = true;
+      let stopped = false;
+      execFileMock.mockImplementation(async (_command, args) => {
+        stopped ||= args.includes("stop");
+        return nativeExit(
+          args.includes("GetUnit")
+            ? JSON.stringify({
+                type: "o",
+                data: ["/org/freedesktop/systemd1/unit/legacy_2eservice"],
+              })
+            : args.includes("GetUnitProcesses")
+              ? JSON.stringify({ type: "a(sus)", data: [[]] })
+              : args.includes("--property=LoadState,ActiveState,MainPID,Job")
+                ? `LoadState=loaded\nActiveState=${stopped ? "inactive" : "active"}\nMainPID=${stopped ? "0" : "321"}\nJob=\n`
+                : "",
+        );
+      });
+
+      const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+      if (kind === "default") {
+        await expect(removal).resolves.toHaveLength(1);
+      } else {
+        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
+      }
+      await expectFiles({
+        [unitPath]: kind === "default" ? null : definition,
+        [`${unitPath}.bak`]: kind === "default" ? null : definition,
+      });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(
+        kind === "default",
+      );
+    },
+  );
+
+  it.each(["definition", "drop-in"])(
+    "preserves companion unit enablement from %s",
+    async (source) => {
+      const env = { HOME: tempDirs.make("openclaw-legacy-companion-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const dropInPath = `${unitPath}.d/companion.conf`;
+      const companion = "[Install]\nAlso=openclaw-node.service openclaw-gateway-work.service\n";
+      const definition = legacyCleanupUnit() + (source === "definition" ? companion : "");
+      await writeUnit(unitPath, definition);
+      await writeUnit(`${unitPath}.bak`, definition);
+      if (source === "drop-in") {
+        await writeUnit(dropInPath, companion);
+      }
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments: ["/usr/bin/clawdbot", "gateway"],
+        sourcePath: unitPath,
+        definitionPaths: source === "drop-in" ? [unitPath, dropInPath] : [unitPath],
+      });
+      execFileMock.mockResolvedValue(nativeExit());
+
+      await expect(
+        uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout }),
+      ).rejects.toThrow("retry uninstall before deleting Gateway data");
+      await expectFiles({ [unitPath]: definition, [`${unitPath}.bak`]: definition });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(false);
+    },
+  );
+
   it.each([
     [[], undefined, "openclaw"],
     [["--env-file=/profile.env"], undefined, null],
@@ -2498,6 +2633,7 @@ describe("uninstallLegacySystemdUnits", () => {
   it.each(["loaded", "unavailable", "pending-job", "pid", "inspection-failed"])(
     "preserves an owned backup when the manager is %s",
     async (manager) => {
+      versionFixture.useLegacyStateResponse = true;
       const env = { HOME: tempDirs.make("openclaw-loaded-foreign-") };
       const backupPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service.bak");
       const backup = legacyCleanupUnit();
