@@ -3610,11 +3610,16 @@ CLI
       printf '{"pending":true,"previous":"%s","target":"../../releases/prepared/openclaw","buildId":"requested-build"}' "$release" > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked" > queued.log 2>&1
       grep -Fq 'next time it starts' queued.log
-      node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1]};s.service.command.programArguments=["node",process.argv[1]+"/dist/entry.js","gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release"
+      node -e 'const s=require("./status.json");s.service.layout={packageRootReal:process.argv[1],entrypoint:process.argv[1]+"/dist/entry.js"};s.service.command.programArguments=["node",s.service.layout.entrypoint,"gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))' "$release"
       echo '{"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}' > "$prefix/releases/.trial"
-      prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
-      grep -Fq 'will keep using it' pinned.log
-      if grep -Fq 'next time it starts' pinned.log; then exit 1; fi
+      for mode in legacy modern; do
+        if [[ "$mode" == modern ]]; then cp "$project/src/update/git-reinstall.ts" "$release/src/update/"; fi
+        verify_mode=""
+        prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
+        grep -Fq 'will keep using it' pinned.log || { echo "$mode missed pinned warning"; exit 1; }
+        if grep -Fq 'next time it starts' pinned.log; then exit 1; fi
+        test "$verify_mode" = stopped
+      done
       test ! -e maintenance
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);

@@ -16,7 +16,10 @@ import { resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { resolveRecordedDaemonRuntime } from "../daemon/runtime-paths.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
-import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import {
+  packageReleasePrefixOfRoot,
+  readPackageReleaseSlotSync,
+} from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId, readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
 import {
   resolveUpdateInstallationIdentity,
@@ -112,11 +115,18 @@ async function prepare() {
     );
   }
   const { entrypoint: entry, packageRootReal: root } = layout;
-  if (
-    !entry ||
-    !service.command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER)
-  ) {
+  if (!entry) {
     return undefined;
+  }
+  const argv = service.command.programArguments;
+  if (!argv.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER)) {
+    const release = packageReleasePrefixOfRoot(root);
+    return release &&
+      path.basename(path.resolve(release, "../..")) === "git-install" &&
+      entry.startsWith(root + path.sep) &&
+      !(await updateInstallationMismatch(await resolveUpdateInstallationIdentity(checkout), root))
+      ? "pinned"
+      : undefined;
   }
   if (before?.layout?.packageRootReal && before.layout.packageRootReal !== root) {
     throw new Error(
