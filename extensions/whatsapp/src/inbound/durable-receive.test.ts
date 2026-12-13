@@ -13,6 +13,7 @@ import {
 import {
   createWhatsAppIngressMonitor,
   type WhatsAppIngressAdmission,
+  type WhatsAppIngressLifecycle,
   type WhatsAppIngressMetadata,
 } from "./durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
@@ -125,6 +126,21 @@ describe("WhatsApp durable receive", () => {
       message: "bad event",
     });
     expect(failed?.metadata).toEqual({ trace: "keep" });
+  });
+  it("adopts deferred turns when the queue lacks refreshClaim", async () => {
+    delete queue.refreshClaim;
+    const metadata = { groupHistory: { group: { entries: [] } } };
+    await queue.enqueue(eventId("ask"), payload("ask"), { metadata, laneKey: JID });
+    let deferred!: WhatsAppIngressLifecycle;
+    await monitor((_, lifecycle) => {
+      deferred = lifecycle;
+      return { kind: "deferred" };
+    }).waitForIdle();
+    expect(deferred.groupHistory!.read("group")).toEqual(metadata.groupHistory.group);
+    await deferred.groupHistory!.capture("other", { entries: [] });
+    expect((await queue.listClaims()).map((row) => row.metadata)).toEqual([metadata]);
+    await deferred.onAdopted();
+    await completed(["ask"]);
   });
   it("retains individual same-lane claims until idempotent adoption", async () => {
     const ids = ["msg-4a", "msg-4b"] as const;
