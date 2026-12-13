@@ -136,8 +136,6 @@ export function matchSystemRunApprovalBinding(params: {
   ) {
     return requestMismatch();
   }
-  // Fail closed if callers provide inconsistent hash/key state. This guards against
-  // normalization drift between approval and execution paths.
   if (!params.expected.envHash) {
     if (params.actual.envHash || params.actualEnvKeys.length > 0) {
       return {
@@ -183,7 +181,6 @@ export function toSystemRunApprovalMismatchError(params: {
   };
 }
 
-/** Captures file identity for a mutable script operand that approval is bound to. */
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
   cwd: string | undefined;
@@ -362,7 +359,6 @@ async function prepareMutableFileBindingsForSegments(params: {
   };
 }
 
-/** In-memory executable identities; wire approval plans retain their script snapshot shape. */
 export async function prepareSystemRunExecutableIdentityBinding(params: {
   segments: ExecCommandSegment[];
   env?: NodeJS.ProcessEnv;
@@ -375,7 +371,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     const plan = resolveExecWrapperTrustPlan(segment.sourceArgv ?? segment.argv);
     let shellCommandPosition = params.shellCommand;
     for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
-      // An external wrapper dispatches these names through PATH, not as shell builtins.
       if (
         shellCommandPosition &&
         (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")
@@ -403,8 +398,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       if (!execution || !resolvedExecutable) {
         continue;
       }
-      // Python virtualenvs and other launchers depend on the selected symlink path.
-      // Keep that invocation separate from the canonical identity we validate.
       const invocationPath = path.resolve(
         params.cwd ?? process.cwd(),
         execution.resolvedPath ?? resolvedExecutable,
@@ -455,7 +448,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
   return { ok: true, binding: { commands: [], operands } };
 }
 
-/** Captures executable identities and mutable file bytes an approval would release. */
 export async function prepareSystemRunMutableFileBinding(params: {
   command: SystemRunMutableFileBindingCommand;
   cwd?: string;
@@ -540,13 +532,10 @@ export async function prepareSystemRunMutableFileBinding(params: {
   });
 }
 
-/** Revalidates approved executable identities and bytes after awaited approval work. */
 export async function revalidateSystemRunMutableFileBinding(params: {
   binding: SystemRunMutableFileBinding;
   cwd?: string;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
-  // Carry the prepared argv forward instead of reparsing after the approval;
-  // parser drift must not change which executable operands were authorized.
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands,
     cwd: params.cwd,
@@ -613,7 +602,6 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   return { ok: true };
 }
 
-/** Prepares an opaque revalidator so callers cannot replace the approved snapshot. */
 export async function prepareSystemRunMutableFileApproval(params: {
   command: string;
   cwd?: string;
