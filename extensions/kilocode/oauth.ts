@@ -965,8 +965,21 @@ export function findConfiguredKilocodeProvider(config: OpenClawConfig) {
   return resolveMergedModelProviderConfig(config, "kilocode");
 }
 
-export function assertCompatibleKilocodeOAuthConfig(config: OpenClawConfig): void {
+export function assertCompatibleKilocodeOAuthConfig(
+  config: OpenClawConfig,
+  options: { credentialOnly?: boolean } = {},
+): void {
   const provider = findConfiguredKilocodeProvider(config);
+  if (
+    !options.credentialOnly &&
+    config.models?.mode === "replace" &&
+    (provider?.models?.length ?? 0) === 0
+  ) {
+    throw new ProviderAuthFailure("client_misconfigured", {
+      providerDetail:
+        'Kilo Gateway OAuth requires at least one explicit Kilo model when models.mode is "replace". Add a model under models.providers.kilocode.models, or set models.mode to "merge".',
+    });
+  }
   if (!provider) {
     return;
   }
@@ -997,11 +1010,31 @@ export function assertCompatibleKilocodeOAuthConfig(config: OpenClawConfig): voi
   const configuredModel = config.agents?.defaults?.model;
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
-  const trimmedPrimary = primaryRef?.trim();
-  const selectedModelId = trimmedPrimary?.startsWith("kilocode/")
-    ? trimmedPrimary.slice("kilocode/".length)
+  let resolvedRef = primaryRef?.trim();
+  if (resolvedRef && !resolvedRef.includes("/")) {
+    const aliasNeedle = resolvedRef.toLowerCase();
+    const aliasRef = Object.entries(config.agents?.defaults?.models ?? {}).find(
+      ([, entry]) => entry.alias?.trim().toLowerCase() === aliasNeedle,
+    )?.[0];
+    if (aliasRef !== undefined) {
+      resolvedRef = aliasRef;
+    }
+  }
+  const selectedModelId = resolvedRef?.toLowerCase().startsWith("kilocode/")
+    ? resolvedRef.slice(resolvedRef.indexOf("/") + 1)
     : KILOCODE_DEFAULT_MODEL_ID;
   const selectedModel = provider.models?.find((model) => model.id === selectedModelId);
+  if (selectedModel?.baseUrl) {
+    try {
+      assertKilocodeOAuthGatewayBase(selectedModel.baseUrl);
+    } catch (cause) {
+      throw new ProviderAuthFailure("client_misconfigured", {
+        providerDetail:
+          "Your existing Kilo Gateway connection is not compatible with OAuth sign-in: the selected model uses a custom baseUrl. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or open Models and choose Kilo Gateway API key.",
+        cause,
+      });
+    }
+  }
   if (
     selectedModel?.headers &&
     Object.keys(selectedModel.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)

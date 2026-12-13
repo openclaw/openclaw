@@ -80,7 +80,9 @@ export default defineSingleProviderPluginEntry({
           credential.accountId === existing.accountId,
         run: async (ctx) => {
           const oauth = await loadOAuth();
-          oauth.assertCompatibleKilocodeOAuthConfig(ctx.config);
+          oauth.assertCompatibleKilocodeOAuthConfig(ctx.config, {
+            credentialOnly: ctx.credentialOnly,
+          });
           const login = await oauth.loginKilocodeOAuth(ctx);
           ctx.assertCurrent?.();
           const notes = [
