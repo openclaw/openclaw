@@ -171,7 +171,7 @@ export async function runDreamingSweepPhases(
       await appendFailedDreamingEvent({
         workspaceDir: params.workspaceDir,
         phase,
-        error,
+        error: [error, ...errors.values()].join("\n"),
         storageMode: config.storage.mode,
         nowMs: sweepNowMs,
         logger: params.logger,

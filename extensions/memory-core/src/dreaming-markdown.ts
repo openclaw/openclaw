@@ -82,6 +82,7 @@ type DreamingReportParams = {
   timezone?: string;
   storage: MemoryDreamingStorageConfig;
   onInvalidUtf8?: (sourcePath: string, error: string) => void;
+  skippedSourceError?: string;
 };
 
 async function writeDreamingReport(
@@ -173,7 +174,8 @@ async function writeDreamingReport(
     type: "memory.dream.completed",
     timestamp: resolveMemoryCoreTimestamp(nowMs),
     phase: params.phase,
-    outcome: "completed",
+    outcome: params.skippedSourceError ? "failed" : "completed",
+    ...(params.skippedSourceError ? { error: params.skippedSourceError } : {}),
     ...(params.phase === "deep" || inlinePath ? { inlinePath } : {}),
     ...(reportPath ? { reportPath } : {}),
     lineCount: params.bodyLines.length,

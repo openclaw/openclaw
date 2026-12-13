@@ -295,6 +295,7 @@ async function runShortTermDreamingPromotion(params: {
           workspaceFileMode,
           bodyLines: reportLines,
           hasContent: deepHasContent,
+          skippedSourceError: [...workspaceErrors.values()].join("\n"),
           nowMs: sweepNowMs,
           timezone: params.config.timezone,
           storage: params.config.storage ?? { mode: "separate", separateReports: false },
@@ -308,26 +309,15 @@ async function runShortTermDreamingPromotion(params: {
         await appendFailedDreamingEvent({
           workspaceDir,
           phase: "deep",
-          error,
+          error: [error, ...workspaceErrors.values()].join("\n"),
           storageMode: params.config.storage?.mode ?? "separate",
           nowMs: sweepNowMs,
           logger: params.logger,
         });
       }
     }
-    if (workspaceErrors.size > 0) {
-      workspaceFailed = true;
-      skippedMemoryFiles = true;
-      await appendFailedDreamingEvent({
-        workspaceDir,
-        phase: "deep",
-        error: [...workspaceErrors.values()].join("\n"),
-        storageMode: params.config.storage?.mode ?? "separate",
-        nowMs: sweepNowMs,
-        logger: params.logger,
-      });
-    }
-    if (workspaceFailed) {
+    skippedMemoryFiles ||= workspaceErrors.size > 0;
+    if (workspaceFailed || workspaceErrors.size > 0) {
       failedWorkspaces += 1;
     }
     const firstNarrative = narratives[0];

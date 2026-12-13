@@ -371,7 +371,10 @@ export async function rehydratePromotionCandidate(
         continue;
       }
       if (onUnreadableSource && code && Object.hasOwn(constants.errno, code)) {
-        onUnreadableSource(sourcePath, `Cannot read cached memory source ${sourcePath} (${code}).`);
+        onUnreadableSource(
+          sourcePath,
+          `Cannot read cached memory source ${sourcePath} (${code}). Check that the file is readable, then retry Dreaming.`,
+        );
         skipped = "unavailable";
         continue;
       }

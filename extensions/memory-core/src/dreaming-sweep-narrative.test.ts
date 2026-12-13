@@ -23,6 +23,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readMemoryCoreDreamingRuns } from "../dreaming-status-api.js";
 import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { appendNarrativeEntry } from "./dreaming-dreams-file.js";
 import type { DreamingCompletion } from "./dreaming-narrative.js";
@@ -387,7 +388,7 @@ describe("dreaming sweep diary publication", () => {
     );
   });
 
-  it.each(["unused EIO", "selected EIO", "fresh EIO"])(
+  it.each(["unused EIO", "selected EIO", "fresh EIO", "skipped then fresh EIO"])(
     "checks recall files in selection order (%s)",
     async (scenario) => {
       const sweep = await createSweep({
@@ -396,7 +397,11 @@ describe("dreaming sweep diary publication", () => {
         promote: scenario === "selected EIO",
       });
       const healthyPath = "memory/2026-03-01.md";
-      const brokenPath = scenario === "fresh EIO" ? `memory/${DAY}.md` : "memory/2026-03-02.md";
+      const fresh = scenario.endsWith("fresh EIO");
+      const brokenPath = fresh ? "memory/2026-04-04.md" : "memory/2026-03-02.md";
+      if (scenario === "skipped then fresh EIO") {
+        await fs.writeFile(path.join(sweep.workspaceDir, "memory", `${DAY}.md`), Buffer.of(0x93));
+      }
       const brokenSnippet = "Keep the museum reservation.";
       for (const [sourcePath, snippet] of [
         [healthyPath, FRAGMENT],
@@ -425,15 +430,26 @@ describe("dreaming sweep diary publication", () => {
         );
 
       const result = await sweep.run();
-      if (scenario === "fresh EIO") {
-        expect(await readMemoryHostEvents({ workspaceDir: sweep.workspaceDir })).toContainEqual(
-          expect.objectContaining({
-            type: "memory.dream.completed",
+      if (fresh) {
+        const events = await readMemoryHostEvents({ workspaceDir: sweep.workspaceDir });
+        const phases = events.filter((event) => event.type === "memory.dream.completed");
+        expect(phases).toMatchObject([
+          {
             phase: "light",
             outcome: "failed",
             error: expect.stringContaining("Recall input/output error"),
-          }),
-        );
+          },
+        ]);
+        if (scenario === "skipped then fresh EIO") {
+          expect(phases[0]?.error).toContain(`${DAY}.md`);
+          const [last] = await readMemoryCoreDreamingRuns({
+            workspaceDir: sweep.workspaceDir,
+            dreamingEnabled: true,
+            cronEnabled: false,
+            readCronJobs: async () => [],
+          });
+          expect(last).toContain("(light, failed)");
+        }
         await expect(sweep.readReport("rem")).rejects.toHaveProperty("code", "ENOENT");
         return;
       }
@@ -937,16 +953,11 @@ describe("dreaming sweep diary publication", () => {
       expect(report).toContain("convert a copy to UTF-8");
       expect(await sweep.readReport(phase)).not.toContain(file);
     }
-    expect(await readMemoryHostEvents({ workspaceDir: otherWorkspaceDir })).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "memory.dream.completed",
-          phase: "deep",
-          outcome: "failed",
-          error: expect.stringContaining(file),
-        }),
-      ]),
+    const events = await readMemoryHostEvents({ workspaceDir: otherWorkspaceDir });
+    const deep = events.filter(
+      (event) => event.type === "memory.dream.completed" && event.phase === "deep",
     );
+    expect(deep).toMatchObject([{ outcome: "failed", error: expect.stringContaining(file) }]);
   });
 
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {
