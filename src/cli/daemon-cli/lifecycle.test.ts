@@ -526,7 +526,6 @@ describe("runDaemonRestart health checks", () => {
     gatewayProcessChecks.listeners(18789, process.env);
     gatewayProcessChecks.signal(4300, "SIGTERM", 18789, process.env);
     gatewayProcessChecks.signal(4400, "SIGTERM", 18789, process.env);
-    // Verified listeners win over the lock owner (pid 4200) when lsof can see them.
     gatewayProcessChecks.noSignal(4200, "SIGTERM", 18789, process.env);
     expect(appendGatewayLifecycleAuditLog).toHaveBeenCalledWith(expect.anything(), {
       interactive: false,

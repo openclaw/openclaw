@@ -167,8 +167,9 @@ export async function prepareSessionColdBatchInWorker(
     if (remaining <= 0) {
       break;
     }
-    const budget =
-      result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES ? Infinity : remaining;
+    const canExceedRemainingBudget =
+      result.envelopeBytes === 0 && maxBytes === MAX_COLD_ARCHIVE_BYTES;
+    const budget = canExceedRemainingBudget ? Infinity : remaining;
     try {
       if (candidate.kind === "archive") {
         const lowerBoundBytes = readLargestSessionColdEvent(candidate.plan);

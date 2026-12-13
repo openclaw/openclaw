@@ -29,7 +29,6 @@ import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-conte
 
 const SESSION_RECEIPT_DELETE_BATCH_SIZE = 64;
 
-/** Capture historical receipts while the session still owns its logical keys. */
 export async function preparePersonalGitHubSessionReceiptDeletion(params: {
   agentId: string;
   generations: readonly GitHubSessionReceiptGeneration[];
@@ -129,7 +128,6 @@ export function readSessionReceiptDeletionIdentitiesInDatabase(
   };
 }
 
-/** Exact historical receipts and late inserts for the removed generation share one SQL edge. */
 export function deletePersonalGitHubSessionReceiptsInDatabase(
   database: OpenClawStateDatabase,
   params: {
@@ -148,7 +146,6 @@ export function deletePersonalGitHubSessionReceiptsInDatabase(
   if (existing.length === 0 || params.sessionKeys.length === 0) {
     return;
   }
-  // Repeated key/id pairs retain the first captured lifecycle revision.
   const generations = new Map(
     params.generations
       .toReversed()
@@ -193,7 +190,6 @@ export function deletePersonalGitHubSessionReceiptsInDatabase(
             if (!generation) {
               return false;
             }
-            // A missing personal sidecar is unproven, unlike an explicit absent revision.
             const binding =
               table === "github_personal_publication_requests"
                 ? hasLifecycles
@@ -221,7 +217,6 @@ export function deletePersonalGitHubSessionReceiptsInDatabase(
         if (selected.length === 0) {
           continue;
         }
-        // Materialize before deleting sidecars: late personal receipts are selected through them.
         if (table === "github_personal_publication_requests" && hasLifecycles) {
           for (let start = 0; start < selected.length; start += SESSION_RECEIPT_DELETE_BATCH_SIZE) {
             const deleted = executeSqliteQuerySync(

@@ -15,7 +15,6 @@ import { InferenceWorkerClient } from "./worker-client.js";
 const clients: InferenceWorkerClient[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Kill and join blocked work before removing its fixture files.
     await Promise.all(clients.splice(0).map((client) => client.stop()));
     cleanup();
     vi.unstubAllEnvs();
@@ -100,7 +99,6 @@ process.on('message', async (request) => {
     waitHeld: (operation: PromiseLike<unknown>, signal: AbortSignal) =>
       withinTest(
         Promise.race([
-          // The event log is durable before any reply; receipts use a separate pipe.
           receipts.waitFor(eventsPath, "classify wait").then(() => observedHeld()),
           Promise.resolve(operation).then(() => observedHeld(), observedHeld),
         ]),

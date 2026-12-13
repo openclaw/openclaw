@@ -1,40 +1,5 @@
 /// <reference lib="es2024.object" />
-/**
- * Real resident session-selection/search owner workload; no Gateway transport claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-search-measure.ts \
- *   --state-dir "$PWD/.local/search-base-1" --sessions 2000 --iterations 350 --mode timing
- * Repeat in a fresh directory with --mode allocation. Use --iterations 3 --warmup 1
- * for setup smoke. Iterations are PER QUERY (seven queries, including no search).
- * --reuse-fixture reopens a successfully completed fixture without reseeding or augmentation;
- * runs sharing a directory must be serial. --base-filter <adjacent baseline .ts copy>
- * compares both filter owners in one process, with --pairs 5 alternating AB/BA.
- * --base-model-facts <adjacent baseline .ts copy> compares the model vocabulary owner
- * over identical resident rows and catalog/context inputs; --candidate-model-facts
- * optionally pins its candidate copy. Other selection and model-facts reads stay current.
- * For CPU/allocation comparisons, run one revision per fresh process: pass the SAME
- * owner paths to both internal roles, then counterbalance revision processes AB/BA.
- * Inspect their same-function controls. Duplicate owner instances in one process showed
- * large identical-source CPU arm bias, even with shared dispatch; use that mode for
- * equivalence/work counts, not causal timings. Keep scripts identical across revisions.
- * --query '<no-search>' measures only that exact workload name; other names are the
- * search text, or selection-workload names such as 'roster:viewer-0'. Repeat to select several.
- * --goal-workload adds goals to one third of rows and includes goal/Unicode queries.
- * --runtime-workload adds model/runtime searches over four agents with mixed thinking levels.
- * --scan-workload adds metadata search parity cases and an eight-prefix typing sequence.
- * Use --sessions 10800 --iterations 2000 for repeated entry-revision search work.
- * Acceptance: identical response digests and fewer target reads, lower CPU or allocation
- * without a reproducible adverse sibling-query result. Record host load for each arm.
- * The canonical Team fixture supplies owners, ancestry, archived rows and real worktrees;
- * this script adds long/group titles and model overrides before projection admission.
- * Unlike row-only test fixtures, cold archived rows reconstruct actual model/thinking
- * facts. Timing is untraced; allocation sampling separately includes collected objects.
- * --selection-workload measures no-search roster, exclusion, archive and relationship
- * queries for three viewers through prepareProjectedSessionList's real sharing filter.
- * Use --iterations 2000 --pairs 5; compare filter calls and owner projections as well
- * as CPU/allocation. --base-list and --candidate-list compare the preparation owner
- * instead of the filter owner; serialized responses are compared after timing, excluding
- * the per-array random rowsRevision token. Facets and selected entry bytes must match for every query/viewer.
- */
+
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -220,7 +185,6 @@ const catalog: ModelCatalogEntry[] = [
   },
 ];
 const thinkingLevels = [undefined, "off", "low", "high"];
-// Synthetic vocabulary classes, not captured user search strings.
 const queries = [
   undefined,
   "investigation 123",
@@ -313,7 +277,6 @@ const allocationBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
   node.selfSize + node.children.reduce((sum, child) => sum + allocationBytes(child), 0);
 
 try {
-  // Offline fixture augmentation precedes any resident projection or timed work.
   if (!values["reuse-fixture"]) {
     const database = agentDb.openOpenClawAgentDatabase({ agentId: "main" });
     const entries = Object.entries(entryStore.readSessionEntryStore(database));
@@ -386,7 +349,6 @@ try {
     }
   }
   await persistence.restoreSubagentRunsFromDisk({ runs: memory.subagentRuns });
-  // Keep a bounded live cohort alongside the retained ancestry, without starting turns.
   const liveRuns = [...memory.subagentRuns.values()].slice(0, 12);
   for (const [index, run] of liveRuns.entries()) {
     memory.subagentRuns.set(run.runId, {
@@ -536,7 +498,6 @@ try {
       };
     };
     const window = { offset: 0, limit: 50, ownerLimit: 0 };
-    // Keep owner dispatch call shapes identical between arms.
     const createArm = (
       armName: string,
       listOwner: typeof lists,
@@ -550,7 +511,6 @@ try {
           const { cfg: modelConfig, modelCatalog, rowContext } = projection!.state;
           prepared.modelSearchMayMatch = (query) => {
             const inputs = { cfg: modelConfig, modelCatalog, rowContext, rows: shapeRows };
-            // Baseline copies precede the prepared-vocabulary API; keep their code unchanged.
             if (modelOwner.prepareSessionRowModelSearch) {
               return modelOwner.prepareSessionRowModelSearch(inputs)(query);
             }
@@ -743,7 +703,6 @@ try {
     assert(baseLists);
     const baseline = await baseLists.listProjectedSessions(request);
     const candidate = await candidateLists.listProjectedSessions(request);
-    // Each non-retained row array gets a fresh UUID, including identical-source calls.
     assert.equal(typeof candidate.rowsRevision, typeof baseline.rowsRevision);
     const responseDigest = digest({ ...candidate, rowsRevision: undefined });
     assert.equal(

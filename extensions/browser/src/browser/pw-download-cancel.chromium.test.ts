@@ -180,7 +180,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     );
     if (mode === "waiter") {
       await expect.poll(() => ensurePageState(controlled).downloadWaiterDepth).toBe(1);
-      // Policy denial can settle the capture before the native click returns.
       await Promise.race([page.getByRole("link", { name: trigger }).click(), captureSettled]);
     }
     return { outputPath, pending, payload, downloadRequestCount: () => downloadRequestCount };
@@ -190,8 +189,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const started = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<void>();
     const observedFrames = new WeakSet<Frame>();
-    // Discovery of another target can replace the cached connection. Observe the
-    // exact Page returned to the action, not a Frame retained during fixture setup.
     actionObservers.set(targetId, (page) => {
       const frame = page.mainFrame();
       if (observedFrames.has(frame)) {
@@ -467,7 +464,6 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
         await Promise.race([saveStarted.promise, capture]);
         controller.abort(reason);
         await expect(outcome).resolves.toBe(reason);
-        // Cancellation settles before the real output writer removes its staging files.
         await withinTest(writeSettled.promise, signal);
         expect(await fs.readdir(outputRoot)).toEqual([]);
         await expect(fs.access(outputPath)).rejects.toMatchObject({ code: "ENOENT" });

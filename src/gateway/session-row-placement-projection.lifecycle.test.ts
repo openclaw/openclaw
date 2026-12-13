@@ -200,7 +200,6 @@ it.each([false, true])(
         owner,
         "completed-native-read",
         () => {
-          // Durable selection already classified these keys before entering the read view.
           expect(keyReads).toHaveBeenCalledTimes(preparedKeyReads);
           consumed++;
           queueMicrotask(() => {

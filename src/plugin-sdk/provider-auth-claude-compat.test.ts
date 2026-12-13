@@ -1,4 +1,3 @@
-/** Tests the attested native Claude login owner used to authorize saved history. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,8 +27,6 @@ function makeHome(files: {
   return home;
 }
 
-// Each synthetic token names the account a stub profile endpoint returns for it, so an
-// owner shows exactly which credential was read. Unique per call: attestations are cached.
 const tokenFor = (accountUuid: string) => `token-${accountUuid}-${randomUUID()}`;
 const credentials = (extra: Record<string, unknown> = {}) => ({
   accessToken: tokenFor("uuid-a"),
@@ -48,7 +45,6 @@ function profileFetch() {
   });
 }
 
-/** Attests with a stub endpoint and returns the owner, as the history boundary would. */
 async function attest(
   options: Parameters<typeof attestClaudeNativeLoginOwner>[0] = {},
   fetchFn: typeof fetch = profileFetch() as never,
@@ -125,7 +121,6 @@ describe("attestClaudeNativeLoginOwner", () => {
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBe("uuid:uuid-a");
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBe("uuid:uuid-a");
       expect(fetchFn).toHaveBeenCalledTimes(1);
-      // A rotated token is attested itself.
       writeCredentials(path.join(homeDir, ".claude"));
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBe("uuid:uuid-a");
       expect(fetchFn).toHaveBeenCalledTimes(2);
@@ -140,7 +135,6 @@ describe("attestClaudeNativeLoginOwner", () => {
       const fetchFn = profileFetch();
       expect(await attest({ homeDir, platform: "linux" }, fetchFn as never)).toBeUndefined();
       expect(fetchFn).not.toHaveBeenCalled();
-      // The same token, attested while it was still valid, keeps its owner after expiry.
       const write = (expiresAt: number) =>
         writeCredentials(path.join(homeDir, ".claude"), { accessToken: token, expiresAt });
       write(Date.parse("2030-01-01T00:00:00Z"));
@@ -241,7 +235,6 @@ describe("attestClaudeNativeLoginOwner", () => {
         fs.mkdirSync(path.dirname(path.join(managedSettingsDir, file)), { recursive: true });
         writeJson(path.join(managedSettingsDir, file), value);
       };
-      // Claude skips hidden and non-JSON drop-ins.
       writeManaged("managed-settings.json", { env: { DISABLE_TELEMETRY: "1" } });
       writeManaged("managed-settings.d/.10-auth.json", { apiKeyHelper: "echo synthetic" });
       writeManaged("managed-settings.d/10-auth.txt", { env: { ANTHROPIC_API_KEY: "synthetic" } });

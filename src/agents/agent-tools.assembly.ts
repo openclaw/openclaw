@@ -1,17 +1,3 @@
-/**
- * Builds one turn's tool list and records restrictions for work it can create.
- *
- * 1. Resolve the turn's identity, workspace and policy. For a child, this policy
- *    already includes restrictions inherited from its parent.
- * 2. Assemble coding, Gateway, channel and plugin tools, then apply policy.
- *    Apply deployment policy after ordinary grants so plugins cannot bypass it.
- * 3. Record tool limits for future children and scheduled runs. These records
- *    do not add callable tools to the current turn.
- * 4. Finalize schemas and execution hooks, and bind the Gateway caller identity.
- *
- * Tool factories and policy modules implement each rule; this module orders
- * their application. Sync and async callers share the same assembly.
- */
 import { messageToolOwnsVisibleReply } from "../auto-reply/source-reply-delivery-mode.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import { readScheduledToolTargets } from "../cron/execution-context-registry.js";
@@ -97,7 +83,6 @@ import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { replaceWithEffectiveCronCreatorToolAllowlist } from "./tools/cron-tool-creator-cap.js";
 import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js";
 
-// Yield preparation requests so sync and async entry points keep the same policy ordering.
 export function* assembleOpenClawCodingTools(
   options?: InternalCodingToolsOptions,
   skillReadResources?: SkillReadResources,
@@ -114,9 +99,6 @@ export function* assembleOpenClawCodingTools(
     resolveMemoryFlushToolSetup(options);
   const automationsScope = resolveAutomationsRunScope(options);
   const cronSelfRemoveOnlyJobId = automationsScope.selfJobId;
-  // Prefer the already-resolved sandbox context policy. Recomputing from
-  // sessionKey/config can lose the real sandbox agent when callers pass a
-  // legacy alias like `main` instead of an agent session key.
   const capabilityProfile =
     options?.conversationCapabilityProfile ??
     resolveConversationCapabilityProfile({
@@ -126,13 +108,9 @@ export function* assembleOpenClawCodingTools(
       pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
     });
   const { agentId, runtimePluginToolGrant } = capabilityProfile.policy;
-  // Global denial cannot be widened by tool grants. Keep collector construction:
-  // its structured output and host-owned tools are restored after ordinary policy.
   const skipOrdinaryToolConstruction =
     capabilityProfile.policy.globalPolicy?.deny?.some((name) => name.trim() === "*") === true &&
     !(options?.swarmCollector && options.swarmOutputSchema);
-  // Tool restrictions can belong to another agent. Never use that owner for
-  // credentials, requester identity, or execution hooks.
   const executionAgentId =
     options?.agentId ??
     (options?.runSessionKey
@@ -149,8 +127,6 @@ export function* assembleOpenClawCodingTools(
   const toolSearchControlAllowlist = toolSearchControlsEnabled
     ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
     : [];
-  // One listing per session: `message` is always offered; a scheduled allowlist gates calls.
-  // A memory flush builds its own narrow set; its request reuses the session pin instead.
   const fixedListing =
     !isMemoryFlushRun && listsFixedToolSet(options?.sessionKey)
       ? { profileAlsoAllow: ["message"], includeRuntimeToolPolicy: false }
@@ -161,8 +137,6 @@ export function* assembleOpenClawCodingTools(
     const normalized = normalizeToolPolicyName(toolName);
     return normalized === "*" || normalized === "message";
   });
-  // The verified requester profile owns completion authority; its delivery grant
-  // stays source-bound even when parent tools remain available to the turn.
   const sourceReplyOnly =
     capabilityProfile.policy.requesterPolicySource === "completion-handoff" &&
     options?.sourceReplyDeliveryMode === "message_tool_only";
@@ -177,7 +151,6 @@ export function* assembleOpenClawCodingTools(
     ...toolSearchControlAllowlist,
   ];
   const mediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
-  // Borrowed tool restrictions do not transfer ownership of the policy session's processes.
   const scopeKey = resolveProcessToolScopeKey({
     scopeKey: options?.exec?.scopeKey,
     sessionKey: executionSessionKey,
@@ -318,7 +291,6 @@ export function* assembleOpenClawCodingTools(
               channelContext: options?.channelContext,
               accountId: options?.agentAccountId,
               approvalReviewerDeviceId: reviewerDeviceId,
-              // A hidden fork has nobody to ask; a command that needs approval is denied.
               nonInteractiveApproval:
                 options?.swarmCollector ||
                 readSessionForkSource(options?.inputProvenance) !== undefined,
@@ -326,7 +298,6 @@ export function* assembleOpenClawCodingTools(
               timeoutSec: options?.exec?.timeoutSec ?? execConfig.timeoutSec,
               approvalRunningNoticeMs:
                 options?.exec?.approvalRunningNoticeMs ?? execConfig.approvalRunningNoticeMs,
-              // Participation cannot create an uncapped turn; a one-shot CLI has no next turn.
               notifyOnExit:
                 participationCeiling || options?.oneShotCliRun
                   ? false
@@ -357,22 +328,18 @@ export function* assembleOpenClawCodingTools(
     cronSelfRemoveOnlyJobId,
   });
   const { sessionPortalTarget, cronCreatorAuthorityResolver } = sessionToolAccess;
-  // An ingress turn without a self scope gets no automations tool.
   const ownerOnlyCoreToolDenylist = automationsScope.denied
     ? [...sessionToolAccess.ownerOnlyCoreToolDenylist, AUTOMATIONS_TOOL_NAME]
     : sessionToolAccess.ownerOnlyCoreToolDenylist;
-  // A fixed listing also builds the default plugin tools a narrowing allowlist would skip.
   const pluginToolAllowlist = appendRuntimePluginToolGrant(
     fixedListing
       ? [DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY, ...capabilityProfile.policy.explicitToolAllowlist]
       : capabilityProfile.policy.explicitToolAllowlist,
     runtimePluginToolGrant,
   );
-  // Owner-only tools stay listed; descendants and captured allowlists cannot inherit them.
   const pluginToolDenylist = fixedListing
     ? capabilityProfile.policy.sessionToolDenylist
     : capabilityProfile.policy.explicitToolDenylist;
-  // Children inherit the turn's full denylist, including sender, group and run policy.
   const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
     ownerOnlyCoreToolDenylist,
@@ -384,7 +351,6 @@ export function* assembleOpenClawCodingTools(
     capabilityProfile,
     ownerOnlyCoreToolDenylist,
   );
-  // Populate the spawn-captured array after final filtering.
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
   const gatewayCaller = resolveScheduledToolCallerContext({
@@ -419,7 +385,6 @@ export function* assembleOpenClawCodingTools(
     pluginToolAllowlist,
     pluginToolDenylist,
     fixedToolListing: fixedListing !== undefined,
-    // Only the grant's owner reaches tool construction; the grant itself stays in the allowlist.
     ...(runtimePluginToolGrant
       ? { runtimePluginToolOwnerId: runtimePluginToolGrant.pluginId }
       : {}),
@@ -427,7 +392,6 @@ export function* assembleOpenClawCodingTools(
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
   };
-  // Neither flush arm may regain execution tools outside its persistence projection.
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
   const toolSearchTools =
@@ -511,7 +475,6 @@ export function* assembleOpenClawCodingTools(
           yield {
             ...pluginToolOptions,
             existingToolNames,
-            // The planning receipt belongs to a user conversation, not to scheduler or SDK calls.
             requireCronCreationPlan:
               options?.trigger === "user" && Boolean(options.sessionKey) && !options.jobId,
             cronSandboxContext: sandbox,
@@ -552,8 +515,6 @@ export function* assembleOpenClawCodingTools(
             sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
             sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
             spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
-            // Sandboxes execute against copied roots, but accepted suggestions create host
-            // worktrees. Unsandboxed task-repo sessions must stay on their runtime cwd.
             cwd: sandbox
               ? (capabilityProfile.workspace.spawnWorkspaceRoot ?? runtimeRoot)
               : runtimeRoot,
@@ -635,10 +596,6 @@ export function* assembleOpenClawCodingTools(
     workspaceDir: workspaceRoot,
     toolDenylist: pluginToolDenylist,
   });
-  // A child's inherited restrictions are already in capabilityProfile, so it
-  // goes through the same policy pipeline as a top-level turn.
-  // Host-bound ring-zero tools carry their own authority checks. Agent policy
-  // must not deadlock setup, but the tools still receive schema/hook wrappers.
   const completeTurnTools = (filtered: AnyAgentTool[]) =>
     applyGatewayToolPolicy(
       applySwarmCollectorToolContract(
@@ -679,7 +636,6 @@ export function* assembleOpenClawCodingTools(
     turnTools: participatingTools.filter(
       (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
-    // Participation narrows the provider schema as well as executable authority.
     sessionTools:
       !participationCeiling && (handoff || fixedListing)
         ? completeTurnTools(
@@ -704,7 +660,6 @@ export function* assembleOpenClawCodingTools(
   assertMemoryFlushPersistenceToolAvailable(authorizedTools, options?.memoryFlushTools);
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);
 
-  // Any turn can create children, including a turn that is itself a child.
   const refreshChildTools = captureChildToolAllowlist({
     options,
     capabilityProfile,
@@ -719,7 +674,6 @@ export function* assembleOpenClawCodingTools(
     options.childToolPolicyCapture.refresh = refreshChildTools;
   }
 
-  // Scheduled runs separately retain the creator's callable tools and plugin metadata.
   replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, callableTools, (tool) =>
     getPluginToolMeta(tool),
   );
@@ -763,7 +717,6 @@ export function* assembleOpenClawCodingTools(
   const finalizedTools = finalizeAgentTools({
     ...options,
     abortSignal: options?.deferToolAbortWrapping ? undefined : options?.abortSignal,
-    // Route omission is presentation, not a durable child or scheduled deny.
     tools:
       messageToolAvailable || options?.retainUnavailableMessageTool
         ? authorizedTools
@@ -787,7 +740,6 @@ export function* assembleOpenClawCodingTools(
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
         toolsAllow: [
           ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-          // Provider-hosted search has no function tool; keep this turn's decision for it.
           ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
           isConversationToolAllowed(capabilityProfile, "web_search")
             ? ["web_search"]

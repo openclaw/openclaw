@@ -29,8 +29,6 @@ type DelegatedAgentCreationClaim = AgentCreationClaimWitness & {
   assertCurrent: () => void;
 };
 
-// Only a creation receipt may admit its identity beneath a completed tombstone.
-// Failed disposal retains handle custody, never the expired scope's write authority.
 const creationClaim = resolveGlobalSingleton(
   Symbol.for("openclaw.agentCreationClaim"),
   () => new AsyncLocalStorage<AgentCreationClaimScope | DelegatedAgentCreationClaim>(),
@@ -40,7 +38,6 @@ const creationResources = resolveGlobalSingleton(
   () => new Map<AgentCreationClaimResource, AgentCreationClaimScope>(),
 );
 
-/** Runs creation-owned staging that may write the recreated identity's databases. */
 export async function runWithAgentCreationClaim<T>(
   target: { agentId: string; env?: NodeJS.ProcessEnv },
   run: () => Promise<T>,
@@ -80,7 +77,6 @@ export async function runWithAgentCreationClaim<T>(
       if (active) {
         throw new Error("Agent database belongs to an active agent creation claim.");
       }
-      // Join settlement before retrying; overlapping scopes must not close a successor.
       await pendingClose;
       const errors = await closeHandles();
       if (errors.length > 0) {
@@ -101,7 +97,6 @@ export async function runWithAgentCreationClaim<T>(
     } catch (error) {
       outcome = err(error);
     } finally {
-      // Revoke retained callbacks before awaiting native disposal.
       active = false;
       closeErrors.push(...(await closeHandles()));
     }
@@ -136,7 +131,6 @@ function getActiveAgentCreationClaim(
   return scope;
 }
 
-/** The identity the live creation scope may admit beneath its own completed deletion record. */
 export function resolveAgentCreationClaimAgentId(
   claimAgentId: string,
   statePath: string,
@@ -154,7 +148,6 @@ export function resolveAgentCreationClaimAgentId(
   return getActiveAgentCreationClaim(claimAgentId, statePath)?.agentId;
 }
 
-/** The transport carries identity; the retained host scope remains the authority. */
 export function captureAgentCreationClaim(
   options: OpenClawAgentDatabaseOptions,
 ): { witness: AgentCreationClaimWitness; assertCurrent: () => void } | undefined {
@@ -175,7 +168,6 @@ export function captureAgentCreationClaim(
   };
 }
 
-/** Native admission borrows the host claim; its executor already owns native cleanup. */
 export function withAgentCreationClaimWitness<T>(
   witness: AgentCreationClaimWitness,
   assertCurrent: () => void,
@@ -188,7 +180,6 @@ export function withAgentCreationClaimWitness<T>(
   return creationClaim.run({ kind: "worker", ...witness, assertCurrent }, run);
 }
 
-/** Hold pending native custody until publication hands it to the handle, or disposal succeeds. */
 export function reserveAgentCreationClaimAdmission(
   admission: AgentCreationClaimResource,
   options: OpenClawAgentDatabaseOptions,
@@ -206,7 +197,6 @@ export function reserveAgentCreationClaimAdmission(
     if (creationResources.get(admission) !== scope) {
       return;
     }
-    // The reservation fences new admissions until the native owner joins cleanup.
     await close();
     creationResources.delete(admission);
   });
@@ -215,7 +205,6 @@ export function reserveAgentCreationClaimAdmission(
   };
 }
 
-/** Tag a freshly opened handle as owned by the live creation scope for its identity. */
 export function registerAgentCreationClaimHandle(
   database: OpenClawAgentDatabase,
   options: OpenClawAgentDatabaseOptions,
@@ -230,7 +219,6 @@ export function registerAgentCreationClaimHandle(
   return scope;
 }
 
-/** Refuse a creation-owned handle to every caller outside that same live scope. */
 export function assertAgentCreationClaimAccess(
   database: AgentCreationClaimResource,
   options: OpenClawAgentDatabaseOptions,
@@ -249,7 +237,6 @@ export function assertAgentCreationClaimAccess(
   }
 }
 
-/** A retained admission must stop before resuming native work after settlement. */
 export function assertAgentCreationClaimCurrent(options: OpenClawAgentDatabaseOptions): void {
   const scope = creationClaim.getStore();
   if (
@@ -263,7 +250,6 @@ export function assertAgentCreationClaimCurrent(options: OpenClawAgentDatabaseOp
   }
 }
 
-/** A different spelling or state root must not borrow a creation-owned physical store. */
 export function assertAgentCreationClaimAliases(options: OpenClawAgentDatabaseOptions): void {
   const pathname = resolveOpenClawAgentSqlitePath(options);
   for (const owned of creationResources.keys()) {
@@ -273,7 +259,6 @@ export function assertAgentCreationClaimAliases(options: OpenClawAgentDatabaseOp
   }
 }
 
-/** Release the tag once the native owner has closed the handle. */
 export function releaseAgentCreationClaimHandle(database: OpenClawAgentDatabase): void {
   creationResources.delete(database);
 }

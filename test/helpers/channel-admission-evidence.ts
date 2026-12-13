@@ -26,7 +26,6 @@ export function createTestChannelIngressOwner(params: {
   };
 }
 
-/** Build test evidence through the same host-owned binding path used by channel resolvers. */
 export function createChannelParticipantAdmissionEvidence(params: {
   audit: ChannelAdmissionAudit;
   channelId: string;
@@ -37,7 +36,6 @@ export function createChannelParticipantAdmissionEvidence(params: {
   return bindTestChannelParticipantAdmissionEvidence({ ...params, context: {} });
 }
 
-/** Bind test evidence through an exact resolver result at the host-owned boundary. */
 export function bindTestChannelParticipantAdmissionEvidence(params: {
   audit: ChannelAdmissionAudit;
   context: object;

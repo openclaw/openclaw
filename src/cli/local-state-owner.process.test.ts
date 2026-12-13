@@ -176,7 +176,6 @@ describe("same-root local mutation routing", () => {
       await fs.symlink(anchor, path.join(entry, "link"), "dir");
       decoyRepo = path.join(entry, "repo");
       await git(root, "clone", "--no-hardlinks", repo, decoyRepo);
-      // Preserve .. so filesystem lookup follows the link before ascending.
       repoSelector = `${path.join(entry, "link")}/../repo`;
     }
     claim = await acquireTestPortBlock({ offsets: [0] });
@@ -294,7 +293,6 @@ describe("same-root local mutation routing", () => {
   const create = (name: string, extra: string[] = [], selector = repo) =>
     runCliProcessChild({
       nodeArgs: [...entrypoint, ...createArgs(selector, name), ...extra],
-      // A configured remote URL must not redirect this same-root operation.
       env: { ...env, OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:1" },
     });
 
@@ -439,7 +437,6 @@ describe("same-root local mutation routing", () => {
       now: Date.now() - IDLE_GC_MS - 3_600_001,
       ownerKind: "workboard",
     });
-    // A missing root is deferred. Keep the root present so Git inventory fails.
     const gitDir = path.join(brokenRepo, ".git");
     const unavailableGitDir = path.join(brokenRepo, ".git-away");
     await fs.rename(gitDir, unavailableGitDir);

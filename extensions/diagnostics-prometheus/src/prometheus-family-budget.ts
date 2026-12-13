@@ -1,5 +1,3 @@
-// Per-family ceilings count aggregate label sets, not histogram bucket rows.
-// Unused capacity remains available to other families under the hard total cap.
 export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_chat_history_requests_total: 128,
   openclaw_chat_history_response_bytes_total: 128,
@@ -123,7 +121,6 @@ export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_sessions_list_retained_views: 128,
   openclaw_skill_used_total: 128,
   openclaw_sqlite_cached_statements: 1,
-  // The reader metric owner retains 256 operation names plus its overflow bucket.
   openclaw_sqlite_reader_operations_total: 257,
   openclaw_sqlite_reader_read_bytes_total: 257,
   openclaw_talk_audio_bytes: 128,
@@ -167,5 +164,4 @@ export const PROMETHEUS_FAMILY_LIMITS = {
 
 export type PrometheusMetricName = keyof typeof PROMETHEUS_FAMILY_LIMITS;
 export const MAX_PROMETHEUS_SERIES = 16576;
-// Host-admitted plugin families use the default ceiling.
 export const MAX_PROMETHEUS_FAMILY_SERIES = 128;

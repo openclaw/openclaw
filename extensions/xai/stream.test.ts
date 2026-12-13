@@ -241,7 +241,6 @@ describe("xai stream wrappers", () => {
     ];
     const next = project([...history, ...nextTurns]);
 
-    // Compare the actual serialized message prefix, including the image bytes.
     expect(JSON.stringify(next.slice(0, first.length))).toBe(JSON.stringify(first));
     expect(first.slice(-group.length - 1)).toEqual([
       { ...result, output: "Read image" },
@@ -251,7 +250,6 @@ describe("xai stream wrappers", () => {
     expect(next.at(-1)).toEqual(imageMessage(group.length + 1, image));
     expect(project(next)).toEqual(next);
 
-    // Compaction replaces old history; the retained tail establishes a fresh prefix.
     const compactedHistory = [message("user", "Summary: the first files were read."), ...nextTurns];
     const compacted = project(compactedHistory);
     expect(compacted.at(-1)).toEqual(first.at(-1));

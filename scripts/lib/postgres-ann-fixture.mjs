@@ -1,4 +1,3 @@
-// Frozen PGANN structured qualification distribution. Change only with a new preregistration.
 export const structuredFixture = Object.freeze({
   version: 1,
   dimensions: 1536,
@@ -55,7 +54,6 @@ function prepare() {
   const columns = [];
   for (let axis = 0; axis < latentDimensions; axis++) {
     const column = Float64Array.from({ length: dimensions }, () => gaussian());
-    // Two modified Gram-Schmidt passes keep the shared basis orthonormal in float64.
     for (let pass = 0; pass < 2; pass++) {
       for (const previous of columns) {
         let dot = 0;
@@ -99,7 +97,6 @@ function prepare() {
   return prepared;
 }
 
-/** Corpus and query draw streams are independent; queries never copy corpus vectors. */
 export function structuredEmbedding(index, stream = "corpus") {
   if (!Number.isSafeInteger(index) || index < 0 || !["corpus", "query"].includes(stream)) {
     throw new Error("Structured fixture requires a nonnegative draw index and corpus/query stream");

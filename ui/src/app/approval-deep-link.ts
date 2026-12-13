@@ -4,11 +4,6 @@ export type ControlUiDocumentMode =
   | { kind: "approval"; approvalId: string | null }
   | { kind: "question"; questionId: string | null };
 
-/**
- * Recognizes shellless documents before the exact-path app router can replace
- * them with Chat. Gateway owners validate decoded ids; this parser preserves
- * the one-segment URL contract and rejects ambiguous paths.
- */
 function resolveDocumentId(
   pathname: string,
   basePath: string,

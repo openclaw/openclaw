@@ -136,7 +136,6 @@ suite.define(() => {
       expect(await rows.count()).toBe(2);
       expect(await entries.count()).toBe(0);
 
-      // Sidebar narration remains; Activity must not acquire full tool streams.
       for (const { params } of await gateway.getRequests("sessions.messages.subscribe")) {
         expect(params).toMatchObject({ mode: "narration" });
       }
@@ -169,7 +168,6 @@ suite.define(() => {
         __mockError: { code: "UNAVAILABLE", message: "Snapshot unavailable" },
       });
       await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
-      // Cross the full refresh window and deliver its nested mock response timer.
       await page.clock.runFor(5_001);
       await showText(current, "Couldn’t load active sessions. Try again.");
       await page.clock.resume();
@@ -208,7 +206,6 @@ suite.define(() => {
           }),
           "sessions.list": {
             cases: [
-              // Only the held first snapshot predates the completion event.
               { match: { activeOnly: true }, response: listing(remainingRows) },
               { match: { agentId: "work" }, response: listing([workGlobal, literal]) },
               { match: {}, response: listing([mainGlobal, literal]) },
@@ -226,7 +223,6 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", finished(mainGlobal));
       await gateway.resolveDeferred("sessions.list", listing(activeRows));
       await expectCount(rows).toBe(5);
-      // The completion fully reconciles this bounded snapshot; no catch-up RPC is needed.
       await expectAttribute(current, "aria-busy").toBe("false");
       expect(await gateway.getRequests("sessions.list", { activeOnly: true })).toHaveLength(
         currentRequests,

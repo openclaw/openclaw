@@ -1,7 +1,5 @@
 import { Buffer } from "node:buffer";
 
-// Providers commonly cap native calls at 1,024, while the relay can retain both
-// a provider id and a synthetic owner-facing alias for one lifecycle.
 export const MAX_RELAY_TOOL_CALL_IDENTITIES = 2_048;
 export const MAX_RELAY_TOOL_CALL_IDENTITY_BYTES = 1024 * 1024;
 
@@ -12,8 +10,6 @@ type RelayToolCallEntry = {
 };
 
 export class RelayToolCallLedger {
-  // Identities remain for the session lifetime even when individual terminal
-  // facts clear, so late events cannot regain admission after capacity pressure.
   private readonly entries = new Map<string, RelayToolCallEntry>();
   private retainedBytes = 0;
   private overflowReported = false;
@@ -75,8 +71,6 @@ export class RelayToolCallLedger {
 
   markAgentCompleted(callIds: Iterable<string>): boolean {
     return this.mark(callIds, (entry) => {
-      // Completion is terminal for the owner-facing call. Do not let stale
-      // cancellation metadata route a later result through cancellation again.
       entry.agentCompleted = true;
       delete entry.cancelledTurnId;
     });
@@ -112,8 +106,6 @@ export class RelayToolCallLedger {
 
   markCancelled(callIds: Iterable<string>, turnId: string): boolean {
     return this.mark(callIds, (entry) => {
-      // The first cancel owns the original turn until completion. Retries and
-      // late cancellation events must not replace or revive that lifecycle fact.
       if (!entry.agentCompleted && entry.cancelledTurnId === undefined) {
         entry.cancelledTurnId = turnId;
       }

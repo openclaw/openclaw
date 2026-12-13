@@ -321,10 +321,8 @@ it("rebuilds only changed agents' selection policies at a config commit", async 
   const thinkingOnly = commit({
     agents: { entries: { ...entries, "agent-7": { thinkingDefault: "high" } } },
   });
-  // The changed agent and the implicit default, which reads the whole roster.
   expect(thinkingOnly).toEqual([undefined, undefined, "agent-7", "agent-7"]);
   expect(broadcast).not.toHaveBeenCalled();
-  // Duplicate aliases resolve last-wins, so reordering the map changes the selection.
   for (const order of ["a/m b/m", "b/m a/m"]) {
     const models = Object.fromEntries(order.split(" ").map((ref) => [ref, { alias: "pick" }]));
     const agent = { thinkingDefault: "high" as const, models, modelPolicy: { allow: ["pick"] } };

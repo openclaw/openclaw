@@ -40,7 +40,6 @@ import {
 } from "./runtime-store.test-support.js";
 import { createTrajectoryRuntimeRecorder } from "./runtime.js";
 
-// Real native writes run unchanged; tests control commit admission and result delivery.
 const delivery = vi.hoisted(() => ({
   beforeAppend: undefined as (() => Promise<void>) | undefined,
   refuseCommit: undefined as Error | undefined,
@@ -474,7 +473,6 @@ it("keeps a large eight-event turn in one append across writer yields", async ()
     for (const [index, event] of events.entries()) {
       sink.write(event, lines[index]!);
       if (index === 5) {
-        // Let any early background append settle before the turn's terminal events.
         await runOpenClawAgentWriteAdmission(
           { agentId: target.agentId, path: target.storePath, env: state.env },
           () => {},
@@ -542,7 +540,6 @@ it("keeps interleaved session append windows warm in one database", async () => 
         await retention.accepted;
       }
       if (round === 1) {
-        // Initial retention invalidates window facts; measure only the warmed writes.
         delivery.appendInputs = [];
       }
     }
@@ -590,7 +587,6 @@ it("rolls back the successful attempt's diagnostic prefix with its terminal even
         state: { terminal: { kind: "ok" }, beforeAgentRunBlockedBy: undefined },
         transcriptLifecycle: { beginCleanup: async () => {}, dispose: async () => {} },
       });
-      // The cold append inserts the whole batch before requesting its commit grant.
       delivery.refuseCommit = new Error("synthetic trajectory commit refusal");
       await owner.complete();
       expect(delivery.commitRefusals).toBe(1);
@@ -833,7 +829,6 @@ it("bounds 2,000 queued events while a background append awaits settlement", asy
     };
     try {
       recordCalls(0, 32);
-      // Native persistence starts during the run, before any explicit final flush.
       await committed.promise;
       recordCalls(32, 1_000);
       recordCalls(1_000, 2_000);
@@ -851,7 +846,6 @@ it("bounds 2,000 queued events while a background append awaits settlement", asy
     expect(
       Buffer.byteLength(events.map((event) => JSON.stringify(event)).join("\n")) + 1,
     ).toBeLessThanOrEqual(maxRuntimeFileBytes);
-    // Even an event larger than the window must reach SQLite to expire its old rows.
     recorder.recordEvent("oversized", {
       values: Array.from({ length: 10 }, () => "x".repeat(8_000)),
     });

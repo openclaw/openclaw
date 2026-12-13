@@ -194,7 +194,6 @@ async function fixture() {
     config: { database: { engine: "postgres", postgres: { connection: connection! } } },
     assertCurrent: maintenance.assertAdmission,
   });
-  // Direct owner-contract proof uses the captured exact snapshot, not Doctor attribution.
   capturedGeneration = createHash("sha256")
     .update(stableStringify({ source: captured.source, verification: captured.verification }))
     .digest("hex");

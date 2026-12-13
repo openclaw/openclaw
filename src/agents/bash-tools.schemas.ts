@@ -1,7 +1,3 @@
-/**
- * Keep these schemas provider-friendly: flat fields, string enums, and explicit
- * descriptions that match runtime validation.
- */
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
@@ -86,14 +82,12 @@ export const execSchema = Type.Object({
   ),
 });
 
-/** Capture host capabilities once; direct tools and catalog hints share this schema. */
 export function createExecSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
   return execSchemas(defaults).standard;
 }
 
-/** Exec parameters when no process-control continuation is authorized. */
 export function createExecCompletionSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
@@ -126,7 +120,6 @@ function buildExecSchemas(
   return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
 }
 
-/** Parameters exposed by node-only exec surfaces. */
 export const nodeExecSchema = Type.Object({
   title: execSchema.properties.title,
   command: execSchema.properties.command,
@@ -139,7 +132,6 @@ export const nodeExecSchema = Type.Object({
   node: execSchema.properties.node,
 });
 
-/** list, poll and log only observe sessions: safe to interrupt and expected to repeat. */
 export const PROCESS_OBSERVATION_REPEATABLE = { actions: ["list", "poll", "log"] } as const;
 
 export function isProcessObservationAction(args: unknown): boolean {

@@ -13,7 +13,6 @@ export function CommandPaletteLoading(props: {
   retryStale?: (canReload: () => boolean) => Promise<boolean>;
 }) {
   let initialInput!: HTMLTextAreaElement;
-  // An unrelated shell refresh must not rewrite the live field's selection.
   const value = createMemo(() => props.state.value());
   return (
     <ShellComponentBoundary
@@ -29,7 +28,7 @@ export function CommandPaletteLoading(props: {
         style={COMMAND_PALETTE_DIALOG_STYLE}
         onModal-cancel={() => props.onClose()}
       >
-        {/* The same stack as the loaded palette, so the handoff moves nothing. */}
+        {}
         <div class="cmd-palette-stack">
           <div
             id="cmd-palette-panel"

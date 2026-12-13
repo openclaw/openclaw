@@ -166,7 +166,6 @@ it.each(["value.js", "value.js.ts", "value.js/index.js", "value.js.json", "value
       "value.ts": "export const value = 2;",
       "index.ts": 'import "./value.js";',
     });
-    // Native loader hooks can select a TS sibling before Jiti's final require fallback.
     const expected = fileURLToPath(
       jitiFactory
         .createJiti(entry, { fsCache: false, moduleCache: false, tryNative: false })
@@ -271,7 +270,6 @@ it.each(["relative symlink", "absolute junction"])(
     let publishedAtomically = false;
     vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
       if (to === link) {
-        // Replacement is ready while the original entry still exists, including a junction.
         expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
         expect(fs.readFileSync(path.join(String(from), "index.cjs"), "utf8")).toContain(
           "captured dependency",

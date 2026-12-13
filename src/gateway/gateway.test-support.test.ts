@@ -63,7 +63,6 @@ describe("setupGatewayTempHome", () => {
         });
         try {
           envSnapshot.restore();
-          // Assert before withEnvAsync or global cleanup can restore the fixture's state.
           expect(process.env.OPENCLAW_TEST_MINIMAL_GATEWAY).toBe(prior);
         } finally {
           await removeGatewayTempHome(tempHome);

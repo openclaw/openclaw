@@ -13,7 +13,6 @@ export interface PoolKey {
   readonly authMode: "useLoggedInUser" | "gitHubToken" | "byok";
   readonly authProfileId?: string;
   readonly authProfileVersion?: string;
-  /** Distinguishes hardened empty-mode clients from normal Copilot CLI clients. */
   readonly clientMode?: CopilotClientOptions["mode"];
   readonly runtimeArtifactFingerprint?: string;
 }
@@ -53,7 +52,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
   const sdkFactory =
     options.sdkFactory ??
     (async (clientOptions: CopilotClientOptions) => {
-      // The loader reports install guidance when the optional SDK is missing.
       const sdk = await loadCopilotSdk();
       return new sdk.CopilotClient(clientOptions);
     });
@@ -94,7 +92,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     clientOptions: CopilotClientOptions,
     runtimeArtifact?: AgentHarnessRuntimeArtifactBinding,
   ) => {
-    // Register the entry before invoking a factory that may throw synchronously.
     const createPromise = Promise.resolve().then(async () => {
       try {
         const client = await sdkFactory(clientOptions);
@@ -154,8 +151,6 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
       authMode: inputKey.authMode,
       authProfileId: inputKey.authProfileId,
       authProfileVersion: inputKey.authProfileVersion,
-      // Undefined and `copilot-cli` are equivalent SDK defaults. Preserve the
-      // existing cache identity while keeping empty-mode finalizers isolated.
       ...(clientMode === "empty" ? { clientMode } : {}),
       ...(runtimeArtifact ? { runtimeArtifactFingerprint: runtimeArtifact.fingerprint } : {}),
     };

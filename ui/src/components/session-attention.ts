@@ -33,7 +33,6 @@ type SessionAttentionResolver = (
 
 export type SessionAttention = ReturnType<typeof createSessionAttention>;
 
-/** Question records outlive a view root; subscriptions and display deadlines do not. */
 export function createSessionAttention(
   context: ApplicationContext,
   questions: ReturnType<typeof createQuestionPromptState>,
@@ -87,7 +86,6 @@ export function createSessionAttention(
         );
       }
     };
-    // Retire the old question client before replacement-connection events arrive.
     const stopGateway = context.gateway.subscribe(synchronize);
     const stopEvents = context.gateway.subscribeEvents((event) => {
       if (host.isConnected) {
@@ -111,7 +109,6 @@ export function createSessionAttention(
     if (status && host.isConnected && status.expiresAt < agentStatusExpiryAt) {
       globalThis.clearTimeout(agentStatusExpiryTimer);
       agentStatusExpiryAt = status.expiresAt;
-      // Gateway owns expiry; this timer retires an otherwise-idle display at its timestamp.
       agentStatusExpiryTimer = globalThis.setTimeout(
         () => {
           agentStatusExpiryAt = Infinity;
