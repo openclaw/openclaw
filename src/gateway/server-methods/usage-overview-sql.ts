@@ -104,6 +104,7 @@ export async function loadUsageOverviewSqlAgents(params: {
           result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
         };
       }),
+      params.page.creatorsOnly ? 1 : undefined,
     );
     const agents: AgentOverview[] = [];
     for (const { agentId, result } of loaded) {

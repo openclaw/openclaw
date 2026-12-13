@@ -669,8 +669,8 @@ suite.define(() => {
         await settleUsage(page);
         const usage = await gateway.getRequests("sessions.usage");
         expect(usage.at(-1)?.params).toMatchObject({
-          projection: "overview",
-          limit: 1,
+          projection: "activity",
+          creatorKey: JSON.stringify(["profile", maya.id]),
           agentScope: "all",
         });
         const summary = profile.locator(".activity-profile__usage-summary");
@@ -845,6 +845,7 @@ suite.define(() => {
         await expect.poll(() => summary.textContent()).toMatch(/[1-9][\d.,]*[KMB]? tokens/i);
         const reads = await gateway.getRequests("sessions.usage");
         expect(reads.at(-1)?.params).toMatchObject({
+          projection: "overview",
           creatorKey: JSON.stringify(["profile", priya.id]),
         });
         await page.locator(".activity-profile__curve-line").waitFor();

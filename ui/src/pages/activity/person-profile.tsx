@@ -23,7 +23,7 @@ import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
-import { requestSessionUsage } from "../../lib/sessions/usage.ts";
+import { requestActivityUsage, requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { accessPageHref } from "../access/access-location.ts";
 import { roleName } from "../access/people-format.ts";
 import {
@@ -518,22 +518,24 @@ export function PersonUsageBlock(props: {
     if (!initialClient || !id) {
       return undefined;
     }
-    const read = (creatorKey?: string) =>
-      requestSessionUsage(
+    try {
+      const result = await requestActivityUsage(initialClient, id, reportDates);
+      const usage = findPersonUsage(result, id, reportDates);
+      if (usage) {
+        return usage;
+      }
+      const retry = await requestSessionUsage(
         initialClient,
         {
           startDate: reportDates[0]!,
           endDate: reportDates.at(-1)!,
           scope: "instance",
           timeZone: "local",
-          creatorKey,
+          creatorKey: JSON.stringify(["profile", id]),
         },
         { projection: "overview", limit: 1 },
       );
-    try {
-      const result = await read();
-      const usage = findPersonUsage(result, id, reportDates);
-      return usage ?? findPersonUsage(await read(JSON.stringify(["profile", id])), id, reportDates);
+      return findPersonUsage(retry, id, reportDates);
     } catch {
       return null;
     }

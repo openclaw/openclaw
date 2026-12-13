@@ -1,4 +1,7 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type {
+  ActivityUsageResult,
+  SessionsUsageResult,
+} from "../../../../src/shared/usage-types.js";
 import type { SessionRequestClient } from "./session-capability.ts";
 
 export type SessionUsageTarget = { key: string; agentId?: string };
@@ -41,6 +44,22 @@ export function buildSessionUsageDateParams(timeZone: "local" | "utc") {
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         utcOffset: formatUtcOffset(new Date().getTimezoneOffset()),
       };
+}
+
+export function requestActivityUsage(
+  client: SessionRequestClient,
+  personId: string,
+  dates: readonly string[],
+): Promise<ActivityUsageResult> {
+  return client.request<ActivityUsageResult>("sessions.usage", {
+    projection: "activity",
+    creatorKey: JSON.stringify(["profile", personId]),
+    agentScope: "all",
+    groupBy: "instance",
+    startDate: dates[0],
+    endDate: dates.at(-1),
+    ...buildSessionUsageDateParams("local"),
+  });
 }
 
 export function requestSessionUsage(

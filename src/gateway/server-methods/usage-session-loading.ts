@@ -41,10 +41,13 @@ const USAGE_AGENT_LOAD_CONCURRENCY = 12;
 const USAGE_REPORT_PUBLICATION_WAIT_MS = 100;
 const USAGE_REPORT_BATCH_SIZE = 256;
 
-export async function runUsageAgentTasks<T>(tasks: Array<() => Promise<T>>): Promise<T[]> {
+export async function runUsageAgentTasks<T>(
+  tasks: Array<() => Promise<T>>,
+  limit = USAGE_AGENT_LOAD_CONCURRENCY,
+): Promise<T[]> {
   const result = await runTasksWithConcurrency({
     tasks,
-    limit: USAGE_AGENT_LOAD_CONCURRENCY,
+    limit,
     errorMode: "stop",
   });
   if (result.hasError) {
