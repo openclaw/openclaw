@@ -1,6 +1,6 @@
 // Daemon runtime binary tests cover runtime executable resolution.
 import { describe, expect, it } from "vitest";
-import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
+import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 
 describe("isNodeRuntime", () => {
   it("rejects non-node runtimes", () => {
@@ -17,3 +17,11 @@ describe("isBunRuntime", () => {
     expect(isBunRuntime("/usr/bin/bunx")).toBe(false);
   });
 });
+
+it.each([["--dns-result-order", "ipv4first"], ["--dns-result-order=ipv4first"]])(
+  "locates the Node script after DNS options %j",
+  (...options) => {
+    const argv = ["node", ...options, "/opt/claude/cli.cjs", "-p"];
+    expect(resolveRuntimeScriptPosition(argv).position).toBe(options.length + 1);
+  },
+);

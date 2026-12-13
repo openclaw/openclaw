@@ -42,6 +42,7 @@ export async function evictManagedWorktree(params: {
   record: ManagedWorktreeRecord;
   reason: WorktreeEvictionReason;
   retryDeferred?: boolean;
+  foregroundEviction?: boolean;
   guard: WorktreeAllocationGuard;
   getConfig: () => OpenClawConfig;
 }): Promise<WorktreeEvictionReason | "dirty-purged"> {
@@ -89,7 +90,7 @@ export async function evictManagedWorktree(params: {
       const { withSettledLocalWorkspace } =
         await import("../../gateway/worker-environments/local-workspace-projection.js");
       const value = await withSettledLocalWorkspace<WorktreeEvictionReason | "dirty-purged">(
-        { worktree: record, env, assertCurrent, workerAuthority, retireRuntime: true },
+        { worktree: record, env, assertCurrent, workerAuthority, retireRuntime: "archive" },
         async (accepted) => {
           const ownerAuthority = accepted?.workerAuthority ?? workerAuthority;
           const heldClaimsAuthority = (): WorktreeWorkerAuthority => ({
@@ -114,6 +115,7 @@ export async function evictManagedWorktree(params: {
                 env,
                 reason: `capacity-${params.reason}`,
                 provisionedPaths,
+                foregroundEviction: params.foregroundEviction,
                 git,
                 signal: guard.signal,
                 assertCurrent: beforeRun,
@@ -142,14 +144,13 @@ export async function evictManagedWorktree(params: {
                   { signal: guard.signal, beforeRun },
                 ),
               );
-              if (accepted) {
+              if (accepted?.archiveSnapshot) {
                 const snapshotCommit = await git.require(
                   record.repoRoot,
                   ["rev-parse", `${snapshotRef}^{commit}`],
                   { signal: guard.signal, beforeRun },
                 );
-                const archive = await accepted.prepareArchive?.();
-                await archive?.(snapshotCommit);
+                await accepted.archiveSnapshot(snapshotCommit);
               }
             },
           );
@@ -207,6 +208,7 @@ export async function evictManagedWorktree(params: {
               { type: "worktree.eviction-purge", input: { record, live } },
               {
                 assertCurrent: assertEffectCurrent,
+                foregroundWorktreeEviction: params.foregroundEviction,
                 onEffect: async (effect, { signal }) => {
                   // Admitted deletion keeps the worker deadline while caller cancellation joins settlement.
                   const effectSignal =

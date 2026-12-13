@@ -4,12 +4,13 @@ import {
   MAX_DATE_TIMESTAMP_MS,
 } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
-import { Value } from "typebox/value";
-import { AutomationLastMeaningfulResultSchema } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
-import { CyberAccessProgramSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { compileSafeRegex } from "../security/safe-regex.js";
 import { assertCronActiveHours } from "./active-hours.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
+import {
+  isAutomationLastMeaningfulResult,
+  isCronCyberAccessProgram,
+} from "./persisted-validators.generated.js";
 import { decodePluginCommandSchedule } from "./plugin-command-schedule.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "./plugin-command-schedule.types.js";
 import { isCronEventSchedule } from "./source-schedule.js";
@@ -93,7 +94,7 @@ export function getInvalidPersistedCronJobReason(
   const lastMeaningfulResult = asRecord(candidate.state).lastMeaningfulResult;
   if (
     lastMeaningfulResult !== undefined &&
-    !Value.Check(AutomationLastMeaningfulResultSchema, lastMeaningfulResult)
+    !isAutomationLastMeaningfulResult(lastMeaningfulResult)
   ) {
     return "invalid-state";
   }
@@ -109,7 +110,7 @@ export function getInvalidPersistedCronJobReason(
   }
   if (
     candidate.cyberAccessProgram !== undefined &&
-    (!Value.Check(CyberAccessProgramSchema, candidate.cyberAccessProgram) ||
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
       (asRecord(candidate.payload).kind !== "agentTurn" &&
         asRecord(candidate.payload).kind !== "accessAgentTurn"))
   ) {
@@ -263,7 +264,12 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  const payloadKind = payloadRecord.kind === "accessAgentTurn" ? "agentTurn" : payloadRecord.kind;
+  const payloadKind =
+    payloadRecord.kind === "accessAgentTurn"
+      ? "agentTurn"
+      : payloadRecord.kind === "operatorScript"
+        ? "script"
+        : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     // Stored form `pluginCommand`; the decoded runtime form is the reserved agentTurn sentinel.
     const stored =

@@ -5,6 +5,13 @@
 // operator has not opened.
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
+import { UserFacingError } from "../lib/connection-error.ts";
+import { t } from "../lib/reactive/i18n.ts";
+import {
+  isStaleChunkImportError,
+  retryControlUiImport,
+  scheduleStaleChunkReload,
+} from "./stale-chunk-reload.ts";
 
 /** The live server-owned run and request state shown by the update dialog. */
 export type UpdateProgress = {
@@ -12,6 +19,10 @@ export type UpdateProgress = {
   /** An update request, run, or outcome reconciliation is still pending. */
   busy: boolean;
   connected: boolean;
+  /** The restart is scheduled while this connection's Gateway still serves the run. */
+  restartScheduled: boolean;
+  /** The current connection has read this run, so its timing is live. */
+  live: boolean;
   /** Set once the update produced a definitive failure. */
   failure: string | null;
   /** Reading fresh progress failed; the retained run remains authoritative. */
@@ -27,6 +38,8 @@ export function createUpdateProgressWatcher(context: {
   overlays: {
     snapshot: {
       updateRun: UpdateRunRecord | null;
+      updateRunRestartScheduled: boolean;
+      updateRunLive: boolean;
       updateRunning: boolean;
       updateReconciliationPending: boolean;
       updateStatusBanner: { tone: string; text: string; source?: "read" } | null;
@@ -43,6 +56,8 @@ export function createUpdateProgressWatcher(context: {
         run: update.updateRun,
         busy: update.updateRunning || update.updateReconciliationPending,
         connected: context.gateway.snapshot.phase === "connected",
+        restartScheduled: update.updateRunRestartScheduled,
+        live: update.updateRunLive,
         failure: banner && banner.tone !== "info" && banner.source !== "read" ? banner.text : null,
         readError:
           update.updateStatusCheckBanner?.text ?? (banner?.source === "read" ? banner.text : null),
@@ -89,6 +104,15 @@ export type ConfirmAndStartUpdateParams = {
 };
 
 export async function confirmAndStartUpdate(params: ConfirmAndStartUpdateParams): Promise<void> {
-  const { confirmAndStartUpdateRuntime } = await import("./update-confirmation.runtime.tsx");
+  const { confirmAndStartUpdateRuntime } = await retryControlUiImport(
+    () => import("./update-confirmation.runtime.tsx"),
+  ).catch((error: unknown) => {
+    if (!isStaleChunkImportError(error)) {
+      throw error;
+    }
+    // Failed styles cannot be retried in place; a fresh document loads the refreshed assets.
+    void scheduleStaleChunkReload();
+    throw new UserFacingError(t("lazyView.staleSubtitle"), { cause: error });
+  });
   await confirmAndStartUpdateRuntime(params);
 }

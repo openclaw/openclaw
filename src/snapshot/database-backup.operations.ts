@@ -1,10 +1,16 @@
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Client } from "pg";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
-import type { DatabasePortPluginOwners } from "../infra/database-engine/port-descriptor.js";
+import { readBackupEngine, type BackupEngine } from "../infra/database-engine/physical-store.js";
+import type {
+  DatabasePortPluginOwners,
+  PortDescriptor,
+} from "../infra/database-engine/port-descriptor.js";
 import {
   withDatabasePortPostgres,
   withDatabasePortConnection,
@@ -15,10 +21,23 @@ import {
   postgresCatalogQuery,
   readPostgresCatalog,
 } from "../infra/database-engine/postgres-catalog.js";
+import {
+  postgresCopyAclSql,
+  preflightPostgresCopyAcl,
+} from "../infra/database-engine/postgres-copy-acl.js";
+import { readPostgresPortCapabilities } from "../infra/database-engine/postgres-port-capabilities.js";
+import {
+  assertDatabasePortNamespaceOwner,
+  readPostgresStoreMetadata,
+} from "../infra/database-engine/postgres-store-metadata.js";
 import { DEFERRED_PLUGIN_MIGRATION_RUN_PREFIX } from "../infra/deferred-plugin-migrations.contract.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
+import { createVerifiedSqliteSnapshot } from "../infra/sqlite-snapshot.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import {
   assertPluginCohortDatabaseRestoreRecords,
@@ -35,6 +54,7 @@ import { INSTALLED_PLUGIN_INDEX_STATE_KEY } from "../plugins/plugin-metadata-sta
 import {
   captureDatabaseArtifact,
   capturePostgresSchema,
+  clonePostgresSchema,
   exportPostgresBackup,
   restorePostgresBackup,
   discardPostgresNamespace,
@@ -99,7 +119,6 @@ export async function capturePostgresBackupInWorker(params: {
   /** Doctor owns local directory retention; other captures retire through their manifest. */
   prune?: { directoryPrefix: string; captureId: string };
 }): Promise<PostgresExportEnvelope> {
-  const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
   params.assertCurrent();
   await fs.mkdir(params.directory, { mode: 0o700 });
   await fs.writeFile(path.join(params.directory, ".pending"), "", { flag: "wx", mode: 0o600 });
@@ -152,6 +171,94 @@ export async function capturePostgresBackupInWorker(params: {
   );
 }
 
+// A filtered table catalog cannot distinguish a missing relation from a view or an
+// inaccessible/missing namespace. Only a positive namespace lookup can prove absence.
+async function hasPostgresHistoryTable(client: Client, namespace: string): Promise<boolean> {
+  const { rows } = await client.query<{ kind: string | null }>(
+    `SELECT h.relkind AS kind
+       FROM pg_catalog.pg_namespace n
+       JOIN pg_catalog.pg_class m ON m.relnamespace = n.oid
+         AND m.relname = 'openclaw_schema_meta' AND m.relkind = 'r'
+       LEFT JOIN pg_catalog.pg_class h ON h.relnamespace = n.oid AND h.relname = 'update_runs'
+      WHERE n.nspname = $1
+        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')`,
+    [namespace],
+  );
+  const row = rows[0];
+  if (!row) {
+    throw new Error(
+      "PostgreSQL rollback cannot access the expected namespace in the configured database.",
+    );
+  }
+  if (row.kind !== null && row.kind !== "r") {
+    throw new Error("PostgreSQL rollback requires update_runs to be an ordinary table.");
+  }
+  return row.kind === "r";
+}
+
+function hasPortableHistoryTable(directory: string): boolean {
+  using image = openNodeSqliteDatabase(path.join(directory, "database.sqlite"), { readOnly: true });
+  const row = readSqliteSchemaObjects(image).find(
+    ({ name }) => typeof name === "string" && name.toLowerCase() === "update_runs",
+  );
+  if (row && row.type !== "table") {
+    throw new Error("PostgreSQL rollback requires captured update_runs to be an ordinary table.");
+  }
+  return row !== undefined;
+}
+
+async function inspectRollbackHistory(
+  client: Client,
+  descriptor: PortDescriptor,
+  manifest: PostgresExportEnvelope,
+  directory: string,
+  expectedSource: { storeId: string; namespace: string } | undefined,
+) {
+  if (!expectedSource) {
+    throw new Error("PostgreSQL update rollback requires its captured source identity.");
+  }
+  const source = expectedSource.namespace;
+  await assertDatabasePortNamespaceOwner(client, source);
+  const present = await hasPostgresHistoryTable(client, source);
+  const live = await readPostgresStoreMetadata(client, expectedSource);
+  // The live version may be newer than the capture: rolling it back is the point.
+  if (live.store !== "state" || live.store !== manifest.source.owner) {
+    throw new Error("PostgreSQL update rollback requires its original state store.");
+  }
+
+  const historySchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
+    schema.tables.some((entry) => entry.name === "update_runs"),
+  );
+  const table = historySchema?.tables.find((entry) => entry.name === "update_runs");
+  if (!historySchema || !table) {
+    throw new Error("PostgreSQL rollback cannot preserve the current update history contract.");
+  }
+  // Read the named object in the carrier itself; a table-only manifest cannot name a view.
+  const captured = manifest.schema
+    ? await hasPostgresHistoryTable(client, manifest.schema)
+    : hasPortableHistoryTable(directory);
+  if (captured !== Object.hasOwn(manifest.verification.tables, table.name)) {
+    throw new Error("PostgreSQL captured update history differs from its manifest.");
+  }
+  if (present !== captured) {
+    throw new Error("PostgreSQL update history is present on only one side of the rollback.");
+  }
+  const columns = table.columns.map(({ name }) => quote(name)).join(", ");
+  const catalog = readPostgresCatalog(
+    (await client.query(postgresCatalogQuery(source))).rows[0].catalog,
+  );
+  if (present) {
+    assertPostgresCatalog(
+      catalog.filter((fact) => fact.table === table.name),
+      historySchema.expectedCatalog.filter((fact) => fact.table === table.name),
+    );
+    // Use the actual column grants; catalog visibility alone does not establish SELECT access.
+    await client.query("SET row_security = off");
+    await client.query(`SELECT ${columns} FROM ${quote(source)}.update_runs LIMIT 0`);
+  }
+  return { source, catalog, columns, present };
+}
+
 /** Build a new namespace and anchor; the caller alone publishes the anchor. Never drop the old namespace. */
 export async function preparePostgresRestoreInWorker(params: {
   directory: string;
@@ -176,33 +283,24 @@ export async function preparePostgresRestoreInWorker(params: {
       version: manifest.source.schemaVersion,
       pluginOwners: params.pluginOwners,
     });
+    // Under the caller's stopped-installation custody, validate the live/captured pair before
+    // creating a private namespace or anchor. Ordinary backup restores do not consult live state.
+    const history = params.preserveUpdateHistory
+      ? await inspectRollbackHistory(
+          client,
+          descriptor,
+          manifest,
+          params.directory,
+          params.expectedSource,
+        )
+      : undefined;
     const { namespace } = await restorePostgresBackup({ ...params, client, descriptor, manifest });
     try {
       const input = getScopedDatabaseEngineSelection()?.postgres;
       params.assertCurrent();
       await descriptor.admit?.(params.anchorPath, input);
-      if (params.preserveUpdateHistory) {
-        if (!params.expectedSource) {
-          throw new Error("PostgreSQL update rollback requires its captured source identity.");
-        }
-        const source = params.expectedSource.namespace;
-        const historySchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
-          schema.tables.some((entry) => entry.name === "update_runs"),
-        );
-        const table = historySchema?.tables.find((entry) => entry.name === "update_runs");
-        if (!historySchema || !table) {
-          throw new Error(
-            "PostgreSQL rollback cannot preserve the current update history contract.",
-          );
-        }
-        const expected = historySchema.expectedCatalog.filter((fact) => fact.table === table.name);
-        const catalog = readPostgresCatalog(
-          (await client.query(postgresCatalogQuery(source))).rows[0].catalog,
-        );
-        assertPostgresCatalog(
-          catalog.filter((fact) => fact.table === table.name),
-          expected,
-        );
+      if (history) {
+        const { source, catalog, columns, present: hasHistory } = history;
         if (params.pluginCohortRecovery) {
           const machineStateSchema = [descriptor, ...(descriptor.fragments ?? [])].find((schema) =>
             schema.tables.some((entry) => entry.name === "config_machine_state"),
@@ -217,7 +315,6 @@ export async function preparePostgresRestoreInWorker(params: {
             ),
           );
         }
-        const columns = table.columns.map(({ name }) => quote(name)).join(", ");
         const binding = params.pluginCohortRecovery;
         const keys = binding
           ? [
@@ -274,12 +371,14 @@ export async function preparePostgresRestoreInWorker(params: {
               ),
             );
           }
-          params.assertCurrent();
-          await client.query(`DELETE FROM ${quote(namespace)}.update_runs`);
-          params.assertCurrent();
-          await client.query(
-            `INSERT INTO ${quote(namespace)}.update_runs (${columns}) SELECT ${columns} FROM ${quote(source)}.update_runs`,
-          );
+          if (hasHistory) {
+            params.assertCurrent();
+            await client.query(`DELETE FROM ${quote(namespace)}.update_runs`);
+            params.assertCurrent();
+            await client.query(
+              `INSERT INTO ${quote(namespace)}.update_runs (${columns}) SELECT ${columns} FROM ${quote(source)}.update_runs`,
+            );
+          }
           if (binding) {
             params.assertCurrent();
             await client.query(
@@ -318,9 +417,182 @@ export async function preparePostgresRestoreInWorker(params: {
   });
 }
 
+function requirePostgresUpgradeAnchor(sourcePath: string) {
+  const anchor = readBackupEngine(sourcePath);
+  if (anchor.engine !== "postgres") {
+    throw new Error("A protected PostgreSQL upgrade requires its original anchor.");
+  }
+  return anchor;
+}
+
+/** Read the physical version without opening a writable family connection. */
+export async function inspectPostgresUpgrade(
+  anchor: Extract<BackupEngine, { engine: "postgres" }>,
+  config: OpenClawConfig,
+) {
+  return withDatabasePortConnection(config, async (client) => {
+    const { store: family, version, minReader } = await readPostgresStoreMetadata(client, anchor);
+    const retainedAgentIds: string[] = [];
+    const registeredAgentDatabases: { agentId: string; path: string }[] = [];
+    let appVersion: string | undefined;
+    if (family === "state") {
+      const present = await client.query<{
+        present: boolean;
+        registered: boolean;
+        app_version: string | null;
+      }>(
+        `SELECT to_regclass($1) IS NOT NULL AS present, to_regclass($2) IS NOT NULL AS registered, (SELECT app_version FROM ${quote(anchor.namespace)}.schema_meta WHERE meta_key = 'primary') AS app_version`,
+        [
+          `${quote(anchor.namespace)}.agent_deletion_journal`,
+          `${quote(anchor.namespace)}.agent_databases`,
+        ],
+      );
+      appVersion = present.rows[0]?.app_version ?? undefined;
+      if (present.rows[0]?.present) {
+        const retained = await client.query<{ agent_id: string }>(
+          `SELECT agent_id FROM ${quote(anchor.namespace)}.agent_deletion_journal WHERE cleanup_completed = 1 AND delete_files = 0`,
+        );
+        retainedAgentIds.push(...retained.rows.map((row) => row.agent_id));
+      }
+      if (present.rows[0]?.registered) {
+        const registered = await client.query<{ agent_id: string; path: string }>(
+          `SELECT agent_id, path FROM ${quote(anchor.namespace)}.agent_databases`,
+        );
+        registeredAgentDatabases.push(
+          ...registered.rows.map((row) => ({ agentId: row.agent_id, path: row.path })),
+        );
+      }
+    }
+    return { version, minReader, appVersion, retainedAgentIds, registeredAgentDatabases };
+  });
+}
+
+/** Check every source before the first private namespace is allocated. */
+export async function preflightPostgresUpgradeInWorker(params: {
+  sourcePaths: string[];
+  config: OpenClawConfig;
+}) {
+  for (const sourcePath of params.sourcePaths) {
+    const anchor = requirePostgresUpgradeAnchor(sourcePath);
+    await withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
+      const permission = await client.query<{
+        allowed: boolean;
+        database: string;
+        role: string;
+      }>(
+        "SELECT has_database_privilege(current_database(), 'CREATE') AS allowed, current_database() AS database, current_user AS role",
+      );
+      const access = permission.rows[0];
+      if (!access?.allowed) {
+        throw new Error(
+          access
+            ? `Protected PostgreSQL upgrade requires CREATE on the configured database. Run GRANT CREATE ON DATABASE ${quote(access.database)} TO ${quote(access.role)}; then retry the update.`
+            : "Protected PostgreSQL upgrade could not inspect database CREATE permission.",
+        );
+      }
+      await assertDatabasePortNamespaceOwner(client, anchor.namespace);
+      await preflightPostgresCopyAcl(client, anchor.namespace);
+      const descriptor = await admitDatabasePortDescriptor(
+        { engine: "postgres", db: client, namespace: anchor.namespace },
+        baseDescriptor,
+      );
+      await readPostgresPortCapabilities(client, descriptor);
+    });
+  }
+}
+
+/** The carrier's first verified server copy is the private upgrade destination. */
+export async function clonePostgresUpgradeInWorker(params: {
+  sourcePath: string;
+  anchorPath: string;
+  config: OpenClawConfig;
+  assertCurrent: () => void;
+}) {
+  params.assertCurrent();
+  if (path.resolve(params.sourcePath) === path.resolve(params.anchorPath)) {
+    throw new Error("A protected PostgreSQL copy requires a private anchor path.");
+  }
+  // The shadow tree already contains an anchor; replace only that private file.
+  await fs.unlink(params.anchorPath).catch(ignoreMissingPath);
+  await createVerifiedSqliteSnapshot({
+    sourcePath: params.sourcePath,
+    targetPath: params.anchorPath,
+    preserveRowIds: true,
+  });
+  const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
+  return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
+    const descriptor = await admitDatabasePortDescriptor(
+      { engine: "postgres", db: client, namespace: anchor.namespace },
+      baseDescriptor,
+    );
+    const { namespace } = await clonePostgresSchema({
+      ...params,
+      client,
+      anchor,
+      descriptor: {
+        ...descriptor,
+        postgresPostData: (destinationNamespace) =>
+          `${descriptor.postgresPostData?.(destinationNamespace) ?? ""}\n;\n` +
+          postgresCopyAclSql(client, anchor.namespace, destinationNamespace),
+      },
+    });
+    try {
+      params.assertCurrent();
+      using privateAnchor = openNodeSqliteDatabase(params.anchorPath);
+      privateAnchor.prepare("UPDATE openclaw_engine_anchor SET schema = ?").run(namespace);
+      return { namespace };
+    } catch (error) {
+      await discardPostgresNamespace(client, namespace);
+      throw error;
+    }
+  }).catch((error: unknown) => {
+    if (isRecord(error) && error.code === "53100") {
+      throw new Error(
+        "The PostgreSQL server has insufficient disk space for the protected database copy. The original PostgreSQL data was not migrated. Free space on the PostgreSQL server, then run openclaw update.",
+        { cause: error },
+      );
+    }
+    throw error;
+  });
+}
+
+/** Adoption requires both exact role ownership and the preserved anchor's physical store ID. */
+export async function retirePostgresUpgradeInWorker(params: {
+  anchorPath: string;
+  config: OpenClawConfig;
+  activeAnchors: string[];
+}) {
+  const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
+  for (const activePath of params.activeAnchors) {
+    const active = readBackupEngine(activePath);
+    if (active.engine === "postgres" && active.namespace === anchor.namespace) {
+      throw new Error("Refusing to retire an active PostgreSQL namespace.");
+    }
+  }
+  await withDatabasePortConnection(params.config, async (client) => {
+    // A crash after DROP but before file pruning leaves the same preserved anchor.
+    const present = await client.query(
+      "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS present",
+      [anchor.namespace],
+    );
+    if (!present.rows[0]?.present) {
+      return;
+    }
+    await assertDatabasePortNamespaceOwner(client, anchor.namespace);
+    await readPostgresStoreMetadata(client, anchor);
+    await client.query(`DROP SCHEMA ${quote(anchor.namespace)} CASCADE`);
+  });
+}
+
+type PostgresUpgradeClone = Parameters<typeof clonePostgresUpgradeInWorker>[0];
+type PostgresUpgradeRetirement = Parameters<typeof retirePostgresUpgradeInWorker>[0];
+
 export type Capture = Parameters<typeof capturePostgresBackupInWorker>[0];
 export type Restore = Parameters<typeof preparePostgresRestoreInWorker>[0];
 export type BackupTask =
+  | { operation: "preflight-upgrade"; params: { sourcePaths: string[]; config: OpenClawConfig } }
+  | { operation: "clone-upgrade"; params: Omit<PostgresUpgradeClone, "assertCurrent"> }
+  | { operation: "retire-upgrade"; params: PostgresUpgradeRetirement }
   | { operation: "discard"; params: { config: OpenClawConfig; namespaces: string[] } }
   | { operation: "capture"; params: Omit<Capture, "assertCurrent"> }
   | { operation: "restore"; params: Omit<Restore, "assertCurrent"> }
@@ -346,6 +618,7 @@ export type BackupTask =
     };
 export type BackupReply =
   | void
+  | { namespace: string }
   | PostgresExportEnvelope
   | string
   | string[]

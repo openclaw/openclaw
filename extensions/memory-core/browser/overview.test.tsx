@@ -145,7 +145,6 @@ function renderOverview(
     engineSelection,
     engineDisabled: false,
     status,
-    probingEmbeddings: false,
     onRefresh: vi.fn(),
     onProbeEmbeddings: vi.fn(),
     onNavigate: vi.fn(),
@@ -176,7 +175,6 @@ describe("MemoryOverview", () => {
             engineSelection={context.props.engine}
             engineDisabled={false}
             status={{ kind: "ready", payload }}
-            probingEmbeddings={false}
             onRefresh={callbacks().refresh}
             onProbeEmbeddings={callbacks().probe}
             onNavigate={context.navigate}
@@ -259,7 +257,7 @@ describe("MemoryOverview", () => {
       { kind: "off", id: null, availability: "enabled" },
     );
 
-    expectText(container, ["Memory is hibernating", "Open Settings"]);
+    expectText(container, ["Memory is hibernating", "Open settings"]);
     expect(container.querySelector(".memory-overview__status--sleeping")).not.toBeNull();
     expect(container.querySelector("[data-test-lobster]")).not.toBeNull();
     expect(container.querySelector('[data-reading="true"]')).toBeNull();
@@ -274,7 +272,7 @@ describe("MemoryOverview", () => {
 
     expectText(
       container,
-      ["Memory is hibernating", "selected memory engine is disabled", "Open Settings"],
+      ["Memory is hibernating", "selected memory engine is disabled", "Open settings"],
       ["Engine health", "Sleep schedule"],
     );
     expect(container.querySelector('[data-reading="true"]')).toBeNull();
@@ -335,7 +333,7 @@ describe("MemoryOverview", () => {
     });
 
     expect(container.querySelector(".memory-overview__status h2")?.textContent).toBe(
-      neutral ? "Host memory search is unavailable" : "Memory needs attention",
+      neutral ? "Memory search is unavailable" : "Memory needs attention",
     );
     expect(container.textContent?.includes("Embeddings")).toBe(!neutral);
     expect(container.textContent?.includes(diagnostic.error)).toBe(!neutral);
@@ -361,7 +359,7 @@ describe("MemoryOverview", () => {
       { onNavigate },
     );
 
-    findButton(container, /Open Settings/)?.click();
+    findButton(container, /Open settings/)?.click();
     expect(onNavigate).toHaveBeenCalledWith("settings");
   });
 });
@@ -438,13 +436,14 @@ describe("Memory overview request presentation", () => {
 
   it("deduplicates ordinary reads and retains cards while an explicit embedding test runs", async () => {
     const f = fixture();
-    f.update({ locale: "en" });
+    f.update({ engine: { ...f.context.props.engine, label: "OpenClaw Memory" } });
     expect(f.request).toHaveBeenCalledTimes(1);
     expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", { agentId: "main" });
     await settle(f, 0, "accepted-engine");
+    expect(f.container.textContent).toContain("OpenClaw Memory · hybrid search");
     const button = findButton(f.container, /^Test$/)!;
     button.click();
-    await waitForSolid(() => expect(button.disabled).toBe(true));
+    await waitForSolid(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
     expect(f.container.textContent).toContain("accepted-engine");
     expect(findButton(f.container, /Testing/)).toBe(button);
     expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", {
@@ -452,7 +451,52 @@ describe("Memory overview request presentation", () => {
       probe: true,
     });
     await settle(f, 1, "probed-engine");
-    expect(findButton(f.container, /^Test$/)?.disabled).toBe(false);
+    expect(findButton(f.container, /^Test$/)?.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("lets Test supersede a held status refresh without repeating the probe", async () => {
+    const f = fixture();
+    await settle(f, 0, "accepted-engine");
+    const refresh = findButton(f.container, /^Refresh status$/)!;
+    const test = findButton(f.container, /^Test$/)!;
+    refresh.click();
+    await waitForSolid(() => expect(refresh.getAttribute("aria-disabled")).toBe("true"));
+    expect(test.hasAttribute("aria-disabled")).toBe(false);
+
+    test.click();
+    test.click();
+    expect(f.request.mock.calls).toEqual([
+      ["doctor.memory.status", { agentId: "main" }],
+      ["doctor.memory.status", { agentId: "main" }],
+      ["doctor.memory.status", { agentId: "main", probe: true }],
+    ]);
+    await settle(f, 2, "probed-engine");
+    f.pending[1]!.resolve(payload("stale-refresh"));
+    await f.pending[1]!.promise;
+    flush();
+    expect(f.container.textContent).toContain("probed-engine");
+    expect(f.container.textContent).not.toContain("stale-refresh");
+  });
+
+  it("keeps the accepted cards and focused refresh control until the new status arrives", async () => {
+    const f = fixture();
+    await settle(f, 0, "accepted-engine");
+    const refresh = findButton(f.container, /^Refresh status$/)!;
+    refresh.focus();
+    refresh.click();
+    flush();
+    expectText(f.container, ["accepted-engine"], ["Waking memory", "Testing"]);
+    expect(document.activeElement).toBe(refresh);
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+    expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", { agentId: "main" });
+    f.pending[1]!.resolve({
+      ...payload("main"),
+      health: { status: "ready", message: "Index ready" },
+    });
+    await waitForSolid(() =>
+      expectText(f.container, ["Index ready"], ["accepted-engine", "Embeddings"]),
+    );
+    expect(refresh.getAttribute("aria-busy")).not.toBe("true");
   });
 
   it("shows read failures and replaces the error with loading during retry", async () => {
@@ -504,7 +548,7 @@ describe("Memory overview request presentation", () => {
         kind === "off"
           ? "Memory is hibernating"
           : kind === "offline"
-            ? "gateway is offline"
+            ? "This page isn’t connected to the Gateway, so it can’t show memory status."
             : "Waking memory",
       ],
       ["retired-engine", "Testing"],

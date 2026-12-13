@@ -1,20 +1,32 @@
+import { rememberCliForkRequester } from "../agents/cli-fork-requester.js";
+import { captureGatewayForkRequester } from "../agents/tools/gateway-caller-context.js";
 import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import {
+  isExplicitChatFork,
+  type SessionEntryWithForkRequesterInput,
+} from "../config/sessions/session-entry-lineage.js";
 import { buildForkedGatewaySessionEntry } from "./session-create-fork-entry.js";
-import { resolveSessionForkMaxTokens } from "./session-create-model-selection.js";
+import { resolveSessionForkAdmission } from "./session-create-model-selection.js";
 import type {
   CreateGatewaySessionParams,
   PreparedGatewaySessionLifecycle,
 } from "./session-create-service.types.js";
 import { invalidSessionRequest, unavailableSessionRequest } from "./session-request-error.js";
-import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import type {
+  GatewaySessionStoreTarget,
+  GatewaySessionStoreTargetWithStore,
+} from "./session-utils-store.types.js";
 
 /** Prepare the selected source history under the destination's creation and workspace custody. */
 export async function prepareGatewaySessionFork(params: {
-  request: Pick<CreateGatewaySessionParams, "cfg" | "forkFrom" | "loadGatewayModelCatalogSnapshot">;
-  target: GatewaySessionStoreTarget;
+  request: Pick<
+    CreateGatewaySessionParams,
+    "cfg" | "creation" | "spawnDepth" | "forkFrom" | "loadGatewayModelCatalogSnapshot"
+  >;
+  target: GatewaySessionStoreTargetWithStore;
   entry: SessionEntry;
   existingEntry?: SessionEntry;
   parent: { entry: SessionEntry; target: GatewaySessionStoreTarget };
@@ -23,14 +35,19 @@ export async function prepareGatewaySessionFork(params: {
   creationOperation?: SessionEntryCreationOperation;
 }) {
   const { request, target, parent, commitGuard, creationOperation } = params;
-  const maxTokens = await resolveSessionForkMaxTokens({
+  const admission = await resolveSessionForkAdmission({
+    explicitChatFork: isExplicitChatFork(
+      target.canonicalKey,
+      request.creation?.via,
+      request.spawnDepth,
+    ),
     cfg: request.cfg,
     agentId: target.agentId,
     sessionKey: target.canonicalKey,
     entry: params.entry,
     loadGatewayModelCatalogSnapshot: request.loadGatewayModelCatalogSnapshot,
   });
-  // Size admission and copying select the same completed prefix, even with an active tail.
+  // Copy the selected branch (or completed prefix) regardless of the next prompt window.
   const forkFromParent = async (assertSourceCurrent?: () => void) =>
     await prepareSessionForkFromParent({
       parentEntry: parent.entry,
@@ -46,7 +63,7 @@ export async function prepareGatewaySessionFork(params: {
       parentSessionKey: parent.target.canonicalKey,
       sessionKey: target.canonicalKey,
       storePath: parent.target.storePath,
-      ...(maxTokens ? { maxTokens } : {}),
+      ...admission,
       // Cross-agent forks still write the transcript into the destination's store.
       targetStorePath: target.storePath,
       ...(request.forkFrom ? { forkFrom: request.forkFrom } : {}),
@@ -68,14 +85,19 @@ export async function prepareGatewaySessionFork(params: {
   if (fork.status !== "prepared") {
     return unavailableSessionRequest("failed to fork parent chat history");
   }
-  return {
-    ok: true as const,
-    transcriptEvents: fork.events,
-    entry: buildForkedGatewaySessionEntry(
-      params.entry,
-      fork.transcript,
-      { sessionKey: parent.target.canonicalKey, entry: parent.entry },
-      params.existingEntry,
-    ),
-  };
+  const entry: SessionEntryWithForkRequesterInput = buildForkedGatewaySessionEntry(
+    params.entry,
+    fork.transcript,
+    { sessionKey: parent.target.canonicalKey, entry: parent.entry },
+    params.existingEntry,
+  );
+  if (request.creation?.via === "spawn") {
+    const requester = captureGatewayForkRequester(
+      parent.target.canonicalKey,
+      parent.target.agentId,
+    );
+    entry.forkRequesterUserEntryId = requester?.userEntryId;
+    rememberCliForkRequester(target, entry, requester);
+  }
+  return { ok: true as const, transcriptEvents: fork.events, entry };
 }

@@ -7,7 +7,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../infra/runtime-worker-url.js";
 import { hasProfilerConflict } from "./diagnostic-profile.js";
-import type { StallStackSample } from "./diagnostic-stall-profile.js";
 
 type KernelSample = {
   at: number;
@@ -30,9 +29,7 @@ export function createStallKernelRecorder(
   if (!isMainThread) {
     return undefined;
   }
-  const heartbeat = new BigInt64Array(new SharedArrayBuffer(24));
-  // Three credits bound outstanding stack payloads even if health sampling is delayed.
-  heartbeat[2] = 3n;
+  const heartbeat = new BigInt64Array(new SharedArrayBuffer(16));
   const profiling = hasProfilerConflict();
   const beat = () => {
     Atomics.store(heartbeat, 1, profiling || inspectorUrl() ? 1n : 0n);
@@ -73,25 +70,15 @@ export function createStallKernelRecorder(
     return undefined;
   }
   return {
+    isCurrentBeat(at: number | undefined) {
+      return at === Number(Atomics.load(heartbeat, 0));
+    },
     take(stall?: { startedAt: number; endedAt: number }) {
       const samples: KernelSample[] = [];
-      const stacks: StallStackSample[] = [];
       let received: ReturnType<typeof receiveMessageOnPort>;
       // Drain synchronously: the health timer can run before queued worker message callbacks.
       while ((received = receiveMessageOnPort(port1))) {
-        const sample: KernelSample | StallStackSample = received.message;
-        if ("frames" in sample) {
-          Atomics.add(heartbeat, 2, 1n);
-          if (
-            stall &&
-            sample.at >= stall.startedAt &&
-            sample.at <= stall.endedAt &&
-            stacks.length < 3
-          ) {
-            stacks.push(sample);
-          }
-          continue;
-        }
+        const sample: KernelSample = received.message;
         if (
           stall &&
           sample.at >= stall.startedAt &&
@@ -103,7 +90,7 @@ export function createStallKernelRecorder(
         }
       }
       if (!samples.length) {
-        return { kernelSummary: "", stacks };
+        return "";
       }
       // Preserve all state/wchan observations; shed counter detail before exceeding the log budget.
       let result = JSON.stringify(samples);
@@ -116,7 +103,7 @@ export function createStallKernelRecorder(
         }
         result = JSON.stringify(samples);
       }
-      return { kernelSummary: ` kernel=${result}`, stacks };
+      return ` kernel=${result}`;
     },
     stop,
   };

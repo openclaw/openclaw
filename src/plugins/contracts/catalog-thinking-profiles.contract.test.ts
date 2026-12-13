@@ -5,6 +5,8 @@ import { expect, it } from "vitest";
 import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
+import type { PluginManifest } from "../manifest-types.js";
+import { prepareProviderManifestModelDefaults } from "../provider-manifest-defaults.js";
 import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
 
@@ -22,12 +24,20 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "mistral/mistral-medium-3-5": mistralReasoning(),
   "mistral/mistral-small-2603": mistralReasoning(),
   "mistral/mistral-small-latest": mistralReasoning(),
+  "openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
   "openai/gpt-6.2-sol": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "openai/gpt-6.1-terra": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
   "particle/particle-ai/particle-1": deepSeekV4(),
@@ -87,12 +97,17 @@ function readRowsOwningThinking(): ThinkingCatalogEntry[] {
   return files
     .filter((file) => /^extensions\/[^/]+\/openclaw\.plugin\.json$/.test(file))
     .flatMap((file) => {
-      const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, file), "utf8")) as {
-        modelCatalog?: {
-          providers?: Record<string, { api?: string; models?: ThinkingCatalogEntry[] }>;
-        };
-      };
-      return Object.entries(manifest.modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) =>
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(repoRoot, file), "utf8"),
+      ) as PluginManifest;
+      const { modelCatalog } = prepareProviderManifestModelDefaults({
+        pluginId: manifest.id,
+        origin: "bundled",
+        providerCatalogEntry: manifest.providerCatalogEntry,
+        providerDiscoverySource: manifest.providerCatalogEntry,
+        modelCatalog: manifest.modelCatalog,
+      });
+      return Object.entries(modelCatalog?.providers ?? {}).flatMap(([provider, catalog]) =>
         (catalog.models ?? [])
           .filter((row) => row.compat?.defaultThinkingLevel)
           .map((row) => Object.assign({}, row, { provider, api: row.api ?? catalog.api })),

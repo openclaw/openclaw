@@ -139,6 +139,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
           respond,
           signal,
           sessionKey: params.sessionKey,
+          beforeCreation: "agent-catalog",
           agentId: resolved.agentId,
           changedError: errorShape(
             ErrorCodes.UNAVAILABLE,
@@ -152,7 +153,7 @@ export const commandsHandlers: GatewayRequestHandlers = {
             provider: params.provider,
             scope: params.scope,
             includeArgs: params.includeArgs,
-            sessionKey: params.sessionKey,
+            sessionKey: sessionEntry ? params.sessionKey : undefined,
             sessionEntry,
           }),
       );

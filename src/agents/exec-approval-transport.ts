@@ -17,9 +17,10 @@ export type ExecApprovalExecution = {
 
 /** One exec call's remote review and approval lifetime; never shared between commands. */
 export type ExecApprovalTransport = {
+  readonly observeToolAttempts: boolean;
   bindExecution(input: ExecApprovalExecution): void;
   assertExecution(input: ExecApprovalExecution): void;
-  review(input: ExecAutoReviewInput): Promise<ExecAutoReviewDecision>;
+  review(input: ExecAutoReviewInput, reviewId?: string): Promise<ExecAutoReviewDecision>;
   request(input: { id: string; warningText?: string }): Promise<ExecApprovalRegistration>;
   waitDecision(input: {
     id: string;

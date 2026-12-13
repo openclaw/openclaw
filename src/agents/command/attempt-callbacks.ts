@@ -1,6 +1,8 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type AgentAttemptLifecycleState = {
+  attemptStartedAt?: number;
   lifecycleError?: string;
   lifecycleErrorObservation?: Record<string, unknown>;
   lifecycleFinishing: boolean;
@@ -51,9 +53,10 @@ export function createAgentAttemptLifecycleCallbacks(
         return;
       }
       if (evt.data.phase === "start") {
-        // A same-candidate retry replaces deferred terminal state from the
-        // preceding attempt; retaining it would abort a recovered run.
+        // Replacing a deferred result or reporting untimed activity does not
+        // publish a new start to the subagent registry.
         resetAgentAttemptLifecycle(state);
+        state.attemptStartedAt = asFiniteNumber(evt.data.startedAt) ?? state.attemptStartedAt;
         return onRuntimeTurnStarted?.();
       }
       if (typeof evt.data.error === "string" && evt.data.error.trim()) {

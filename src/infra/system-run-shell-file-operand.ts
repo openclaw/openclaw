@@ -3,6 +3,7 @@ import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
+  createPosixShellOptionNormalizer,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -11,15 +12,6 @@ import {
   POSIX_SHELLS_WITH_PLUS_OPTIONS,
 } from "./shell-wrapper-resolution.js";
 
-const POSIX_SHELL_OPTIONS_WITH_VALUE = new Set([
-  "--init-file",
-  "--rcfile",
-  "--startup-script",
-  "-O",
-  "-o",
-  "+O",
-  "+o",
-]);
 const POSIX_SHELL_CODE_LOADING_OPTIONS = new Set(["--init-file", "--rcfile", "--startup-script"]);
 
 function normalizeOptionFlag(token: string): string {
@@ -54,8 +46,9 @@ export function resolvePosixShellScriptOperandIndex(
     return null;
   }
   let afterDoubleDash = false;
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim() ?? "";
+    const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       continue;
     }
@@ -68,13 +61,13 @@ export function resolvePosixShellScriptOperandIndex(
     }
     if (!afterDoubleDash && isPosixShellOptionToken(token, supportsPlusOptions)) {
       const flag = normalizeOptionFlag(token);
-      if (POSIX_SHELL_OPTIONS_WITH_VALUE.has(flag)) {
+      if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(flag)) {
         if (!token.includes("=")) {
           i += 1;
         }
         continue;
       }
-      i += advancePosixInlineOptionScan(token) - 1;
+      i += advancePosixInlineOptionScan(token, executable) - 1;
       continue;
     }
     return i;
@@ -87,8 +80,9 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     return false;
   }
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim() ?? "";
+    const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       continue;
     }
@@ -108,7 +102,7 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     ) {
       return true;
     }
-    i += advancePosixInlineOptionScan(token) - 1;
+    i += advancePosixInlineOptionScan(token, executable) - 1;
   }
   return false;
 }

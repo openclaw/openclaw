@@ -24,7 +24,7 @@ export function pluginPageLabel(
   );
 }
 
-function pluginPageParams(search: string): Readonly<Record<string, string>> {
+export function pluginPageParams(search: string): Readonly<Record<string, string>> {
   return Object.fromEntries(
     [...new URLSearchParams(search)]
       .filter(([key]) => key.startsWith("p."))

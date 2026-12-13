@@ -1,21 +1,50 @@
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import type { OpenClawConfig } from "../../config/config.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { sendGatewayCronFailureAlert } from "../../gateway/server-cron-notifications.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+} from "../../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { makeCronJob } from "../delivery.test-helpers.js";
+import { createCliDeps } from "../isolated-agent.delivery.test-helpers.js";
+import { installCompletionChannel } from "../isolated-agent/current-session-completion.test-fixtures.js";
 import { CronService } from "../service.js";
 import { createNoopLogger } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
+import { cronNotificationJob } from "./notification-intents.js";
 
 const sessionKey = "agent:main:dashboard:owner";
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 // The scheduler and the real Gateway transport together: the incident was a routing
 // decision in the transport, which the service suites replace with a mock.
+async function recordSession(storePath: string, key: string, sessionId: string, to?: string) {
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: key, storePath },
+    {
+      sessionId,
+      updatedAt: 1,
+      ...(to && {
+        delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to } }),
+      }),
+    },
+  );
+}
+
 async function withOwnerConversation(
   run: (owner: {
     storePath: string;
@@ -28,7 +57,7 @@ async function withOwnerConversation(
     async (state) => {
       const sessionStore = path.join(state.root, "agents", "main", "sessions", "sessions.json");
       const scope = { agentId: "main", sessionKey, storePath: sessionStore };
-      await replaceSessionEntry(scope, { sessionId: "owner-session", updatedAt: 1 });
+      await recordSession(sessionStore, sessionKey, "owner-session");
       try {
         await run({
           storePath: state.path("cron", "jobs.json"),
@@ -43,95 +72,333 @@ async function withOwnerConversation(
   );
 }
 
-it("notifies the owning conversation when a conversation-bound job's trigger fails", async () => {
-  await withOwnerConversation(async ({ storePath, cfg, transcript }) => {
-    let delivery: Promise<void> | undefined;
-    const cron = new CronService({
-      scheduler: createTestGatewayScheduler(),
-      nowMs: () => Date.now(),
-      storePath,
-      cronEnabled: true,
-      log: createNoopLogger(),
-      cronConfig: { triggers: { enabled: true } },
-      enqueueSystemEvent: vi.fn(),
-      enqueueSessionEvent: vi.fn(),
-      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-      evaluateCronTrigger: async () => ({
-        kind: "error",
-        code: "internal_error",
-        error: "Error: GitHub search failed",
-      }),
-      sendCronFailureAlert: (params) => {
-        delivery = sendGatewayCronFailureAlert({
-          ...params,
-          deps: {} as never,
-          logger: createNoopLogger(),
-          resolveCronAgent: () => ({ agentId: "main", cfg }),
-        });
-        return delivery;
-      },
-    });
-    try {
-      await cron.start();
-      const job = await cron.add({
-        name: "watcher",
-        enabled: true,
-        schedule: { kind: "cron", expr: "0 */6 * * *", staggerMs: 0 },
-        trigger: { script: "json({ fire: false })" },
-        sessionTarget: "current",
-        sessionKey,
-        owner: { agentId: "main", sessionKey },
-        agentId: "main",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "check" },
-        delivery: { mode: "announce" },
+it.each([
+  { sessionTarget: "current", mode: "announce" },
+  { sessionTarget: "isolated", mode: "none" },
+  { sessionTarget: `session:${sessionKey}`, mode: "announce" },
+  { sessionTarget: `session:${sessionKey}`, mode: "none" },
+] as const)(
+  "records a failed trigger in its bound conversation ($sessionTarget, $mode)",
+  async ({ sessionTarget, mode }) => {
+    await withOwnerConversation(async ({ storePath, cfg, transcript }) => {
+      let delivery: Promise<void> | undefined;
+      const cron = new CronService({
+        scheduler: createTestGatewayScheduler(),
+        nowMs: () => Date.now(),
+        storePath,
+        cronEnabled: true,
+        log: createNoopLogger(),
+        cronConfig: { triggers: { enabled: true } },
+        enqueueSystemEvent: vi.fn(),
+        enqueueSessionEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+        evaluateCronTrigger: async () => ({
+          kind: "error",
+          code: "internal_error",
+          error: "Error: GitHub search failed",
+        }),
+        sendCronFailureAlert: (params) => {
+          delivery = sendGatewayCronFailureAlert({
+            ...params,
+            deps: {} as never,
+            logger: createNoopLogger(),
+            resolveCronAgent: () => ({
+              agentId: "main",
+              cfg: {
+                ...cfg,
+                channels: { telegram: { enabled: true }, discord: { enabled: true } },
+              },
+            }),
+          });
+          return delivery;
+        },
       });
-      vi.setSystemTime(job.state.nextRunAtMs!);
-      await cron.run(job.id, "due");
-      await vi.waitFor(() => expect(delivery).toBeDefined());
-      await delivery;
+      try {
+        await cron.start();
+        const job = await cron.add(
+          {
+            name: "watcher",
+            enabled: true,
+            schedule: { kind: "cron", expr: "0 */6 * * *", staggerMs: 0 },
+            trigger: { script: "json({ fire: false })" },
+            sessionTarget,
+            ...(sessionTarget === "current" && { sessionKey }),
+            owner: { agentId: "main", sessionKey },
+            agentId: "main",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "check" },
+            delivery: { mode },
+          },
+          sessionTarget.startsWith("session:")
+            ? { sourceConversation: { sessionKey, sessionId: "owner-session" } }
+            : undefined,
+        );
+        vi.setSystemTime(job.state.nextRunAtMs!);
+        await cron.run(job.id, "due");
+        await vi.waitFor(() => expect(delivery).toBeDefined(), { timeout: 5_000 });
+        await delivery;
 
-      const stored = (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id);
-      expect(stored?.state).toMatchObject({
-        lastFailureNotificationDelivered: true,
-        lastFailureNotificationDeliveryStatus: "delivered",
+        const stored = (await loadCronStore(storePath)).jobs.find(({ id }) => id === job.id);
+        expect(stored?.state).toMatchObject({
+          lastFailureNotificationDelivered: true,
+          lastFailureNotificationDeliveryStatus: "delivered",
+        });
+        expect(await transcript()).toContain('Automation \\"watcher\\" failed');
+      } finally {
+        cron.stop();
+      }
+    });
+  },
+);
+
+type FailureAlert = Parameters<typeof sendGatewayCronFailureAlert>[0];
+const otherKey = "agent:main:dashboard:another";
+const notDelivered = expect.objectContaining({ status: "not-delivered" });
+
+function sendAlert(
+  cfg: OpenClawConfig,
+  job: Pick<FailureAlert["job"], "sessionTarget" | "sessionKey" | "owner" | "sourceConversation">,
+  route?: Pick<FailureAlert, "channel" | "to" | "inheritSessionThread">,
+) {
+  const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
+  const sent = sendGatewayCronFailureAlert({
+    job: cronNotificationJob({ ...makeCronJob({ id: "watcher", agentId: "main" }), ...job }),
+    routing: {},
+    payload: { text: "Automation failed" },
+    channel: "last",
+    mode: "announce",
+    ...route,
+    onDeliverySettled,
+    deps: createCliDeps(),
+    logger: createNoopLogger(),
+    resolveCronAgent: () => ({ agentId: "main", cfg }),
+  });
+  return { sent, onDeliverySettled };
+}
+
+it.each(["no source", "different owner", "unqualified source"])(
+  "keeps a routeless named alert owed without a verified conversation (%s)",
+  async (binding) => {
+    await withOwnerConversation(async ({ cfg, transcript }) => {
+      const key = binding === "unqualified source" ? "global" : sessionKey;
+      if (key === "global") {
+        await recordSession(cfg.session.store, key, "global-session");
+      }
+      const { sent, onDeliverySettled } = sendAlert(cfg, {
+        sessionTarget: `session:${key}`,
+        owner:
+          binding === "different owner" ? { agentId: "main", sessionKey: otherKey } : undefined,
+        sourceConversation:
+          key === "global" ? { sessionKey: key, sessionId: "global-session" } : undefined,
       });
-      expect(await transcript()).toContain('Automation \\"watcher\\" failed');
+      await expect(sent).rejects.toThrow();
+      expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
+      expect(await transcript()).not.toContain("Automation failed");
+    });
+  },
+);
+
+it.each(["sent", "refused"] as const)(
+  "settles the isolated failure alert from its owner's native send (%s)",
+  async (outcome) => {
+    await withOwnerConversation(async ({ cfg, transcript }) => {
+      await recordSession(cfg.session.store, sessionKey, "owner-session", "12345");
+      const registry = captureActivePluginRegistrySnapshot();
+      try {
+        const sendText = vi.fn(async () => {
+          if (outcome === "refused") {
+            throw new PlatformMessageNotDispatchedError("recipient unavailable", {
+              cause: new Error("test refusal"),
+              retryable: false,
+            });
+          }
+          return { channel: "telegram", messageId: "alert-receipt" };
+        });
+        installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+        const { sent, onDeliverySettled } = sendAlert(cfg, {
+          sessionTarget: "isolated",
+          owner: { agentId: "main", sessionKey },
+        });
+        if (outcome === "refused") {
+          await expect(sent).rejects.toThrow();
+          expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
+          expect(await transcript()).not.toContain("Automation failed");
+        } else {
+          await sent;
+          expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
+        }
+        expect(sendText).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            to: "12345",
+            text: expect.stringContaining("Automation failed"),
+          }),
+        );
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);
+
+it("keeps a missing captured conversation owed without using the owner's transcript", async () => {
+  await withOwnerConversation(async ({ cfg, transcript }) => {
+    const { sent, onDeliverySettled } = sendAlert(cfg, {
+      sessionTarget: "isolated",
+      owner: { agentId: "main", sessionKey },
+      sourceConversation: { sessionKey: otherKey, sessionId: "removed" },
+    });
+    await expect(sent).rejects.toThrow("Creating conversation unavailable");
+    expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
+    expect(await transcript()).not.toContain("Automation failed");
+  });
+});
+
+it("inherits the named recipient for an explicit channel even if the source conversation differs", async () => {
+  await withOwnerConversation(async ({ cfg }) => {
+    await recordSession(cfg.session.store, sessionKey, "owner-session", "12345");
+    await recordSession(cfg.session.store, otherKey, "named-session", "67890");
+    const registry = captureActivePluginRegistrySnapshot();
+    try {
+      const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
+      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+      const { sent } = sendAlert(
+        cfg,
+        {
+          sessionTarget: `session:${otherKey}`,
+          sourceConversation: { sessionKey, sessionId: "owner-session" },
+        },
+        { channel: "telegram" },
+      );
+      await sent;
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: "67890" }));
     } finally {
-      cron.stop();
+      restoreActivePluginRegistrySnapshot(registry);
     }
   });
 });
 
+it.each([
+  "captured",
+  "owner thread",
+  "wrong parent peer",
+  "shared owner",
+  "matching parent",
+  "channel DM topic",
+  "own topic",
+] as const)(
+  "keeps the %s alert with its recorded conversation after its main alias changes",
+  async (binding) => {
+    await withOwnerConversation(async ({ cfg }) => {
+      const config: OpenClawConfig = { session: { ...cfg.session, scope: "global" } };
+      const store = { agentId: "main", storePath: cfg.session.store };
+      const groupTopic = binding === "channel DM topic";
+      const parentKey = groupTopic ? "agent:main:telegram:group:-100123" : "agent:main:main";
+      const thread = binding !== "captured" && binding !== "shared owner";
+      const captured = {
+        sessionKey: groupTopic
+          ? `${parentKey}:direct-topic:99`
+          : thread
+            ? `${parentKey}:thread:12345:99`
+            : parentKey,
+        sessionId: "captured-session",
+      };
+      if (thread) {
+        const parentTarget = groupTopic
+          ? "telegram:group:-100123"
+          : binding === "wrong parent peer"
+            ? "67890"
+            : binding === "matching parent"
+              ? "12345"
+              : undefined;
+        await recordSession(store.storePath, parentKey, "parent-session", parentTarget);
+      }
+      await recordSession(
+        store.storePath,
+        captured.sessionKey,
+        captured.sessionId,
+        binding === "own topic" || binding === "shared owner" ? "12345" : undefined,
+      );
+      await recordSession(store.storePath, "global", "global-session", "12345");
+      const registry = captureActivePluginRegistrySnapshot();
+      try {
+        const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          {
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          },
+        );
+        installCompletionChannel(
+          "telegram",
+          { deliveryMode: "direct", sendText },
+          {
+            resolveSessionConversation: telegramPlugin.messaging?.resolveSessionConversation,
+            resolveSessionTarget: telegramPlugin.messaging?.resolveSessionTarget,
+            resolveOutboundSessionRoute: telegramPlugin.messaging?.resolveOutboundSessionRoute,
+            inferTargetChatType: telegramPlugin.messaging?.inferTargetChatType,
+          },
+        );
+        const { sent, onDeliverySettled } = sendAlert(
+          config,
+          binding === "captured"
+            ? { sessionTarget: "current", sourceConversation: captured }
+            : {
+                sessionTarget: "isolated",
+                owner: { agentId: "main", sessionKey: captured.sessionKey },
+              },
+          // A channel:last failure alert with primary delivery disabled is an alternate route.
+          { channel: "last", inheritSessionThread: false },
+        );
+        if (binding === "wrong parent peer" || binding === "shared owner") {
+          await expect(sent).rejects.toThrow(
+            binding === "shared owner"
+              ? "shared agent-main session"
+              : "does not identify the alert conversation",
+          );
+          expect(sendText).not.toHaveBeenCalled();
+          expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
+          return;
+        }
+        await sent;
+        expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
+        if (binding === "matching parent" || binding === "own topic" || groupTopic) {
+          expect(sendText).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              to: groupTopic ? "-100123:direct-topic:99" : "12345:topic:99",
+              threadId: 99,
+            }),
+          );
+        } else {
+          expect(sendText).not.toHaveBeenCalled();
+          expect(JSON.stringify(await loadTranscriptEvents({ ...store, ...captured }))).toContain(
+            "Automation failed",
+          );
+        }
+        expect(
+          JSON.stringify(
+            await loadTranscriptEvents({
+              ...store,
+              sessionKey: "global",
+              sessionId: "global-session",
+            }),
+          ),
+        ).not.toContain("Automation failed");
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);
+
 it("keeps an explicit failure recipient owed when no channel can be selected", async () => {
   await withOwnerConversation(async ({ cfg, transcript }) => {
-    const onDeliverySettled = vi.fn(async () => {});
-    await expect(
-      sendGatewayCronFailureAlert({
-        job: {
-          id: "watcher",
-          name: "watcher",
-          agentId: "main",
-          sessionTarget: "current",
-          sessionKey,
-          owner: { agentId: "main", sessionKey },
-          wakeMode: "now",
-          state: {},
-        },
-        routing: {},
-        payload: { text: 'Automation "watcher" failed' },
-        channel: "last",
-        to: "12345",
-        mode: "announce",
-        onDeliverySettled,
-        deps: {} as never,
-        logger: createNoopLogger(),
-        resolveCronAgent: () => ({ agentId: "main", cfg }),
-      }),
-    ).rejects.toThrow("Channel is required");
-    expect(onDeliverySettled).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "not-delivered" }),
+    const { sent, onDeliverySettled } = sendAlert(
+      cfg,
+      { sessionTarget: "current", sessionKey, owner: { agentId: "main", sessionKey } },
+      { channel: "last", to: "12345" },
     );
+    await expect(sent).rejects.toThrow("Channel is required");
+    expect(onDeliverySettled).toHaveBeenCalledWith(notDelivered);
     expect(await transcript()).not.toContain("Automation");
   });
 });

@@ -308,6 +308,12 @@ struct OnboardingOpenClawIDMemberJoinTests {
             self.observed = try OpenClawIDNodeTrust.mergeObservation(state, with: self.observed)
         }
 
+        func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+            if let replacement = try request.replacement(for: self.observed) {
+                self.observed = replacement
+            }
+        }
+
         func commit(_ target: OpenClawIDNodeTrustTarget) throws {
             self.observed = target.state
         }

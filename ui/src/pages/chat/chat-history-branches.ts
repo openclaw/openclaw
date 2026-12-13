@@ -30,7 +30,7 @@ export function invalidateChatBranches(state: ChatState): void {
   state.chatBranchesConnectionEpoch = null;
 }
 
-/** Branches for the current pane; equivalence covers alias-canonicalization windows (#124020 class). */
+/** Branches for the current pane; equivalence covers alias-canonicalization windows. */
 export function displayedChatSessionBranches(
   state: Pick<ChatState, "chatBranches" | "chatBranchesSessionKey" | "sessionKey">,
 ): SessionBranch[] {

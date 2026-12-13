@@ -313,6 +313,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         const result = await companion.ask({
           sessionKey: target.sessionKey,
           agentId: target.agentId,
+          entry: initialSharingTarget?.entry,
           question,
           askId: params.askId,
           ...(selectionContext ? { selectionContext } : {}),
@@ -392,9 +393,10 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         allowMissing: true,
       });
       try {
+        const current = facts.readCurrent(context.getRuntimeConfig());
         if (
           !companionTargetIsVisible(client, context, {
-            ...facts.readCurrent(context.getRuntimeConfig()),
+            ...current,
             profiles,
           })
         ) {
@@ -405,6 +407,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           true,
           target.companion.state({
             agentId: target.agentId,
+            entry: current.target?.entry,
             sessionKey: target.sessionKey,
             ownerId: resolveSessionCompanionOwnerId(client),
           }),

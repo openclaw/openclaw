@@ -1,5 +1,5 @@
-import { isAbortTrigger } from "../../../../src/auto-reply/reply/abort-trigger-text.js";
 import type { SessionsListResult } from "../../api/types.ts";
+import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
 import { t } from "../../i18n/index.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
@@ -71,15 +71,9 @@ export function isChatResetCommand(text: string) {
 /** Commands and Goals never acquire ambient context, including during queued-row edits. */
 export function acceptsChatAmbientContext(
   message: string,
-  quotedMessage: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return (
-    !intent &&
-    !message.startsWith("/") &&
-    !message.startsWith("!") &&
-    !isAbortTrigger(quotedMessage)
-  );
+  return !intent && !message.startsWith("/") && !message.startsWith("!");
 }
 
 /** Commands and Goals have their own terminal receipts; chat needs input consumption. */
@@ -120,7 +114,11 @@ export function chatSendHoldReason(
 }
 
 function chatConnectionPendingReason(host: Pick<ChatHost, "client" | "connected">): string | null {
-  return host.connected && host.client && !host.client.recoveryScopeReady
+  // A cold connection has no account to own an offline send yet. An established
+  // account can still queue locally while its Gateway is disconnected.
+  return host.client &&
+    !host.client.recoveryScopeReady &&
+    (host.connected || !readOfflineStorageScope(host))
     ? t("chat.queue.connectionPending")
     : null;
 }
@@ -355,12 +353,6 @@ export function prependReplyQuote(
 ): string {
   const label = (replyTarget.senderLabel ?? "User").replace(/([\\`*_{}[\]()#+\-.!|>])/g, "\\$1");
   const text = replyTarget.text.trim();
-  if (!text.includes("\n")) {
-    return `> **${label}:** ${text}\n\n${message}`;
-  }
-  const quoted = text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
-  return `> **${label}:**\n${quoted}\n\n${message}`;
+  const excerpt = text.includes("\n") ? `\n> ${text.replaceAll("\n", "\n> ")}` : ` ${text}`;
+  return `> **${label}:**${excerpt}\n\n${message}`;
 }

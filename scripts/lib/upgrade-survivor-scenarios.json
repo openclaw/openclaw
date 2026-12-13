@@ -2,6 +2,7 @@
   "oldestSupportedBaseline": null,
   "scenarios": [
     "base",
+    "pnpm-first-hop",
     "git-release",
     "release-update",
     "session-share",
@@ -15,6 +16,7 @@
     "update-report-recovery",
     "dreaming-cron-doctor",
     "cron-owner-doctor",
+    "cron-requester-admission",
     "mobile-pairing-reconnect",
     "acpx-openclaw-tools-bridge",
     "feishu-channel",
@@ -25,6 +27,7 @@
     "missing-configured-plugin-migration",
     "missing-load-path",
     "custom-plugin-siblings",
+    "boot-plugin-convergence",
     "projects-doctor",
     "channel-owner-policy",
     "projects-startup-migration",

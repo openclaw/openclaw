@@ -50,7 +50,7 @@ export function isSessionProjectionToolContinuation(message: unknown): boolean {
   // A tool stop reason alone marks a continuation only when the row carries no
   // displayable text: a run's selected final answer is persisted with the
   // run's terminal stop reason even when the row itself is pure text, and such
-  // a final must still reconcile with its unkeyed live projection (#148297).
+  // a final must still reconcile with its unkeyed live projection.
   return record?.stopReason === "toolUse" && !hasDisplayableSessionMessage(message);
 }
 

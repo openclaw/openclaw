@@ -6,16 +6,21 @@ public struct GatewayReactionAccessFacts: Sendable {
     public let routeID: UUID
     public let role: String?
     public let scopes: Set<String>?
+    public let roleAllowsAdmin: Bool?
     public let sessionCap: String?
     public let methods: Set<String>?
+    /// This socket's presence row, which the roster marks as you.
+    public let connectionID: String?
     public internal(set) var userID: String?
 
     init(hello: HelloOk) {
         self.routeID = UUID()
         self.role = hello.auth["role"]?.stringValue
         self.scopes = hello.advertisedOperatorScopes()
+        self.roleAllowsAdmin = hello.auth["roleAllowsAdmin"]?.value as? Bool
         self.sessionCap = hello.auth["sessionCap"]?.stringValue
         self.methods = hello.advertisedServerMethods()
+        self.connectionID = hello.server["connId"]?.stringValue
         if let connectionID = hello.server["connId"]?.stringValue,
            let presence = hello.snapshot.presence.first(where: {
                $0.connectionid == connectionID && $0.reason != "disconnect"

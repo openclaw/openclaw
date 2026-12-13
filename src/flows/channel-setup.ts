@@ -62,6 +62,7 @@ import {
   resolveChannelSetupSelectionOptions,
   resolveChannelSetupWorkspaceDir,
   resolveQuickstartDefault,
+  shouldPromptChannelAccountId,
 } from "./channel-setup.status.js";
 
 export function createChannelSetupHooks(params: {
@@ -306,18 +307,15 @@ export async function setupChannels(
     return cfg;
   }
 
-  const primerChannels = resolveVisibleChannelEntries().entries.map((entry) => ({
-    id: entry.id,
-    label: entry.meta.label,
-    blurb: entry.meta.blurb,
-  }));
-  await noteChannelPrimer(prompter, primerChannels);
+  // The primer compares every channel; it only helps someone still choosing one.
+  if (!targetedChannel) {
+    await noteChannelPrimer(prompter, resolveVisibleChannelEntries().entries);
+  }
 
   const quickstartDefault =
     options?.initialSelection?.[0] ??
     (deferStatusUntilSelection ? undefined : resolveQuickstartDefault(statusByChannel));
 
-  const shouldPromptAccountIds = options?.promptAccountIds === true;
   const accountIdsByChannel = new Map<ChannelChoice, string>();
   const recordAccount = (channel: ChannelChoice, accountId: string) => {
     options?.onAccountId?.(channel, accountId);
@@ -508,7 +506,7 @@ export async function setupChannels(
     prompter: setupPrompter,
     options: setupOptions,
     accountOverrides,
-    shouldPromptAccountIds,
+    shouldPromptAccountIds: shouldPromptChannelAccountId(next, channel, statusByChannel, options),
     forceAllowFrom: forceAllowFromChannels.has(channel),
   });
 
@@ -874,7 +872,8 @@ export async function setupChannels(
     installedPlugins: listVisibleInstalledPlugins(),
     selection,
   });
-  if (selectedLines.length > 0) {
+  // A targeted setup already knows its one channel; the summary would repeat it.
+  if (selectedLines.length > 0 && !targetedChannel) {
     await prompter.note(selectedLines.join("\n"), t("wizard.channels.selectedTitle"));
   }
 
@@ -895,7 +894,7 @@ export async function setupChannels(
   if (hasConfiguredCommandOwners(next)) {
     return next;
   }
-  const ownerChannels: Array<{ id: ChannelChoice; label: string }> = [];
+  const ownerChannels: Array<{ id: ChannelChoice; label: string; accountId: string }> = [];
   await withCommandPluginMetadata(
     { config: next, workspaceDir: resolveWorkspaceDir() },
     async () => {
@@ -910,7 +909,11 @@ export async function setupChannels(
           // A later setup action can remove or disable an earlier selection.
           const status = await refreshStatus(id);
           if (status?.configured) {
-            ownerChannels.push({ id, label: getVisibleChannelPlugin(id)?.meta.label ?? id });
+            ownerChannels.push({
+              id,
+              label: getVisibleChannelPlugin(id)?.meta.label ?? id,
+              accountId: accountIdsByChannel.get(id) ?? DEFAULT_ACCOUNT_ID,
+            });
           }
         } catch (error) {
           await prompter.note(
@@ -921,6 +924,10 @@ export async function setupChannels(
       }
     },
   );
-  return await maybeConfigureCommandOwner({ cfg: next, channels: ownerChannels, prompter });
+  return await maybeConfigureCommandOwner({
+    cfg: next,
+    channels: ownerChannels,
+    prompter,
+    operatorProfile: options?.operatorProfile,
+  });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

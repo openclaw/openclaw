@@ -414,9 +414,14 @@ it("reaches a cooperative exchange when earlier shared pressure has not released
   }
 });
 
-it.each([false, true])(
-  "joins an existing retirement when the cleanup port closes before native exit (retirement fails=%s)",
-  async (fails) => {
+it.each([
+  { alreadyRetiring: false, fails: false },
+  { alreadyRetiring: false, fails: true },
+  { alreadyRetiring: true, fails: false },
+  { alreadyRetiring: true, fails: true },
+])(
+  "joins native retirement when the cleanup port closes (already retiring=$alreadyRetiring, retirement fails=$fails)",
+  async ({ alreadyRetiring, fails }) => {
     const pool = createPool();
     const worker = await completedWorker(pool);
     const listeners = worker.listenerCount("exit");
@@ -428,10 +433,12 @@ it.each([false, true])(
     const portClosed = createDeferredCore();
     receiver.once("close", portClosed.resolve);
     const native = holdExit(worker);
-    const rotation = pool.rotate();
-    void rotation.catch(() => {});
+    const rotation = alreadyRetiring ? pool.rotate() : undefined;
+    void rotation?.catch(() => {});
     try {
-      await native.entered;
+      if (rotation) {
+        await native.entered;
+      }
       receipt.close();
       await portClosed.promise;
       await nextTurn();
@@ -441,7 +448,7 @@ it.each([false, true])(
       if (fails) {
         const failure = new Error("native retirement did not settle");
         const cleanupFailed = expect(cleanup).rejects.toMatchObject({ errors: [failure] });
-        const retirementFailed = expect(rotation).rejects.toBe(failure);
+        const retirementFailed = rotation ? expect(rotation).rejects.toBe(failure) : undefined;
         native.reject(failure);
         await Promise.all([cleanupFailed, retirementFailed]);
         expect(worker.listenerCount("exit")).toBe(listeners);
@@ -453,6 +460,53 @@ it.each([false, true])(
     } finally {
       native.release();
       await Promise.allSettled([cleanup, rotation]);
+    }
+  },
+);
+
+it.each(["run", "runTask"] as const)(
+  "settles active work and releases queued work after a cleanup receipt closes (%s)",
+  async (method) => {
+    const pool = createPool({ maxPendingTasks: 2, maxPendingBytes: 2 });
+    const consumed = vi.fn();
+    const settled = vi.fn();
+    const options = { inputBytes: 1, onInputConsumed: consumed, onExecutionSettled: settled };
+    const owned = method === "runTask" ? pool.runTask("pending", options) : undefined;
+    const running = owned?.result ?? pool.run("pending", options);
+    const taskSettled = vi.fn();
+    void running.then(taskSettled, taskSettled);
+    await nextTurn();
+    const worker = workerFor("pending");
+    const native = holdExit(worker);
+    const cleanup = pool.closeResources("source");
+    void cleanup.catch(() => {});
+    const receipt = cleanupReceipt(worker);
+    const receiver = expectDefined(messageChannelReceivers.get(receipt), "cleanup receiver");
+    const portClosed = createDeferredCore();
+    receiver.once("close", portClosed.resolve);
+    const successor = pool.run("next", { inputBytes: 1 });
+    void successor.catch(() => {});
+    try {
+      receipt.close();
+      await portClosed.promise;
+      await nextTurn();
+      expectCalls(0, consumed, settled);
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      native.release();
+      await cleanup;
+      await nextTurn();
+      expect(taskSettled).toHaveBeenCalledOnce();
+      await expect(running).rejects.toMatchObject({ code: "unavailable" });
+      await owned?.close();
+      expect(consumed).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ retired: true });
+      reply(workerFor("next"), "next");
+      await expect(successor).resolves.toBe("next");
+      expect(pool.getSnapshot()).toMatchObject({ activeTasks: 0, pendingTasks: 0 });
+    } finally {
+      native.release();
+      await pool.close();
+      await Promise.allSettled([cleanup, successor]);
     }
   },
 );

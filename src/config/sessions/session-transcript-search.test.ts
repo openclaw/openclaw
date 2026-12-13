@@ -135,6 +135,88 @@ function agentDatabase() {
 }
 
 describe("searchSessionTranscripts", () => {
+  it("locates only native phrase occurrences in the bounded interactive excerpt", async () => {
+    const scope = transcriptScope("inspection", "agent:main:inspection");
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "🚉 TOML parser accepted the beta settings." },
+          { type: "text", text: "Found the marker beside beta.toml in 西東京市." },
+          { type: "text", text: "An unrelated visit to 大阪府庁." },
+        ],
+      },
+    });
+    for (const [query, expected] of [
+      ["beta.toml", [1]],
+      ["parser mark", [0, 1]],
+      ["parser 東京", [0, 1]],
+      ["東京 阪府", [1, 2]],
+      ["parser 東京 阪府", [0, 1, 2]],
+    ] as const) {
+      const { hits } = searchSessionTranscripts({
+        ...scope,
+        query,
+        match: "prefix",
+        includeMatchLines: true,
+      });
+      expect(hits[0]?.matchLines).toEqual(expected);
+    }
+  });
+
+  it.each([
+    { query: "cafe", match: undefined, word: "café" },
+    { query: "caf", match: "prefix", word: "caféteria" },
+    { query: "blue-cafe", match: undefined, word: "blue\u0001café" },
+  ] as const)(
+    "keeps the native match for $query in a long preview",
+    async ({ query, match, word }) => {
+      const suffix = `note\u0001: ${word}\u0001 at the station.`;
+      const text = `omitted\n${"context ".repeat(55)}decaféteria\u0001 ${"LongFilename ".repeat(43)}\n${suffix}`;
+      await appendUserMessage("trip", "agent:main:main", text);
+      const result = await searchSessionTranscriptsAsync({
+        agentId: "main",
+        env: env(),
+        query,
+        includeMatchLines: true,
+        ...(match && { match }),
+      });
+      expect(result.hits).toHaveLength(1);
+      const snippet = result.hits[0]!.snippet;
+      expect(result.hits[0]?.matchLines).toEqual([2]);
+      expect(snippet.endsWith(suffix)).toBe(true);
+      expect(snippet.length).toBeLessThanOrEqual(501);
+    },
+  );
+
+  it("gives a long matching token room before adding left context", async () => {
+    const word = "z".repeat(420);
+    await appendUserMessage(
+      "trip",
+      "agent:main:main",
+      `${"q".repeat(230)} ${word} after the bridge`,
+    );
+    const { hits } = await searchSessionTranscriptsAsync({
+      agentId: "main",
+      env: env(),
+      query: word,
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.snippet).toContain(word);
+    expect(hits[0]!.snippet.length).toBeLessThanOrEqual(501);
+  });
+
+  it("keeps the CJK match when its leading context boundary falls inside an emoji", async () => {
+    const tail = `${"路".repeat(159)}青森站`;
+    await appendUserMessage("rail", "agent:main:main", `${"İ".repeat(190)}🚉${tail}`);
+    const result = await searchSessionTranscriptsAsync({
+      agentId: "main",
+      env: env(),
+      query: "青森",
+    });
+    expect(result.hits.map((hit) => hit.snippet)).toEqual([`… ${tail}`]);
+  });
+
   it.each([
     ["明天下午开项目评审会议讨论排期", "会议"],
     ["明日は東京で会議を開きます", "東京"],
@@ -473,7 +555,7 @@ describe("searchSessionTranscripts", () => {
           snippets++;
           return value;
         });
-        const counted = query.replace(/(snippet\([^)]*\))/u, "count_search_snippet($1)");
+        const counted = query.replace(/(snippet\([^)]*\))/gu, "count_search_snippet($1)");
         expect(prepare.call(db, counted).all(...bindings)).toHaveLength(baseline.length);
         expect(snippets).toBe(baseline.length);
         expect(snippets).toBeLessThanOrEqual(options.limit + 1);
@@ -523,7 +605,7 @@ describe("searchSessionTranscripts", () => {
         snippets++;
         return value;
       });
-      const counted = query.replace(/(snippet\([^)]*\))/u, "count_filtered_snippet($1)");
+      const counted = query.replace(/(snippet\([^)]*\))/gu, "count_filtered_snippet($1)");
       const cursor = prepare.call(db, counted).iterate(...bindings);
       // Reading four candidates must evaluate four snippets, rather than every match.
       try {

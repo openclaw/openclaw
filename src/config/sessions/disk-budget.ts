@@ -325,7 +325,7 @@ export async function pruneUnreferencedSessionArtifacts(params: {
       return false;
     }
     // Orphaned store atomic-write temps are reclaimed on their own short
-    // staleness window, independent of the unreferenced-artifact age (#56827).
+    // staleness window, independent of the unreferenced-artifact age.
     if (isSessionStoreTempArtifactName(file.name, storeBasename)) {
       return file.mtimeMs <= tempCutoffMs;
     }

@@ -40,6 +40,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   preparedOpenClawBaseInstructions?: string;
   /** This attempt's preflight config/read snapshot; never persisted in the binding. */
   preparedEffectiveConfig?: CodexConfigReadResponse;
+  preparedToolResultMaxBytes?: number;
 };
 
 export type CodexThreadFinalConfigPatchDecision = (
@@ -74,6 +75,11 @@ export type CodexStartOrResumeThreadParams = Omit<
   reserveResumeThread?: (threadId: string) => { release: () => void };
   bindingStore: CodexAppServerBindingStore;
   params: AgentHarnessSessionRuntimeParamsV1;
+  /**
+   * This thread is not the session's thread: the lifecycle neither reads nor writes the saved
+   * binding, and starts an in-memory thread (no rollout) under the caller's admitted `authority`.
+   */
+  ephemeral?: true;
   authority?: CodexBindingAuthority;
   /** Caller liveness; durable lineage is owned by authority. */
   assertCurrent?: () => void;
@@ -87,6 +93,8 @@ export type CodexStartOrResumeThreadParams = Omit<
   dynamicTools: CodexDynamicToolSpec[];
   persistentWebSearchAllowed?: boolean;
   agentWorkspaceDeveloperInstructions?: string;
+  /** Per-turn plugin system context; thread-carried only when no relay owns the request. */
+  turnRefreshableInstructions?: string;
   buildFinalConfigPatch?: (
     decision: CodexThreadFinalConfigPatchDecision,
     client: CodexAppServerClient,
@@ -122,5 +130,6 @@ export type CodexThreadResumePreparation = {
   assertCurrent: () => void;
   dispose: () => void;
   settledSystemError: boolean;
+  releaseFailedRemoteRuntime: (releasedOnCurrentClient: boolean) => Promise<void>;
   waitForUnload: (requireClosed?: boolean) => Promise<boolean>;
 };

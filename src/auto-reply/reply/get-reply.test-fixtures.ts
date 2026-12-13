@@ -79,6 +79,9 @@ export function createGetReplySessionState(overrides: Record<string, unknown> = 
     triggerBodyNormalized: "",
     bodyStripped: "",
     ...overrides,
+    // Session initialization fixes the turn's policy key; non-DM sessions use their own key.
+    runtimePolicySessionKey:
+      overrides.runtimePolicySessionKey ?? overrides.sessionKey ?? "agent:main:telegram:123",
   };
 }
 
@@ -165,7 +168,15 @@ export function createGetReplyContinueDirectivesResult(params: {
       provider: params.provider ?? "openai",
       model: params.model ?? "gpt-4o-mini",
       modelState: {
+        allowedModelCatalog: [],
         resolveDefaultThinkingLevel: async () => "off",
+        resolvePreparedThinkingDefault: async (
+          _selection: unknown,
+          preparedModelProfile: unknown,
+        ) => ({
+          level: "off",
+          preparedModelProfile,
+        }),
         resolveDefaultReasoningLevel: async () => "off",
         resolveThinkingCatalog: async () => [],
       },

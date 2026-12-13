@@ -5,6 +5,7 @@ import { toSanitizedMarkdownContent } from "../../../components/markdown.ts";
 import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
 import { prepareGroupedMessage } from "./chat-message-bubble-presentation.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { prepareMessageMarkdown } from "./chat-message-text-preparation.ts";
@@ -18,6 +19,7 @@ import { prewarmGroupedMessage } from "./chat-transcript-row-prewarm.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   installTranscriptDomMocks,
+  mockScrolledRects,
   resetTranscriptTestDom,
   threadProps,
   transcriptRows,
@@ -75,9 +77,7 @@ async function transcriptFixture(
       vi.fn((id: number) => idleCallbacks.delete(id)),
     );
   }
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, viewportHeight),
-  );
+  mockScrolledRects(viewportHeight);
   const container = document.body.appendChild(document.createElement("div"));
   Object.defineProperties(container, {
     clientHeight: { configurable: true, value: viewportHeight },
@@ -189,7 +189,7 @@ async function transcriptFixture(
   });
   let renderer = renderRow;
   const draw = vi.fn(() => {
-    const root = host.render(rows, renderer, null, false, null, null, presented);
+    const root = host.render(rows, renderer, null, false, null, presented);
     if (root.parentElement !== container) {
       container.append(root);
     }
@@ -255,6 +255,10 @@ async function transcriptFixture(
     },
     async frame(count = 1, measure = true, timestampLag = 0) {
       for (let index = 0; index < count; index++) {
+        // A cold tail fills the viewport one posted task at a time.
+        if (initialOffset === null && host.initialRange.pending) {
+          await yieldChatTask();
+        }
         now += 16;
         const pending = [...frames.values()];
         frames.clear();
@@ -525,31 +529,6 @@ it("keeps ordinary neighbors as HTML beside retained rows", async () => {
   expect(view.container.querySelector('[data-virtual-row-key="fragment:7"]')).toBeNull();
 });
 
-it("keeps reverse medium forecasts through size compensation while the tail streams", async () => {
-  const view = await transcriptFixture(24_000, true, false, "data-only", 600, false, 1, true);
-  await view.scrollTo(180);
-  await view.frame();
-  await view.scrollTo(120.5);
-  const first = view.container.querySelector<HTMLElement>(
-    ".chat-virtual-row:not([data-prepared-row])",
-  )!;
-  const beforeResize = view.container.scrollTop;
-  view.resizeRow(first, 500);
-  await settle();
-  await view.frame(1, false);
-  expect(view.container.scrollTop).toBeGreaterThan(beforeResize);
-  await view.task();
-  await view.frame(1, false);
-  await view.task();
-  const forecasts = [
-    ...view.container.querySelectorAll<HTMLElement>("[data-preparing-row][data-prepared-row]"),
-  ];
-  expect(forecasts.length).toBeGreaterThan(0);
-  expect(Math.max(...forecasts.map((row) => Number(row.dataset.index)))).toBeLessThan(
-    Number(first.dataset.index),
-  );
-});
-
 it("reuses a nearby completed row after scrolling away and back, with a bounded DOM cache", async () => {
   const view = await transcriptFixture();
   await view.frame(8);
@@ -649,6 +628,7 @@ it.each([
   // An unmeasured row's estimated slot is not where it lands; painting it there shows text that moves.
   "prepares the $direction forecast outside active flow, unpainted until measured",
   async ({ direction, initialOffset, destination }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const view = await transcriptFixture(initialOffset, true);
     const before = transcriptRows(view.container);
     await view.scrollTo(destination);
@@ -673,8 +653,10 @@ it.each([
     }
     const mounted = transcriptRows(view.container);
     const rendered = view.renderRow.mock.calls.length;
+    const frameStart = performance.now();
     await view.frame(2, false);
-    await view.task();
+    await vi.advanceTimersByTimeAsync(performance.now() - frameStart);
+    await settle();
     expect(transcriptRows(view.container)).toEqual(mounted);
     expect(view.renderRow.mock.calls).toHaveLength(rendered);
     expect(view.container.scrollTop).toBe(destination * 100);

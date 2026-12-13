@@ -255,9 +255,7 @@ describe("ensurePluginRegistryLoaded", () => {
       return undefined as never;
     });
 
-    await expect(
-      ensurePluginRegistryLoaded({ scope: "sandbox-backends", config }),
-    ).resolves.toBeUndefined();
+    await ensurePluginRegistryLoaded({ scope: "sandbox-backends", config });
     expect(requireLoadOptions().onlyPluginIds).toEqual(["research-owner", "sandbox-owner"]);
     expect(mocks.resolveEffectivePluginIds).not.toHaveBeenCalled();
   });

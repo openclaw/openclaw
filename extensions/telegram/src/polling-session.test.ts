@@ -6,6 +6,7 @@ import { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Bot } from "grammy";
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -35,12 +36,12 @@ import {
 import { installTelegramIngressQueueRuntime } from "./runtime-state.test-support.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { clearTelegramRuntimeForTest as clearTelegramRuntime } from "./runtime.test-support.js";
-import {
-  TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER,
-  type TelegramIngressWorkerCommand,
-  type TelegramIngressWorkerMessage,
-  type TelegramIngressWorkerOptions,
+import type {
+  TelegramIngressWorkerCommand,
+  TelegramIngressWorkerMessage,
+  TelegramIngressWorkerOptions,
 } from "./telegram-ingress-worker.js";
+import { TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER } from "./telegram-ingress-worker.protocol.js";
 import { createTestLifetime } from "./test-lifetime.test-support.js";
 import { createTelegramUpdateOffsetPersistence } from "./update-offset-persistence.js";
 
@@ -222,6 +223,7 @@ function createPollingSession(
   params: Pick<SessionOptions, "abortSignal" | "ingress"> & Partial<SessionOptions>,
 ) {
   return new TelegramPollingSession({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     config: {},
     accountId: "default",
@@ -1982,5 +1984,3 @@ describe("TelegramPollingSession", () => {
     expect(bot.stop).toHaveBeenCalledOnce();
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

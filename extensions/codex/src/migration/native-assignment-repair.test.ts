@@ -148,7 +148,7 @@ it.each(["current", "stale session", "stale connection"])(
 it.each(["assignment", "session"])(
   "retires assignments whose %s lacks the lifecycle revision",
   async (side) => {
-    // #197515: a reset mints a revision for the kept session ID; native recovery
+    // A reset mints a revision for the kept session ID; native recovery
     // can never deliver the pre-reset assignment again.
     if (side === "session") {
       getSessionEntryByIdAsync.mockResolvedValue(sessionEntry());

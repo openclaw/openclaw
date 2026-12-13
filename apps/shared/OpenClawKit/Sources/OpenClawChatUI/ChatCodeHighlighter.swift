@@ -80,7 +80,7 @@ enum ChatCodeHighlighter {
             if startsLineComment {
                 flushPlain()
                 var end = index
-                while end < chars.count, chars[end] != "\n" {
+                while end < chars.count, !self.isLineBreak(chars[end]) {
                     end += 1
                 }
                 tokens.append(ChatCodeToken(kind: .comment, text: String(chars[index..<end])))
@@ -141,6 +141,11 @@ enum ChatCodeHighlighter {
 
     // MARK: - Scanning helpers
 
+    private static func isLineBreak(_ character: Character) -> Bool {
+        // Swift represents a CRLF pair as one Character.
+        character == "\n" || character == "\r\n" || character == "\r"
+    }
+
     private static func consumeBlockComment(
         _ chars: [Character],
         from start: Int,
@@ -171,11 +176,17 @@ enum ChatCodeHighlighter {
         return previous.isWhitespace || ";&|()<>".contains(previous)
     }
 
-    static func isWithinHighlightLimits(_ code: String) -> Bool {
-        guard code.utf8.count <= self.maxHighlightedBytes else { return false }
-        let newlineCount = code.lazy.count(where: { $0 == "\n" })
-        let lineCount = code.isEmpty ? 0 : newlineCount + 1
-        return lineCount <= self.maxHighlightedLines
+    static func isWithinLineLimit(_ code: String) -> Bool {
+        var breaks = 0
+        var previous: UInt8 = 0
+        for byte in code.utf8 {
+            if byte == 0x0D || (byte == 0x0A && previous != 0x0D) {
+                breaks += 1
+                if breaks == self.maxHighlightedLines { return false }
+            }
+            previous = byte
+        }
+        return true
     }
 
     private static func consumeString(
@@ -202,7 +213,7 @@ enum ChatCodeHighlighter {
                 end += delimiter.count
                 break
             }
-            if !multiline, chars[end] == "\n" { break }
+            if !multiline, self.isLineBreak(chars[end]) { break }
             end += 1
         }
         end = min(end, chars.count)
@@ -310,11 +321,13 @@ public enum ChatCodeHighlightCache {
             var lastUse: UInt64
         }
 
-        private var entries: [String: Entry] = [:]
+        private var entries: [Data: Entry] = [:]
         private var access: UInt64 = 0
         private let capacity = 160
 
-        mutating func value(for key: String, create: () -> AttributedString) -> AttributedString {
+        mutating func value(for contentKey: String, create: () -> AttributedString?) -> AttributedString? {
+            // Swift String equality merges canonical spellings, but the cached text retains the original bytes.
+            let key = Data(contentKey.utf8)
             self.access &+= 1
             if var entry = self.entries[key] {
                 entry.lastUse = self.access
@@ -322,7 +335,7 @@ public enum ChatCodeHighlightCache {
                 return entry.value
             }
 
-            let value = create()
+            guard let value = create() else { return nil }
             // Keep recently displayed blocks warm when another chat or file preview
             // fills the cache. Only misses scan this bounded set to evict one entry.
             if self.entries.count >= self.capacity,
@@ -337,12 +350,13 @@ public enum ChatCodeHighlightCache {
 
     public static func highlighted(code: String, languageId: String?) -> AttributedString {
         guard let language = ChatCodeHighlighter.language(for: languageId),
-              ChatCodeHighlighter.isWithinHighlightLimits(code)
+              code.utf8.count <= ChatCodeHighlighter.maxHighlightedBytes
         else {
             return AttributedString(code)
         }
         let key = "\(languageId ?? "")\u{0}\(code)"
         return self.storage.value(for: key) {
+            guard ChatCodeHighlighter.isWithinLineLimit(code) else { return nil }
             var value = AttributedString()
             for token in ChatCodeHighlighter.tokens(code: code, language: language) {
                 var piece = AttributedString(token.text)
@@ -352,7 +366,7 @@ public enum ChatCodeHighlightCache {
                 value += piece
             }
             return value
-        }
+        } ?? AttributedString(code)
     }
 }
 

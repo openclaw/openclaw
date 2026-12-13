@@ -29,6 +29,7 @@ import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
@@ -82,7 +83,6 @@ import { completeSourceUpdateRuntime } from "./update-command-runtime.js";
 import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-command-service-env.js";
 import { withUpdateFailureTriage, type UpdateTriageTarget } from "./update-command-triage.js";
 import { UpdateFinalizationLifecycle } from "./update-finalization-lifecycle.js";
-import { settleManagedHandoffPluginCohort } from "./update-plugin-cohort-settlement.js";
 import {
   hasUnverifiedDataAtRisk,
   refuseUnverifiedDataAtRiskBeforeMaintenance,
@@ -150,7 +150,6 @@ async function finalizeUpdate(
   retained?: RetainedUpdateCustodyReport,
   stage?: InterruptedUpdateFinalization,
 ): Promise<void> {
-  await settleManagedHandoffPluginCohort();
   // Refuse retained recovery before discovery; preflight rechecks before state writes.
   await assertUpdateRecoveryAdmission({ env: process.env });
   // A stage's calling update has already refused host-owned and immutable installations.
@@ -461,7 +460,7 @@ async function updateFinalizeCommandInternal(
       return await lifecycle.run(
         "plugins",
         (phase) =>
-          withPluginLifecycleLease(phase, () =>
+          withPluginLifecycleLease({ ...phase, ...pluginIndexWriteLeaseOptions }, () =>
             withCommandProcessScope(async () => {
               const preparedConfig = await preparePostCorePluginConfig({
                 requestedChannel,

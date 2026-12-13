@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import {
-  createAgentRunDirectAbortError,
+  createAgentRunDirectAbortError as directAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
@@ -26,7 +26,6 @@ import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-g
 import {
   getAgentTestMocks,
   makeContext,
-  type AgentHandlerArgs,
   type AgentParams,
   type AgentCommandCall,
   setDateOnlyFakeClockActive,
@@ -46,6 +45,7 @@ import {
   runMainAgentAndCaptureEntry,
   backendGatewayClient,
   operatorWriteCliClient,
+  localOwnerCliClient,
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
@@ -235,12 +235,7 @@ describe("gateway agent handler", () => {
         sessionKey: "agent:main:main",
         idempotencyKey: runId,
       },
-      {
-        client: {
-          ...operatorWriteCliClient(["operator.admin"]),
-          internal: { isLocalClient: true },
-        } as AgentHandlerArgs["client"],
-      },
+      { client: localOwnerCliClient() },
     );
 
     await waitForAssertion(() => expect(capability?.active).toBe(false));
@@ -1159,7 +1154,7 @@ describe("gateway agent handler", () => {
     "adopts a runtime admission interrupted by %s before the RPC",
     async (stopReason) => {
       const reason =
-        stopReason === "rpc" ? createAgentRunDirectAbortError() : createAgentRunRestartAbortError();
+        stopReason === "rpc" ? directAbortError("rpc") : createAgentRunRestartAbortError();
       const sessionKey = "agent:main:main";
       const sessionId = "existing-session-id";
       const runId = "idem-runtime-admission-handoff";
@@ -1247,7 +1242,7 @@ describe("gateway agent handler", () => {
       interruption === "terminal Stop" || interruption === "already stopped" || lateFailure;
     const restart = interruption === "explicit restart";
     const reason = terminal
-      ? createAgentRunDirectAbortError()
+      ? directAbortError("rpc")
       : interruption === "explicit restart"
         ? createAgentRunRestartAbortError()
         : undefined;
@@ -1868,4 +1863,3 @@ describe("gateway agent handler", () => {
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -160,7 +160,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
       };
       let speechStarted = false;
       let finalizedTranscript = "";
-      let finalizeFallbackFired = false;
+      let closing = false;
       let finalizeFallbackTimer: ReturnType<typeof setTimeout> | undefined;
       let openedOnce = false;
 
@@ -168,8 +168,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         (left && right ? `${left} ${right}` : left || right).replace(/\s+/g, " ").trim();
 
       const clearTurn = () => {
-        clearTimeout(finalizeFallbackTimer);
-        finalizeFallbackTimer = undefined;
         finalizedTranscript = "";
         speechStarted = false;
       };
@@ -209,9 +207,6 @@ export function buildDeepgramRealtimeTranscriptionProvider({
       ) => {
         switch (event.type) {
           case "Results": {
-            if (finalizeFallbackFired) {
-              return;
-            }
             const text = normalizeOptionalString(event.channel?.alternatives?.[0]?.transcript);
             if (text && !speechStarted) {
               speechStarted = true;
@@ -225,6 +220,10 @@ export function buildDeepgramRealtimeTranscriptionProvider({
                 return;
               }
               flushTurn();
+              if (closing && event.from_finalize) {
+                clearTimeout(finalizeFallbackTimer);
+                transport.closeNow();
+              }
               return;
             }
             if (!text) {
@@ -242,7 +241,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
             return;
           }
           case "UtteranceEnd":
-            if ((event.last_word_end ?? -1) >= 0 && !finalizeFallbackFired) {
+            if ((event.last_word_end ?? -1) >= 0) {
               flushTurn();
             }
             return;
@@ -310,6 +309,8 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           "Deepgram realtime transcription connection closed before ready",
         reconnectLimitMessage: "Deepgram realtime transcription reconnect limit reached",
         onOpen: () => {
+          closing = false;
+          clearTimeout(finalizeFallbackTimer);
           if (openedOnce) {
             // The replacement stream cannot replay confirmed text from the old
             // connection. Emit it as an interrupted turn, but discard its partial tail.
@@ -318,28 +319,26 @@ export function buildDeepgramRealtimeTranscriptionProvider({
             openedOnce = true;
             clearTurn();
           }
-          finalizeFallbackFired = false;
         },
         sendAudio: (audio, transport) => {
           transport.sendBinary(audio);
         },
         onClose: (transport) => {
-          if (finalizedTranscript) {
-            // Finalize may produce no Results event when Deepgram has no buffered
-            // audio left. Preserve already-finalized text before core force-closes.
-            finalizeFallbackTimer = setTimeout(() => {
-              finalizeFallbackFired = true;
+          closing = true;
+          // Finalize can return no Results when the provider has no buffered audio.
+          finalizeFallbackTimer = setTimeout(() => {
+            try {
+              flushTurn();
+            } catch (error) {
               try {
-                flushTurn();
-              } catch (error) {
-                try {
-                  config.onError?.(error instanceof Error ? error : new Error(String(error)));
-                } catch {
-                  // Error observers must not turn close fallback into an uncaught timer exception.
-                }
+                config.onError?.(error instanceof Error ? error : new Error(String(error)));
+              } catch {
+                // Error observers must not turn close fallback into an uncaught timer exception.
               }
-            }, DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS);
-          }
+            } finally {
+              transport.closeNow();
+            }
+          }, DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS);
           transport.sendJson({ type: "Finalize" });
         },
         onMessage: handleEvent,

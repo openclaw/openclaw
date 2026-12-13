@@ -3,22 +3,37 @@ import { createMemo, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
-import type { MenuEntry } from "../../../components/solid/menu.tsx";
-import { SwitchIndicator } from "../../../components/solid/switch.tsx";
+import type { MenuEntry, MenuHandle } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { type RealtimeTalkDeviceIssue, realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
 import { voiceApiKeyMessage } from "../voice-api-key-notice.tsx";
 
+export type MicrophoneMenuActions = { items: () => MenuEntry[]; select: (id: string) => void };
+
 export function MicrophoneMenu(props: {
   picker: MicrophonePickerProps;
   renderItems: (items: () => readonly MenuEntry[]) => JSX.Element;
-  onReady: (items: (() => MenuEntry[]) | undefined) => void;
-  onDevicePointer: (pointer: boolean) => void;
+  readTrigger?: () => {
+    host: HTMLDivElement;
+    handle?: MenuHandle;
+    openingFocus?: "first" | "last";
+  };
+  onReady: (actions: MicrophoneMenuActions | undefined) => void;
 }) {
+  let pointerDeviceSelection = false;
   const items = createMemo(
     () => {
       const keyed = props.picker.apiKeyProviders ?? {};
+      const splitMissing = props.picker.splitTalkMissing;
+      const talkUnavailableReason =
+        splitMissing === "both"
+          ? t("chat.composer.splitTalkProvidersUnavailable")
+          : splitMissing === "speech"
+            ? t("chat.composer.splitTalkSpeechUnavailable")
+            : splitMissing === "transcription"
+              ? t("chat.composer.dictationProviderUnavailableShort")
+              : t("chat.composer.realtimeTalkProviderUnavailable");
       const capabilityRow = (
         key: "realtime" | "dictation",
         status: MicrophonePickerProps["realtimeStatus"],
@@ -41,11 +56,16 @@ export function MicrophoneMenu(props: {
             }
           : { key, status, ...fallback, provider: undefined };
       let capabilities = [
-        capabilityRow("realtime", props.picker.realtimeStatus, keyed.talk ?? keyed.speech, {
-          label: t("chat.composer.realtimeTalkCapability"),
-          unavailableReason: t("chat.composer.realtimeTalkProviderUnavailable"),
-          canConfigure: Boolean(props.picker.onOpenTalkSettings),
-        }),
+        capabilityRow(
+          "realtime",
+          props.picker.realtimeStatus,
+          splitMissing === "both" ? undefined : (keyed.talk ?? keyed.speech),
+          {
+            label: t("chat.composer.realtimeTalkCapability"),
+            unavailableReason: talkUnavailableReason,
+            canConfigure: Boolean(props.picker.onOpenTalkSettings),
+          },
+        ),
         capabilityRow("dictation", props.picker.dictationStatus, keyed.dictation, {
           label: t("chat.composer.dictationCapability"),
           unavailableReason: t("chat.composer.dictationProviderUnavailableShort"),
@@ -131,7 +151,7 @@ export function MicrophoneMenu(props: {
               "data-chat-talk-device": "",
               value: option.deviceId,
               onClick: (event) => {
-                props.onDevicePointer(event.detail > 0);
+                pointerDeviceSelection = event.detail > 0;
               },
             },
             icon: (
@@ -164,8 +184,15 @@ export function MicrophoneMenu(props: {
       // Sections meet at a divider; rows inside a section never draw their own.
       const separator = (id: string) =>
         entries.push({ kind: "content", id, content: <div role="separator" /> });
-      if (capabilities.length > 0) {
+      if (capabilities.length > 0 || props.picker.onStartTalk) {
         separator("capabilities-separator");
+      }
+      if (props.picker.onStartTalk) {
+        entries.push({
+          id: "start-talk",
+          label: t("chat.composer.realtimeTalkCapability"),
+          icon: <Icon name="audioLines" />,
+        });
       }
       for (const capability of capabilities) {
         const detail =
@@ -217,25 +244,50 @@ export function MicrophoneMenu(props: {
           ) : undefined,
         });
       }
-      if (props.picker.onHoldToDictateChange) {
-        separator("preferences-separator");
-        entries.push({
-          id: "hold-to-dictate",
-          label: t("chat.composer.holdToDictate"),
-          type: "checkbox",
-          checked: props.picker.holdToDictate !== false,
-          class: "oc-menu-item--switch chat-talk-input-picker__preference",
-          attributes: { "data-chat-talk-preference": "hold-to-dictate" },
-          closeOnSelect: false,
-          details: <SwitchIndicator checked={props.picker.holdToDictate !== false} size="sm" />,
-        });
-      }
       return entries;
     },
     { lazy: true },
   );
   onSettled(() => {
-    props.onReady(items);
+    props.onReady({
+      items,
+      select(id) {
+        if (id === "start-talk") {
+          props.picker.onStartTalk?.();
+        } else if (id.startsWith("device:")) {
+          const pointer = pointerDeviceSelection;
+          pointerDeviceSelection = false;
+          props.picker.onSelect(id.slice("device:".length));
+          // Pointer selection should not leave the hover-revealed microphone expanded.
+          if (pointer) {
+            const trigger = props.readTrigger?.().handle?.overlay.trigger;
+            queueMicrotask(() => trigger?.blur());
+          }
+        } else if (id === "capability:realtime") {
+          props.picker.onOpenTalkSettings?.();
+        } else if (id === "capability:dictation") {
+          props.picker.onOpenDictationSettings?.();
+        } else if (id === "speech-api-key") {
+          props.picker.onConfigureApiKey?.(undefined);
+        } else if (id.startsWith("api-key:")) {
+          props.picker.onConfigureApiKey?.(id.slice("api-key:".length));
+        }
+      },
+    });
+    const readTrigger = props.readTrigger;
+    if (readTrigger?.().openingFocus) {
+      onSettled(() => {
+        const { host, handle, openingFocus } = readTrigger();
+        const active = host.ownerDocument.activeElement;
+        if (handle?.overlay.open && (active === handle.overlay.surface || host.contains(active))) {
+          if (openingFocus === "last") {
+            handle.itemElements().at(-1)?.focus({ preventScroll: true });
+          } else {
+            handle.focusFirst();
+          }
+        }
+      });
+    }
     return () => props.onReady(undefined);
   });
   return <>{props.renderItems(items)}</>;

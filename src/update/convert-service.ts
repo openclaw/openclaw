@@ -3,6 +3,8 @@ import {
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
 } from "../daemon/runtime-pin-state.js";
+import { resolveTaskName } from "../daemon/schtasks-layout.js";
+import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
 import {
   gatewayServiceCommandMatchesRoot,
   resolveServiceEntrypointIndex,
@@ -16,6 +18,8 @@ import { createNullWriter } from "../shared/null-writer.js";
 export async function stageReleaseService(params: {
   runningRoot: string;
   launcher: string;
+  /** Replaces the service's Bun executable and its pin, e.g. an app's older per-build Bun. */
+  runtime?: string;
   env: NodeJS.ProcessEnv;
   warn: (message: string) => void;
 }): Promise<void> {
@@ -27,9 +31,12 @@ export async function stageReleaseService(params: {
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
-  // System-owned definitions keep their existing entries, which forward to the launcher.
+  // System-owned definitions and Windows login items (no Scheduled Task) keep their existing
+  // entries, which forward to the launcher.
   const source = command.sourcePath?.replaceAll("\\", "/");
   if (
+    (process.platform === "win32" &&
+      probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
     source?.startsWith("/Library/LaunchDaemons/") ||
     source?.startsWith("/etc/systemd/") ||
     source?.startsWith("/usr/lib/systemd/") ||
@@ -50,6 +57,10 @@ export async function stageReleaseService(params: {
   );
   const programArguments = [...managed.programArguments];
   programArguments[entry] = params.launcher;
+  const runtime = params.runtime && entry > 0 ? params.runtime : undefined;
+  if (runtime) {
+    programArguments[0] = runtime;
+  }
   const expectedCommand = { ...managed, programArguments };
   await reconcileGatewayServiceDefinition({
     env: params.env,
@@ -63,7 +74,11 @@ export async function stageReleaseService(params: {
         env: params.env,
         stdout: createNullWriter(),
         preserveAutoStart: true,
-        runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+        runtimePinUpdate: {
+          expected: pin,
+          pin: runtime ? { runtime: "bun", path: runtime } : pin.pin,
+          requireDefinitionMatch: true,
+        },
         definitionTransaction,
         warn: params.warn,
       });

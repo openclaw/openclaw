@@ -3,7 +3,11 @@ import { buildFeishuAgentBody } from "./bot-agent-body.js";
 import { resolveBroadcastAgents } from "./bot-broadcast.js";
 import { createFeishuTestEvent } from "./bot.test-support.js";
 import type { FeishuMessageEvent } from "./event-types.js";
-import { parseFeishuMessageEvent, parseMergeForwardContent } from "./message-content.js";
+import {
+  normalizeFeishuCommandProbeBody,
+  parseFeishuMessageEvent,
+  parseMergeForwardContent,
+} from "./message-content.js";
 
 it("quotes and bounds untrusted mention names in agent context", () => {
   const body = buildFeishuAgentBody({
@@ -165,4 +169,17 @@ it.each([
       content: JSON.stringify(content),
     }).content,
   ).toBe(expected);
+});
+
+it("strips mention tags from command probes without rescanning unclosed tags", () => {
+  expect(
+    normalizeFeishuCommandProbeBody(
+      '<at user_id="ou_bot">Bot</at> /model <at user_id="ou_bob">$& &lt;Bob&gt;</at>thanks',
+    ),
+  ).toBe("/model thanks");
+  // The probe runs on every inbound text before sender checks; unclosed "<at" runs must not rescan the tail.
+  const unclosed = "<at".repeat(40_000);
+  const startedAt = performance.now();
+  expect(normalizeFeishuCommandProbeBody(unclosed)).toBe(unclosed);
+  expect(performance.now() - startedAt).toBeLessThan(500);
 });

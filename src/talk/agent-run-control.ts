@@ -17,6 +17,7 @@ import type { SessionControllerSteerResult } from "../sessions/session-controlle
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { captureRealtimeVoiceRunOwner } from "./agent-run-control-owner.js";
 import {
+  AGENT_INPUT_UNCONFIRMED_MESSAGE,
   buildRealtimeVoiceAgentCancelProviderResult,
   buildRealtimeVoiceAgentFollowupSteeringText,
   formatRealtimeVoiceAgentQueueRejection,
@@ -461,7 +462,7 @@ export async function controlTalkAgentRun(
 
   const unconfirmed = outcome.transcriptCommit === "unconfirmed";
   const message = unconfirmed
-    ? "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying."
+    ? AGENT_INPUT_UNCONFIRMED_MESSAGE
     : mode === "followup"
       ? "Queued that follow-up for the active OpenClaw run."
       : "Got it. I steered the active run.";

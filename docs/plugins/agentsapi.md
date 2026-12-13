@@ -99,11 +99,8 @@ for provider and per-agent model settings.
 
 ### Shared model tuning
 
-Agents API uses its own native context management. Shared OpenClaw settings
-`responsesServerCompaction` and `responsesCompactThreshold` do not prevent
-selecting it, but they do not control hosted compaction (including when
-`responsesServerCompaction` is `false`). They keep their existing behavior when
-you use the same model with the OpenClaw runtime. Model capability metadata such
+Agents API uses its own native context management; OpenClaw compaction settings
+do not control hosted compaction. Model capability metadata such
 as `supportsTemperature` and `codeMode` also does not require an exact native
 implementation.
 

@@ -1,11 +1,13 @@
 import { extractDeliveryInfo } from "../config/sessions/delivery-info.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../infra/system-events.js";
 import type { MessagePresentation } from "../interactive/payload.js";
+import { isPluginInlineViewVersion } from "../shared/plugin-inline-view.js";
 import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
@@ -33,6 +35,8 @@ export type SessionNotice = {
   /** Plain text every client and channel shows. */
   text: string;
   data: Record<string, unknown>;
+  /** Native notice renderer version. Keep data safe for all transcript readers. */
+  viewVersion?: number;
   /** Buttons or other blocks for channels that render them; plain-text channels get the text. */
   presentation?: MessagePresentation;
 };
@@ -78,7 +82,7 @@ export async function captureSessionGeneration(params: {
 
 async function readCurrentEntry<T>(
   target: Pick<SessionGeneration, "agentId" | "storePath" | "sessionKey">,
-  consume: (entry: { sessionId?: string; lifecycleRevision?: string } | undefined) => T,
+  consume: (entry: InternalSessionEntry | undefined) => T,
 ): Promise<T> {
   return await withSessionEntriesFromStoresInWorker(
     [
@@ -116,6 +120,9 @@ export async function postSessionNotice(
   },
 ): Promise<PostSessionNoticeResult> {
   const { config, generation, notice, idempotencyKey } = params;
+  if (notice.viewVersion !== undefined && !isPluginInlineViewVersion(notice.viewVersion)) {
+    throw new Error("Plugin notice viewVersion must be an integer from 1 to 65535.");
+  }
   // Keep the first authority failure so it is thrown, never reported as a delivery failure.
   let revoked: { error: unknown } | undefined;
   const assertCurrent = () => {
@@ -138,7 +145,7 @@ export async function postSessionNotice(
       entry?.sessionId !== generation.sessionId ||
       (entry.lifecycleRevision ?? null) !== generation.lifecycleRevision
     ) {
-      return false;
+      return undefined;
     }
     assertCurrent();
     // Queued in the same read that proved the generation and the owner, before any awaited work.
@@ -147,14 +154,14 @@ export async function postSessionNotice(
         sessionKey: resolveSystemEventQueueKey(sessionKey, agentId),
       });
     }
-    return true;
+    return entry;
   });
   if (!current) {
     return { status: "skipped", reason: "session-changed" };
   }
   const target = route?.deliveryContext;
   const channel = target?.channel ? normalizeMessageChannel(target.channel) : undefined;
-  const delivery =
+  const planned =
     channel &&
     target?.to &&
     isDeliverableMessageChannel(channel) &&
@@ -166,6 +173,19 @@ export async function postSessionNotice(
           // The session key's thread is canonical; stored context may name a stale thread.
           threadId: route?.threadId ?? target.threadId,
         }
+      : undefined;
+  // A conversation that denies automatic sends keeps the notice in its transcript only. The
+  // policy owner reaches the channel plugin registry, which loads this module: keep it lazy,
+  // like the delivery runtime below.
+  const delivery =
+    planned &&
+    (await import("./send-policy.js")).resolveSendPolicy({
+      cfg: config,
+      entry: current,
+      sessionKey,
+      channel: planned.channel,
+    }) !== "deny"
+      ? planned
       : undefined;
   if (delivery) {
     assertCurrent();
@@ -209,6 +229,7 @@ export async function postSessionNotice(
     pluginId: params.pluginId,
     type: notice.type,
     data: notice.data,
+    ...(notice.viewVersion === undefined ? {} : { viewVersion: notice.viewVersion }),
   };
   assertCurrent();
   try {

@@ -424,7 +424,7 @@ describe("session accessor cross-process concurrency", () => {
       expect(result).toMatchObject({
         ok: false,
         name: "SqliteTranscriptMutationConflictError",
-        message: `SQLite transcript changed while preparing rewrite for ${sessionId}`,
+        message: `Transcript changed while preparing rewrite for ${sessionId}`,
       });
       await expect(loadTranscriptEvents(scope)).resolves.toEqual([
         ...initial,

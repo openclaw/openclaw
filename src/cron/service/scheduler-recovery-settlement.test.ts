@@ -10,9 +10,10 @@ import * as runQueue from "./run-queue.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-recovery-settlement-" });
 
+// Three native startups dominate; CI Bun takes 5.5-6.6 s and slow runners passed 10 s.
+// The default test deadline applies, as in scheduler-native-loss.test.ts.
 it.for(["replacement-loss", "stop-during-launch"] as const)(
   "keeps accepted replacement work under custody: %s",
-  { timeout: 10_000 },
   async (outcome, { signal }) => {
     vi.useRealTimers();
     const { storePath } = fixtures.makeStorePath();
@@ -22,13 +23,16 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
     const finishStartup = createDeferred();
     let startupReturned = false;
     let completed = false;
+    let reconnects = 0;
     const reconnected = createDeferred();
+    const reconnectedAgain = createDeferred();
     let stoppedDrain: Promise<void> | undefined;
     let stoppedDrainSettled = false;
     const log = createNoopLogger();
     log.info.mockImplementation((_fields, message) => {
       if (message === "cron: scheduler reconnected after native worker loss") {
-        reconnected.resolve();
+        reconnects += 1;
+        (reconnects === 1 ? reconnected : reconnectedAgain).resolve();
       }
     });
     const runSessionEvent = vi.fn(async () => {
@@ -117,17 +121,10 @@ it.for(["replacement-loss", "stop-during-launch"] as const)(
         // Startup has committed and launched real work. Losing the replacement must not
         // stop timer recovery until that potentially long-running work completes.
         await workers[1]!.terminate();
-        await vi.waitFor(
-          () => {
-            expect(workers).toHaveLength(3);
-            expect(
-              log.info.mock.calls.filter(
-                ([, message]) => message === "cron: scheduler reconnected after native worker loss",
-              ),
-            ).toHaveLength(2);
-          },
-          { timeout: 3_000 },
-        );
+        // Native startup shares the test deadline; a separate probe timeout rejects healthy recovery.
+        await withinTest(reconnectedAgain.promise, signal);
+        expect(workers).toHaveLength(3);
+        expect(reconnects).toBe(2);
         expect(completed).toBe(false);
         expect(runSessionEvent).toHaveBeenCalledOnce();
         finishRun.resolve();

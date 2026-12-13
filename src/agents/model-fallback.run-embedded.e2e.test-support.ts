@@ -58,6 +58,7 @@ export function createEmbeddedFallbackEntryRunner({
       fallbacksOverride?: string[];
       modelFallbackAvailability?: ModelFallbackAvailability;
       onFallbackStep?: (step: ModelFallbackStepFields) => void;
+      behavior?: Parameters<typeof runEmbeddedAgentEntry>[0]["behavior"];
     } = {},
   ) {
     const { agentDir, workspaceDir } = workspace;
@@ -88,13 +89,8 @@ export function createEmbeddedFallbackEntryRunner({
           sessionKey,
           preparation: { kind: "direct" },
           resolveRuntimeOverride: () => undefined,
-          resolveContextEngineHost: (provider, model) => ({
-            id: `embedded-e2e:${provider}/${model}`,
-            label: "embedded runner e2e",
-            capabilities: [],
-          }),
         },
-        behavior: { kind: "maintenance" },
+        behavior: options.behavior ?? { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },
         onFallbackStep,
         runCandidate: (provider, model, attemptOptions) => {

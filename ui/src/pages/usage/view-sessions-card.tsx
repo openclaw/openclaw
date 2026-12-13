@@ -9,6 +9,7 @@ import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import "../../components/tooltip.ts";
+import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
 import { formatAnalysisCost, formatUsageTokens } from "./metrics.ts";
 import type { UsageProps, UsageSessionEntry } from "./types.ts";
 
@@ -55,14 +56,6 @@ export function SessionsCard(props: {
   const isTokenMode = createMemo(() => props.usage.display.chartMode === "tokens");
   // The page leads with the costliest sessions; the rest of the page stays one click away.
   const [showAll, setShowAll] = createSignal(false);
-  const averageLabel = createMemo(() => {
-    i18nRevision();
-    const count = props.overview?.tableSessionCount ?? 0;
-    const totals = props.overview?.tableTotals;
-    const value = (isTokenMode() ? totals?.tokens : totals?.cost) ?? 0;
-    const average = count ? value / count : 0;
-    return isTokenMode() ? formatUsageTokens(average) : formatAnalysisCost(average);
-  });
   const sortDirectionLabel = () =>
     t(
       props.usage.display.sessionSortDir === "desc"
@@ -78,17 +71,6 @@ export function SessionsCard(props: {
             {props.totalSessions !== props.sessions.length
               ? ` · ${t("usage.sessions.total", { count: props.totalSessions.toLocaleString() })}`
               : ""}
-          </div>
-        </div>
-        <div class="sessions-card-meta">
-          <div class="sessions-card-stats">
-            <span>
-              {averageLabel()} {t("usage.sessions.avg")}
-            </span>
-            <span>
-              {(props.overview?.tableTotals.errors ?? 0).toLocaleString()}{" "}
-              {normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))}
-            </span>
           </div>
           <label class="sessions-sort">
             <span>{t("usage.sessions.sort")}</span>
@@ -221,13 +203,8 @@ function SessionRows(props: {
   return (
     <For each={props.sessions} keyed={(session) => session.key}>
       {(session) => {
-        const label = () => {
-          const raw = session().label || session().key;
-          // Agent session keys often include a token query param; remove it for readability.
-          return raw.startsWith("agent:") && raw.includes("?token=")
-            ? raw.slice(0, raw.indexOf("?token="))
-            : raw;
-        };
+        const name = createMemo(() => usageSessionName(session()));
+        const label = () => name() ?? usageSessionKeyLabel(session().key);
         const meta = createMemo(() => {
           i18nRevision();
           return buildSessionMeta(session(), providerDisplayLabel);
@@ -265,7 +242,7 @@ function SessionRows(props: {
               }
               onSelect(event);
             }}
-            title={session().key}
+            title={name()}
           >
             <button
               ref={(element) => (selection = element)}

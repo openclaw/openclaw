@@ -106,6 +106,7 @@ export function buildApiErrorObservationFields(
       providerRuntimeFailureKind: classifyProviderRuntimeFailureKind(
         {
           status: parsed?.httpCode ? Number(parsed.httpCode) : undefined,
+          code: opts?.code ?? parsed?.code,
           message: trimmed,
           provider: opts?.providerOwner?.id ?? opts?.provider,
         },

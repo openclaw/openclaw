@@ -1,8 +1,13 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
-import { SessionListViewCache } from "./session-list-view-cache.js";
+import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
+import { SessionListViewCache, sessionRowFactEncodingBytes } from "./session-list-view-cache.js";
+import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import type * as records from "./session-row-projection-record.js";
-import type { SessionRowProjection } from "./session-row-projection.js";
+import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
+import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
+import type { SessionListRowContext } from "./session-utils-contracts.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 export type SessionRowView = {
@@ -10,6 +15,23 @@ export type SessionRowView = {
   row: Readonly<GatewaySessionRow>;
   modelRows?: Readonly<GatewaySessionRow>[];
 };
+
+export function retainSessionRowView(
+  views: Map<string, SessionRowView[]>,
+  signature: string,
+  view: SessionRowView,
+) {
+  const variants = views.get(signature);
+  if (!variants) {
+    views.set(signature, [view]);
+    return;
+  }
+  // A live shared row can outlast many distinct child visibility combinations.
+  if (variants.length === MAX_SESSION_ROW_AUDIENCES) {
+    variants.shift();
+  }
+  variants.push(view);
+}
 
 type Publication = {
   factsRevision: number;
@@ -30,17 +52,59 @@ type Publication = {
 };
 export type PublicationView = () => Publication;
 
+type PublicationProjection = Pick<
+  ReturnType<typeof createSessionRowProjectionRevisions>,
+  "onSelectionChange" | "onFactsChange"
+> &
+  Pick<ReturnType<typeof createSessionMembershipProjection>, "onMembershipChange"> & {
+    state: {
+      cfg: OpenClawConfig;
+      revision: object | undefined;
+      rowContext: Pick<SessionListRowContext, "identityProjection">;
+    };
+  };
 const publications = new WeakMap<
-  SessionRowProjection,
+  PublicationProjection,
   {
     revision: object | undefined;
-    cfg: SessionRowProjection["state"]["cfg"];
+    cfg: OpenClawConfig;
     identityRevision: object | undefined;
   } & Publication
 >();
+
+export function unlistedSessionRowEncodingBytes(
+  projection: PublicationProjection,
+  rows: Iterable<records.Row>,
+): number {
+  const publication = publications.get(projection);
+  if (!publication) {
+    return 0;
+  }
+  const seen = new Set<GatewaySessionRow>();
+  let bytes = 0;
+  const addEncodingBytes = (row: GatewaySessionRow) => {
+    if (!publication.lists.accountsForRowEncoding(row) && !seen.has(row)) {
+      seen.add(row);
+      bytes += sessionRowEncodingBytes(row) + sessionRowFactEncodingBytes(row, false);
+    }
+  };
+  for (const { materialized } of rows) {
+    const view = materialized && publication.rows.get(materialized);
+    if (view) {
+      for (const variants of view.views.values()) {
+        for (const { row, modelRows } of variants) {
+          addEncodingBytes(row);
+          modelRows?.forEach(addEncodingBytes);
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
 /** Retained comparison witnesses follow the projection lifecycle, independently of readers. */
 export function prepareSessionRowPublicationView(
-  projection: SessionRowProjection,
+  projection: PublicationProjection,
 ): PublicationView {
   return () => {
     const { revision, cfg, rowContext } = projection.state;
@@ -58,6 +122,7 @@ export function prepareSessionRowPublicationView(
       };
       publications.set(projection, publication);
       const retained = publication;
+      projection.onMembershipChange(() => retained.lists.invalidateSelections(true));
       projection.onSelectionChange((change) => {
         if (change.kind === "reset") {
           if (retained.lists.hasRowBaselines()) {

@@ -49,13 +49,38 @@ it.each(["literal-text", "prepared-media"] as const)(
       expect(messages).toHaveLength(1);
       const message = readTranscriptEventMessage(messages[0]);
       expect(message?.content).toEqual([
-        { type: "text", text: hasMedia ? "report.png" : "NO_REPLY" },
+        { type: "text", text: hasMedia ? "report.png" : "[test]\nNO_REPLY" },
       ]);
       if (hasMedia) {
         expect(readAssistantDisplayContent(message)).toMatchObject([{ type: "image" }]);
         expect(await fixture.records()).toHaveLength(1);
       }
     }),
+);
+
+it.each(["current", "isolated"] as const)(
+  "does not report a native-only %s result delivered to WebChat without a conversation entry",
+  (sessionTarget) =>
+    withCompletionFixture(async (fixture) => {
+      fixture.params.deliveryPayloads = [
+        { channelData: { discord: { embeds: [{ title: "Report" }] } } },
+      ];
+      const result = await dispatchCronDelivery(fixture.params);
+      expect(result).toMatchObject({
+        delivered: false,
+        deliveryState: { status: "not-delivered" },
+        deliveryError:
+          "cron delivery payload has no visible conversation content; include text or configure an external delivery target",
+        disposition: { kind: "error", errorKind: "delivery-target" },
+        diagnostics: {
+          entries: expect.arrayContaining([
+            expect.objectContaining({ message: "native-only payload not added to conversation" }),
+          ]),
+        },
+      });
+      expect(await fixture.messages()).toEqual([]);
+      expect(fixture.updates()).toBe(0);
+    }, sessionTarget),
 );
 
 it("does not write a report into the creator when explicit account intent is unresolved", () =>
@@ -326,7 +351,7 @@ it.each(["sessionRoot", "spawnedWorkspaceDir"] as const)(
         const messages = await fixture.messages();
         expect(messages).toHaveLength(1);
         expect(readAssistantDisplayContent(readTranscriptEventMessage(messages[0]))).toEqual([
-          { type: "text", text: "After" },
+          { type: "text", text: "[test]\nAfter" },
           expect.objectContaining({ type: "image", alt: "selected.png" }),
           expect.objectContaining({ type: "attachment_error" }),
           expect.objectContaining({ type: "attachment_error" }),

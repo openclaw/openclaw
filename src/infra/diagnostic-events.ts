@@ -1481,4 +1481,3 @@ export function resetDiagnosticEventsForTest(): void {
   state.asyncDroppedPriorityEvents = 0;
   resetDiagnosticTracePropagationForTest();
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

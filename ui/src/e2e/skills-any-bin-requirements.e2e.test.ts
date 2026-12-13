@@ -51,7 +51,7 @@ async function openSkill(page: Page, missing: string[], install = false) {
     },
   });
   expect((await page.goto(`${suite.server.baseUrl}settings/skills`))?.status()).toBe(200);
-  const opener = page.getByRole("button", { name: "Open Coding Agent details" });
+  const opener = page.getByRole("link", { name: "Open Coding Agent details" });
   await opener.waitFor();
   const originalOpener = await opener.elementHandle();
   const inventoryReads = (await gateway.getRequests("skills.status")).length;
@@ -77,6 +77,9 @@ suite.define(() => {
         .locator(".skill-requirement")
         .getByText("claude / codex / opencode", { exact: true })
         .waitFor();
+      const byline = dialog.locator(".skill-page__byline");
+      expect(await byline.getByText("Ready", { exact: true }).count()).toBe(0);
+      expect(await byline.getByText("Needs setup", { exact: true }).count()).toBe(missing ? 1 : 0);
       if (missing) {
         await installer.click();
         expect((await gateway.waitForRequest("skills.install")).params).toMatchObject({
@@ -121,7 +124,7 @@ suite.define(() => {
         await page.waitForURL(/\/settings\/skills(?:\?|$)/u);
         await expect.poll(() => page.locator(".skill-page").count()).toBe(0);
         await expect
-          .poll(() => page.getByRole("button", { name: "Open Coding Agent details" }).isVisible())
+          .poll(() => page.getByRole("link", { name: "Open Coding Agent details" }).isVisible())
           .toBe(true);
       }
     }),

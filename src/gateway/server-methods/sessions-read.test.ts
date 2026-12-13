@@ -34,7 +34,7 @@ import {
   seedLinearSessionTranscript,
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
-import { agentsHandlers } from "./agents.js";
+import { agentListHandlers } from "./agents-list.js";
 import {
   identifiedClient,
   listSessions,
@@ -135,7 +135,7 @@ async function listAgentsViaRpc(
 ): Promise<AgentsListResult> {
   const { getRuntimeConfig } = await getGatewayConfigModule();
   const respond = vi.fn<RespondFn>();
-  await agentsHandlers["agents.list"]?.({
+  await agentListHandlers["agents.list"]?.({
     req: {} as never,
     params: {},
     respond,

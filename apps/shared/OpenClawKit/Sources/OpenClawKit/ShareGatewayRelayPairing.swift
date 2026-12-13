@@ -25,7 +25,7 @@ extension ShareGatewayRelaySettings {
         operatorGateway: GatewayNodeSession,
         url: URL,
         gatewayStableID: String,
-        sessionBox: WebSocketSessionBox?,
+        sessionBox: @autoclosure @Sendable () -> WebSocketSessionBox?,
         extraHeadersProvider: (@Sendable () async throws -> [String: String])? = nil) async throws
     {
         guard let route = await operatorGateway.currentRoute(ifGatewayID: gatewayStableID),
@@ -76,7 +76,7 @@ extension ShareGatewayRelaySettings {
                 connectOptions: self.connectOptions(
                     gatewayStableID: gatewayStableID,
                     allowStoredDeviceAuth: false),
-                sessionBox: sessionBox,
+                sessionBox: sessionBox(),
                 extraHeadersProvider: extraHeadersProvider,
                 onConnected: {},
                 onDisconnected: { _ in },

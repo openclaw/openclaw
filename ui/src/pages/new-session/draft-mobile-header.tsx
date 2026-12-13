@@ -24,12 +24,10 @@ export function DraftMobileHeader(props: {
   };
   return (
     <ChatPaneMobileHeader
-      active
       title={t("newSession.title")}
       titlePending={false}
       incognito={false}
       navDrawerOpen={props.shell.navDrawerOpen}
-      panelsOpen={false}
       compactActions
       notice={notice()}
       draftControls={

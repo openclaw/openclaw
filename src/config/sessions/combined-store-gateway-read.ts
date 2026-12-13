@@ -29,6 +29,7 @@ import type {
 import { captureMemoryExactSessionReader } from "./session-accessor.memory-exact-read.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
+import { readSessionEntryListing } from "./session-entry-read-pages.js";
 import {
   captureSessionStoreReadCandidates,
   prepareSessionStoreTargetInventory,
@@ -305,12 +306,15 @@ async function loadCombinedSessionStore(
                 projection: "list",
                 env: transferEnv,
               })
-            : await source.readEntries({
-                ...storeTarget,
-                env: transferEnv,
-                projection: prepared.projection,
-                clone: false,
-              });
+            : await readSessionEntryListing(
+                { reader: source, assertCurrent: () => source.assertCurrent() },
+                {
+                  ...storeTarget,
+                  env: transferEnv,
+                  projection: prepared.projection,
+                  clone: false,
+                },
+              );
           return [storeTargetKey(storeTarget), entries] as const;
         }),
       );

@@ -107,7 +107,7 @@ const caps = [GATEWAY_CLIENT_CAPS.TOOL_EVENTS];
 
 The current registry contains `agent-kind`, `approvals`, `exec-approvals`,
 `inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`,
-`task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and
+`session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and
 `usage-refreshing`.
 Advertise only capabilities the client actually implements.
 

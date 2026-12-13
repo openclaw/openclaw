@@ -266,8 +266,8 @@ async function resolveTelegramCommandAuth(params: {
     storeAllowFrom: isGroup ? [] : storeAllowFrom,
     dmPolicy: effectiveDmPolicy,
   });
-  // A DM sender the policy does not admit is ignored, as for ordinary messages (#181955).
-  // Owners and explicit command grants keep the refusal, as do admitted senders (#131408).
+  // A DM sender the policy does not admit is ignored, as for ordinary messages.
+  // Owners and explicit command grants keep the refusal, as do admitted senders.
   const ignoreUnadmittedDmSender =
     !isGroup &&
     !preContextCommandAccess.senderIsOwner &&

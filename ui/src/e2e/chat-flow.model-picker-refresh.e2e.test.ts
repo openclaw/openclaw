@@ -260,6 +260,7 @@ suite.define(() => {
             { type: "toolCall", name: "read", id: runId, arguments: { path: "retry.yaml" } },
           ],
           stopReason: "toolUse",
+          phase: "commentary",
           provider,
           model: id,
           __openclaw: { runId },
@@ -511,7 +512,8 @@ suite.define(() => {
       await expect.poll(() => model.textContent()).toContain("Example B");
       await expect.poll(() => effort.textContent()).toContain("High");
       expect(await gateway.getSessionRow(key)).toMatchObject({
-        model: "example/example-b",
+        model: "example-b",
+        modelProvider: "example",
         thinkingLevel: "high",
         fastMode: true,
       });

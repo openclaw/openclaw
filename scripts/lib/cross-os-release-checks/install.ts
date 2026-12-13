@@ -635,7 +635,7 @@ export function readInstalledMetadata(prefixDir: string) {
   return readInstalledMetadataFromPackageRoot(installedPackageRoot(prefixDir));
 }
 
-function readInstalledMetadataFromPackageRoot(packageRoot: string) {
+export function readInstalledMetadataFromPackageRoot(packageRoot: string) {
   const { packageJson } = readInstalledPackageManifestFromPackageRoot(packageRoot);
   const buildInfoPath = join(packageRoot, "dist", "build-info.json");
   if (!existsSync(buildInfoPath)) {

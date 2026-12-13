@@ -223,7 +223,9 @@ it("prepares the model key as a search key only while chat uses DeepSeek's API",
 it("does not select or contact a disabled DeepSeek plugin", async () => {
   const config = searchConfig({ enabled: false });
   expect(await hasUsableWebSearchProvider({ config, agentDir: state.agentDir() })).toBe(false);
-  await expect(execute({}, config)).rejects.toThrow("no provider is available");
+  await expect(execute({}, config)).rejects.toThrow(
+    'web_search provider "deepseek" is selected, but its plugin is disabled or not loaded.',
+  );
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

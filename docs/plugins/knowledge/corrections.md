@@ -23,8 +23,15 @@ agent, or use the `knowledge-correct` skill.
 - `requestId`, the exact target `id`, `expectedRevision`, `expectedHash`, and a
   nonblank `reason`;
 - the current `expectedOntologyFingerprint` and an optional `expectedVaultId`;
-- a complete `replacement` of the same kind: `{kind: "claim", ...}` or
-  `{kind: "relationship", ...}`, validated like a create.
+- a same-kind `replacement`. For a claim date change, send
+  `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge reads the authored
+  body, writable assertion fields and citations from the fenced claim. To
+  change the citations too, supply their complete `evidence` array. Supplied
+  evidence uses full SHA-256 digests.
+- For any other change, supply the complete claim or relationship replacement
+  using its create fields.
+
+Claim replacements share the original claim’s directory so relative Markdown links keep their targets.
 
 The target must be a valid active (or expired) claim or explicit relationship.
 The replacement cannot depend on the original or its dependents. New evidence
@@ -33,7 +40,7 @@ never supersedes anything automatically.
 The original keeps its content and evidence and gets a new revision with
 `lifecycle: superseded`, `superseded_by`, and `lifecycle_change: {reason, at,
 actor, request_id}`. The replacement is a new record at revision 1 with
-`supersedes`. Both changes publish in one journal entry with one receipt.
+`supersedes`. Both changes publish in one journal entry with one receipt. For example, when you explicitly lift a saved hold, the agent should correct that task’s hold using your all-clear as evidence. If the lift is already saved, supersede the hold by the existing lift instead. Other tasks’ holds stay active.
 
 Pages are not corrected this way. Edit page prose with a revision-fenced
 `knowledge_save_page` or `knowledge_edit_body`.
@@ -60,7 +67,7 @@ written:
 - `knowledge_supersede` takes `requestId`, a nonblank `reason`, an optional
   `expectedVaultId`, `by: {id, expectedRevision, expectedHash}` (the claim that
   replaces them), and `superseded`: 1 to 25 `{id, expectedRevision,
-  expectedHash}` fences of the earlier claims.
+  expectedHash}` fences of the earlier claims. Use the lift receipt’s record ID for `by.id`, not its `requestId`. Supersession is a new write and needs its own request ID.
 - `by` must be a current claim in the caller's scope: active, not expired, and
   not hidden by an unavailable dependency. Each earlier claim must be an active
   claim, listed once, other than `by`, and share at least one linked page
@@ -135,12 +142,11 @@ or a source states it), merge them instead of correcting each claim:
 - Chains resolve up to 8 hops to an active page. Cycles, dead ends, and longer
   chains are invalid, and records that name them are hidden.
 
-`knowledge_unmerge` restores the merged page and removes what the merge added to
-the survivor, keeping values edited since. A body or title written during the
-merge is not reverted.
+Use `undo: true` with a new request ID, reason and fresh fences for both pages to restore the absorbed page.
+Undo removes what the merge added, but keeps later edits and does not revert a title or body.
 
-`knowledge_diagnostics` reports `mergeCandidates`: pages of one type that share a
-namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or
+`knowledge_status({view: "diagnostics"})` reports `mergeCandidates`: pages of one
+type that share a namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or
 an exact normalized title (weak). Confirm identity before merging; never merge on
 name similarity alone. Automatic merging, merging claims or relationships, and
 merging across types are not supported.

@@ -307,6 +307,16 @@ export function createPage(options: PageOptions = {}) {
     ensureConfigLoaded,
     setPhase: (phase: ApplicationGatewaySnapshot["phase"]) =>
       source.publish({ ...source.gateway.snapshot, phase }),
+    setRecoveryScope: (recoveryScope: string) => {
+      const snapshot = source.gateway.snapshot;
+      if (!snapshot.hello?.auth) {
+        throw new Error("Expected a connected Gateway");
+      }
+      source.publish({
+        ...snapshot,
+        hello: { ...snapshot.hello, auth: { ...snapshot.hello.auth, recoveryScope } },
+      });
+    },
     setTemplatesEnabled: (enabled: boolean) => {
       runtimeConfig.state.configSnapshot.sourceConfig.gateway.controlUi.experimental.templates =
         enabled;

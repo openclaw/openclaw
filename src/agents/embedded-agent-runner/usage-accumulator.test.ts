@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildRunToolSummary,
   createUsageAccumulator,
   mergeAttemptRunStatsIntoAccumulator,
+  mergeAttemptToolSummaryIntoAccumulator,
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "./usage-accumulator.js";
@@ -131,6 +133,46 @@ describe("usage-accumulator", () => {
     });
     expect(acc.assistantTurns).toBe(4);
     expect(acc.bridgeCalls).toEqual({ search: 1, describe: 3, call: 7 });
+  });
+
+  it("accumulates tool terminals across retries and retains only the terminal error", () => {
+    const acc = createUsageAccumulator();
+    mergeAttemptToolSummaryIntoAccumulator(acc, {
+      calls: 2,
+      tools: ["read", "exec"],
+      failures: 1,
+      unresolvedError: { toolName: "exec" },
+    });
+    const terminal = {
+      calls: 3,
+      tools: ["exec", " edit ", "read"],
+      failures: 2,
+      unresolvedError: { toolName: "edit" },
+    };
+    mergeAttemptToolSummaryIntoAccumulator(acc, terminal);
+
+    const accumulated = acc.toolSummary;
+    mergeAttemptToolSummaryIntoAccumulator(acc, undefined);
+    expect(acc.toolSummary).toBe(accumulated);
+
+    const totals = { calls: 5, tools: ["read", "exec", "edit"], failures: 3 };
+    expect(acc.toolSummary).toStrictEqual(totals);
+    expect(buildRunToolSummary(acc, undefined)).toStrictEqual(totals);
+    expect(buildRunToolSummary(acc, terminal)).toStrictEqual({
+      ...totals,
+      unresolvedError: { toolName: "edit" },
+    });
+    const terminalWithoutError = { ...terminal, unresolvedError: undefined };
+    expect(buildRunToolSummary(acc, terminalWithoutError)).toStrictEqual(totals);
+  });
+
+  it("returns the terminal summary unchanged when no tools have been accumulated", () => {
+    const acc = createUsageAccumulator();
+    const terminal = { calls: 1, tools: ["read"] };
+    mergeAttemptToolSummaryIntoAccumulator(acc, undefined);
+    expect(acc).not.toHaveProperty("toolSummary");
+    expect(buildRunToolSummary(acc, terminal)).toBe(terminal);
+    expect(buildRunToolSummary(acc, undefined)).toBeUndefined();
   });
 
   it("preserves reported zero cache counters across attempt and run totals", () => {

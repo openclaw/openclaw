@@ -463,3 +463,15 @@ export class DraftPreferenceState {
     }
   }
 }
+
+/** Initialize the shared preference writer on Chat's first confirmed access-program change. */
+export function rememberChatAccessProgram(
+  owner: { accessPreferences?: DraftPreferenceState },
+  context: ApplicationContext,
+  agentId: string,
+  program: NonNullable<NewSessionPreference["cyberAccessProgram"]>,
+) {
+  const preferences = (owner.accessPreferences ??= DraftPreferenceState.forChat(context));
+  preferences.synchronize();
+  return preferences.persistPreference(agentId, undefined, { cyberAccessProgram: program });
+}

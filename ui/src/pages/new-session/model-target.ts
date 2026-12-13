@@ -10,7 +10,7 @@ import type {
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { resolveDaybreakAccessProgram } from "../../lib/chat/daybreak-access-program.ts";
+import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
 import {
   buildQualifiedChatModelValue,
   normalizeChatModelProviderId,
@@ -63,11 +63,19 @@ export function resolveDraftDefaultModelTarget(params: {
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
 }) {
   const { agent, defaults, catalog, modelSelectionPolicy: policy } = params;
-  return resolveDraftModelTarget(
-    policy?.restricted ? policy.defaultModel : (agent?.model?.primary ?? defaults?.model),
-    policy?.restricted || agent?.model?.primary ? undefined : defaults?.modelProvider,
-    catalog,
-  );
+  const model = policy?.restricted
+    ? policy.defaultModel
+    : (agent?.model?.primary ?? defaults?.model);
+  const provider =
+    policy?.restricted || agent?.model?.primary ? undefined : defaults?.modelProvider;
+  if (provider && model && !model.includes("/")) {
+    return resolveDraftModelTarget(
+      buildQualifiedChatModelValue(model, provider),
+      undefined,
+      catalog,
+    );
+  }
+  return resolveDraftModelTarget(model, provider, catalog);
 }
 
 export function resolveDraftAccessProgram(
@@ -81,11 +89,8 @@ export function resolveDraftAccessProgram(
     resolveDraftModelTarget(params.model, undefined, params.catalog, params.agentRuntime) ??
     resolveDraftDefaultModelTarget(params);
   const selected = params.requested ?? target?.entry?.cyberAccessProgramDefault;
-  const { locked, program } = resolveDaybreakAccessProgram(
-    target?.entry?.availableAccessPrograms?.cyber,
-    selected,
-  );
-  return locked ? program : selected;
+  const programs = target?.entry?.availableAccessPrograms?.cyber;
+  return resolveDaybreakModelSwitch(programs, selected, selected) ?? selected;
 }
 
 export function resolveDraftModelControls(params: {

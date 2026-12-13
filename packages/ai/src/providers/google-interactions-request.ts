@@ -10,7 +10,7 @@ import {
 } from "../provider-types.js";
 import type { Model, ModelRequestHeaders } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
   buildGoogleInteractionsSimpleThinking,
   type GoogleApiType,
@@ -28,6 +28,7 @@ let packageVersionMemo: string | undefined;
 export function resolveGoogleApiClientHeaders(params: {
   baseUrl: string;
   model: Model;
+  perUserQuota?: boolean;
 }): ModelRequestHeaders {
   const hostHeaders = getAiTransportHost().resolveProviderRequestHeaders({
     provider: "google",
@@ -35,14 +36,12 @@ export function resolveGoogleApiClientHeaders(params: {
     baseUrl: params.baseUrl,
     model: params.model,
   });
-  if (hostHeaders?.["x-goog-api-client"]) {
-    return hostHeaders;
-  }
+  const version = (packageVersionMemo ||=
+    (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) || packageManifest.version);
   return {
     ...hostHeaders,
-    "x-goog-api-client": `openclaw/${(packageVersionMemo ||=
-      (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) ||
-      packageManifest.version)}`,
+    "x-goog-api-client": hostHeaders?.["x-goog-api-client"] ?? `openclaw/${version}`,
+    ...(params.perUserQuota ? { "User-Agent": `openclaw/${version}` } : {}),
   };
 }
 
@@ -151,7 +150,7 @@ function convertMessages<T extends GoogleApiType>(
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
-            : { type: "text", text: sanitizeSurrogates(item.text) },
+            : { type: "text", text: sanitizeSurrogates(item.text) || " " },
         ),
         is_error: message.isError,
       });
@@ -248,6 +247,7 @@ export function normalizeGoogleInteractionsToolChoice(
 
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
+    perUserQuota?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -294,22 +294,25 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  const input = convertMessages(
+    { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
+    context,
+    videoSlots,
+  );
+  const prompt = context.systemPrompt
+    ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt)
+    : undefined;
+  const relocation = prompt?.relocation;
+  if (relocation) {
+    input.unshift({
+      type: "user_input",
+      content: [{ type: "text", text: relocation.relocatable }],
+    });
+  }
   return {
     model: model.id,
-    // Video admission follows the provider-normalized input (official AI Studio
-    // Flash models), not the canonical text/image model input.
-    input: convertMessages(
-      { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
-      context,
-      videoSlots,
-    ),
-    ...(context.systemPrompt
-      ? {
-          system_instruction: sanitizeSurrogates(
-            stripSystemPromptCacheBoundary(context.systemPrompt),
-          ),
-        }
-      : {}),
+    input,
+    ...(prompt ? { system_instruction: relocation?.remainingPrompt ?? prompt.instructions } : {}),
     ...(tools && tools.length > 0 ? { tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
     store: false,

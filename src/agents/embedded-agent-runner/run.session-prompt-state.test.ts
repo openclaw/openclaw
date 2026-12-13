@@ -10,6 +10,11 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
@@ -32,23 +37,20 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../tool-outcome-instructions.js";
 import { acceptCompactionSuccessor } from "./compaction-successor.js";
 import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { claimAgentSessionWriter } from "./run/session-bootstrap.js";
 import { createEmbeddedRunSessionPromptState } from "./run/session-prompt-state.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
-import {
-  compactionAssistantFixture,
-  makeTerminalInput,
-  textAssistant,
-} from "./run/terminal-resolution.test-support.js";
+import { makeTerminalInput, textAssistant } from "./run/terminal-resolution.test-support.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 
 const assertActive = () => {};
 
 const CONTINUE_FROM_TRANSCRIPT_PROMPT =
   "Continue the current task from the existing transcript, preserving completed work and the user's constraints. Use recorded tool results to determine what completed. Before retrying an action with an unknown outcome, inspect its state. If the recorded results already satisfy the remaining request, report them without additional tool calls. Do not restart the task or repeat completed actions.";
-const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} If a tool failed, say so; never claim completion or success.`;
+const CONTINUE_AFTER_TOOL_FAILURE_PROMPT = `${CONTINUE_FROM_TRANSCRIPT_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`;
 
 const BASE_RUN_PARAMS = {
   admittedRunContext: createTestAdmittedRunContext("run-1"),
@@ -146,8 +148,17 @@ async function recordedState(overrides: Partial<UserTurnTranscriptRecorder> = {}
   );
 }
 
-function expectInternalPrompt(state: PromptState, override: string) {
-  expect(state.activePrompt).toEqual({ override, persisted: true, internal: true });
+function expectInternalPrompt(
+  state: PromptState,
+  override: string,
+  includeToolFailureInstruction?: true,
+) {
+  expect(state.activePrompt).toEqual({
+    override,
+    persisted: true,
+    internal: true,
+    ...(includeToolFailureInstruction ? { includeToolFailureInstruction } : {}),
+  });
   expect(state.suppressNextUserMessagePersistence).toBe(true);
 }
 
@@ -423,10 +434,7 @@ describe("embedded run session prompt state", () => {
   it("retains compaction continuation across reasoning and empty retries", async () => {
     await using state = await createState();
     const retryState = createEmbeddedRunTerminalRetryState();
-    const compactionAssistant = compactionAssistantFixture("cmp-shared-state");
-    await expect(retryAssistant(state, compactionAssistant, retryState)).resolves.toEqual({
-      action: "retry",
-    });
+    state.activateCompactionContinuation("Continue from the compacted transcript.");
 
     const reasoningAssistant = buildEmbeddedRunnerAssistant({
       content: [
@@ -512,12 +520,28 @@ describe("embedded run session prompt state", () => {
     }
   });
 
+  it("keeps failed-tool guidance and clears the pending repetition hint on compaction", async () => {
+    await using state = await createState();
+    state.continueFromCurrentTranscript({
+      unsettledTail: true,
+      includeToolFailureInstruction: true,
+      afterRepetition: true,
+    });
+    expect(state.activePrompt.override).toBe(CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    expect(state.activePrompt.afterRepetition).toBe(true);
+    state.continueFromCurrentTranscript({ unsettledTail: true, afterRepetition: true });
+    state.activateCompactionContinuation("Continue after compaction.");
+    expect(state.activePrompt.afterRepetition).toBeUndefined();
+  });
+
   it("adds failed-tool guidance to current-transcript continuation", async () => {
     await using state = await createState();
 
     state.continueFromCurrentTranscript({ includeToolFailureInstruction: true });
 
-    expectInternalPrompt(state, CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    await state.prepareCompactedTranscriptRetry(() => {});
+    state.continueFromCurrentTranscript();
+    expectInternalPrompt(state, CONTINUE_AFTER_TOOL_FAILURE_PROMPT, true);
   });
 
   it.each([
@@ -553,6 +577,69 @@ describe("embedded run session prompt state", () => {
     },
   );
 
+  it.each([
+    ["replays a persisted keyed turn in place", "handoff:user", false, true],
+    ["continues an unkeyed turn by internal prompt", undefined, false, false],
+    ["continues a turn whose tail holds partial output", "handoff:user", true, false],
+    [
+      "retains failed-tool guidance on a keyed turn",
+      "handoff:user",
+      false,
+      "with_tool_failure_instruction",
+    ],
+  ] as const)(
+    "starts a fallback candidate in continuation mode after a settled handoff: %s",
+    async (_case, key, unsettledTail, replays) => {
+      const runId = `run-handoff-${randomUUID()}`;
+      registerAgentRunContext(runId, {});
+      // The handing-off candidate records the fact on the run's live context.
+      expectDefined(getAgentRunContext(runId), "run context").transcriptContinuation = {
+        unsettledTail,
+        includeToolFailureInstruction: replays === "with_tool_failure_instruction",
+      };
+      try {
+        const message = { ...makeUserMessage(), ...(key ? { idempotencyKey: key } : {}) };
+        // The earlier candidate persisted the user turn, so this candidate suppresses it.
+        await using state = await createState({
+          runId,
+          suppressNextUserMessagePersistence: true,
+          userTurnTranscriptRecorder: createRecorder({ message, hasPersisted: vi.fn(() => true) }),
+        });
+        expect(state.activePrompt).toEqual(
+          replays
+            ? {
+                override: undefined,
+                persisted: true,
+                internal: false,
+                replayCurrentTranscript: replays,
+                ...(replays === "with_tool_failure_instruction"
+                  ? { includeToolFailureInstruction: true }
+                  : {}),
+              }
+            : { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, persisted: true, internal: true },
+        );
+        expect(state.suppressNextUserMessagePersistence).toBe(true);
+      } finally {
+        clearAgentRunContext(runId);
+      }
+    },
+  );
+
+  it("submits the request normally when no earlier candidate handed off the turn", async () => {
+    const runId = `run-handoff-${randomUUID()}`;
+    registerAgentRunContext(runId, {});
+    try {
+      await using state = await createState({ runId });
+      expect(state.activePrompt).toEqual({
+        override: undefined,
+        persisted: false,
+        internal: false,
+      });
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
+
   it("keeps the original prompt for a raw model run retry", async () => {
     await using state = await createState({ promptMode: "none" });
 
@@ -563,7 +650,7 @@ describe("embedded run session prompt state", () => {
     expect(state.activePrompt.internal).toBe(false);
   });
 
-  it("persists before_agent_run block markers through the blocked path", async () => {
+  it("acknowledges the already persisted policy refusal without writing it again", async () => {
     const blockedMessage = {
       ...makeUserMessage("[blocked by before_agent_run]"),
       __openclaw: {
@@ -573,19 +660,15 @@ describe("embedded run session prompt state", () => {
         },
       },
     };
-    const persistApproved = vi.fn(async () => undefined);
-    const persistBlocked = vi.fn(async () => persisted(blockedMessage, "msg-user-blocked"));
-    await using state = await recordedState({ persistApproved, persistBlocked });
+    await using state = await recordedState();
     const { recorder, persistedCallback } = state;
 
     state.onUserMessagePersisted(blockedMessage);
     await state.waitForCurrentUserMessagePersistence();
 
-    expect(persistApproved).not.toHaveBeenCalled();
-    expect(persistBlocked).toHaveBeenCalledWith(blockedMessage);
-    expect(recorder.markRuntimePersistencePending).toHaveBeenCalledOnce();
-    expect(recorder.markBlocked).not.toHaveBeenCalled();
-    expect(recorder.markRuntimePersisted).not.toHaveBeenCalled();
+    expect(recorder.persistApproved).not.toHaveBeenCalled();
+    expect(recorder.persistBlocked).not.toHaveBeenCalled();
+    expect(recorder.markBlocked).toHaveBeenCalledOnce();
     expect(persistedCallback).toHaveBeenCalledWith(blockedMessage);
     expect(state.activePrompt.persisted).toBe(true);
   });

@@ -1,5 +1,5 @@
 // This owner propagates UTF-8 refusals and preserves bytes; the shared CLI owns
-// rendering, JSON envelopes, and exit codes (#168850, toPluginCommandFailure).
+// rendering, JSON envelopes, and exit codes (toPluginCommandFailure).
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";

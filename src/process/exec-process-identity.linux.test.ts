@@ -142,8 +142,9 @@ describe.skipIf(process.platform !== "linux")("scoped command process identity",
       });
       const settled = vi.fn();
       const released = vi.fn();
+      // The root's exit closes stdin. Keep the descendant alive until process-group cleanup.
       const descendant =
-        "process.on('SIGTERM',()=>{});process.stdin.resume();process.stdout.write('ready\\n')";
+        "process.on('SIGTERM',()=>{});setInterval(()=>{},60000);process.stdout.write('ready\\n')";
       const script = [
         "process.on('SIGUSR2',()=>process.exit(0))",
         "process.stdin.on('data',()=>{process.stdout.write('input\\n');process.exit(0)})",

@@ -21,6 +21,7 @@ const OPERATOR_COMMANDS = [
 ] as const;
 
 export type McpViewProps = {
+  linkedSetting?: string | null;
   /** Schema editor for what is not one server's; it owns autosave status and the restart banner. */
   editor: JSX.Element;
   renderServerEditor?: McpServerEditorRenderer;
@@ -30,18 +31,23 @@ export function Mcp(props: McpViewProps) {
   return (
     <section class="mcp-page">
       <SettingsPage>
-        <McpServersCard docsUrl={MCP_DOCS_URL} renderEditor={props.renderServerEditor} />
+        <McpServersCard
+          docsUrl={MCP_DOCS_URL}
+          linkedSetting={props.linkedSetting}
+          renderEditor={props.renderServerEditor}
+        />
       </SettingsPage>
       {props.editor}
       <SettingsPage>
         <SettingsDisclosure
+          setting="mcpPage.operatorCommands"
           class="mcp-page__commands"
           title={t("mcpPage.operatorCommands")}
           description={t("mcpPage.operatorCommandsHint")}
         >
           <For each={OPERATOR_COMMANDS}>
             {(command) => (
-              <div class="settings-row mcp-command">
+              <div class="settings-row mcp-command" data-settings-info>
                 <code>{command}</code>
                 <CopyButton text={command} idleLabel={t("common.copy")} iconFeedback />
               </div>

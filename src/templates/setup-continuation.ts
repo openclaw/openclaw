@@ -86,6 +86,7 @@ export async function continueTemplateSetup(
     }
     return undefined;
   }
+  input.onSetupResumed?.(agentId);
   try {
     // Hold the existing agent lease through source completion. A concurrent Retry
     // cannot start another setup while the first still owns tools or publication.

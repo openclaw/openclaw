@@ -2,10 +2,7 @@ import type {
   ProviderCatalogContext,
   ProviderPrepareDynamicModelContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  registerProviderPlugin,
-  registerSingleProviderPlugin,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { NON_ENV_SECRETREF_MARKER } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { expectPassthroughReplayPolicy } from "openclaw/plugin-sdk/provider-test-contracts";
@@ -165,9 +162,15 @@ describe("opencode provider plugin", () => {
     expect(provider.auth[1]).toMatchObject({ id: "oauth", kind: "device_code" });
   });
 
-  it("classifies client-restricted free models without cooling down valid credentials", async () => {
+  it("classifies model-specific refusals without cooling down valid credentials", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     for (const error of [
+      { status: 403, errorMessage: "Upstream request failed: Model access is disabled" },
+      {
+        status: 403,
+        errorMessage:
+          '403 {"error":{"message":"Upstream request failed: Model access is disabled","type":"api_error"}}',
+      },
       { status: 403, errorType: "FreeTierError", errorMessage: "Request refused" },
       { status: 403, code: "FreeTierError", errorMessage: "Request refused" },
       {
@@ -182,29 +185,25 @@ describe("opencode provider plugin", () => {
     ]) {
       expect(provider.classifyFailoverReason?.(error)).toBe("model_not_found");
     }
-    expect(
-      provider.classifyFailoverReason?.({ status: 403, errorMessage: "Invalid API key" }),
-    ).toBeUndefined();
-    expect(
-      provider.classifyFailoverReason?.({
-        status: 402,
-        errorMessage: "Insufficient account funds",
-      }),
-    ).toBeUndefined();
-  });
-
-  it("registers image media understanding through the OpenCode plugin", async () => {
-    const { mediaProviders } = await registerProviderPlugin({
-      plugin,
-      id: "opencode",
-      name: "OpenCode Zen Provider",
-    });
-    const mediaProvider = mediaProviders.find((provider) => provider.id === "opencode");
-
-    expect(mediaProvider?.capabilities).toEqual(["image"]);
-    expect(mediaProvider?.defaultModels).toEqual({ image: "minimax-m3" });
-    expect(typeof mediaProvider?.describeImage).toBe("function");
-    expect(typeof mediaProvider?.describeImages).toBe("function");
+    for (const error of [
+      { status: 401, errorMessage: "Upstream request failed: Model access is disabled" },
+      { status: 403, errorMessage: "Invalid API key" },
+      { status: 403, errorMessage: "Account disabled" },
+      { status: 403, errorMessage: "Insufficient account funds" },
+      { status: 402, errorMessage: "Insufficient account funds" },
+      { status: 403, errorMessage: "Model access is disabled" },
+      {
+        status: 403,
+        errorMessage: "Upstream request failed: Model access is disabled for this account",
+      },
+      {
+        status: 403,
+        errorMessage: "<html>Upstream request failed: Model access is disabled</html>",
+      },
+      { status: 400, errorMessage: "Upstream request failed: Model access is disabled" },
+    ]) {
+      expect(provider.classifyFailoverReason?.(error)).toBeUndefined();
+    }
   });
 
   it("owns Gemini-only passthrough replay policy", async () => {

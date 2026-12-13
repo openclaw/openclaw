@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { codexBuildSymbol } from "../build-state.js";
 import { observeCodexCatalogClient } from "../session-catalog-events.js";
@@ -94,12 +95,6 @@ export {
   retireSharedCodexAppServerClientIfCurrent,
   retainSharedCodexAppServerClientByInstanceId,
 } from "./shared-client-lifecycle.js";
-// Keep disposal preloaded and build-scoped: shutdown must close the old clients
-// even if another module copy has loaded replacement code.
-const SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER = codexBuildSymbol(
-  "openclaw.codexAppServerClientDisposer",
-);
-
 type CodexAppServerClientStartupOptions = Omit<
   Awaited<ReturnType<typeof resolveCodexAppServerClientStartContext>>,
   "usesNativeAuth" | "authProfileId"
@@ -493,18 +488,13 @@ async function acquireSharedCodexAppServerClient(
       startedCallback(entry.client);
     }
   }
-  const stopStartedClientNotifications = () => {
-    if (startedCallback) {
-      entry.onStartedClientCallbacks.delete(startedCallback);
-    }
-  };
   const startup =
     entry.startup ??
     (entry.startup = createSharedCodexAppServerClientStartup({
       ...startContext,
       lifetime,
       entry,
-      onManagedFallback: (fallback) => rekeySharedClientEntry(entry, keyFor(fallback)),
+      onManagedFallback: rekeySharedClientEntry.bind(undefined, entry, keyFor),
       authProfileId: usesNativeAuth || preparedAuth?.kind === "api-key" ? null : authProfileId,
       runtimeArtifactMode,
       expectedRuntimeArtifact: options?.expectedRuntimeArtifact,
@@ -553,7 +543,9 @@ async function acquireSharedCodexAppServerClient(
     }
     throw error;
   } finally {
-    stopStartedClientNotifications();
+    if (startedCallback) {
+      entry.onStartedClientCallbacks.delete(startedCallback);
+    }
     releasePendingAcquire();
   }
 }
@@ -1071,10 +1063,10 @@ export async function clearSharedCodexAppServerClientAndWait(
   }
 }
 
-(
-  globalThis as typeof globalThis & {
-    [SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER]?: () => Promise<void>;
-  }
-)[SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER] = clearSharedCodexAppServerClientAndWait;
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+// Keep the harness retirement callback build-scoped, and let Gateway shutdown
+// drain clients even when no Codex harness was registered.
+resolveGlobalSingleton(
+  codexBuildSymbol("openclaw.codexAppServerClientDisposer"),
+  () => clearSharedCodexAppServerClientAndWait,
+  (dispose) => dispose(),
+);

@@ -7,9 +7,9 @@ import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.
 import { refreshMcpCatalog, snapshotMcpTools } from "./agent-bundle-mcp-recovery.test-support.js";
 import type { BundleMcpToolRuntime } from "./agent-bundle-mcp-types.js";
 
-it.for([false, true])(
-  "keeps a subagent's first-send snapshot while refresh is held (changed=%s)",
-  async (changed, { signal }) => {
+it.for(["none", "name", "schema"] as const)(
+  "keeps a subagent's first-send snapshot while refresh is held (change=%s)",
+  async (change, { signal }) => {
     const scheduler = createTestGatewayScheduler();
     const manager = createSessionMcpRuntimeManager({ scheduler });
     const refreshing = createDeferred();
@@ -17,6 +17,7 @@ it.for([false, true])(
     let lists = 0;
     const serverOptions = {
       toolName: "probe",
+      inputSchema: { type: "object" as const, properties: { query: { type: "string" } } },
       text: () => "called",
       async onList() {
         if (++lists > 1) {
@@ -40,7 +41,7 @@ it.for([false, true])(
         await manager.acquire({ ...config, sessionId: "parent" }),
       );
       expect(initial.bytes).toContain("fixture__probe");
-      if (changed) {
+      if (change === "name") {
         await manager.reloadConfig({ cfg: config.cfg });
       }
       const acquired = await manager.acquire({
@@ -55,16 +56,25 @@ it.for([false, true])(
       expect(prepared?.tools.map((tool) => tool.name)).toEqual(["fixture__probe"]);
       expect(prepared?.diagnostics).toBeUndefined();
       const refreshed = refreshMcpCatalog(acquired.runtime, signal);
-      serverOptions.toolName = changed ? "updated_probe" : "probe";
+      if (change === "name") {
+        serverOptions.toolName = "updated_probe";
+      } else if (change === "schema") {
+        serverOptions.inputSchema.properties.query.type = "integer";
+      }
       release.resolve();
       await refreshed;
       expect(lists).toBe(2);
       const next = await snapshotMcpTools({ runtime: acquired.runtime });
-      if (changed) {
+      if (change === "name") {
         expect(next.bytes).toContain("fixture__updated_probe");
         expect(prepared?.tools.map((tool) => tool.name)).toEqual(["fixture__probe"]);
+      } else if (change === "schema") {
+        expect(next.bytes).toContain('"query":{"type":"integer"}');
+        expect(prepared?.tools[0]?.parameters).toBe(initial.schemas[0]);
+        expect(initial.bytes).toContain('"query":{"type":"string"}');
       } else {
         expect(next.bytes).toBe(initial.bytes);
+        expect(next.schemas[0]).toBe(initial.schemas[0]);
       }
       await expect(
         acquired.runtime.callTool("fixture", serverOptions.toolName, {}),
@@ -181,6 +191,8 @@ it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     preparing = materializeBundleMcpToolsForRun(acquired);
     await listed.promise;
+    // Let the healthy listing finish before advancing the hung server's deadline.
+    await acquired.runtime.listTools!("healthy");
     await vi.advanceTimersByTimeAsync(10_000);
     const prepared = await preparing;
     expect(prepared.tools.map((tool) => tool.name)).toEqual(["healthy__probe"]);

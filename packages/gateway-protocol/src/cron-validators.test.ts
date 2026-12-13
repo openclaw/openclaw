@@ -69,6 +69,15 @@ describe("cron protocol validators", () => {
     },
   );
 
+  it.each([{ declarationKey: "brief" }, { owner: { agentId: "ops" } }])(
+    "keeps add-only %j out of update patches",
+    (fields) => {
+      expect(isAdd(add(fields))).toBe(true);
+      checkUpdate(fields).toBe(false);
+      expect(formatValidationErrors(isUpdate.errors)).toContain("unexpected property");
+    },
+  );
+
   it.each([
     ["schedule", {}, ["stream", "every"]],
     ["schedule", { kind: "not-a-schedule" }, ["stream", "every"]],

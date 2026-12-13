@@ -12,6 +12,7 @@ import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-tes
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TLON_PENDING_APPROVAL_LIMIT, type PendingApproval } from "../settings.js";
 import { useTlonMonitorFixture } from "./monitor.test-harness.js";
@@ -774,10 +775,13 @@ describe("monitorTlonProvider shutdown", () => {
     expect(outcome).toBe("settled");
   });
 
-  it("streams deeply nested poison and capped messages over real HTTP SSE through production handlers and recovers on the next messages", async () => {
+  it("streams deeply nested poison and capped messages over real HTTP SSE through production handlers and recovers on the next messages", async ({
+    signal,
+  }) => {
     const createdDir = await fs.mkdtemp(join(os.tmpdir(), "tlon-live-stream-"));
     const stateDir = await fs.realpath(createdDir);
     const controller = new AbortController();
+    const firstAck = Promise.withResolvers<number>();
     const ackedEventIds: number[] = [];
     const subscriptionsByApp = new Map<string, number>();
     let stream: ServerResponse | undefined;
@@ -819,6 +823,7 @@ describe("monitorTlonProvider shutdown", () => {
             }
             if (item.action === "ack" && typeof item["event-id"] === "number") {
               ackedEventIds.push(item["event-id"]);
+              firstAck.resolve(item["event-id"]);
             }
           }
           res.writeHead(204);
@@ -917,7 +922,7 @@ describe("monitorTlonProvider shutdown", () => {
       // 1) Event 25: 100,000-level channel message (parses over SSE, overflows JSON.stringify in durable ingress).
       const unserializableGroupJson = `{"nest":"chat/~zod/general","response":{"post":{"id":"msg-poison-100k","r-post":{"set":{"essay":{"author":"~nec","content":${buildNestedInlineJson(100_000, "x")},"sent":1700000000001}}}}}}`;
       stream.write(`id: 25\ndata: {"id":${channelsSubId},"json":${unserializableGroupJson}}\n\n`);
-      await vi.waitFor(() => expect(ackedEventIds).toContain(25), { timeout: 2_000 });
+      expect(await withinTest(firstAck.promise, signal)).toBe(25);
 
       // 2) Event 26: 2,000-level channel message mentioning ~zod (serializes durably, exercises bounded extractor in handleChannelsFirehose).
       const deepGroupJson = `{"nest":"chat/~zod/general","response":{"post":{"id":"msg-deep-group-2k","r-post":{"set":{"essay":{"author":"~nec","content":${buildNestedInlineJson(2_000, "deep", "~zod group after deep")},"sent":1700000000002}}}}}}`;

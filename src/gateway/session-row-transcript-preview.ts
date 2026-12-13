@@ -2,6 +2,8 @@ import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-c
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionRow } from "../../packages/gateway-protocol/src/index.js";
 import { isHeartbeatAcknowledgementText } from "../auto-reply/heartbeat.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { readSessionTranscriptFailureRunId } from "../sessions/transcript-events.js";
 import {
   isSessionTranscriptTerminalModel,
   readSessionTranscriptTerminalModel,
@@ -10,6 +12,29 @@ import {
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 
 export const SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES = 64 * 1024;
+
+/** A settled naming failure shows its first message until the session is named. */
+export function needsSessionRowFallbackTitle(
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">,
+) {
+  return Boolean(entry.titleFallbackReady && !entry.displayName && !entry.label);
+}
+
+/** Display rows owe transcript facts their exact read derives on a cache miss. */
+export function owesSessionRowTranscriptFacts(facts: {
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">;
+  transcriptPreview?: unknown;
+  transcriptHasMessages?: boolean;
+  transcriptAssistantMessage?: SessionRowAssistantMessageFact;
+  fallbackTitle?: string | null;
+}) {
+  return (
+    facts.transcriptPreview === undefined ||
+    facts.transcriptHasMessages === undefined ||
+    facts.transcriptAssistantMessage === "unknown" ||
+    (facts.fallbackTitle === undefined && needsSessionRowFallbackTitle(facts.entry))
+  );
+}
 export const SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES = 256 * 1024;
 
 export type SessionRowAssistantMessage = NonNullable<SessionRow["lastAssistantMessage"]>;
@@ -32,11 +57,11 @@ export function projectSessionRowAssistantMessage(
   event: unknown,
   text: string,
 ): SessionRowAssistantMessage | null {
-  if (!isRecord(event) || !isRecord(event.message)) {
+  if (!isRecord(event)) {
     return null;
   }
   const timestamp =
-    parseDateFirstTimestampMs(event.message.timestamp) ??
+    (isRecord(event.message) ? parseDateFirstTimestampMs(event.message.timestamp) : undefined) ??
     parseDateFirstTimestampMs(event.timestamp);
   return timestamp === undefined
     ? null
@@ -59,25 +84,44 @@ export const EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION = {
   indexedSeq: null,
 } as const satisfies SessionRowTranscriptProjection;
 
+export function sessionRowPreviewMessage(event: unknown): unknown {
+  if (!isRecord(event) || event.type === "session") {
+    return undefined;
+  }
+  // Only the lifecycle owner's visible notice supersedes the attempted reply. Its
+  // diagnostic details and the contents of the preceding text are not preview input.
+  if (
+    event.type === "custom_message" &&
+    event.display === true &&
+    typeof event.content === "string" &&
+    readSessionTranscriptFailureRunId(event)
+  ) {
+    return { role: "assistant", content: event.content, display: true };
+  }
+  return event.message;
+}
+
 /** Undefined needs a bounded tail lookup; a complete projection can include empty fields. */
 export function projectSessionRowTranscriptFields(
   event: unknown,
+  message: unknown,
   serializedBytes: number,
   indexedSeq: number,
   previousAssistantMessage: SessionRowAssistantMessageUpdate,
+  markerFacts: Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel"> | undefined,
 ): SessionRowTranscriptProjection | undefined {
-  if (!isRecord(event) || event.type === "session" || !event.message) {
+  if (!message || (isRecord(event) && event.type === "custom_message" && !markerFacts)) {
     return undefined;
   }
   const projected =
     serializedBytes <= SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES
-      ? projectSessionDisplayMessage(event.message, { flattenMarkdown: true })
+      ? projectSessionDisplayMessage(message, { flattenMarkdown: true })
       : null;
   if (!projected && serializedBytes <= SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES) {
     return undefined;
   }
   return {
-    hasMessages: true,
+    hasMessages: markerFacts ? markerFacts.hasMessages : true,
     lastMessagePreview: projected
       ? Buffer.from(projected.text, "utf16le").toString("utf16le")
       : null,
@@ -86,8 +130,9 @@ export function projectSessionRowTranscriptFields(
       : projected.role === "assistant"
         ? projectSessionRowAssistantMessage(event, projected.text)
         : previousAssistantMessage,
-    terminalModel:
-      serializedBytes <= SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES
+    terminalModel: markerFacts
+      ? markerFacts.terminalModel
+      : serializedBytes <= SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES
         ? readSessionTranscriptTerminalModel(event)
         : null,
     indexedSeq,

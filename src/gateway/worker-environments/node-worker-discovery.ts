@@ -18,7 +18,8 @@ export async function findNodeWorker(params: {
   );
   if (!node) {
     throw new WorkerTunnelOwnerDisconnectedError(
-      "device worker node is not connected with the supervisor dialect",
+      "The device supervisor is unavailable. Reconnect the original device to this Gateway, " +
+        "updating OpenClaw on that device if needed, then retry.",
     );
   }
   return { transport, node };

@@ -31,6 +31,7 @@ import {
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { hasOperatorBoundary, operatorSessionCap } from "../operator-role-policy.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
@@ -53,8 +54,10 @@ import {
   type SessionsPreviewResult,
 } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
+import { transcriptWorkerMemoryErrorMessage } from "../worker-overload-error.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
+import { PERSONAL_PIN_PROFILE_REQUIRED, prepareSessionPinRead } from "./session-pin-requester.js";
 import { startSessionListDiagnostics } from "./sessions-list-diagnostics.js";
 import { sessionMaintenanceHandlers } from "./sessions-maintenance.js";
 import { sessionByKeyReadHandlers } from "./sessions-read-by-key.js";
@@ -64,8 +67,19 @@ import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
+function sessionSearchError(error: unknown) {
+  if (error instanceof SessionMutationAuthorizationChangedError) {
+    throw error;
+  }
+  return errorShapeFromError(ErrorCodes.UNAVAILABLE, error, {
+    message:
+      transcriptWorkerMemoryErrorMessage(error, "sessions.search") ?? formatErrorMessage(error),
+  });
+}
+
 export const sessionReadHandlers: GatewayRequestHandlers = {
-  "sessions.search": async ({ params, respond, context, client, sessionMutationAuthorization }) => {
+  "sessions.search": async (options) => {
+    const { params, respond, context, client, sessionMutationAuthorization } = options;
     if (!assertValidParams(params, validateSessionsSearchParams, "sessions.search", respond)) {
       return;
     }
@@ -90,28 +104,30 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
     }
     if (params.scope !== undefined) {
       try {
+        const pins = prepareSessionPinRead(options);
+        if (!pins.canFilter && params.scope.pinned !== undefined) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.FORBIDDEN, PERSONAL_PIN_PROFILE_REQUIRED),
+          );
+          return;
+        }
         await searchProjectedSessionTranscripts({
+          personalPins: await pins.read(),
           query,
           limit: params.limit,
           scope: params.scope,
           context,
           client: client ?? null,
           onResult: (result) => {
+            pins.assertCurrent?.();
             sessionMutationAuthorization?.assertCurrent();
             respond(true, result);
           },
         });
       } catch (error) {
-        if (error instanceof SessionMutationAuthorizationChangedError) {
-          throw error;
-        }
-        respond(
-          false,
-          undefined,
-          errorShapeFromError(ErrorCodes.UNAVAILABLE, error, {
-            message: formatErrorMessage(error),
-          }),
-        );
+        respond(false, undefined, sessionSearchError(error));
       }
       return;
     }
@@ -181,7 +197,10 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
                       projection: "list",
                     })
                   ).entries
-                : readSessionEntrySummariesInWorker(target),
+                : readSessionEntrySummariesInWorker({
+                    ...target,
+                    fields: ["createdActor", "visibility", "incognito", "lifecycleRevision"],
+                  }),
             ),
           )
         : undefined;
@@ -250,7 +269,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             roleVisibilityFilter(
               sessionKey,
               entry,
-              Boolean(profileId && membership?.has(profileId)),
+              readSessionMemberProfile(profileId, membership).present,
             ),
           );
         };
@@ -336,14 +355,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       }
       throw new Error("Session search scope changed while reading; retry the request");
     } catch (error) {
-      if (error instanceof SessionMutationAuthorizationChangedError) {
-        throw error;
-      }
-      respond(
-        false,
-        undefined,
-        errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: formatErrorMessage(error) }),
-      );
+      respond(false, undefined, sessionSearchError(error));
     }
   },
   "sessions.list": createPreparedReadHandler((args) => {
@@ -362,8 +374,22 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         return undefined;
       }
       const projection = requireSessionRowProjection(context);
-      const assertCurrent = () => args.sessionMutationAuthorization?.assertCurrent();
+      const pins = prepareSessionPinRead(args, params);
+      if (!pins.canFilter && params.pinned !== undefined) {
+        respondToCaller(
+          false,
+          undefined,
+          errorShape(ErrorCodes.FORBIDDEN, PERSONAL_PIN_PROFILE_REQUIRED),
+        );
+        diagnostics?.finish("returned");
+        return undefined;
+      }
+      const assertCurrent = () => {
+        args.sessionMutationAuthorization?.assertCurrent();
+        pins.assertCurrent?.();
+      };
       return {
+        shareable: pins.shareable,
         respond: respondToCaller,
         assertCurrent,
         beforeRespond: () => {
@@ -378,6 +404,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         release: (outcome) => diagnostics?.finish(outcome),
         run: async (respond) => {
           await listProjectedSessions({
+            personalPins: await pins.read(),
             projection,
             opts: params,
             context,

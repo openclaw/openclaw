@@ -69,6 +69,7 @@ const untouchedRepair = {
   unitDirectoryEntries: ["openclaw-gateway.service"],
   nativeActions: [],
 };
+const replacementActions = ["daemon-reload", "enable", "reset-failed", "restart"] as const;
 const custodyCases = [
   ["before-publication", []],
   ["backup-published", []],
@@ -76,7 +77,8 @@ const custodyCases = [
   ["definition-published", ["daemon-reload"]],
   ["daemon-reload", ["daemon-reload", "daemon-reload"]],
   ["enable", ["daemon-reload", "enable", "daemon-reload"]],
-  ["restart", ["daemon-reload", "enable", "restart", "daemon-reload", "stop"]],
+  ["reset-failed", ["daemon-reload", "enable", "reset-failed", "daemon-reload"]],
+  ["restart", [...replacementActions, "daemon-reload", "stop"]],
 ] as const;
 
 describe.skipIf(process.platform === "win32")("Doctor native repair authority ordering", () => {
@@ -324,8 +326,11 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
     });
     edges.command.mockImplementation(async (argv, options) => {
       const [binary, ...args] = argv;
-      const action = args.find((arg) =>
-        ["daemon-reload", "enable", "restart", "stop"].includes(arg),
+      const action = ["daemon-reload", "enable", "reset-failed", "restart", "stop"].find((verb) =>
+        isDeepStrictEqual(
+          args,
+          verb === "daemon-reload" ? ["--user", verb] : ["--user", verb, path.basename(unitPath)],
+        ),
       );
       let stdout: string;
       let code = 0;
@@ -431,6 +436,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         USER: "doctor-fixture",
         LOGNAME: "doctor-fixture",
         SUDO_USER: undefined,
+        XDG_CONFIG_HOME: undefined,
         XDG_RUNTIME_DIR: runtimeDir,
         DBUS_SESSION_BUS_ADDRESS: busAddress,
         OPENCLAW_HOME: undefined,
@@ -636,7 +642,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         );
         expect(observations.backup).toBe(observations.originalUnit);
         expect(observations.unitBytesPreserved).toBe(false);
-        expect(observations.nativeActions).toEqual(["daemon-reload", "enable", "restart"]);
+        expect(observations.nativeActions).toEqual(replacementActions);
       }
     },
   );
@@ -711,7 +717,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         unitBytesPreserved: false,
         unitMode: 0o600,
         events: expect.arrayContaining(["config-published", "service-published"]),
-        nativeActions: ["daemon-reload", "enable", "restart"],
+        nativeActions: replacementActions,
       });
       expect(observations.events.indexOf("config-published")).toBeLessThan(
         observations.events.indexOf("service-published"),

@@ -66,6 +66,13 @@ export function refine<T>(
   };
 }
 
+export const nonnegative = refine(number, (value) => value >= 0);
+export const nonemptyText = refine(text, (value) => value.length > 0);
+export const optionalNonnegative = optional(nonnegative);
+export const optionalText = optional(text);
+export const optionalBoolean = optional(boolean);
+export const optionalTrue = optional(literal(true));
+
 export function array<T>(reader: SnapshotReader<T>, max = Infinity): SnapshotReader<T[]> {
   return {
     parse(value) {

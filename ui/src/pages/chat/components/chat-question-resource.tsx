@@ -19,7 +19,7 @@ import type {
   QuestionResourceActionResult,
 } from "../../../../../packages/gateway-protocol/src/question-resource.js";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
@@ -29,7 +29,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { assertUploadsEnabled } from "../../../lib/uploads.ts";
 import { admitAttachmentFiles, resolveChatAttachmentLimits } from "./chat-attachment-admission.ts";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 type ResourceProps = {
   question?: Question;
@@ -309,8 +309,8 @@ export function ChatQuestionResource(props: ResourceProps) {
           )}
           <For each={uploaded.filter((entry) => props.selected.has(entry.uri))}>
             {(entry) => (
-              <div>
-                {entry.name}
+              <div class="chat-question-panel__selected-resource">
+                <span title={entry.name}>{entry.name}</span>
                 <button
                   class="btn btn--sm"
                   type="button"

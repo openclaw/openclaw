@@ -1,14 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { Type } from "typebox";
-import {
-  getAgentToolExecutionContext,
-  type AgentToolPendingInput,
-} from "../../../packages/agent-core/src/tool-execution-context.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createAbortError } from "../../infra/abort-signal.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { sanitizeRunStatusText } from "../run-status-text.js";
 import { optionalPositiveIntegerSchema, optionalStringEnum } from "../schema/typebox.js";
 import { resolveSubagentChildAgentId } from "../subagents/registry/subagent-child-owner-match.js";
 import {
@@ -25,224 +18,39 @@ import {
 import type { ResolvedSubagentController } from "../subagents/registry/subagent-control.types.js";
 import { createSubagentControllerRead } from "../subagents/registry/subagent-controller-read.js";
 import {
-  observeSubagentExecution,
-  resolveYieldedLeafPausedForMs,
-} from "../subagents/registry/subagent-execution-observation.js";
-import {
   buildSubagentList,
   readSubagentListSessionEntries,
 } from "../subagents/registry/subagent-list.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { assertSubagentRegistryWriteSourceCurrent } from "../subagents/registry/subagent-registry-persistence.js";
-import { subscribeSubagentRunChanges } from "../subagents/registry/subagent-registry-publication.js";
 import type { SubagentRunReadRecord } from "../subagents/registry/subagent-registry-read.types.js";
 import {
   getSubagentSessionListReadSnapshotIdentity,
-  prepareSubagentRunsSnapshotForRunIds,
   prepareSubagentSessionListReadCache,
 } from "../subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../subagents/registry/subagent-run-generation.js";
 import {
   jsonResult,
-  readNonNegativeIntegerParam,
   readPositiveIntegerParam,
-  readStringArrayParam,
   readToolStringParam,
   ToolInputError,
   type AnyAgentTool,
 } from "./common.js";
 
-const SUBAGENT_ACTIONS = ["list", "wait", "cancel"] as const;
 const SubagentsToolSchema = Type.Object({
-  action: optionalStringEnum(SUBAGENT_ACTIONS),
+  action: optionalStringEnum(["list", "cancel"] as const, {
+    description:
+      "Default list. There is no wait action: wait for collector children with agents_wait and their run ids in ids, or end the turn with sessions_yield.",
+  }),
   recentMinutes: optionalPositiveIntegerSchema(),
   runId: Type.Optional(Type.String()),
-  runIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 32 })),
-  timeoutSeconds: Type.Optional(
-    Type.Integer({
-      minimum: 0,
-      maximum: 60,
-      description: "Wait duration in integer seconds, 0–60 (default: 30). Use 0 for a snapshot.",
-    }),
-  ),
 });
 type SubagentsToolOptions = {
   agentSessionKey?: string;
   agentId?: string;
   config?: OpenClawConfig;
 };
-function mapRun(
-  run: SubagentRunRecord,
-  now: number,
-  snapshot: ReadonlyMap<string, SubagentRunRecord>,
-) {
-  // Observe announced children from the snapshot, as the list does; a parent waiting on them is not a leaf.
-  const pausedForMs = resolveYieldedLeafPausedForMs(
-    run,
-    observeSubagentExecution(run, run.pauseReason === "sessions_yield" ? snapshot.values() : []),
-    now,
-  );
-  return {
-    runId: run.runId,
-    sessionKey: run.childSessionKey,
-    label: sanitizeRunStatusText(run.label, { maxChars: 80 }) || undefined,
-    status: run.pauseReason === "sessions_yield" ? "waiting" : run.execution.status,
-    outcome: run.execution.outcome
-      ? {
-          status: run.execution.outcome.status,
-          error:
-            sanitizeRunStatusText(run.execution.outcome.error, {
-              errorContext: true,
-              maxChars: 120,
-            }) || undefined,
-        }
-      : undefined,
-    deliveryStatus: run.delivery?.status,
-    requesterDelivery: run.delivery?.requesterDelivery,
-    startedAt: run.execution.startedAt,
-    endedAt: run.execution.endedAt,
-    ...(pausedForMs === undefined ? {} : { pausedForMs }),
-  };
-}
-function waitForSelectedRuns(params: {
-  runIds: string[];
-  readRuns: (snapshot: ReadonlyMap<string, SubagentRunRecord>) => SubagentRunRecord[];
-  timeoutMs: number;
-  signal?: AbortSignal;
-  pendingInput?: AgentToolPendingInput;
-}) {
-  // A publisher's temporary scope must not own preparation started by its wake.
-  const inWaitContext = AsyncLocalStorage.snapshot();
-  const read = (snapshot: ReadonlyMap<string, SubagentRunRecord>) => {
-    const visible = new Map(params.readRuns(snapshot).map((task) => [task.runId, task]));
-    const tasks = params.runIds.flatMap((runId) => {
-      const task = visible.get(runId);
-      return task ? [task] : [];
-    });
-    const now = Date.now();
-    const unavailable = params.runIds.filter((runId) => !visible.has(runId));
-    const attention = tasks.filter((task) => {
-      // Observes without children, so a parent waiting on announced children stays in attention.
-      const wait = observeSubagentExecution(task, []).wait;
-      return task.delivery?.status === "suspended" || wait?.kind === "external";
-    });
-    const completed = tasks.filter(
-      (task) => task.execution.status === "terminal" && task.pauseReason !== "sessions_yield",
-    );
-    return {
-      reason: unavailable.length
-        ? "unavailable"
-        : attention.length
-          ? "attention"
-          : completed.length
-            ? "completed"
-            : undefined,
-      runs: tasks.map((task) => mapRun(task, now, snapshot)),
-      completed: completed.map((task) => task.runId),
-      attention: attention.map((task) => task.runId),
-      ...(unavailable.length ? { unavailable } : {}),
-    };
-  };
-  return new Promise<ReturnType<typeof read>>((resolve, reject) => {
-    let settled = false;
-    let preparation: Promise<void> | undefined;
-    let prepared: Awaited<ReturnType<typeof prepareSubagentRunsSnapshotForRunIds>> | undefined;
-    let timedOut = params.timeoutMs === 0;
-    let abortError: Error | undefined;
-    const cleanup = () => {
-      unsubscribe();
-      unsubscribeInput?.();
-      clearTimeout(timer);
-      params.signal?.removeEventListener("abort", onAbort);
-    };
-    const fail = (error: unknown) => {
-      settled = true;
-      cleanup();
-      reject(error instanceof Error ? error : new Error(String(error), { cause: error }));
-    };
-    const finish = () =>
-      inWaitContext(() => {
-        if (settled || preparation) {
-          return;
-        }
-        try {
-          const compactReady = getSubagentSessionListReadSnapshotIdentity();
-          // Another reader's accepted recovery also keeps custody through abort.
-          if (!compactReady || !prepared) {
-            preparation = !compactReady
-              ? prepareSubagentSessionListReadCache()
-              : prepareSubagentRunsSnapshotForRunIds(subagentRuns, params.runIds, {
-                  yieldedChildren: true,
-                }).then((snapshot) => {
-                  prepared = snapshot;
-                });
-            void preparation.then(
-              () => {
-                preparation = undefined;
-                finish();
-              },
-              (error: unknown) => {
-                preparation = undefined;
-                fail(error);
-              },
-            );
-            return;
-          }
-          if (abortError) {
-            fail(abortError);
-            return;
-          }
-          const result = prepared.consume(read);
-          if (!result.ready) {
-            prepared = undefined;
-            finish();
-            return;
-          }
-          const state = result.value;
-          const inputPending = params.pendingInput?.hasPending() === true;
-          if (!timedOut && !state.reason && !inputPending) {
-            return;
-          }
-          settled = true;
-          cleanup();
-          resolve({ ...state, reason: state.reason ?? (inputPending ? "input" : "timeout") });
-        } catch (error) {
-          fail(error);
-        }
-      });
-    const onAbort = () => {
-      abortError = createAbortError("subagents wait aborted; tasks continue running.");
-      // Accepted preparation keeps custody until both the read and cleanup settle.
-      finish();
-    };
-    let wakeQueued = false;
-    const wake = () => {
-      if (wakeQueued || settled) {
-        return;
-      }
-      wakeQueued = true;
-      // The publisher retires its mutation before a reader checks the resulting identity.
-      queueMicrotask(() => {
-        wakeQueued = false;
-        finish();
-      });
-    };
-    const unsubscribe = subscribeSubagentRunChanges("persistence", wake);
-    const unsubscribeInput = params.pendingInput?.subscribe(wake);
-    params.signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      finish();
-    }, params.timeoutMs);
-    if (params.signal?.aborted) {
-      onAbort();
-    } else {
-      // Subscribe before reading so completion cannot be lost between those operations.
-      finish();
-    }
-  });
-}
 
 export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTool {
   const readScope = (
@@ -293,13 +101,13 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
     }
     return { cfg, controller, readable: [...readable.values()], controlled };
   };
-  return {
+  const tool: AnyAgentTool = {
     label: "Subagents",
     name: "subagents",
     parameters: SubagentsToolSchema,
-    repeatable: { actions: ["list", "wait"] },
+    repeatable: { actions: ["list"] },
     description:
-      "List native subagents, wait for selected runIds, or cancel a runId and its descendants. A wait timeout never cancels execution or consumes completion delivery.",
+      "List native subagents, or cancel a runId and its descendants. Never loop-poll list; check status only on demand, debug, or intervention. Follow each spawn's accepted completion mode.",
     execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action") ?? "list";
@@ -358,27 +166,6 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
           await pending;
         }
         signal?.throwIfAborted();
-        if (action === "wait") {
-          const runIds = [...new Set(readStringArrayParam(params, "runIds", { required: true }))];
-          if (runIds.length > 32) {
-            throw new ToolInputError("At most 32 runIds may be waited for");
-          }
-          return jsonResult({
-            status: "ok",
-            action,
-            ...(await waitForSelectedRuns({
-              runIds,
-              readRuns: (snapshot) => {
-                const visible = new Set(readCurrentScope().readable.map((entry) => entry.runId));
-                return [...snapshot.values()].filter((entry) => visible.has(entry.runId));
-              },
-              timeoutMs:
-                Math.min(60, readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 30) * 1000,
-              signal,
-              pendingInput: getAgentToolExecutionContext()?.pendingInput,
-            })),
-          });
-        }
         if (action === "list") {
           const cfg = opts.config ?? getRuntimeConfig();
           const controller = controllerRead.read();
@@ -448,7 +235,17 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
               },
             },
           );
-          return jsonResult({ ...result, action, runId });
+          return jsonResult({
+            ...result,
+            action,
+            runId,
+            ...(result.found && result.reason === "no_controller_record"
+              ? {
+                  warning:
+                    "The worker may still be running. Check its status and effects before retrying.",
+                }
+              : {}),
+          });
         }
         throw new ToolInputError("Unsupported subagents action");
       } finally {
@@ -456,4 +253,5 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
       }
     },
   };
+  return tool;
 }

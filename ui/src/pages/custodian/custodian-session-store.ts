@@ -3,7 +3,6 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { CustodianTurnAdmission } from "../../components/custodian-alert-contract.ts";
 import { t } from "../../i18n/index.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { initialWizardValue } from "../model-setup/state.ts";
 import { CustodianAutoSetup } from "./custodian-auto-setup.ts";
 import { CustodianInputDrafts } from "./custodian-input-drafts.ts";
@@ -25,6 +24,7 @@ import {
 import * as eventNudgeState from "./event-nudge.ts";
 import type { CustodianSendOutcome } from "./event-nudge.ts";
 import {
+  canCallCustodianChat,
   custodianChatParams,
   custodianFailure,
   hasCustodianUserInput,
@@ -141,10 +141,10 @@ export class CustodianSessionStore {
             this.healthNudgeSource.pending = false;
           }
           this.eventNudge = eventNudgeState.classifyCustodianHealthNudge(event.payload);
+          this.emit();
         } else if (event.event === "tick") {
           this.synchronizeHealthNudge();
         }
-        this.emit();
       });
     }
     this.synchronizeClient();
@@ -503,11 +503,11 @@ export class CustodianSessionStore {
     const snapshot = context.gateway.snapshot;
     const isMember = snapshot.hello?.auth.roleAllowsAdmin === false;
     const client = snapshot.phase === "connected" ? snapshot.client : null;
-    const chatSupported =
-      client !== null &&
-      canCallGatewayMethod(snapshot, "openclaw.chat", "operator.admin", {
-        requireAdvertisement: false,
-      });
+    const chatSupported = canCallCustodianChat(snapshot);
+    const accessError =
+      !chatSupported && this.variant === "new-agent"
+        ? t(isMember ? "custodian.adminAccessRequired" : "custodian.accessRequired")
+        : null;
     const ownershipKey = this.sessionOwner.key(context.gateway);
     this.autoSetup.synchronize(context, this.variant === "onboarding", ownershipKey);
     const configuredInferenceState = this.autoSetup.configuredInferenceState;
@@ -524,6 +524,7 @@ export class CustodianSessionStore {
       !clientReplaced &&
       !ownershipChanged &&
       this.chatAvailable === (chatSupported && configuredInferenceState !== "unresolved") &&
+      (!client || chatSupported || this.error === accessError) &&
       !inferenceStateChanged
     ) {
       return;
@@ -568,7 +569,7 @@ export class CustodianSessionStore {
       if (this.catchUpPending) {
         this.sessionStarted = false;
       }
-      this.error = t(isMember ? "custodian.adminAccessRequired" : "custodian.accessRequired");
+      this.error = accessError;
       return;
     }
     if (configuredInferenceState === "unresolved") {
@@ -661,9 +662,7 @@ export class CustodianSessionStore {
     const canRequest = () =>
       client === this.activeClient &&
       context.gateway.snapshot.client === client &&
-      canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin", {
-        requireAdvertisement: false,
-      });
+      canCallCustodianChat(context.gateway.snapshot);
     if (!canRequest()) {
       return "rejected";
     }

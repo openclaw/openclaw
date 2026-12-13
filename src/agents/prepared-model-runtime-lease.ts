@@ -5,10 +5,8 @@ import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metad
 import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
-import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
@@ -64,6 +62,7 @@ type PreparedModelRuntimeLeaseContext = {
   getPendingReplacement(
     input?: PreparedModelRuntimeInput,
   ): PreparedModelRuntimeReplacement | undefined;
+  ensureReady(params: { agentId: string; abortSignal?: AbortSignal }): Promise<void>;
 };
 
 function createPreparedModelRuntimeAdmissionClaim(context: PreparedModelRuntimeLeaseContext) {
@@ -189,7 +188,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   assertAdmission: () => void,
 ): Promise<PreparedModelRuntimeLease> {
   assertAdmission();
-  const generation = options.pluginGeneration;
+  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
   if (provenance === "run" && options.catalogMode !== "live" && generation && borrowed) {
     const deriveSelections = options.deriveRuntimePluginSelections;
@@ -254,6 +253,17 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   });
   if (provenance === "run" && context.getGatewayLifecycleActive()) {
     const configured = resolveConfiguredOwner(context.owners, input);
+    const recoveryAgentId = configured?.input.agentId;
+    if (configured?.catalogRecovery && configured.needsRefresh && recoveryAgentId) {
+      // A failed refresh leaves its owner for demand recovery. Run admission is demand too:
+      // OpenAI-compatible and worker turns never pass through reply dispatch first.
+      await runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+        runOutsidePluginRuntimeGenerationScope(() =>
+          context.ensureReady({ agentId: recoveryAgentId, abortSignal: options.abortSignal }),
+        ),
+      );
+      assertAdmission();
+    }
     if (configured?.pending) {
       assertPreparedModelRuntimeAdmissionCanWait(configured);
       await racePromiseWithAbortSignal(configured.pending, options.abortSignal);

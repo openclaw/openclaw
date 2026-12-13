@@ -1,4 +1,3 @@
-import { stripCompactionReplayCheckpoint } from "../../../../ai/src/transports/provider-compaction-checkpoint.js";
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
@@ -82,15 +81,16 @@ export type SessionContextEntryFact = {
   excluded: boolean;
   promptBoundary: boolean;
   promptUpdate: boolean;
-  placementResultIds?: readonly string[] | "invalid";
+  /** `invalid` keeps the validator's reason, so the throw at selection names the failed check. */
+  placementResultIds?: readonly string[] | { invalid: string };
 };
 
 export function collectSessionContextEntryFact(entry: SessionTreeEntry): SessionContextEntryFact {
   let placementResultIds: SessionContextEntryFact["placementResultIds"];
   try {
     placementResultIds = readBackgroundResultPlacement(entry)?.resultEntryIds.slice();
-  } catch {
-    placementResultIds = "invalid";
+  } catch (error) {
+    placementResultIds = { invalid: error instanceof Error ? error.message : String(error) };
   }
   const message = entry.type === "message" ? entry.message : undefined;
   return {
@@ -169,8 +169,8 @@ export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFa
   yield* iterateContextSource(pathEntries, {
     promptBoundary: (entry) => entry.promptBoundary,
     placement: (entry) => {
-      if (entry.placementResultIds === "invalid") {
-        throw new Error("Invalid background result placement marker");
+      if (entry.placementResultIds && "invalid" in entry.placementResultIds) {
+        throw new Error(entry.placementResultIds.invalid);
       }
       return entry.placementResultIds;
     },
@@ -302,9 +302,6 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
         : projectSessionEntryMessage(hydrated);
   if (!message) {
     return undefined;
-  }
-  if (context !== "current" && message.role === "assistant") {
-    message = stripCompactionReplayCheckpoint(message);
   }
   if (context === "reset-retained" && (message.role === "user" || message.role === "assistant")) {
     message = { ...message };

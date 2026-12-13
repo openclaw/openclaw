@@ -10,6 +10,7 @@ it.each(
     "src/agents/prepared-model-catalog.worker.ts": [
       ...configOwners,
       "src/agents/ai-transport-runtime-host.ts",
+      "src/agents/sessions/auth-storage.core.ts",
       "packages/ai/src/transports.ts",
     ],
     "src/agents/prepared-model-runtime.full-catalog.ts": configOwners,

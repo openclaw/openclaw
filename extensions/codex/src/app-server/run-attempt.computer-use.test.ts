@@ -16,6 +16,7 @@ import {
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
+import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { attachSqliteSessionTarget } from "./sqlite-session.test-helpers.js";
 
 setupRunAttemptTestHooks();
@@ -94,3 +95,50 @@ it("routes Computer Use MCP elicitations through the native bridge", async () =>
   abortController.abort("user_cancelled");
   expect(readAttemptTerminal(await run).promptError).toBeNull();
 });
+
+it.each([false, true])(
+  "gates Computer Use readiness on the native tool surface (sandboxed: %s)",
+  async (sandboxed) => {
+    // Computer Use is enabled but not installed, so a readiness check fails startup.
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "plugin/list" || method === "plugin/installed"
+        ? { marketplaces: [], marketplaceLoadErrors: [] }
+        : method === "mcpServerStatus/list"
+          ? { data: [], nextCursor: null }
+          : undefined,
+    );
+    const abortController = new AbortController();
+    const params = createTestParams();
+    params.abortSignal = abortController.signal;
+    if (sandboxed) {
+      params.sandbox = createSandboxContext({});
+    }
+    await attachSqliteSessionTarget(
+      params,
+      path.join(tempDir, "sessions.json"),
+      "session-computer-use-sandbox",
+    );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const run = runCodexAppServerAttempt(params, {
+      pluginConfig: { computerUse: { enabled: true, marketplaceName: "openai-bundled" } },
+    });
+    const computerUseMethods = () =>
+      harness.requests
+        .map(({ method }) => method)
+        .filter((method) => method.startsWith("plugin/") || method === "mcpServerStatus/list");
+    if (!sandboxed) {
+      await expect(run).rejects.toMatchObject({
+        name: "AgentHarnessPreflightError",
+        message: expect.stringContaining("Codex Computer Use readiness failed"),
+      });
+      expect(computerUseMethods()).not.toEqual([]);
+      expect(harness.requests.some(({ method }) => method === "thread/start")).toBe(false);
+      return;
+    }
+    // An OpenClaw sandbox disables the native tool surface, so Computer Use cannot gate the turn.
+    await run.waitForTurnAccepted();
+    expect(computerUseMethods()).toEqual([]);
+    abortController.abort("user_cancelled");
+    expect(readAttemptTerminal(await run).promptError).toBeNull();
+  },
+);

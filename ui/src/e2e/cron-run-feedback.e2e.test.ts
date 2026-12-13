@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import type { CronJob } from "../api/types.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import { agentRoster as createAgentRoster } from "./agent-roster.test-support.ts";
 import {
@@ -15,6 +17,7 @@ import {
   openAutomation,
   openAutomationActivity,
 } from "./cron-fixtures.test-support.ts";
+import { captureUiProof } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI automation run feedback ownership",
@@ -38,11 +41,65 @@ function cronResponses(jobs: CronJob[]) {
 }
 
 suite.define(() => {
+  it("names held targets in the agent inventory without reading sessions per job", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const jobs = Array.from({ length: 50 }, (_, index) =>
+        cronJob(`garden-${index}`, `Garden automation ${index}`, {
+          agentId: "main",
+          sessionTarget: `session:agent:main:dashboard:garden-${index}`,
+          payload: { kind: "agentTurn", message: "Check the garden inventory." },
+        }),
+      );
+      const sessions = jobs
+        .slice(0, 25)
+        .map((_, index) =>
+          createControlUiSessionRow(
+            `agent:main:dashboard:garden-${index}`,
+            `Garden plan ${index}`,
+            Date.now() - index,
+          ),
+        );
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...cronSidebarFeatureMethods, "cron.status", "sessions.describe"],
+        sessions,
+        methodResponses: {
+          ...cronResponses(jobs),
+          "agents.list": createAgentRoster({ main: "Main agent" }, "main", "agent"),
+        },
+      });
+      await page.goto(suite.server.baseUrl + "settings/agents/main/cron");
+      await expect
+        .poll(() =>
+          evaluateControlUiContext(page, (app) => app.sessions.state.result?.sessions.length),
+        )
+        .toBe(25);
+      const rows = page
+        .locator("#agent-panel .settings-row")
+        .filter({ hasText: "Garden automation" });
+      await expect.poll(() => rows.count()).toBe(50);
+      await captureUiProof(suite, page, "agent-automations.png");
+      await expect
+        .poll(async () => {
+          const descriptions = await rows.allTextContents();
+          return {
+            names: descriptions.filter((text) => text.includes("Garden plan ")).length,
+            keys: descriptions.filter((text) =>
+              text.includes("session:agent:main:dashboard:garden-"),
+            ).length,
+          };
+        })
+        .toEqual({ names: 25, keys: 25 });
+      expect(await gateway.getRequests("sessions.describe")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.list")).toHaveLength(1);
+    });
+  });
+
   it.each([
     { reason: "queued", selection: "same" },
     { reason: "error", selection: "other" },
     { reason: "queued", selection: "activity" },
     { reason: "error", selection: "activity" },
+    { reason: "validation", selection: "same" },
   ])("attributes $reason feedback with $selection selection", async ({ reason, selection }) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const alpha = job("feedback-alpha", "Alpha synthetic automation");
@@ -53,10 +110,10 @@ suite.define(() => {
         methodResponses: cronResponses([alpha, beta]),
       });
       const message =
-        reason === "error"
-          ? "Synthetic run request unavailable"
-          : "Run queued. Run ID: synthetic-run-alpha";
-      const role = reason === "error" ? "alert" : "status";
+        reason === "queued"
+          ? "Run queued. Run ID: synthetic-run-alpha"
+          : "Synthetic run request unavailable";
+      const role = reason === "queued" ? "status" : "alert";
       await page.goto(suite.server.baseUrl + "cron");
       await openAutomation(page, alpha.id);
       await gateway.deferNext("cron.run", { id: alpha.id, mode: "force" });
@@ -75,8 +132,11 @@ suite.define(() => {
         await expect.poll(() => selectedRun.isEnabled()).toBe(false);
         expect(await page.locator(".callout.danger").count()).toBe(0);
       }
-      if (reason === "error") {
-        await gateway.rejectDeferred("cron.run", { code: "UNAVAILABLE", message });
+      if (reason !== "queued") {
+        await gateway.rejectDeferred("cron.run", {
+          code: reason === "validation" ? "INVALID_REQUEST" : "UNAVAILABLE",
+          message,
+        });
       } else {
         await gateway.resolveDeferred("cron.run", {
           ok: true,
@@ -93,7 +153,13 @@ suite.define(() => {
       await expect
         .poll(() => page.getByRole(role).filter({ hasText: message }).allTextContents())
         .toEqual([selection === "same" ? message : alpha.name + ": " + message]);
-      expect(await page.locator(".callout.danger").count()).toBe(reason === "error" ? 1 : 0);
+      expect(await page.locator(".callout.danger").count()).toBe(reason === "validation" ? 1 : 0);
+      const toast = page.locator(".app-toast--error").filter({ hasText: message });
+      expect(await toast.count()).toBe(reason === "error" ? 1 : 0);
+      expect(await toast.getByRole("button", { name: "Details" }).count()).toBe(0);
+      if (reason === "error") {
+        await captureUiProof(suite, page, `run-error-${selection}.png`);
+      }
       expect(await gateway.getRequests("cron.run")).toHaveLength(1);
     });
   });

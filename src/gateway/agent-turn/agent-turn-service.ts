@@ -1,5 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes, type AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { mergeSessionEntry, type SessionEntry } from "../../config/sessions.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
@@ -14,7 +14,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { registerChatAbortController } from "../chat-abort.js";
-import type { OffloadedRef } from "../chat-attachments.js";
+import { discardPreparedInboundMedia, type OffloadedRef } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { runAgentResetPhase } from "../server-methods/agent-reset-phase.js";
@@ -36,7 +36,6 @@ import {
   persistAgentSessionPhase,
   type AgentSessionPersistResult,
 } from "./agent-session-persist.js";
-import { finishAgentTurnPreparation } from "./agent-turn-admission-cleanup.js";
 import { createAgentTurnPreparationSource } from "./agent-turn-preparation-source.js";
 import {
   authorizeAgentTurnSession,
@@ -44,7 +43,6 @@ import {
   registerAgentTurnSourceAdmission,
 } from "./agent-turn-source-admission.js";
 import type { AgentTurnStartRequest } from "./agent-turn-start-request.types.js";
-import { prepareAgentWaitForTurn } from "./agent-wait.js";
 
 export function createAgentTurnService(
   { context, isWebchatConnect }: Pick<GatewayRequestHandlerOptions, "context" | "isWebchatConnect">,
@@ -376,6 +374,7 @@ export function createAgentTurnService(
             principal,
             sessionKey: canonicalSessionKey,
             agentId: sessionAgentId,
+            entry,
           });
           if (sessionAuthorizationError) {
             io.emitAcceptance([false, undefined, sessionAuthorizationError]);
@@ -646,14 +645,22 @@ export function createAgentTurnService(
           dedupeLifecycle.handlePreparationFailure(assertAdmissionCurrent)(error);
         }
       } finally {
-        await finishAgentTurnPreparation({
-          transferred: gatewayAdmissionTransferred,
-          cleanupRunAbort: () => earlyRunAbort?.cleanup(),
-          releaseGatewayAdmission,
-          getOffloadedRefs: () => preparedOffloadedRefs,
-          clearUnaccepted: dedupeLifecycle.clearUnaccepted,
-          settleSourceWork: preparationSource.settle,
-        });
+        try {
+          if (!gatewayAdmissionTransferred) {
+            earlyRunAbort?.cleanup();
+            releaseGatewayAdmission();
+          }
+        } finally {
+          try {
+            // Persistence may transfer media while owner cleanup awaits; read custody afterward.
+            await discardPreparedInboundMedia(preparedOffloadedRefs);
+            dedupeLifecycle.clearUnaccepted();
+          } finally {
+            if (!gatewayAdmissionTransferred) {
+              preparationSource.settle();
+            }
+          }
+        }
       }
     };
     try {
@@ -667,9 +674,5 @@ export function createAgentTurnService(
     }
   };
 
-  const prepareWaitForTurn = (params: AgentWaitParams) =>
-    prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
-  const waitForTurn = async (params: AgentWaitParams) => await prepareWaitForTurn(params).wait();
-
-  return { startTurn, prepareWaitForTurn, waitForTurn };
+  return { startTurn };
 }

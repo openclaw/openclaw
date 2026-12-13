@@ -72,6 +72,11 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    // A later failure of the job already alerted the user with a newer notice.
+    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+      return;
+    }
     await dispatchCronNotification(state, {
       ...notification.fallback,
       routing: notification.routing,
@@ -178,6 +183,9 @@ async function transportFailureAlert(
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
   if (!state.deps.sendCronFailureAlert) {
+    if (params.plainOnly) {
+      return;
+    }
     // No transport means no send whose outcome could be recorded: the alert
     // goes straight to the in-app fallback queue and the intent stays
     // "unknown", matching the pre-existing contract for transport-less setups.
@@ -187,6 +195,7 @@ async function transportFailureAlert(
       params.payload.text ?? "",
       "failure-alert",
       routing,
+      { failureAlertRoute: params.route },
     );
     return;
   }
@@ -210,13 +219,13 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (recordResult !== "stale" && outcome.status === "not-delivered") {
-          const privateFallback =
-            params.route.target === "owner" || params.route.directPolicy === "block";
-          // Routed fallbacks can reach a conversation outside the operator's private scope.
+        if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
+          // Only explicitly private routes can carry the detailed transport error.
           const note = formatCronFailureAlertDeliveryNote(
             "Failure alert delivery",
-            privateFallback ? outcome : { status: outcome.status },
+            params.route.target === "owner" || params.route.directPolicy === "block"
+              ? outcome
+              : { status: outcome.status },
           );
           await enqueueCronNotification(
             state,
@@ -224,7 +233,10 @@ async function transportFailureAlert(
             [params.payload.text, note].filter(Boolean).join("\n"),
             "failure-alert",
             routing,
-            { privateFallback },
+            {
+              failureAlertRoute: params.route,
+              failedTransport: true,
+            },
           );
         }
       },

@@ -61,7 +61,7 @@ export function requestQueuedFollowupCancellationForTest(runId: string) {
   if (!source) {
     throw new Error("Missing queued follow-up source");
   }
-  requestRpcSourceCancellation(source);
+  requestRpcSourceCancellation(source, undefined);
   return rpcSourceTesting.has(runId);
 }
 

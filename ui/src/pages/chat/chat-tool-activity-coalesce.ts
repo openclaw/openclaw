@@ -3,15 +3,18 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { stripOpenClawMcpToolPrefix } from "../../../../src/agents/tool-display-call.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
+import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolBlockCardsCached, extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { omitRepeatedSubagentStops } from "./chat-subagent-completions.ts";
 import { resolveToolBlockId } from "./chat-thread-items.ts";
 import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
@@ -246,12 +249,15 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     projection.runId ??= owners?.size === 1 ? owners.values().next().value : undefined;
     return buildToolStreamIdentity(projection.runId ?? "", projection.id);
   };
+  // Native history retains the loopback prefix; live activity names the Gateway tool.
+  const nameOf = (projection: Projection) =>
+    stripOpenClawMcpToolPrefix(projection.name).toLowerCase();
   const names = new Map<string, Set<string>>();
   for (const projection of projections) {
     const key = identity(projection);
     const known = names.get(key) ?? new Set<string>();
     if (projection.name !== "tool") {
-      known.add(projection.name.toLowerCase());
+      known.add(nameOf(projection));
     }
     names.set(key, known);
   }
@@ -264,7 +270,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     const name =
       projection.name === "tool" && knownNames.size === 1
         ? knownNames.values().next().value
-        : projection.name.toLowerCase();
+        : nameOf(projection);
     const invocationKey = JSON.stringify([key, name]);
     const invocation = invocations.get(invocationKey) ?? {
       first: projection.source.index,
@@ -321,10 +327,19 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     const metadata = asRecord(message["__openclaw"]);
     // Durable placement owns both the call and its children. An earlier live echo
     // must not move a parent ahead of the narration in its persisted message.
-    const index = readTranscriptDisplayPosition(metadata?.transcriptPosition)
-      ? owner.source.index
-      : invocation.first;
     const result = invocation.result;
+    // Present a view-producing invocation at its result, not in the earlier batch of calls.
+    const viewSource =
+      result &&
+      result.block.isError !== true &&
+      readPluginInlineViewBlock(asRecord(result.block.details)?.pluginView)
+        ? result.source
+        : undefined;
+    const index =
+      viewSource?.index ??
+      (readTranscriptDisplayPosition(metadata?.transcriptPosition)
+        ? owner.source.index
+        : invocation.first);
     const resultReceived = result !== undefined && result.rank > 1;
     const itemEnded = invocation.live?.["__openclawToolStreamItemEnded"] === true;
     const completed = resultReceived || itemEnded;
@@ -363,7 +378,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       invocation.live?.["__openclawToolStreamReceivedAt"],
       (names.get(identity(owner))?.size ?? 0) > 1 ? owner.name : undefined,
     ]);
-    const bundleKey = `${owner.source.index}:${renderingKey}`;
+    const bundleKey = `${owner.source.index}:${viewSource?.index ?? ""}:${renderingKey}`;
     const inputs = [
       renderingKey,
       identity(owner),
@@ -555,7 +570,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   for (const [owner, next] of nextBySource) {
     messagesBySource.set(owner, next);
   }
-  return result;
+  return omitRepeatedSubagentStops(result);
 }
 
 export function coalesceToolActivityMessages(
