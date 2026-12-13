@@ -560,11 +560,11 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.lastError ?? "",
                         attachmentByteCount,
                     ])
-                try OpenClawClientDatabases.insertOutboxAttachments(
-                    command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 if let consumption {
                     try Self.consumeComposerDraft(consumption, in: db, gatewayID: gatewayID)
                 }
+                try OpenClawClientDatabases.insertOutboxAttachments(
+                    command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 return true
             }
         } catch {
