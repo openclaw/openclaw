@@ -552,21 +552,7 @@ private fun projectContent(content: JsonElement?): JsonElement? =
         var partCount = 0
         for (part in content) {
           if (remainingBytes == 0 || partCount == MAX_PROJECTED_CONTENT_PARTS) break
-          val text =
-            when (part) {
-              is JsonPrimitive -> {
-                part.contentOrNull
-              }
-
-              is JsonObject -> {
-                if (!isWearTextContentType(part["type"])) continue
-                part.stringOrNull("text")
-              }
-
-              else -> {
-                null
-              }
-            } ?: continue
+          val text = part.wearTextPart() ?: continue
           val projectedText = text.takeUtf8Bytes(remainingBytes)
           if (projectedText.isEmpty() && text.isNotEmpty()) break
 

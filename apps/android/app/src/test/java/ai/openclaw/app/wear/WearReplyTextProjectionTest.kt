@@ -6,6 +6,7 @@ import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextStatus
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +23,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WearReplyTextProjectionTest {
+  @Test
+  fun responseBlocksReachPreviewStreamAndFullReply() {
+    checkTextBlocks("""{"type":"input_text","text":"one"},{"type":"output_text","text":"two"}""", "one\ntwo")
+  }
+
+  @Test
+  fun malformedBlocksAndToolsStayOutOfVisibleText() {
+    checkTextBlocks(
+      """{"text":"ok"},{"type":null,"text":"bad"},{"type":"output_text","text":42},{"type":"toolCall","text":"hidden"}""",
+      "ok",
+    )
+  }
+
+  private fun checkTextBlocks(
+    blocks: String,
+    expected: String,
+  ) {
+    val content = Json.parseToJsonElement("[$blocks]")
+    val source = reply("")
+    val message = JsonObject(source.getValue("message").jsonObject + ("content" to content))
+    val result = JsonObject(source + ("message" to message))
+    val preview = checkNotNull(projectWearChatEvent(result)).getValue("message").jsonObject
+    assertEquals(expected, wearReplyText(preview))
+    assertEquals(expected, wearStreamMessageText(message))
+    assertEquals(expected, projectWearFullReply(result, "canonical", "owner", 0, null).text)
+    assertEquals(JsonPrimitive(false), preview["textTruncated"])
+  }
+
   private fun reply(
     text: String,
     id: String = "canonical",
