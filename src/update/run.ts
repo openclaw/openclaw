@@ -138,13 +138,13 @@ export async function prepareUpdate(params: {
   let gitCheckout: string | undefined;
   let undoPinChannel = false;
   let fallback: { releaseRoot: string; checkout: string } | undefined;
-  const finishPublication = async (trial: Trial | null) => {
-    if (fallback) {
-      const { checkout } = fallback;
+  const finishPublication = async (trial: Trial | null, cancelling = false) => {
+    if (fallback || (cancelling && trial?.phase !== "pending")) {
+      const checkout = fallback?.checkout ?? gitCheckout;
       try {
         await attachLauncher({
           prefix,
-          runningRoot: fallback.releaseRoot,
+          runningRoot: fallback?.releaseRoot ?? serving.root,
           selected: serving.selection,
           convertService: false,
           env,
@@ -155,7 +155,9 @@ export async function prepareUpdate(params: {
         throw error;
       }
       try {
-        await markForwarding(checkout, resolveLauncherPath(prefix), prefix);
+        if (checkout) {
+          await markForwarding(checkout, resolveLauncherPath(prefix), prefix);
+        }
       } catch (error) {
         console.warn(
           `Could not forward the checkout to the selected release: ${formatErrorMessage(error)}`,
@@ -208,7 +210,7 @@ export async function prepareUpdate(params: {
       if (deferred) {
         await writeTrial(null, prefix);
       }
-      await finishPublication(deferred);
+      await finishPublication(deferred, true);
     }
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
@@ -484,7 +486,8 @@ export async function prepareUpdate(params: {
         (await gitTargetIsCurrent(target, servingSha, remainingMs()));
       const explicit = params.sha || params.gitPin || params.tag;
       if (gitCurrent && (!serving.selection?.legacy || (trial && !explicit))) {
-        return await current(target.version, explicit && superseded ? trial : null);
+        const settled = trial?.phase === "committed" || trial?.phase === "rolled-back";
+        return await current(target.version, explicit && !settled ? trial : null);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(

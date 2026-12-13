@@ -23,7 +23,6 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
@@ -50,7 +49,7 @@ import {
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { hasReleaseUpdateOwner, readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -321,15 +320,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prefix = resolvePrefix();
   const prepareLocally = Boolean(
     opts.gitTag ||
     opts.tag ||
     opts.firstDevSwitch ||
     switchingToPackage ||
-    (opts.sha &&
-      (servingGitReleaseSlot(prefix) !== gitReleaseSlot(prefix) ||
-        (await readTrial(prefix))?.phase === "pending")),
+    (opts.sha && (await hasReleaseUpdateOwner())),
   );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);

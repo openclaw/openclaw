@@ -69,30 +69,25 @@ export async function forwardToReleaseLauncher(rootUrl) {
   }
   if (
     process.argv.slice(2).some((arg) => /^--(?:sha|tag)(?:=|$)/u.test(arg)) &&
-    existsSync(path.join(root, ".git"))
+    existsSync(path.join(root, ".git")) &&
+    (await import("./cli-root-options.mjs")).isUpdateCommandArgv(process.argv)
   ) {
-    let pending = false;
     try {
-      pending =
-        JSON.parse(readFileSync(path.join(path.dirname(launcher), "releases", ".trial"), "utf8"))
-          ?.phase === "pending";
+      const prefix = path.dirname(launcher);
+      const slot = path.join(prefix, "openclaw");
+      const selected = existsSync(slot) ? slot : path.join(prefix, "lib/node_modules/openclaw");
+      const common = (checkout) =>
+        realpathSync(
+          execFileSync(
+            "git",
+            ["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 },
+          ).trim(),
+        );
+      if (existsSync(path.join(selected, ".git")) && common(root) === common(selected)) {
+        return false;
+      }
     } catch {}
-    if (pending && (await import("./cli-root-options.mjs")).isUpdateCommandArgv(process.argv)) {
-      try {
-        const selected = path.join(path.dirname(launcher), "openclaw");
-        const common = (checkout) =>
-          realpathSync(
-            execFileSync(
-              "git",
-              ["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 },
-            ).trim(),
-          );
-        if (existsSync(path.join(selected, ".git")) && common(root) === common(selected)) {
-          return false;
-        }
-      } catch {}
-    }
   }
   process.env[FORWARDED_ENV] = "1";
   // The launcher reads process.argv; argv[1] names it so its own classification applies.

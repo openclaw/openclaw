@@ -108,11 +108,10 @@ export async function captureServingRelease(params: {
   if (mismatch) {
     throw new ServingReleaseError("installation-mismatch", mismatch);
   }
-  const legacy = slot !== gitReleaseSlot(params.prefix);
   if (
     trial &&
     trialRoot !== capture.release.path &&
-    !(legacy && legacyPendingTrialSchema.safeParse(trial).data?.previous === capture.target)
+    legacyPendingTrialSchema.safeParse(trial).data?.previous !== capture.target
   ) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
@@ -124,7 +123,7 @@ export async function captureServingRelease(params: {
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
-    selection: { slot, capture, legacy },
+    selection: { slot, capture, legacy: slot !== gitReleaseSlot(params.prefix) },
   };
 }
 
