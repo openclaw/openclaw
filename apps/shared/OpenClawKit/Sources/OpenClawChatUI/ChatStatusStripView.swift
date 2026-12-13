@@ -246,7 +246,8 @@ enum ChatStatusStripMetrics {
 }
 
 /// The selected model's missing or failed sign-in, as the strip's standing state: today's phrase with Sign in,
-/// which opens Provider accounts in the model sheet. It leaves when the model can send again.
+/// which opens Provider accounts in the model sheet. With no model connected at all, the phrase says so and the
+/// action is Set up a model, to the same page. It leaves when the model can send again.
 struct ChatModelSignInStrip: ViewModifier {
     static let id = "model-sign-in"
 
@@ -260,16 +261,21 @@ struct ChatModelSignInStrip: ViewModifier {
                 return
             }
             let panels = self.panels
-            let title = self.viewModel.selectedModelUnavailableReason == .authFailed
-                ? String(localized: "Sign in again")
-                : String(localized: "Sign in")
+            let noModel = self.viewModel.hasNoConnectedModel
+            let title = if self.viewModel.selectedModelUnavailableReason == .authFailed {
+                String(localized: "Sign in again")
+            } else if noModel {
+                String(localized: "Set up a model")
+            } else {
+                String(localized: "Sign in")
+            }
             // The owner clears it, so a chat switch that keeps the same model doesn't drop it.
             self.viewModel.statusStrip.post(OpenClawChatStatus(
                 id: Self.id,
                 priority: OpenClawChatStatusPriority.modelSignIn,
                 text: message,
                 tone: .error,
-                systemImage: "key",
+                systemImage: noModel ? "exclamationmark.circle" : "key",
                 action: OpenClawChatStatus.Action(title: title) { panels?.openAccounts() },
                 scope: .app))
         }
