@@ -23,13 +23,11 @@ type SessionEventPolicyLayer = {
 };
 
 function inheritSessionEventSteerEligible(
+  sameSession: boolean,
   identity: SessionEventPolicyLayer,
   owner?: SessionEventPolicyLayer,
 ): true | undefined {
-  if (
-    owner &&
-    (owner.agentId !== identity.agentId.trim() || owner.sessionKey !== identity.sessionKey.trim())
-  ) {
+  if (!sameSession) {
     return undefined;
   }
   const layers = [identity, owner].filter(
@@ -59,6 +57,9 @@ export function inheritSessionEventToolPolicy(
     sessionEventSteerEligible?: true;
   },
 ) {
+  const sameSession =
+    !owner ||
+    (owner.agentId === identity.agentId.trim() && owner.sessionKey === identity.sessionKey.trim());
   return {
     sessionEventToolsAllow:
       identity.sessionEventToolsAllow && owner?.sessionEventToolsAllow
@@ -78,11 +79,9 @@ export function inheritSessionEventToolPolicy(
             : undefined,
     sessionEventToolsAllowSessionScoped:
       !owner ||
-      (owner.agentId === identity.agentId.trim() &&
-        owner.sessionKey === identity.sessionKey.trim() &&
-        (!owner.sessionEventToolsAllow || owner.sessionEventToolsAllowSessionScoped))
+      (sameSession && (!owner.sessionEventToolsAllow || owner.sessionEventToolsAllowSessionScoped))
         ? identity.sessionEventToolsAllowSessionScoped
         : undefined,
-    sessionEventSteerEligible: inheritSessionEventSteerEligible(identity, owner),
+    sessionEventSteerEligible: inheritSessionEventSteerEligible(sameSession, identity, owner),
   };
 }
