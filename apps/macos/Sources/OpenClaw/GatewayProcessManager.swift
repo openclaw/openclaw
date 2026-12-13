@@ -1029,7 +1029,9 @@ final class GatewayProcessManager {
         self.beginGatewayStartTask(generation: startGeneration) { [weak self] in
             guard let self else { return }
             await self.attemptManagedNodeMigration(generation: startGeneration)
-            if await self.attachExistingGatewayAfterPendingDisable(startGeneration: startGeneration) {
+            let attached = await self.attachExistingGatewayAfterPendingDisable(startGeneration: startGeneration)
+            // Attachment also returns handled when its original port changes while suspended.
+            if self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: startPort) || attached {
                 return
             }
             if let failure = self.nodeMigrationFailure {
@@ -1038,7 +1040,7 @@ final class GatewayProcessManager {
             }
             if self.gatewayHosting == .app {
                 guard self.permitsAppHostedChildStart(generation: startGeneration, port: startPort) else { return }
-                await self.startAppHostedGateway(startGeneration: startGeneration, runtime: appRuntime)
+                await self.startAppHostedGateway(startGeneration: startGeneration, port: startPort, runtime: appRuntime)
             } else {
                 await self.enableLaunchdGateway(startGeneration: startGeneration)
             }
@@ -1223,6 +1225,24 @@ final class GatewayProcessManager {
             self.gatewayHosting == .app && self.profilePortConflict == nil &&
             GatewayEnvironment.gatewayPort() == port && GatewayEnvironment.profileGatewayPortConflict() == nil &&
             self.externalRecovery?.preventsAppHostedStart(on: port) != true
+    }
+
+    @discardableResult
+    func settleAppHostedStartAfterPortChange(generation: UInt64, port: Int) -> Bool {
+        guard self.status == .starting, !Task.isCancelled, self.isCurrentGatewayStart(generation),
+              !AppStateStore.shared.isPaused, !self.hostingChangeInProgress, !self.hasAppHostedGateway
+        else { return false }
+        let currentPort = GatewayEnvironment.gatewayPort()
+        guard currentPort != port, self.gatewayHosting == .app,
+              !CommandResolver.connectionModeIsRemote() || self.hostsLocalGatewayWithRemotePrimary
+        else { return false }
+        if self.externalRecovery?.preventsAppHostedStart(on: currentPort) == true {
+            self.status = .stopped
+        } else {
+            self.fail("The Gateway port changed from \(port) to \(currentPort) during startup. " +
+                "Retry to start the Gateway on the configured port.")
+        }
+        return true
     }
 
     private func isCurrentGatewayReadiness(_ context: GatewayReadinessContext) -> Bool {
@@ -2060,8 +2080,8 @@ extension GatewayProcessManager {
         return true
     }
 
-    /// Discover the responder independently of socket retirement. Neither a route reply nor a health RPC rejection
-    /// identifies a physical socket, but both forbid launching a competitor on this port.
+    /// A route reply or a peer rejection (connect or health) forbids launching a competitor on this port.
+    /// None identifies a physical socket for readiness.
     private func discoverExternalResponder(
         _ origin: ExternalGatewayOrigin, context: GatewayReadinessContext) async throws
     {
@@ -2080,7 +2100,7 @@ extension GatewayProcessManager {
         }
         guard self.externalProbeIsCurrent(origin, context: context) else { throw CancellationError() }
         guard self.externalRecovery?.origin == nil else { return }
-        let response: Result<GatewayHealthReadiness, GatewayResponseError>
+        let response: Result<GatewayHealthReadiness, Error>
         do {
             let data: Data
             do {
@@ -2105,6 +2125,9 @@ extension GatewayProcessManager {
             guard let reply = GatewayHealthReadiness.externalResponse(data) else { throw GatewayHealthStartupPending() }
             response = .success(reply)
         } catch let error as GatewayResponseError where error.method == method {
+            response = .failure(error)
+        } catch let error as GatewayConnectAuthError {
+            // The peer denied the connect frame before health could be dispatched.
             response = .failure(error)
         }
         guard self.externalProbeIsCurrent(origin, context: context) else { throw CancellationError() }

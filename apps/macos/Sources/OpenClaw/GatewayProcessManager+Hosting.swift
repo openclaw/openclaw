@@ -313,8 +313,13 @@ extension GatewayProcessManager {
         return try await BundledRuntime.seed()
     }
 
-    func startAppHostedGateway(startGeneration: UInt64, runtime selectedRuntime: BundledRuntime? = nil) async {
-        let port = GatewayEnvironment.gatewayPort()
+    func startAppHostedGateway(
+        startGeneration: UInt64,
+        port: Int = GatewayEnvironment.gatewayPort(),
+        runtime selectedRuntime: BundledRuntime? = nil) async
+    {
+        // Preparation and the supervisor's stop drain can both suspend before a child starts.
+        defer { self.settleAppHostedStartAfterPortChange(generation: startGeneration, port: port) }
         guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
         let installation = self.installation(for: port, whenMissing: .managed)
         guard installation == .managed else {
@@ -336,11 +341,21 @@ extension GatewayProcessManager {
                 try await BundledRuntime.seed()
             }
             guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
-            let listener = await PortGuardian.shared.describe(port: port)
-            guard self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
-            if listener != nil {
+            let presence = await self.recoveryListenerPresence(port)
+            guard self.status == .starting,
+                  self.permitsAppHostedChildStart(generation: startGeneration, port: port) else { return }
+            switch presence {
+            case .present:
                 _ = await self.attachExistingGatewayIfAvailable(port: port, startGeneration: startGeneration)
                 return
+            case .unknown:
+                if !self.hasAppHostedGateway {
+                    self.fail("Could not verify that port \(port) is clear. " +
+                        "No app-hosted Gateway was started. Retry to check the port.")
+                }
+                return
+            case .absent:
+                break
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let environment = try self.appHostedEnvironment(runtime: runtime)
