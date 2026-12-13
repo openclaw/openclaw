@@ -237,7 +237,9 @@ extension OpenClawChatViewModel {
     func leaveSuggestionDraftSource(_ key: String) {
         let state = self.sessionParticipation
         guard !state.draftEdits.isEmpty else { return }
-        for edit in state.draftEdits where edit.key == key { edit.leftSource = true }
+        for edit in state.draftEdits where edit.key == key {
+            edit.leftSource = true
+        }
         self.resetSessionSuggestions()
     }
 
@@ -275,7 +277,8 @@ extension OpenClawChatViewModel {
             guard stillVisible() else { return }
             guard let live, live.routeID == lease.routeID, live.userID == lease.userID,
                   live.hasOperatorWriteAccess, live.supports("session.suggestions.resolve"),
-                  live.supports("session.suggestions.list") else {
+                  live.supports("session.suggestions.list")
+            else {
                 self.discardSuggestionDraftEdits(for: target)
                 return
             }
