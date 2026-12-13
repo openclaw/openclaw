@@ -535,13 +535,7 @@ export function startGatewayConfigReloader(
       ) {
         // The watcher can publish before the writer's notification arrives. Consume
         // that accepted runtime, not the notification's unresolved SecretRefs.
-        await acceptCurrentRuntimeEcho(
-          initialEpoch,
-          sourceSnapshot,
-          true,
-          assertInvokerOwned,
-          candidate,
-        );
+        await acceptCurrentRuntimeEcho(initialEpoch, sourceSnapshot, true, assertInvokerOwned);
         settleRuntimeApplication();
         return completeApplication();
       }
@@ -677,7 +671,6 @@ export function startGatewayConfigReloader(
     snapshot: ConfigFileSnapshot,
     runtimeApplied: boolean,
     assertLeaseOwned: () => void,
-    candidate?: GatewayConfigReloadCandidate,
   ) => {
     const sourceOnly = runtimeApplied ? undefined : lastSourceOnly;
     const runtimeRefresh = runtimeApplied ? currentRuntimeRefresh : sourceOnly?.runtimeRefresh;
@@ -699,29 +692,23 @@ export function startGatewayConfigReloader(
       ...(runtimeRefresh ? { runtimeRefresh } : {}),
       markRuntimeCommitted: () => {},
     };
-    await runAcceptedTransaction(async () => {
-      await appliedRevision.flush(currentConfig);
-      assertLeaseOwned();
-      if (!ownership.isCurrent()) {
-        throw new GatewayConfigReloadSupersededError();
-      }
-      await opts.onConfigAccepted?.(
-        sourceOnly?.config ?? currentConfig,
-        ownership,
-        sourceOnly?.sourceConfig ?? currentSourceConfig,
-        { runtimeApplied },
-      );
-      assertLeaseOwned();
-      if (!ownership.isCurrent()) {
-        throw new GatewayConfigReloadSupersededError();
-      }
-      if (snapshot.valid && typeof snapshot.hash === "string") {
-        await updateAcceptedSnapshot(hashConfigRaw(snapshot.raw), snapshot.parsed);
-      }
-    }, candidate);
-    source.accept(transactionEpoch);
-    if (snapshot.valid) {
-      await source.acceptPaths(snapshot.includedPaths ?? []);
+    await appliedRevision.flush(currentConfig);
+    assertLeaseOwned();
+    if (!ownership.isCurrent()) {
+      throw new GatewayConfigReloadSupersededError();
+    }
+    await opts.onConfigAccepted?.(
+      sourceOnly?.config ?? currentConfig,
+      ownership,
+      sourceOnly?.sourceConfig ?? currentSourceConfig,
+      { runtimeApplied },
+    );
+    assertLeaseOwned();
+    if (!ownership.isCurrent()) {
+      throw new GatewayConfigReloadSupersededError();
+    }
+    if (snapshot.valid && typeof snapshot.hash === "string") {
+      await updateAcceptedSnapshot(hashConfigRaw(snapshot.raw), snapshot.parsed);
     }
   };
 
@@ -857,12 +844,18 @@ export function startGatewayConfigReloader(
         acceptedSourceSnapshot &&
         configSourceSnapshotsMatch(snapshot, acceptedSourceSnapshot)
       ) {
-        await acceptCurrentRuntimeEcho(
-          transactionEpoch,
-          snapshot,
-          snapshot.hash !== lastSourceOnly?.hash,
-          assertLeaseOwned,
+        await runAcceptedTransaction(() =>
+          acceptCurrentRuntimeEcho(
+            transactionEpoch,
+            snapshot,
+            snapshot.hash !== lastSourceOnly?.hash,
+            assertLeaseOwned,
+          ),
         );
+        source.accept(transactionEpoch);
+        if (snapshot.valid) {
+          await source.acceptPaths(snapshot.includedPaths ?? []);
+        }
         return;
       }
       acceptedSourceSnapshot = undefined;
