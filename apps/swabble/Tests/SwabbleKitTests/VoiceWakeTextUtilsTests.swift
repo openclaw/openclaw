@@ -92,4 +92,15 @@ struct VoiceWakeTextUtilsTests {
         let text = "ＯｐｅｎＣｌａｗ 请帮我"
         #expect(VoiceWakeTextUtils.trimmedAfterTrigger(text, triggers: triggers) == "请帮我")
     }
+
+    @Test func `matched trigger trim slices at the accepted wake word and skips its punctuation`() {
+        let trim = VoiceWakeTextUtils.trimmedAfterMatchedTrigger
+        func command(_ text: String, _ triggers: [String]) -> String? {
+            VoiceWakeTextUtils.textOnlyCommand(transcript: text, triggers: triggers, minCommandLength: 1, trimWake: trim)
+        }
+        #expect(command("Hey he turn on the lights", ["he"]) == "turn on the lights")
+        #expect(command("Claude. What time is it?", ["claude"]) == "What time is it?")
+        #expect(command("Claude.", ["claude"]) == nil)
+        #expect(VoiceWakeTextUtils.isTriggerOnly(transcript: "Claude.", triggers: ["claude"], trimWake: trim))
+    }
 }

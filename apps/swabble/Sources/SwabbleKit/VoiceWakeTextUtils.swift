@@ -116,6 +116,14 @@ public enum VoiceWakeTextUtils {
         return text
     }
 
+    public static func trimmedAfterMatchedTrigger(_ text: String, triggers: [String]) -> String {
+        guard let match = self.bestRawTriggerMatch(transcript: text, triggers: triggers) else {
+            return self.trimmedAfterTrigger(text, triggers: triggers)
+        }
+        return String(text[match.range.upperBound...].drop { $0.isWhitespace || $0.isPunctuation })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public static func textOnlyCommand(
         transcript: String,
         triggers: [String],

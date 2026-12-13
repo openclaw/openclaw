@@ -239,7 +239,6 @@ final class VoiceWakeManager {
     private func startRecognition(using audioEngine: AVAudioEngine) throws {
         guard self.isEnabled, self.suppressionReasons.isEmpty else { return }
 
-        self.cancelPendingCommand()
         self.recognitionGeneration &+= 1
         let recognitionGeneration = self.recognitionGeneration
         self.recognitionTask?.cancel()
@@ -338,7 +337,9 @@ final class VoiceWakeManager {
             segments: segments,
             config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
         else {
-            if !transcript.isEmpty, self.lastDispatched?.generation != recognitionGeneration {
+            if segments.contains(where: { $0.start > 0 || $0.duration > 0 }) {
+                self.pauseCheckTask?.cancel()
+            } else if !transcript.isEmpty, self.lastDispatched?.generation != recognitionGeneration {
                 self.schedulePauseCheck(transcript: transcript, recognitionGeneration: recognitionGeneration)
             }
             return
@@ -348,27 +349,25 @@ final class VoiceWakeManager {
     }
 
     private func schedulePauseCheck(transcript: String, recognitionGeneration: UInt64) {
-        let config = WakeWordGateConfig(triggers: self.activeTriggerWords)
         let triggerOnly = VoiceWakeTextUtils.isTriggerOnly(
             transcript: transcript,
-            triggers: config.triggers,
-            trimWake: Self.trimmedAfterLeadingTrigger)
+            triggers: self.activeTriggerWords,
+            trimWake: VoiceWakeTextUtils.trimmedAfterMatchedTrigger)
         let window = triggerOnly ? self.triggerOnlySilenceWindow : self.silenceWindow
         self.pauseCheckTask?.cancel()
         self.pauseCheckTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(window))
             guard let self, self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
-            if let command = VoiceWakeTextUtils.textOnlyCommand(
+            let config = WakeWordGateConfig(triggers: self.activeTriggerWords)
+            let command = VoiceWakeTextUtils.textOnlyCommand(
                 transcript: transcript,
                 triggers: config.triggers,
                 minCommandLength: config.minCommandLength,
-                trimWake: Self.trimmedAfterLeadingTrigger)
-            {
-                self.dispatch(command, recognitionGeneration: recognitionGeneration)
-                await self.commandTask?.value
-                guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
-            }
+                trimWake: VoiceWakeTextUtils.trimmedAfterMatchedTrigger)
             self.restartListening()
+            if let command {
+                self.dispatch(command, recognitionGeneration: recognitionGeneration)
+            }
         }
     }
 
@@ -381,9 +380,7 @@ final class VoiceWakeManager {
 
         self.commandTask?.cancel()
         self.commandTask = Task { @MainActor [weak self] in
-            guard let self,
-                  self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
-            else { return }
+            guard let self, self.canDeliverCommand else { return }
             defer {
                 if !Task.isCancelled {
                     self.commandTask = nil
@@ -392,24 +389,21 @@ final class VoiceWakeManager {
             do {
                 try await self.onCommand?(cmd)
             } catch {
-                guard !(error is CancellationError), self.isCurrentCommand(
-                    recognitionGeneration: recognitionGeneration)
-                else { return }
+                guard !(error is CancellationError), self.canDeliverCommand else { return }
                 self.statusText = error.localizedDescription
                 return
             }
-            guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
-            else { return }
-            self.scheduleStart()
+            guard self.canDeliverCommand else { return }
+            if self.isListening {
+                self.statusText = String(localized: "Listening")
+            } else {
+                self.scheduleStart()
+            }
         }
     }
 
-    private static func trimmedAfterLeadingTrigger(_ text: String, triggers: [String]) -> String {
-        let leading = VoiceWakeTextUtils.matchedTriggerWord(transcript: text, triggers: triggers)
-        return VoiceWakeTextUtils.trimmedAfterTrigger(text, triggers: leading.map { [$0] } ?? triggers)
-    }
-
     private func restartListening() {
+        self.recognitionGeneration &+= 1
         guard self.isListening, let audioEngine = self.audioEngine else { return }
         audioEngine.stop()
         do {
@@ -422,10 +416,11 @@ final class VoiceWakeManager {
     }
 
     private func isCurrentCommand(recognitionGeneration: UInt64) -> Bool {
-        !Task.isCancelled &&
-            self.recognitionGeneration == recognitionGeneration &&
-            self.isEnabled &&
-            self.suppressionReasons.isEmpty
+        self.recognitionGeneration == recognitionGeneration && self.canDeliverCommand
+    }
+
+    private var canDeliverCommand: Bool {
+        !Task.isCancelled && self.isEnabled && self.suppressionReasons.isEmpty
     }
 
     /// Tears down recognition and restarts active listening, beyond canceling a pending command.
