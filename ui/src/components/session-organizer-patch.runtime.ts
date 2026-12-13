@@ -22,6 +22,7 @@ export async function patchSession(
   refresh: {
     deferListRefresh?: boolean;
     sessionScope?: boolean;
+    previewSidebarRoot?: boolean;
     onConfirmed?: SessionPatchOptions["onConfirmed"];
     onDeferredSettled?: SessionPatchOptions["onDeferredSettled"];
     /** Return true when the caller presents this attempt's rejection locally. */
@@ -71,6 +72,7 @@ export async function patchSession(
         agentId,
         ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
         ...(refresh.deferListRefresh ? { deferListRefresh: true } : {}),
+        ...(refresh.previewSidebarRoot ? { previewSidebarRoot: true } : {}),
         ...(queuedArchive || refresh.onConfirmed
           ? {
               onConfirmed: (result) => {

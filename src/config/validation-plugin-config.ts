@@ -1,4 +1,4 @@
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import {
   normalizePluginId,

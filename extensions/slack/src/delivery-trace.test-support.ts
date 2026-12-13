@@ -153,7 +153,7 @@ export async function assertSlackSteeringTransportTrace(params: {
 }
 
 /** Records the real SDK's serialized request, replacing only external HTTP. */
-function createSlackHttpRecorder() {
+export function createSlackHttpRecorder() {
   const requests: Array<{ method: string; body: URLSearchParams; ts: string }> = [];
   let nextMessage = 0;
   const client = new WebClient("xoxb-synthetic-progress", {
@@ -175,6 +175,15 @@ function createSlackHttpRecorder() {
         }
         case "users.info":
           return Response.json({ ok: true, user: { team_id: "T0TRACE" } });
+        case "conversations.replies": {
+          const root = requests.find(
+            (r) => r.method === "chat.postMessage" && r.ts === body.get("ts"),
+          );
+          return Response.json({
+            ok: true,
+            messages: root ? [{ ts: root.ts, user: "B1", text: root.body.get("text") }] : [],
+          });
+        }
         case "chat.delete":
         case "reactions.add":
         case "reactions.remove":

@@ -7,6 +7,7 @@ import {
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 import {
   createClient,
   createRuntime,
@@ -417,6 +418,7 @@ describe("CodexNativeSubagentMonitor", () => {
       signal: new AbortController().signal,
       hostCapabilities: host.hostCapabilities,
       onPreToolUseFailure: () => {},
+      nativeToolNames: buildCodexNativeToolNames(),
     });
     if (!relay) {
       throw new Error("native hook relay missing");

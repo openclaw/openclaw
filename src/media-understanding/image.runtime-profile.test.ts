@@ -67,6 +67,7 @@ describe("describeImageWithModelCore", () => {
   });
 
   it("normalizes deprecated google flash ids and keeps profile model/auth selection", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const findMock = vi.fn((provider: string, modelId: string) => {
       expect([provider, modelId]).toEqual(["google", "gemini-3-flash-preview"]);
       return {

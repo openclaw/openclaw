@@ -17,9 +17,11 @@ import type { ProcessSession } from "./bash-process-registry.js";
 export type DurableProcessRecord = Pick<
   ProcessSession,
   | "id"
+  | "title"
   | "scopeKey"
   | "cwd"
   | "startedAt"
+  | "startedByRunId"
   | "cleanupMs"
   | "maxOutputChars"
   | "notifyOnExit"

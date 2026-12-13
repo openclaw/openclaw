@@ -33,6 +33,7 @@ import {
   XAI_VIDEO_ASPECT_RATIOS,
   XAI_VIDEO_DEFAULT_TIMEOUT_MS,
   createXaiVideoGenerationProviderMetadata,
+  isXaiReferenceImageRole,
   isXaiVideo15Model,
 } from "./capability-provider-metadata-factory.js";
 
@@ -64,7 +65,7 @@ function xaiErrorMessage(payload: Record<string, unknown>): string | undefined {
 }
 
 function isReferenceImage(input: VideoGenerationSourceAsset): boolean {
-  return normalizeOptionalString(input.role)?.toLowerCase() === "reference_image";
+  return isXaiReferenceImageRole(input.role);
 }
 
 function resolveDurationSeconds(
@@ -104,11 +105,7 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
     if ((req.inputVideos?.length ?? 0) > 0) {
       throw new Error("xAI grok-imagine-video-1.5 does not support video inputs.");
     }
-    const [inputImage, ...additionalImages] = req.inputImages ?? [];
-    if (!inputImage || additionalImages.length > 0) {
-      throw new Error("xAI grok-imagine-video-1.5 requires exactly one first-frame image.");
-    }
-    const role = normalizeOptionalString(inputImage.role)?.toLowerCase();
+    const role = normalizeOptionalString(req.inputImages?.[0]?.role)?.toLowerCase();
     if (role !== undefined && role !== "first_frame") {
       throw new Error("xAI grok-imagine-video-1.5 supports only an ordinary or first_frame image.");
     }
@@ -177,15 +174,13 @@ function prepareCreateRequest(req: VideoGenerationRequest) {
   body.duration =
     resolveDurationSeconds(req.durationSeconds, 1, hasReferenceImages ? 10 : 15) ??
     XAI_VIDEO_DEFAULT_DURATION_SECONDS;
-  const requestedAspectRatio = normalizeOptionalString(req.aspectRatio);
-  const aspectRatio =
-    requestedAspectRatio && XAI_VIDEO_ASPECT_RATIOS.has(requestedAspectRatio)
-      ? requestedAspectRatio
-      : undefined;
-  // Image-to-video inherits the source frame's ratio when callers omit it;
-  // text-to-video retains xAI's 16:9 default.
-  if (aspectRatio || !imageUrl) {
-    body.aspect_ratio = aspectRatio ?? XAI_VIDEO_DEFAULT_ASPECT_RATIO;
+  // An exact first frame fixes the output shape, even when a ratio was requested.
+  if (!imageUrl) {
+    const aspectRatio = normalizeOptionalString(req.aspectRatio);
+    body.aspect_ratio =
+      aspectRatio && XAI_VIDEO_ASPECT_RATIOS.has(aspectRatio)
+        ? aspectRatio
+        : XAI_VIDEO_DEFAULT_ASPECT_RATIO;
   }
   body.resolution =
     resolveResolution(req.resolution, {

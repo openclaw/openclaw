@@ -891,6 +891,8 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
   it("lists the ordered current roster while excluding unowned, settled, and superseded children", () => {
     const yielded = rosterRun("run-yielded", {
       label: "Work session",
+      execution: { status: "terminal", startedAt: NOW - 1_000, endedAt: NOW - 100 },
+      pauseReason: "sessions_yield",
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });
     const earlierTurn = rosterRun("run-earlier", { requesterTurnRunId: "run-turn-0" });
@@ -901,6 +903,7 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     const paused = rosterRun("run-paused", {
       execution: { status: "terminal", startedAt: NOW - 2_000, endedAt: NOW - 500 },
       pauseReason: "sessions_yield",
+      waitForMessage: true,
       delivery: { status: "pending" },
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });

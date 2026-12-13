@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
-import { isMissingPathError } from "./errno.js";
+import { ignoreMissingPath, isMissingPathError } from "./errno.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 
 type PinnedPath = { path: string; stat: BigIntStats };
@@ -89,13 +89,19 @@ function assertPinnedPath(pinned: PinnedPath, allowMissing = false): boolean {
 /** Retain a planned cleanup leaf without following links or adopting a replacement. */
 export function capturePathRemovalGuard(filePath: string): (() => void) | undefined {
   const stat = fsSync.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
-  if (!stat) {
-    return undefined;
-  }
-  const pinned = { path: filePath, stat };
-  return () => {
-    assertPinnedPath(pinned, true);
-  };
+  return stat && capturePinnedRemovalPath({ path: filePath, stat });
+}
+
+/** Capture off-thread before yielding a synchronous assertion for the removal boundary. */
+export async function capturePathRemovalGuardAsync(
+  filePath: string,
+): Promise<(() => void) | undefined> {
+  const stat = await fs.lstat(filePath, { bigint: true }).catch(ignoreMissingPath);
+  return stat && capturePinnedRemovalPath({ path: filePath, stat });
+}
+
+function capturePinnedRemovalPath(pinned: PinnedPath): () => void {
+  return () => void assertPinnedPath(pinned, true);
 }
 
 function assertPinnedDirectory(pinned: PinnedPath): void {

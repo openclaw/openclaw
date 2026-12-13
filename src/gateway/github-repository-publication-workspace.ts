@@ -105,16 +105,11 @@ export async function captureCheckpoint<T>(
   use: (
     facts: Pick<
       RepositoryGitHubPublicationRow,
-      | "checkpoint_ref"
-      | "checkpoint_digest"
-      | "source_head_commit"
-      | "source_index_tree"
-      | "workspace_tree"
+      "checkpoint_ref" | "checkpoint_digest" | "source_head_commit" | "workspace_tree"
     >,
     prepared: {
       snapshot: GitHubRepositoryPublicationSnapshot;
       snapshotRoot: string;
-      history?: import("./worker-environments/session-repository-checkpoints.types.js").RepositoryGitHistory;
       authority: GitHubPublicationTransitionAuthority;
     },
   ) => Promise<T>,
@@ -221,13 +216,11 @@ export async function captureCheckpoint<T>(
           checkpoint_ref: checkpointRef,
           checkpoint_digest: payload.publicationDigest,
           source_head_commit: snapshot.baseCommit,
-          source_index_tree: snapshot.baseTree,
           workspace_tree: snapshot.workspaceTree,
         },
         {
           snapshot,
           snapshotRoot: payload.publicationStagingRoot,
-          history: payload,
           authority: selectedAuthority,
         },
       );

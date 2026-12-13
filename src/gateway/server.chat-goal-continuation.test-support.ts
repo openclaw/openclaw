@@ -48,6 +48,7 @@ export function registerGoalAutomaticContinuationCases(
       durationMs: 0,
       stopReason: aborted ? "aborted" : "end_turn",
       ...(aborted === undefined ? {} : { aborted }),
+      ...(aborted ? {} : { toolSummary: { calls: 1, tools: ["exec"] } }),
       agentMeta: { sessionId, provider: "test", model: "test", usage: { input: 1, output: 1 } },
     },
   });
@@ -363,6 +364,7 @@ export function registerGoalAutomaticContinuationCases(
   // that turn continues the Goal instead of leaving it to the next message.
   it("runs the Goal after an exec wake fails before it becomes a turn", async () => {
     const restore = withOwnerPolicy();
+    const completed = createDeferred();
     const refusedPreparation = vi
       .spyOn(sessionEventTarget, "prepareSessionEventTargetForHost")
       .mockRejectedValueOnce(new Error("destination refused"));
@@ -373,12 +375,14 @@ export function registerGoalAutomaticContinuationCases(
         await completeRequesterExec("456");
       } else if (prompts.length === 3) {
         await setGoalStatus("complete");
+        completed.resolve();
       }
       return result(params.sessionId);
     });
     let refusals = 0;
     try {
       await start("Finish after the refused transfer");
+      await completed.promise;
       await expectDrained();
       refusals = refusedPreparation.mock.calls.length;
     } finally {
@@ -590,10 +594,8 @@ export function registerGoalAutomaticContinuationCases(
     await expectDrained();
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(testCase.stopCall);
     const stoppedEntry = loadSessionEntry(scope());
-    expect(stoppedEntry?.goal).toMatchObject({
-      status: "paused",
-      lastStatusNote: "Paused after an interruption. Resume to continue.",
-    });
+    expect(stoppedEntry?.goal).toMatchObject({ status: "active" });
+    expect(stoppedEntry?.goal?.lastStatusNote).toBeUndefined();
     expect(stoppedEntry?.abortedLastRun).toBe(true);
     const goal = stoppedEntry?.goal;
     const request = {
@@ -605,6 +607,7 @@ export function registerGoalAutomaticContinuationCases(
       issuedAtMs: Date.now(),
     };
     runEmbeddedAgent.mockImplementation(async (params) => {
+      await params.userTurnTranscriptRecorder?.persistApproved();
       await setGoalStatus("complete");
       return result(params.sessionId);
     });
@@ -622,8 +625,8 @@ export function registerGoalAutomaticContinuationCases(
       createdAt: goal?.createdAt,
       status: "complete",
     });
-    const replay = await rpc("sessions.goal.update", request);
-    expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, runId: request.operationId });
+    await rpc("sessions.goal.update", request);
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "complete" });
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(testCase.stopCall + 1);
     expect(userMessages()).toHaveLength(2);
     restore();

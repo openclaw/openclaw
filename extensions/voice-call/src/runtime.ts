@@ -15,6 +15,11 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
+import {
+  ensureRequiredCallSession,
+  readCallSessionCreation,
+  resolveCallSessionCreation,
+} from "./call-session-creation.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -319,6 +324,24 @@ export async function createVoiceCallRuntime(params: {
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
+          const sessionCreation = readCallSessionCreation(call);
+          if (sessionCreation) {
+            await ensureRequiredCallSession({
+              agentRuntime,
+              agentId,
+              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+              sessionKey,
+              creation: sessionCreation,
+              // The consult stamps a missing row itself from a required requester row.
+              createMissing: !(await resolveCallSessionCreation({
+                cfg,
+                agentRuntime,
+                agentId,
+                requesterSessionKey,
+              })),
+            });
+            assertCallCurrent();
+          }
           const fastContext = await resolveRealtimeVoiceFastContextConsult({
             cfg,
             agentId,

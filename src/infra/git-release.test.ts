@@ -637,8 +637,8 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       expect(verdict).toMatchObject({ kind: "owned", refreshDefinition: false });
     });
 
-    // A Git conversion keeps the service `gateway install` wrote for the checkout; the
-    // checkout's entry forwards to the launcher, and Doctor runs from the release.
+    // A converted install keeps the service written for its tree; the tree's entry forwards to
+    // the launcher (a Git checkout's or a package's), and Doctor runs from the release.
     it.each([
       ["forwards dist/index.js to this launcher", "owned"],
       ["forwards openclaw.mjs to this launcher", "owned"],
@@ -647,7 +647,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       ["forwards to a missing launcher", "foreign"],
       ["forwards to another state directory's launcher", "foreign"],
       ["lacks the forwarder module", "foreign"],
-      ["is a package, not a checkout", "foreign"],
+      ["is a package forwarding to this launcher", "owned"],
     ] as const)("classifies a checkout service whose tree %s as %s", async (layout, kind) => {
       const { inspectManagedGatewayServiceBeforeUpdate } =
         await import("../cli/update-cli/update-command-service-plan.js");
@@ -663,7 +663,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       await fs.mkdir(path.join(checkout, "dist"), { recursive: true });
       if (linked) {
         await fs.writeFile(path.join(checkout, ".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
-      } else if (layout !== "is a package, not a checkout") {
+      } else if (layout !== "is a package forwarding to this launcher") {
         await fs.mkdir(path.join(checkout, ".git"));
       }
       await fs.writeFile(
@@ -685,7 +685,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
               );
         // `markForwarding` keeps a main checkout's marker in `.git`, and other trees' at the root.
         const marker =
-          linked || layout === "is a package, not a checkout"
+          linked || layout === "is a package forwarding to this launcher"
             ? path.join(checkout, ".openclaw-launcher")
             : path.join(checkout, ".git", "openclaw-launcher");
         await fs.writeFile(marker, `${launcher}\n`);

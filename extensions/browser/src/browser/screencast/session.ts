@@ -135,7 +135,7 @@ class BrowserScreencastSession {
       const page = await pw.getPageForTargetId({
         cdpUrl: this.params.cdpUrl,
         targetId: this.params.targetId,
-        ssrfPolicy: this.params.ssrfPolicy,
+        cdpPolicy: this.params.cdpPolicy,
       });
       if (!this.isCurrent() || page.isClosed()) {
         this.onTargetClosed();

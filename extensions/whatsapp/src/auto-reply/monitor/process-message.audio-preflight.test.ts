@@ -102,6 +102,7 @@ vi.mock("./inbound-dispatch.js", async (importOriginal) => {
   };
 });
 
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createWhatsAppReplyPlan } from "./inbound-dispatch.js";
 import { createMonitorContext } from "./monitor.test-support.js";
 import { processMessage } from "./process-message.js";
@@ -109,6 +110,7 @@ import { processMessage } from "./process-message.js";
 function makeParams(msgOverrides: Parameters<typeof createTestWebAudioInboundMessage>[0] = {}) {
   return {
     ...createMonitorContext(),
+    buildContext: buildChannelInboundEventContext,
     cfg: {
       tools: { media: { audio: { enabled: true } } },
       channels: { whatsapp: {} },

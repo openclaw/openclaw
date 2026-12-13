@@ -43,7 +43,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
+  loadMoreSidebarSessions(): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -84,6 +84,7 @@ export interface SessionListHost {
     | "visibleSessionLimits"
   >;
   readonly sessionsGrouping: SidebarSessionsGrouping;
+  readonly sessionsNestProjectGroups: boolean;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOrganizer: Pick<
     SessionOrganizer,
@@ -106,6 +107,7 @@ export interface SessionListHost {
     | "startSidebarSectionDrag"
     | "archiveSessionWithUndo"
     | "patchSession"
+    | "restorePromotionFocus"
     | "isPersonalSessionPin"
     | "setPersonalSessionPin"
     | "sectionHeaders"
@@ -126,6 +128,8 @@ export interface SessionListHost {
     | "togglePositionedMenu"
   >;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
+  readonly sessionOwnerFilterPending: boolean;
+  readonly sessionOwnerSelfId: string | undefined;
   readonly sessionOwnerFilterActive: boolean;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionInvolvingMeFilterActive: boolean;

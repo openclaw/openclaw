@@ -189,7 +189,7 @@ export function withExtractedFileImages(
   };
 }
 
-export function shouldBridgeCliPreambleEvents(opts: InternalGetReplyOptions | undefined): boolean {
+export function shouldBridgePreambleEvents(opts: InternalGetReplyOptions | undefined): boolean {
   return opts?.commentaryProgressEnabled === true || opts?.progressPreambleEnabled === true;
 }
 

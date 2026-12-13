@@ -111,6 +111,7 @@ export function createReadinessChecker(
     agentDatabases: readonly AgentDatabaseAdmissionRefusal[] | undefined,
     childRuntime: ChildRuntimeViability | undefined,
     startup: StartupResult,
+    coreOnly?: boolean,
   ): ReadinessResult => {
     const uptimeMs = startup.uptimeMs;
     const now = startedAt + uptimeMs;
@@ -151,6 +152,9 @@ export function createReadinessChecker(
     if (deps.isChatSendAvailable?.() === false) {
       cachedState = null;
       return { ready: false, coreReady: false, failing: ["chat-startup"], uptimeMs };
+    }
+    if (coreOnly) {
+      return { ready: true, coreReady: true, failing: [], uptimeMs };
     }
     if (
       cachedState &&
@@ -212,11 +216,15 @@ export function createReadinessChecker(
     };
     return { ...cachedState, uptimeMs };
   };
-  const read = (childRuntime?: ChildRuntimeViability, startup?: StartupResult) => {
+  const read = (
+    childRuntime?: ChildRuntimeViability,
+    options?: { coreOnly?: boolean },
+    startup = getStartup(),
+  ) => {
     const refusals = deps.getAgentDatabaseAdmissionRefusals?.();
     const agentDatabases = refusals?.filter(({ code }) => code !== "agent-deletion");
     const agentDeletions = refusals?.filter(({ code }) => code === "agent-deletion");
-    const result = readReadiness(agentDatabases, childRuntime, startup ?? getStartup());
+    const result = readReadiness(agentDatabases, childRuntime, startup, options?.coreOnly);
     const getEventLoopHealth = deps.getEventLoopHealth;
     const eventLoop = getEventLoopHealth?.();
     return {
@@ -234,7 +242,7 @@ export function createReadinessChecker(
           publish: () => {
             const current = getStartup();
             // An unprepared refusal cannot become ready without observing the runtime.
-            return read(undefined, current.status === "started" ? startup : current);
+            return read(undefined, undefined, current.status === "started" ? startup : current);
           },
         };
       }

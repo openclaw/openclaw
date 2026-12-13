@@ -510,6 +510,9 @@ export async function spawnAcpDirect(
           { storePath, sessionKey, agentId: ownerAgentId },
           {
             ...creation.stamp,
+            ...(spawnMode === "run" && !requestThreadBinding && !admission.childSessionPatch
+              ? { lifecycleRevision: crypto.randomUUID() }
+              : {}),
             spawnedBy: requesterInternalKey,
             completionOwnerSessionKey: ownership.completionRequesterSessionKey,
             // Navigation parent is stamped at creation so the durable tree edge

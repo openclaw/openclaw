@@ -681,7 +681,7 @@ describe("security review workflow trust boundaries", () => {
       };
       const installLog = join(root, "install.json");
       const packages = Object.fromEntries(
-        ["yaml", "minimatch"].map((name) => [name, realpathSync(`node_modules/${name}`)]),
+        ["yaml", "minimatch", "semver"].map((name) => [name, realpathSync(`node_modules/${name}`)]),
       );
       // The external installer is replaced; the composite's shell and Node's ESM
       // resolution run unchanged against the repository's real installed packages.
@@ -771,6 +771,7 @@ for (const [name, target] of Object.entries(${JSON.stringify(packages)})) {
     expect(manifest.dependencies).toEqual({
       yaml: root.dependencies.yaml,
       minimatch: root.dependencies.minimatch,
+      semver: root.dependencies.semver,
     });
     expect(lock.packages[""]?.dependencies).toEqual(manifest.dependencies);
     for (const [name, version] of Object.entries(manifest.overrides)) {
@@ -823,7 +824,6 @@ describe("security review ownership", () => {
       "scripts/github/security-review-policy.mjs",
       "scripts/github/security-review-event.mjs",
       "scripts/github/security-review.mjs",
-      "scripts/github/security-review-rollout.mjs",
       "scripts/github/guard-review.mjs",
       "scripts/github/dependency-manifests.mjs",
       "scripts/github/guard-shared.mjs",
@@ -838,10 +838,13 @@ describe("security review ownership", () => {
       ".gitignore",
       "docs/gateway/secrets.md",
     ].map((path) => ({ path, owners: [] })),
-    {
-      path: ".github/workflows/openclaw-npm-release.yml",
-      owners: ["@openclaw/openclaw-release-managers"],
-    },
+    ...[
+      ".github/workflows/openclaw-npm-release.yml",
+      "docs/reference/RELEASING.md",
+      "scripts/openclaw-npm-publish.sh",
+      "scripts/openclaw-npm-release-check.ts",
+      "scripts/release-check.ts",
+    ].map((path) => ({ path, owners: ["@openclaw/release-managers-openclaw"] })),
   ])("keeps the designated review authority for $path", ({ path, owners }) => {
     expect(ownersFor(path)).toEqual(owners);
   });

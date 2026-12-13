@@ -188,6 +188,7 @@ export type PluginManifestActivation = {
   onProviders?: string[];
   /** Agent harness runtime ids that should include this plugin in activation/load plans. */
   onAgentHarnesses?: string[];
+  agentHarnessesUseProviderId?: true;
   /** Command ids that should include this plugin in activation/load plans. */
   onCommands?: string[];
   /** Channel ids that should include this plugin in activation/load plans. */
@@ -663,6 +664,10 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  /** `always` asks Tool Search and Code Mode to keep the schema loaded, within a shared budget. */
+  loading?: "always" | "deferred";
+  /** Additional plugin-local operation IDs on a multi-operation tool. */
+  policyOperations?: string[];
   readOnlyActions?: string[];
 };
 

@@ -31,6 +31,8 @@ export type PrepareInProcessAgentExecutionOptions = {
 };
 
 export type DispatchGatewayMethodInProcessOptions = {
+  /** Explicit completion custody for this dispatch only; never inherited or sent on the wire. */
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
   /** Exact host-owned source reference for an in-process agent continuation. */
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;

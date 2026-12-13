@@ -569,6 +569,36 @@ describe("createVoiceCallRuntime lifecycle", () => {
     });
   });
 
+  it("holds a required call's realtime consult to a stamped session", async () => {
+    const sessionCreation = {
+      actor: { type: "human", source: "profile", id: "guest" },
+      sandbox: "required",
+    };
+    const sessionKey = "agent:main:voice:15550009999";
+    const sessionStore: Record<string, { sessionId?: string }> = {};
+    const runAgentTurn = answeringAgent("Use the sandbox.");
+    setConsultCall({ direction: "outbound", metadata: { sessionCreation } });
+    const handler = await startConsult(
+      createRealtimeConfig(),
+      createConsultRuntime(runAgentTurn, sessionStore),
+    );
+
+    await expect(handler({ question: "What now?" }, "call-1", {})).resolves.toEqual({
+      text: "Use the sandbox.",
+    });
+    expect(sessionStore[sessionKey]).toMatchObject({
+      createdActor: sessionCreation.actor,
+      sandbox: "required",
+    });
+
+    runAgentTurn.mockClear();
+    sessionStore[sessionKey] = { sessionId: "created-without-sandbox" };
+    await expect(handler({ question: "What now?" }, "call-1", {})).rejects.toThrow(
+      "requires a sandboxed session",
+    );
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
   it("always exposes the built-in end-call tool without allowing configured replacement", async () => {
     const config = createRealtimeConfig({
       toolPolicy: "none",

@@ -19,7 +19,6 @@ export function createSessionRowProjectionArchive(params: {
   };
   dirty: Set<string>;
   publishFacts: (row: records.Row) => void;
-  invalidateTranscript: (id: string) => void;
   put: (row: records.Row) => void;
   release: (id: string) => void;
   invalidateFacts: (row: records.Row) => void;
@@ -220,13 +219,6 @@ export function createSessionRowProjectionArchive(params: {
           continue;
         }
         params.dirty.add(records.identity(row));
-        if (
-          typeof change.scope !== "string" ||
-          change.factsInvalidated ||
-          ((change.scope === "config" || change.scope === "catalog") && row.entry?.fallbackNotice)
-        ) {
-          params.invalidateTranscript(records.identity(row));
-        }
       }
     },
     setPageSize: (size: number) => {

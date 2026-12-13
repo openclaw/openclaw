@@ -1,4 +1,5 @@
 import type {
+  BackupStatusResult,
   ChannelsStatusResult,
   EnvironmentsListResult,
   UserProfile,
@@ -144,6 +145,7 @@ export function createControlUiDefaultResponses(scenario: {
         costDaily: [],
       },
     } satisfies SessionsUsageResult,
+    "environments.session.status": { attachment: null },
     "environments.list": {
       environments: [],
       profiles: [],
@@ -152,6 +154,7 @@ export function createControlUiDefaultResponses(scenario: {
       current: true,
       worktree: true,
     } satisfies ProjectsCheckoutOptionsResult,
+    "backup.status": { targets: [], schedules: [], locations: [] } satisfies BackupStatusResult,
     "doctor.memory.status": {
       agentId: "main",
       provider: "none",

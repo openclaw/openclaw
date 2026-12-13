@@ -4,7 +4,10 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
-import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setVerbose } from "../../global-state.js";
 import { onDiagnosticEvent, type DiagnosticEventPayload } from "../../infra/diagnostic-events.js";
 import { applyLoggingConfig, flushLogger, resetLogger } from "../../logging/logger.js";
@@ -315,6 +318,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
 
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+    expect(readAgentRunTerminalError(result)).toContain("stopped making progress");
   });
 
   it.each([

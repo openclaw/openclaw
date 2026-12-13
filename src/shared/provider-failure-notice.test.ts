@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   renderProviderFailureChannelText,
-  resolveProviderFailure,
   resolveProviderFailureNotice,
   type ProviderFailure,
 } from "./provider-failure-notice.js";
@@ -78,11 +77,7 @@ describe("provider failure projection", () => {
     );
   });
 
-  it("does not classify unknown failures or emit raw identifiers", () => {
-    expect(
-      resolveProviderFailure({ provider: "router", failoverReason: "tool_timeout" }),
-    ).toBeUndefined();
-    expect(resolveProviderFailure({ failoverReason: "billing" })).toBeUndefined();
+  it("does not emit raw identifiers without authored names", () => {
     expect(resolveProviderFailureNotice(cases[0]!.failure).sentence).toBe(
       "The model provider is rate limiting the selected model.",
     );

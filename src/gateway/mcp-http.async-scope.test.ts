@@ -154,9 +154,10 @@ it("serves fresh request scopes after its replacement creator closes", async () 
   await creator.drain();
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
-  expect(resolveTools).toHaveBeenCalledTimes(1);
-  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false]);
+  expect(resolveTools).toHaveBeenCalledTimes(2);
+  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false, false]);
   expect(executionScopes.map((signal) => signal?.aborted)).toEqual([true, true]);
+  expect(constructionScopes[1]).toBe(constructionScopes[0]);
   expect(new Set([creator.signal, ...constructionScopes, ...executionScopes]).size).toBe(4);
   await closeMcpLoopbackServer();
   expect(constructionScopes[0]?.aborted).toBe(true);
@@ -491,6 +492,32 @@ it("keeps requester grant minting at execution when management needs a construct
     expect(constructionIssuers).toEqual([false]);
     expect(scope.grantTokens.size).toBe(0);
   });
+});
+
+it("carries the CLI run's selected model to its tools, so a spawn's completion wake runs on it", async () => {
+  await ensureMcpLoopbackServer();
+  const runId = "mcp-run-model";
+  const admission = mcp.prepareAdmission(runId, "mcp-run-model-proof");
+  admissions.push(admission);
+  const admittedRunContext = await admission.admit("gateway", runId);
+  const requesterModel = { provider: "test-cli", model: "model-b" };
+  // subagent-registry-run-launch records exactly this value as the child's producing run model.
+  const seen: unknown[] = [];
+  execute.mockImplementation(() => {
+    seen.push(getToolCaller()?.sessionEventModel);
+    return completed;
+  });
+  const grant = mcp.captureGrant(
+    {
+      context: { sessionKey: "agent:main:scope-proof", runId, senderIsOwner: true, requesterModel },
+      runtimeOwnerToken: mcp.runtime().ownerToken,
+      admittedRunContext,
+      toolPolicyConfig: {},
+    },
+    "run-model-capture",
+  );
+  expect(await callTool(grant)).toMatchObject({ result: { ...completed, isError: false } });
+  expect(seen).toEqual([requesterModel]);
 });
 
 it("cancels only the originating CLI grant's already-started tool", async () => {

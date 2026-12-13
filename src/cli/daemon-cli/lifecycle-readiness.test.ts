@@ -312,13 +312,17 @@ describe("Gateway service readiness", () => {
   });
 
   it.each([
-    { preserveDefinition: false, updateMarker: undefined },
-    { preserveDefinition: true, updateMarker: "1" },
+    { installedPort: 18789, preserveDefinition: false, updateMarker: undefined },
+    { installedPort: 19789, preserveDefinition: false, updateMarker: undefined },
+    { installedPort: 19789, preserveDefinition: true, updateMarker: "1" },
   ])(
-    "checks the activated port and listener ownership (preserve=$preserveDefinition, update=$updateMarker)",
-    async ({ preserveDefinition, updateMarker }) => {
+    "checks the activated port $installedPort and listener ownership (preserve=$preserveDefinition, update=$updateMarker)",
+    async ({ installedPort, preserveDefinition, updateMarker }) => {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
-      readCliConfig.mockResolvedValue({ gateway: { port: 19001 } });
+      readCliConfig.mockResolvedValue({ gateway: { port: 18789 } });
+      service.readCommand.mockResolvedValue({
+        programArguments: ["openclaw", "gateway", "--port", String(installedPort)],
+      });
       runServiceRestart.mockImplementation(async (params: RestartParams) => {
         await params.postRestartCheck?.({
           ...createDaemonActionContext({ action: "restart", json: true }),
@@ -332,7 +336,7 @@ describe("Gateway service readiness", () => {
       await runDaemonRestart({ json: true });
 
       expect(waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-        expect.objectContaining({ port: preserveDefinition ? 18789 : 19001 }),
+        expect.objectContaining({ port: installedPort }),
       );
       expect(
         requireMockCallArg(waitForGatewayHealthyRestart, "waitForGatewayHealthyRestart")

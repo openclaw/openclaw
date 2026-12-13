@@ -11,6 +11,19 @@ import type { PluginRequesterModels } from "./model-catalog.types.js";
 
 type ChannelId = import("../channels/plugins/types.core.js").ChannelId;
 
+/** Manual pairing operations bound to one admitted command requester and invocation. */
+export type PluginCommandDevicePairingV1 = {
+  list(this: void): Promise<import("../gateway/device-pairing-list.types.js").DevicePairingList>;
+  approve(
+    this: void,
+    requestId: string,
+  ): Promise<{
+    requestId: string;
+    device: import("../gateway/device-pairing-list.types.js").PairedDevice;
+  }>;
+  reject(this: void, requestId: string): Promise<{ requestId: string; deviceId: string }>;
+};
+
 export type PluginCommandDiagnosticsSession = Pick<
   PluginCommandContext,
   | "sessionKey"
@@ -81,6 +94,8 @@ export type PluginCommandContext = {
   diagnosticsSessions?: PluginCommandDiagnosticsSession[];
   /** Host-bound runtime capabilities scoped to this command invocation. */
   runtimeContext?: {
+    /** Uses the Gateway's manual pairing policy and lifecycle, with the admitted caller's scope ceiling. */
+    devicePairingV1?: PluginCommandDevicePairingV1;
     /** Read-only requester/session-bound catalog, when explicitly requested and admitted. */
     models?: PluginRequesterModels;
     llm?: Pick<import("./runtime/types-core.js").PluginRuntimeCore["llm"], "complete">;

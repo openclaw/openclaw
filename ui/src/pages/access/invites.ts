@@ -19,8 +19,8 @@ import type { Invite, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
-/** A created invite link, shown once with its expiry. */
-export type CreatedInvite = { email: string; url: string; expiresAt: number };
+/** A created invite link, shown once with its expiry, and the placeholder it binds when asked. */
+export type CreatedInvite = { email: string; url: string; expiresAt: number; profileId?: string };
 
 /** Registers an invite for `email` and returns the link to share. */
 export async function createInvite(
@@ -29,7 +29,7 @@ export async function createInvite(
   email: string,
   role: MemberRole,
   confirmedAdmin: boolean,
-  existingProfileId?: string,
+  profile?: { existingProfileId: string } | { placeholder: true },
 ): Promise<CreatedInvite> {
   requireDefinedRole(link, role, confirmedAdmin);
   const now = Math.floor(Date.now() / 1000);
@@ -46,11 +46,11 @@ export async function createInvite(
     single_use: true,
     secret_hash: await inviteSecretHash(proofKey),
   });
-  await request("openclawId.authority", {
+  const registered = await request<{ profileId?: string } | undefined>("openclawId.authority", {
     action: "register_invite",
     cap,
     proofKey: bytesToBase64url(proofKey),
-    ...(existingProfileId ? { existingProfileId } : {}),
+    ...profile,
   });
   // SAFETY: the Gateway reports rootPub as a formatted ed25519 key; fingerprint rejects anything else.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
@@ -58,6 +58,7 @@ export async function createInvite(
     email,
     url: buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }),
     expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,
+    ...(registered?.profileId ? { profileId: registered.profileId } : {}),
   };
 }
 

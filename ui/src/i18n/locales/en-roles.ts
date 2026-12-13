@@ -4,7 +4,8 @@ import { en } from "./en.ts";
 const enRoles = {
   rolesPage: {
     title: "Roles",
-    configPath: "Saved in {path}. Changes apply right away; people whose access changes reconnect.",
+    editHint:
+      "Role edits take effect when you select Save. People whose access changes reconnect automatically.",
     adminOnly:
       "Only administrators can manage roles. Ask an administrator to give you a role with Gateway admin access. If nobody can, run openclaw config unset gateway.roles.default on the Gateway host to stop applying roles to everyone.",
     loading: "Loading roles…",
@@ -118,20 +119,21 @@ const enRoles = {
     unsavedReconnect: "Saving reconnects {count} people with this role.",
     unsavedReconnectOne: "Saving reconnects 1 person with this role.",
     unsavedNobody: "Nobody has this role yet.",
-    discardConfirm: "Your changes to this role haven’t been saved.",
     discard: "Discard",
     save: "Save",
     saving: "Saving…",
     saved: "Role saved.",
     saveFailed: "Couldn’t save the role.",
-    issueNoAgents: "Pick at least one agent. Without one they can’t start or run anything.",
-    issueNoScopes: "Choose at least one permission. A role with no permissions can’t connect.",
+    issueNoAgents:
+      "Select at least one agent. People with this role can’t start sessions or run agents without one.",
+    issueNoScopes:
+      "Select at least one Gateway permission. People with this role can’t connect without one.",
     issuesTitle: "Fix this before saving",
     errors: {
       changed:
         "Someone changed this role after you opened it. Reload to see their change; your edits are kept until you discard them.",
       exists: "A role with that name already exists.",
-      missing: "This role no longer exists.",
+      missing: "OpenClaw couldn’t find this role.",
       default: "The default role can’t be deleted. Choose another default first.",
       invalid: "Check the highlighted settings.",
     },
@@ -140,7 +142,8 @@ const enRoles = {
     createDescription: "Start from a preset. You can change every setting afterwards.",
     name: "Role name",
     nameHint: "Lowercase letters, digits, - or _, starting with a letter. People see this name.",
-    nameInvalid: "Use 1–64 lowercase letters, digits, - or _, starting with a letter.",
+    nameInvalid:
+      "Start with a lowercase letter (a–z). Use 1–64 characters: a–z, 0–9, hyphens, or underscores.",
     create: "Create role",
     presetGuest: "Guest",
     presetGuestDescription: "Only sessions they’re invited to, up to Send. Always sandboxed.",
@@ -160,7 +163,7 @@ const enRoles = {
     alreadyHasRole: "Already {role}",
     assign: "Assign",
     assignCount: "Assign {count}",
-    assignFailed: "Couldn’t assign {name}.",
+    assignFailed: "Couldn’t confirm the role assignment for {name}.",
     deleteTitle: "Delete {role}?",
     deleteMoveTo: "Move its people to",
     deleteMappings: "{count} GitHub mappings point at this role. They move too.",

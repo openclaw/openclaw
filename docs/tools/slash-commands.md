@@ -16,7 +16,8 @@ A leading directive can still be followed by a task or chained with other direct
 for example `/think high /verbose on explain this code`. Once a message starts
 with `/`, existing chained directive parsing remains; this is not Markdown-aware
 quote parsing.
-Host-only bash commands use `! <cmd>` (with `/bash <cmd>` as an alias).
+Bash commands use `! <cmd>` (with `/bash <cmd>` as an alias). They run on the
+Gateway host, or in the session's sandbox when the session requires one.
 The bang must start the command text, after any required group mention. Bang
 commands still require command authorization and elevated access; text such as
 `hello ! poll` and Markdown images such as `![diagram](image.png)` remain ordinary chat.
@@ -175,8 +176,10 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.bash" type="boolean" default="false">
-  Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists.
+  Enables `! <cmd>` to run shell commands (`/bash <cmd>` alias). Requires
+  `tools.elevated` allowlists. Commands run on the Gateway host; in a session
+  that requires a sandbox they run in that session's sandbox, and `!poll` and
+  `!stop` reach only that session's jobs.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">
@@ -216,9 +219,13 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
   server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
-  first owner. Control UI pairing has an explicit owner checkbox. Authorized
-  non-owners receive a refusal with the exact configuration command for their
-  sender ID when using an owner-only command such as `/restart` or `/update`.
+  first owner only with `--owner` and only when no owner is configured. Without
+  that flag, approval grants DM access only. Control UI pairing has an explicit
+  owner checkbox. If `--owner` skips adding a command owner, the CLI prints the
+  exact configuration command. For an already-approved sender without owner access,
+  the refusal from an owner-only command such as `/restart` or `/update` shows
+  the exact configuration command for their sender ID. Do not reuse the consumed
+  pairing code.
   Use the channel's direct-user target, for example `discord:user:123456789012345678`
   or `telegram:123456789`. Doctor preserves `user:` when the channel requires it
   to distinguish users from shared conversations. This keeps the same owner usable
@@ -469,7 +476,7 @@ list of requirements reaches the agent complete.
     | --- | --- |
     | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](/tools/tts) |
     | `/activation mention\|always` | Set group activation mode |
-    | `/bash <command>` | Run a host shell command. Alias: `! <command>`. Requires `commands.bash: true` |
+    | `/bash <command>` | Run a shell command on the host, or in the session's sandbox when the session requires one. Alias: `! <command>`. Requires `commands.bash: true` |
     | `!poll [sessionId]` | Check a background bash job; acknowledge its pending completion notice only after the terminal reply is delivered. Failed or suppressed replies retain the notice |
     | `!stop [sessionId]` | Stop a background bash job |
   </Accordion>
@@ -496,7 +503,11 @@ User-invocable skills are exposed as slash commands:
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
-- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions get numeric suffixes.
+- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions within an agent’s menu get numeric suffixes.
+- A shared menu keeps a shortcut when every agent that recognizes it selects the same named skill.
+  Each agent uses its own copy of that skill. An agent that lacks the shortcut does not block it.
+  If a shortcut selects different skills or different bundle commands, the shared menu omits it.
+  Slack and Discord also reserve that name when registering plugin commands.
 
 <AccordionGroup>
   <Accordion title="Skill command dispatch">

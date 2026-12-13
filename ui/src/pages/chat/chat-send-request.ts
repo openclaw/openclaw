@@ -41,6 +41,8 @@ export async function requestChatSend(
     sessionId?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+    widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
   if (params.attachments?.length) {
@@ -84,8 +86,7 @@ export async function requestChatSend(
   const client = state.client!;
   try {
     if (
-      row?.cyberAccessProgram &&
-      row.cyberAccessProgram !== "standard" &&
+      row &&
       (!sessionId || row.sessionId === sessionId) &&
       visibleSessionMatches(state, sessionKey, selectedAgentId)
     ) {
@@ -115,6 +116,7 @@ export async function requestChatSend(
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+        ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(params.expectedLeafEntryId !== undefined
           ? { expectedLeafEntryId: params.expectedLeafEntryId }
           : {}),

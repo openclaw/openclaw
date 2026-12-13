@@ -37,6 +37,7 @@ import {
   resolveOpenClawIdTunnelPrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -58,6 +59,7 @@ export type GatewayAuthResult = {
   ok: boolean;
   method?: GatewayAuthMethod;
   user?: string;
+  deviceTokenPerson?: import("../infra/device-pairing.types.js").DeviceAuthToken["person"];
   delegation?: GatewayDelegation;
   /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
   tailscaleIdentity?: VerifiedTailscaleIngressIdentity;
@@ -135,7 +137,7 @@ function hasExplicitSharedSecretAuth(connectAuth?: ConnectAuth | null): boolean 
   );
 }
 
-function resolveConnectSecret(
+export function resolveConnectSecret(
   mode: "token" | "password",
   connectAuth?: ConnectAuth | null,
 ): string | undefined {
@@ -255,7 +257,10 @@ function isTrustedProxyUserAllowed(
   users: readonly string[],
 ): boolean {
   const allowUsers = trustedProxy?.allowUsers;
-  return !allowUsers?.length || users.some((user) => allowUsers.includes(user));
+  return (
+    !allowUsers?.length ||
+    users.some((user) => allowUsers.some((identity) => matchesVerifiedIdentity(identity, user)))
+  );
 }
 
 async function authorizeTrustedProxy(params: {
@@ -335,7 +340,7 @@ function shouldAllowTailscaleHeaderAuth(authSurface: GatewayAuthSurface): boolea
   return authSurface === "ws-control-ui" || authSurface === "http-control-ui-read";
 }
 
-function authorizeHttpBrowserOrigin(params: {
+export function authorizeHttpBrowserOrigin(params: {
   authSurface: GatewayAuthSurface;
   browserOriginPolicy?: AuthorizeGatewayConnectParams["browserOriginPolicy"];
   isLocalClient: boolean;
@@ -640,6 +645,9 @@ async function authorizeGatewayConnectCore(
         user: verifiedTailscaleUser.login,
         tailscaleIdentity: verifiedTailscaleUser,
       };
+    }
+    if (verifiedTailscaleUser === null) {
+      return { ok: false, reason: "tailscale_identity_invalid" };
     }
   }
 

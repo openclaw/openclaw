@@ -11,17 +11,21 @@ import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.async.js";
+import type { AnyAgentTool } from "./agent-tools.types.js";
 import { waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { completionConfig } from "./bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { createCoreCodingTools } from "./core-coding-tools.js";
 import type { ParticipationCeiling } from "./participation-ceiling.js";
 import {
   prepareParticipationTestRun,
   createParticipationTestAuthority,
 } from "./participation-ceiling.test-support.js";
+import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { getTextContent } from "./test-helpers/agent-tools-fs-helpers.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 
 // mock-isolation: Each test owns the supervisor; subprocesses and cleanup are real.
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => supervisor }));
@@ -116,6 +120,127 @@ test.skipIf(process.platform === "win32")(
     } finally {
       await supervisor.shutdown();
     }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "keeps sandboxed ancestor process access inside the caller's runtime",
+  async () => {
+    const parent = "agent:main:placement-parent";
+    const child = "agent:main:subagent:placement-child";
+    for (const [sessionKey, parentSessionKey] of [
+      [parent, undefined],
+      [child, parent],
+    ] as const) {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey },
+        { sessionId: sessionKey, updatedAt: 1, parentSessionKey },
+      );
+    }
+    const session = (sessionKey: string) => ({ scopeKey: sessionKey, sessionKey, agentId: "main" });
+    const tools = (sessionKey: string, containerName: string) =>
+      createCoreCodingTools({
+        codingRoot: state.workspaceDir,
+        containmentRoot: state.workspaceDir,
+        includeBaseCodingTools: false,
+        shellTools: "full",
+        workspaceOnly: false,
+        readOnly: false,
+        applyPatchEnabled: false,
+        applyPatchWorkspaceOnly: true,
+        sandbox: createSandboxTestContext({
+          overrides: {
+            containerName,
+            workspaceDir: state.workspaceDir,
+            agentWorkspaceDir: state.workspaceDir,
+            fsBridge: createHostSandboxFsBridge(state.workspaceDir),
+            backend: {
+              id: "docker",
+              runtimeId: containerName,
+              runtimeLabel: containerName,
+              workdir: "/workspace",
+              buildExecSpec: async ({ env }) => ({
+                argv: ["sleep", "60"],
+                env,
+                cwd: state.workspaceDir,
+                stdinMode: "pipe-closed",
+              }),
+              runShellCommand: async () => ({
+                code: 0,
+                stdout: Buffer.alloc(0),
+                stderr: Buffer.alloc(0),
+              }),
+            },
+          },
+        }),
+        execDefaults: {
+          ...session(sessionKey),
+          host: "sandbox",
+          mode: "full",
+          allowBackground: true,
+          notifyOnExit: false,
+        },
+        processDefaults: session(sessionKey),
+      });
+    const tool = (set: AnyAgentTool[], name: string) =>
+      expectDefined(
+        set.find((entry) => entry.name === name),
+        name,
+      );
+    const start = async (exec: AnyAgentTool) => {
+      const result = await exec.execute("start", { command: "sleep 60", background: true });
+      expect(result.details).toMatchObject({ status: "running" });
+      return (result.details as { sessionId: string }).sessionId;
+    };
+    const host = await start(
+      createExecTool({
+        ...session(parent),
+        host: "gateway",
+        mode: "full",
+        allowBackground: true,
+        notifyOnExit: false,
+      }),
+    );
+    const sameRuntime = tools(child, "shared-runtime");
+    const ancestor = await start(tool(tools(parent, "shared-runtime"), "exec"));
+    const own = await start(tool(sameRuntime, "exec"));
+    const process = tool(sameRuntime, "process");
+    expect((await process.execute("list", { action: "list" })).details).toMatchObject({
+      sessions: [{ sessionId: own }, { sessionId: ancestor }],
+    });
+    for (const action of [
+      "poll",
+      "log",
+      "write",
+      "send-keys",
+      "submit",
+      "paste",
+      "kill",
+      "clear",
+      "remove",
+    ]) {
+      expect(
+        (
+          await process.execute("host", {
+            action,
+            sessionId: host,
+            data: "safe\n",
+            text: "safe",
+            keys: ["Enter"],
+          })
+        ).details,
+      ).toMatchObject({ status: "failed" });
+    }
+    expect(
+      (await process.execute("poll", { action: "poll", sessionId: ancestor })).details,
+    ).toMatchObject({ status: "running", sessionId: ancestor });
+    expect(
+      (await process.execute("own", { action: "poll", sessionId: own })).details,
+    ).toMatchObject({ status: "running", sessionId: own });
+    expect(
+      (await tool(tools(child, "other-runtime"), "process").execute("list", { action: "list" }))
+        .details,
+    ).toMatchObject({ sessions: [{ sessionId: own }] });
   },
 );
 

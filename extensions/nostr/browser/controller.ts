@@ -246,7 +246,7 @@ export function createProfileController(
                   ? "channels.nostr.notices.saveTimedOut"
                   : "channels.nostr.notices.importTimedOut",
               )
-            : failureMessage(),
+            : context.formatError(error) || failureMessage(),
       }));
     }
   }

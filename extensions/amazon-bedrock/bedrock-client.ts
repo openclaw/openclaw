@@ -33,7 +33,6 @@ export async function createBedrockStreamClient(
       credentialDefaultProvider: () => async () => {
         throw new Error("AWS credentials are unavailable to a Converse proxy transport");
       },
-      maxAttempts: 1,
       requestHandler: {
         async handle(request: HttpRequest) {
           const result = await proxy.send(
@@ -89,7 +88,8 @@ export async function createBedrockStreamClient(
       config.requestHandler = new NodeHttpHandler();
     }
   }
-  return new BedrockRuntimeClient(config);
+  // The failover controller owns retries; SDK retries hide physical attempts from its budget.
+  return new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
 }
 
 function getBedrockModelArnRegion(modelId: string): string | undefined {

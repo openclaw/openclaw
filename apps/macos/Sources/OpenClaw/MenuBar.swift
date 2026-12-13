@@ -586,9 +586,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await credentialStartup?.value
             async let hostedGatewayCleanup: Void = GatewayProcessManager.shared.shutdownAppHostedGateway()
             async let composerDraftSave: Void = WebChatManager.shared.persistComposerDrafts()
+            async let quickChatDraftSave: Void = QuickChatController.shared.model.persistDrafts()
             async let processCleanupResult: Void = Self.cleanUpProcesses()
             async let bridgeCleanupResult: Void = PeekabooBridgeHostCoordinator.shared.shutdown()
-            _ = await (hostedGatewayCleanup, processCleanupResult, bridgeCleanupResult, composerDraftSave)
+            _ = await (
+                hostedGatewayCleanup,
+                processCleanupResult,
+                bridgeCleanupResult,
+                composerDraftSave,
+                quickChatDraftSave)
             self?.finishTerminationCleanup(for: sender)
         }
         self.terminationDeadlineTask = Task { @MainActor [weak self] in

@@ -15,6 +15,8 @@ import {
   type SupportedGatewaySecretInputPath,
 } from "../gateway/secret-input-paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
 import {
   analyzeCommandSecretAssignmentsFromSnapshot,
@@ -275,7 +277,7 @@ async function resolveCommandSecretRefsLocally(
     allowedPaths: params.allowedPaths,
     optionalActivePaths: params.optionalActivePaths,
   });
-  const targetStatesByPath = buildTargetStatesByPath({
+  const targetStatesByPath = recordCommandSecretTargetStates({
     analyzed,
     resolvedState: "resolved_local",
   });
@@ -323,13 +325,19 @@ function analyzeCommandSecretTargets(
   return analyzeCommandSecretAssignmentsFromSnapshot(snapshot);
 }
 
-function buildTargetStatesByPath(params: {
+function recordCommandSecretTargetStates(params: {
   analyzed: ReturnType<typeof analyzeCommandSecretAssignmentsFromSnapshot>;
   resolvedState: Extract<CommandSecretTargetState, "resolved_gateway" | "resolved_local">;
 }): Record<string, CommandSecretTargetState> {
   const states: Record<string, CommandSecretTargetState> = {};
-  for (const assignment of params.analyzed.assignments) {
-    states[assignment.path] = params.resolvedState;
+  for (const { path, pathSegments, value } of params.analyzed.assignments) {
+    const header = pathSegments.at(-1);
+    if (pathSegments.at(-2) === "headers" && header && typeof value === "string") {
+      for (const secret of collectRequestHeaderSecretValues([[header, value]])) {
+        registerSecretValueForRedaction(secret);
+      }
+    }
+    states[path] = params.resolvedState;
   }
   for (const entry of params.analyzed.inactive) {
     states[entry.path] = "inactive_surface";
@@ -628,7 +636,7 @@ export async function resolveCommandSecretRefsViaGateway(
     optionalActivePaths: params.optionalActivePaths,
   });
   let diagnostics = normalizeUniqueStringEntries(gatewayDiagnostics);
-  const targetStatesByPath = buildTargetStatesByPath({
+  const targetStatesByPath = recordCommandSecretTargetStates({
     analyzed,
     resolvedState: "resolved_gateway",
   });

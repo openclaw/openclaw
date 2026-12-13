@@ -24,7 +24,10 @@ import {
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "./session-cost-usage-rollup.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import {
+  scanUsageCostRollupInWorker,
+  USAGE_REPLAY_BYTES,
+} from "./session-cost-usage-worker-refresh.js";
 import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
@@ -35,7 +38,10 @@ import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 import { isTransientSqliteError } from "./unhandled-rejections.js";
 import { WorkerTaskError } from "./worker-task-pool.js";
 
-type RollupScan = Omit<Parameters<typeof scanUsageCostRollupInWorker>[0], "file" | "previous">;
+type RollupScan = Omit<
+  Parameters<typeof scanUsageCostRollupInWorker>[0],
+  "file" | "previous" | "sqliteRollup"
+>;
 
 /** Prepare bounded cache inputs synchronously inside their shared read snapshot. */
 export function prepareUsageCostReportEntry(params: {
@@ -166,6 +172,7 @@ export async function readUsageCostReportEntry(params: {
   const canonical = await scanUsageCostRollupInWorker({
     ...scan,
     file: snapshotFile,
+    sqliteRollup: { kind: "exact", startMs, endMs },
     checkProgress,
     resolveCosts: async (pairs) => {
       checkProgress();
@@ -208,7 +215,7 @@ export async function projectUsageCostSessionsInWorker(params: {
   const { operation, sessionPaths, throwIfCancelled } = params;
   const selectedPaths = sessionPaths.filter((path) => path !== undefined);
   // Exact sub-quarter/day-crossing requests share one bounded replay allowance.
-  const replayBudget = { remainingBytes: 16 * 1024 * 1024, deadline: performance.now() + 5_000 };
+  const replayBudget = { remainingBytes: USAGE_REPLAY_BYTES, deadline: performance.now() + 5_000 };
   // Keep retained cache payloads and decoded JSON within one allowance. SQL readers
   // omit individual blobs above 1 MiB and metadata above 64 KiB before materialization.
   // Reserve compact numeric checkpoints before bodies can exhaust the allowance.

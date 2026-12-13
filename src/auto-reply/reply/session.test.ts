@@ -479,6 +479,34 @@ describe("initSessionState guarded initialization", () => {
   });
 });
 
+describe("initSessionState runtime policy key", () => {
+  it.each([
+    {
+      name: "a channel DM in the shared main session",
+      ctx: { OriginatingChannel: "whatsapp", ChatType: "direct", SenderId: "+15550002" },
+      expected: "agent:main:whatsapp:default:direct:+15550002",
+    },
+    {
+      name: "a local main-session turn",
+      ctx: { Provider: "webchat", ChatType: "direct", SenderId: "operator" },
+      expected: "agent:main:main",
+    },
+  ] as const)("fixes the policy key once for $name", async ({ ctx, expected }) => {
+    const root = await makeCaseDir("openclaw-runtime-policy-key-");
+    const cfg = {
+      agents: { defaults: { sandbox: { mode: "non-main" } } },
+      session: { store: path.join(root, "sessions.json") },
+    } as OpenClawConfig;
+    const result = await initSessionState({
+      ctx: { Body: "hello", SessionKey: "agent:main:main", ...ctx },
+      cfg,
+    });
+
+    expect(result.sessionKey).toBe("agent:main:main");
+    expect(result.runtimePolicySessionKey).toBe(expected);
+  });
+});
+
 describe("initSessionState thread forking", () => {
   it("forks a new SQLite session from the parent session with native consent preseeded", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -868,6 +896,7 @@ describe("initSessionState RawBody", () => {
       const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
 
       const preserved = {
+        previousSessionId: "earlier-transcript",
         thinkingLevel: "medium",
         verboseLevel: "on",
         traceLevel: "high",

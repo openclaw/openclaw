@@ -3,15 +3,24 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
+import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../../config/io.js";
 import {
   appendSessionTranscriptReport,
   loadExactSessionEntryReadOnly,
   loadTranscriptEvents,
 } from "../../../config/sessions/session-accessor.js";
+import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { withOperatorToolGatewayAuthority } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { resumeMarkedSessions } from "../../../gateway/session-restart-resume.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
-import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -283,20 +292,57 @@ export function registerRequesterRestartDeliveryTests<Response>({
     async (shape) => {
       const child = visibleChild(`drain-${shape.replaceAll(" ", "-")}`);
       const yielded = !shape.startsWith("aborted");
+      const previousConfig = getRuntimeConfig();
+      const cfg: OpenClawConfig = {
+        ...previousConfig,
+        commands: { ...previousConfig.commands, ownerAllowFrom: ["discord:111"] },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      vi.mocked(getRuntimeConfig).mockReturnValue(cfg);
       const context = createGatewayContext();
+      const principal = expectDefined(
+        decideChannelOwnerPrincipal(cfg, {
+          channelId: "discord",
+          accountId: "default",
+          senderId: "111",
+        }),
+        "configured restart requester",
+      );
+      const operatorAuthority = captureChannelOperatorRunAuthority({
+        ...principal,
+        getRuntimeConfig: () => cfg,
+      });
+      const requesterOperatorSource = expectDefined(
+        captureQueuedOperatorRecoverySource(operatorAuthority),
+        "saved spawning requester",
+      );
+      expect(requesterOperatorSource.kind).toBe("channel-owner");
       await registry.initSubagentRegistry();
       await registry.activateSubagentRegistry(() => context);
       const sessionEntry = await prepareChildSession(child.childSessionKey, `sess-${child.runId}`);
-      await registry.registerSubagentRun(
-        createSubagentRunParams({
-          ...child,
-          sessionEntry,
-          requesterSessionKey,
-          requesterAgentId: "main",
-          requesterTurnRunId: yielded ? "before-drain" : undefined,
-          cleanup: "delete",
-          gatewayContextResolver: context.resolveGatewayContext,
-        }),
+      await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+        withOperatorToolGatewayAuthority(
+          {
+            operatorRunAuthority: operatorAuthority,
+            operatorRoleActor: { kind: "system" },
+            scopes: operatorAuthority.scopes,
+          },
+          () =>
+            registry.registerSubagentRun(
+              createSubagentRunParams({
+                ...child,
+                sessionEntry,
+                requesterSessionKey,
+                requesterAgentId: "main",
+                requesterTurnRunId: yielded ? "before-drain" : undefined,
+                cleanup: "delete",
+                gatewayContextResolver: context.resolveGatewayContext,
+              }),
+            ),
+        ),
+      );
+      expect(loadSubagentRegistryFromSqlite().get(child.runId)?.requesterOperatorSource).toEqual(
+        requesterOperatorSource,
       );
       const claim = claimAgentRunContext(
         child.runId,

@@ -14,6 +14,61 @@ function runPage(entries: CronRunLogEntry[]) {
   return { entries, total: entries.length, offset: 0, hasMore: false };
 }
 
+it.each([true, false])(
+  "keeps a draft and its revision only when a run link targets the same job (%s)",
+  async (sameJob) => {
+    const original = createCronViewJob("linked-job", { configRevision: "original-revision" });
+    const target = createCronViewJob(sameJob ? original.id : "other-job", {
+      name: "Refreshed job",
+      configRevision: "refreshed-revision",
+    });
+    let job = original;
+    const request = cronRpc({
+      "cron.get": () => ({ ...job }),
+      "cron.runs": (params) => {
+        const { id, runId } = asOptionalRecord(params) ?? {};
+        return runPage(
+          typeof id === "string" && typeof runId === "string"
+            ? [{ jobId: id, runId, ts: 10, action: "finished", summary: runId }]
+            : [],
+        );
+      },
+    });
+    const { page } = mountCronPage(request);
+    try {
+      page.routeSearch = "?job=linked-job&tab=settings";
+      await waitForCronPage(() => expect(page.querySelector("#cron-name")).not.toBeNull());
+      const opened = page.cron.cronEditingJob;
+      page.patchForm({ name: "Unsaved draft" });
+      job = target;
+      request.mockClear();
+      page.routeSearch = `?job=${target.id}&run=linked-run`;
+      await waitForCronPage(() => {
+        expect(request).toHaveBeenCalledWith("cron.get", { id: target.id });
+        expect(page.querySelector(".cron-run-entry--highlighted")?.textContent).toContain(
+          "linked-run",
+        );
+      });
+      page.routeSearch = `?job=${target.id}&tab=settings`;
+      await waitForCronPage(() => {
+        expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(
+          sameJob ? "Unsaved draft" : "Refreshed job",
+        );
+      });
+      expect(page.cron.cronEditingJob?.configRevision).toBe(
+        sameJob ? "original-revision" : "refreshed-revision",
+      );
+      if (sameJob) {
+        expect(page.cron.cronEditingJob).toBe(opened);
+      } else {
+        expect(page.cron.cronEditingJob).not.toBe(opened);
+      }
+    } finally {
+      page.remove();
+    }
+  },
+);
+
 it("scrolls to a linked run again after its history rows unmount", async () => {
   const job = createCronViewJob("linked-job");
   const entry: CronRunLogEntry = {

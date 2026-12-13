@@ -325,7 +325,7 @@ test.for(["direct", "restart"] as const)(
             await expect(reconnect).rejects.toMatchObject({
               name: "GatewayClientRequestError",
               message:
-                "gateway rejected websocket upgrade (HTTP 503): Gateway websocket admission closed",
+                "gateway rejected websocket upgrade (HTTP 503). Check the gateway or proxy logs.",
               gatewayCode: "UNAVAILABLE",
               retryable: true,
               details: { reason: "websocket-upgrade-rejected", httpStatus: 503 },

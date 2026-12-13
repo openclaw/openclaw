@@ -52,6 +52,7 @@ type ProcessTelegramMessageOptions = Pick<
   | "replyChain"
   | "promptContext"
   | "resolveSenderMedia"
+  | "resolveBufferedReplyMedia"
 > & {
   ctx: TelegramContext;
   turnContext: TelegramMessageProcessorTurnContext;

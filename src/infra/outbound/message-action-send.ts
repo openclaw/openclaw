@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
+import { resolveManagedMediaRoot } from "../../agents/sandbox-paths.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
   copyReplyPayloadMetadata,
@@ -459,10 +460,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sessionKey,
+          currentSessionKey: input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
+          assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
   if (outboundRoute) {
@@ -491,14 +493,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       channel,
       accountId,
       route: outboundRoute,
-      sourceSessionKey: input.sessionKey,
+      sourceSessionKey: input.sourceReplySessionKey,
     });
   };
   throwIfAborted(abortSignal);
 
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
-    const sessionKey = input.sessionKey?.trim();
+    const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
       try {
@@ -564,23 +566,25 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&
-    (channelPlugin.actions?.resolveExecutionMode?.({ action }) === "gateway" ||
+    (channelPlugin.actions?.resolveExecutionMode?.({ action, args: params }) === "gateway" ||
       channelPlugin.outbound?.deliveryMode === "gateway");
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && workspaceRoots.length > 0) {
+    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          if (
-            !localPath ||
-            !workspaceRoots.some((root) =>
+          // The Gateway sees only the session key, so a turn's room policy is applied here.
+          const staged =
+            localPath &&
+            (workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            )
-          ) {
+            ) ||
+              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
+          if (!staged) {
             return mediaUrl;
           }
           return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
@@ -723,7 +727,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         accountId,
         agentId,
         currentAccountId: input.messageActionAuthorization?.requesterAccountId,
-        sessionKey: input.sourceReplySessionKey ?? input.sessionKey,
+        sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         toolContext: input.messageActionAuthorization?.toolContext,
         idempotencyKey: ctx.idempotencyKey,

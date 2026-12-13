@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { expectCollected, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { createCodexAppServerAgentHarness } from "../../harness.js";
@@ -402,6 +402,22 @@ describe("shared Codex app-server client", () => {
 
     expect(mocks.resolveManagedCodexAppServerStartOptions).not.toHaveBeenCalled();
     expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it("releases the caller's startup observer while the shared client stays open", async () => {
+    const transport = createClientHarness();
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(transport.client);
+    async function acquire() {
+      const onStartedClient = () => {};
+      const pending = getLeasedSharedCodexAppServerClient({ onStartedClient });
+      await sendInitializeResult(transport, "codex-cli/0.175.0");
+      expect(await pending).toBe(transport.client);
+      return new WeakRef(onStartedClient);
+    }
+    const observer = await acquire();
+    vi.clearAllMocks();
+    await expectCollected(observer);
+    releaseLeasedSharedCodexAppServerClient(transport.client);
   });
 
   it.each(["implicit", "explicit"] as const)(

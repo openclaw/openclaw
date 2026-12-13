@@ -112,7 +112,9 @@ vi.mock("../infra/gateway-owner-lease.worker.js", async (importOriginal) => ({
   },
 }));
 // mock-isolation: Dispatch tests supply fixture handles without opening their synthetic source paths.
+// mock-isolation: exercise worker request handling independently of native handle lifetime.
 vi.mock("./openclaw-state-db-read-connection.js", () => ({
+  closeIdleOpenClawStateReadConnections: vi.fn(),
   closeRetainedOpenClawStateReadConnections: vi.fn(),
   openOpenClawStateReadConnection: mock.open,
   readOpenClawStateReadOnlyLocation: mock.settle,

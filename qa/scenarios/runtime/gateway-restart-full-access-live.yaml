@@ -91,13 +91,13 @@ flow:
         - set: sessionKey
           value:
             expr: "buildAgentSessionKey({ agentId: 'qa', channel: 'qa-channel', accountId: transport.accountId, peer: { kind: 'direct', id: `dm:${conversationId}` }, dmScope: env.cfg.session?.dmScope, identityLinks: env.cfg.session?.identityLinks })"
-        - sendInbound:
-            accountId: default
-            conversation: { id: { ref: conversationId }, kind: direct }
-            senderId: { ref: conversationId }
-            senderName: QA Restart Operator
-            text: { expr: config.prompt }
-          saveAs: inbound
+        - call: startAgentRun
+          args:
+            - ref: env
+            - sessionKey: { ref: sessionKey }
+              message: { expr: config.prompt }
+              taskTracking: false
+              to: { expr: "`dm:${conversationId}`" }
         - call: waitForCondition
           saveAs: checkpoint
           args:
@@ -176,12 +176,12 @@ flow:
         - set: finalMatches
           value:
             expr: "state.getSnapshot().messages.slice(startIndex).filter(message => message.direction === 'outbound' && message.conversation.id === conversationId && message.text.includes(config.finalMarker))"
-        - assert:
-            expr: "finalMatches.length === 1 && state.getSnapshot().messages.slice(startIndex).filter(message => message.direction === 'inbound' && message.conversation.id === conversationId).every(message => message.id === inbound.id)"
-            message: recovery required another user turn or delivered the final response more than once
         - call: readSessionTranscriptSummary
           saveAs: finalTranscript
           args: [{ ref: env }, { ref: sessionKey }]
+        - assert:
+            expr: "finalMatches.length === 1 && finalTranscript.userMessageCount === 2 && !state.getSnapshot().messages.slice(startIndex).some(message => message.direction === 'inbound' && message.conversation.id === conversationId)"
+            message: expected one request, one resume input, no channel follow-up, and one final delivery
         - assert:
             expr: "finalTranscript.lastAssistantStopReason !== 'error' && finalTranscript.lastAssistantStopReason !== 'aborted'"
             message: task did not finish after the ordinary resume input

@@ -958,7 +958,9 @@ puts JSON.generate(rows)
     expect(root).toMatch(/^ {4}static let chatScreenshotTarget = /m);
     expect(root).toMatch(/^ {4}static let appReadinessAccessibilityIdentifier = /m);
     expect(helpers).toContain("for target: ScreenshotTarget,");
-    expect(helpers).toContain("[Self.appReadinessAccessibilityIdentifier]");
+    expect(swiftFunctionBody(helpers, "readinessMarker")).toContain(
+      "Self.appReadinessAccessibilityIdentifier",
+    );
     expect(chat).toContain("for: Self.chatScreenshotTarget,");
   });
 
@@ -988,8 +990,15 @@ puts JSON.generate(rows)
       const releaseTest = swiftFunctionBody(snapshotUITest, testName);
       expect(releaseTest).toContain(`self.captureReleaseScreenshot(Self.${targetName})`);
     }
-    expect(captureHelper.match(/self\.launchApp\(/g)).toHaveLength(1);
-    expect(captureHelper).toContain("waitForReleaseScreenshotTarget");
+    const captureSteps = captureHelper.match(
+      /\b(?:launchApp|waitForReleaseScreenshotTarget|snapshot)(?=\()/g,
+    );
+    expect(captureSteps).toEqual(["launchApp", "waitForReleaseScreenshotTarget", "snapshot"]);
+    expect(swiftFunctionBody(snapshotUITest, "readinessMarker")).toContain(
+      String.raw`"value == %@", "ready:\(destination)"`,
+    );
+    expect(launchHelper).toContain("destination: screenshotMode ? target.initialDestination : nil");
+    expect(launchHelper).toMatch(/XCTAssertTrue\(\s*readiness\.waitForExistence\(/);
     expect(launchHelper).toContain("app.launch()");
     expect(snapshotUITest).not.toContain("screenshotLaunchRetryThreshold");
     expect(snapshotUITest).not.toContain("selectReleaseScreenshotDestination");

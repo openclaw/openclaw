@@ -227,6 +227,7 @@ export function buildNodeSystemRunInvoke(params: {
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
+      ...(request.pty === true ? { pty: true } : {}),
       timeoutMs: params.target.runTimeoutMs,
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
@@ -277,6 +278,9 @@ export async function dispatchNodeSystemRun(params: {
     });
   }
   const payloadObj = asNullableRecord(asNullableRecord(result.raw)?.payload) ?? {};
+  if (result.ptyWarning) {
+    warnings.push(result.ptyWarning);
+  }
   const stdout = typeof payloadObj.stdout === "string" ? payloadObj.stdout : "";
   const stderr = typeof payloadObj.stderr === "string" ? payloadObj.stderr : "";
   const errorText = typeof payloadObj.error === "string" ? payloadObj.error : "";
@@ -585,21 +589,18 @@ export async function analyzeNodeApprovalRequirement(params: {
     inlineEvalHit,
     autoReviewBlockedByShellStartup,
     autoReviewEligibility,
-    allowAlwaysPersistence:
-      params.request.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !autoReviewEligibility.eligible)
-        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
-        : await resolveAllowAlwaysPersistenceDecision({
-            segments: baseAllowlistEval.segments,
-            commandText: approvalCommand,
-            cwd: approvalCwd,
-            env: analysisEnv,
-            platform: params.target.platform,
-            strictInlineEval: params.request.strictInlineEval,
-            authorizationPlan: baseAllowlistEval.authorizationPlan,
-            runtimePayload: inlineEvalHit !== null,
-            preparedCoverage: params.prepared.allowAlwaysCoverage,
-          }),
+    allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
+      agentId: params.prepared.agentId,
+      segments: baseAllowlistEval.segments,
+      commandText: approvalCommand,
+      cwd: approvalCwd,
+      env: analysisEnv,
+      platform: params.target.platform,
+      strictInlineEval: params.request.strictInlineEval,
+      authorizationPlan: baseAllowlistEval.authorizationPlan,
+      runtimePayload: inlineEvalHit !== null,
+      preparedCoverage: params.prepared.allowAlwaysCoverage,
+    }),
     autoReviewArgv,
   };
 }

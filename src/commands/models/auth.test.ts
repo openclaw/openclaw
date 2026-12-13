@@ -96,7 +96,8 @@ vi.mock("../../agents/agent-scope.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../agents/workspace.js", () => ({
+vi.mock("../../agents/workspace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/workspace.js")>()),
   resolveDefaultAgentWorkspaceDir: mocks.resolveDefaultAgentWorkspaceDir,
 }));
 
@@ -873,6 +874,103 @@ it("preserves model selection and other providers' allowlist entries on OAuth lo
   expect(currentConfig.agents?.defaults?.models).toEqual(existingModels);
   expect(currentConfig.agents?.defaults?.model).toEqual(model);
 });
+
+describe("utility-target provider login", () => {
+  const model = "local-utility/tiny";
+
+  beforeEach(() => {
+    mocks.resolvePluginSetupProviderCore.mockReturnValue(
+      createProvider("local-utility", "Local utility", [
+        {
+          id: "local",
+          label: "On-device",
+          kind: "custom",
+          wizard: { modelTarget: "utility" },
+          run: runProviderAuth,
+        },
+      ]),
+    );
+    runProviderAuth.mockResolvedValue({
+      profiles: [],
+      defaultModel: model,
+      configPatch: { agents: { defaults: { models: { [model]: {} } } } },
+    });
+  });
+
+  it.each([false, true])(
+    "saves the utility model without selecting a primary (setDefault=%s)",
+    async (setDefault) => {
+      await loginCommand({ provider: "local-utility", setDefault });
+
+      expect(currentConfig.agents?.defaults?.utilityModel).toBe(model);
+      expect(currentConfig.agents?.defaults?.model).toBeUndefined();
+      expect(runtime.log).toHaveBeenCalledWith(`Utility model set to ${model}`);
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("models set"));
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Default model"));
+      if (setDefault) {
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Ignoring --set-default"));
+      }
+    },
+  );
+
+  it("preserves the primary and fallbacks even when the provider patch changes them", async () => {
+    const primary = { primary: "other/chat", fallbacks: ["other/backup"] };
+    currentConfig = { agents: { defaults: { model: primary } } };
+    runProviderAuth.mockResolvedValue({
+      profiles: [],
+      defaultModel: model,
+      configPatch: { agents: { defaults: { model: { primary: model } } } },
+    });
+
+    await loginCommand({ provider: "local-utility", setDefault: true });
+
+    expect(currentConfig.agents?.defaults?.model).toEqual(primary);
+    expect(currentConfig.agents?.defaults?.utilityModel).toBe(model);
+  });
+
+  it.each(["other/utility", { primary: "other/utility", fallbacks: ["other/backup"] }, ""])(
+    "keeps an explicitly configured utility model: %j",
+    async (utilityModel) => {
+      currentConfig = { agents: { defaults: { model: "other/chat", utilityModel } } };
+
+      await loginCommand({ provider: "local-utility", setDefault: true });
+
+      expect(currentConfig.agents?.defaults?.utilityModel).toEqual(utilityModel);
+      expect(currentConfig.agents?.defaults?.model).toBe("other/chat");
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("Existing utility model unchanged"),
+      );
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Utility model set"));
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("models set"));
+    },
+  );
+});
+
+it.each([false, true])(
+  "keeps ordinary provider model behavior (setDefault=%s)",
+  async (setDefault) => {
+    currentConfig = {
+      agents: { defaults: { model: "other/chat", utilityModel: "other/utility" } },
+    };
+
+    await loginCommand({ setDefault, provider: "openai" });
+
+    expect(currentConfig.agents?.defaults?.model).toEqual(
+      setDefault ? { primary: "openai/gpt-5.5" } : "other/chat",
+    );
+    expect(currentConfig.agents?.defaults?.utilityModel).toBe("other/utility");
+    expect(runtime.log).toHaveBeenCalledWith(
+      setDefault
+        ? "Default model set to openai/gpt-5.5"
+        : expect.stringContaining("Default model available: openai/gpt-5.5"),
+    );
+    if (!setDefault) {
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("models set openai/gpt-5.5"),
+      );
+    }
+  },
+);
 
 it("--force refreshes after the purge when replacement login fails", async () => {
   runProviderAuth.mockRejectedValueOnce(new Error("provider rejected login"));

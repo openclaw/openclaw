@@ -39,7 +39,11 @@ import {
 } from "./operational-run-instance.js";
 import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
 
-type OperatorModelSelection = ModelRef & { cyberAccessProgram?: CyberAccessProgram };
+type OperatorModelSelection = ModelRef & {
+  cyberAccessProgram?: CyberAccessProgram;
+  /** The caller took this model from config, not from the request. */
+  configuredDefault?: boolean;
+};
 
 export {
   createOperationalRunInstanceRef,
@@ -112,6 +116,7 @@ export function createAdmittedRunOperatorAuthority(
         })
       : undefined,
     channelOwner: source.channelOwner && Object.freeze({ ...source.channelOwner }),
+    localOwner: source.localOwner,
     scopes: Object.freeze([...source.scopes]),
     grant: source.grant,
     originStartGrant: source.originStartGrant,

@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { isCodeFile } from "./check-file-utils.ts";
-import { classifyReleaseNotesDelta } from "./full-release-validation-policy.mjs";
 import { getChangedPathFacts } from "./lib/changed-path-facts.mjs";
 import { assertReleaseVersionStamps, isBetaPromotionPath } from "./lib/release-beta-promotion.mjs";
 import { gitIsAncestor } from "./lib/release-candidate-changelog.mts";
@@ -12,24 +11,35 @@ import { findTypecheckInertSources } from "./lib/typecheck-inert.mts";
 import { MACOS_INFO_PLIST, stampMacosInfoPlist } from "./release-version.ts";
 import {
   loadPublicationReleaseNotes,
+  loadReleaseNotesForTag,
   parseContributionRecordProvenance,
 } from "./render-github-release-notes.mts";
 
-export function checkFinalReleaseNotes({
-  rootDir,
-  repository,
-  tag,
-  targetSha,
-  toolingRoot,
-}: Record<"rootDir" | "repository" | "tag" | "targetSha", string> & { toolingRoot?: string }) {
+type ReleaseNotesRange = Record<"rootDir" | "repository" | "tag" | "targetSha", string>;
+
+export function checkCandidateNotesCoverage(input: ReleaseNotesRange) {
+  const { rootDir, tag, targetSha } = input;
+  checkNotesCoverage(input, loadReleaseNotesForTag({ rootDir, ref: targetSha, tag }));
+}
+
+export function checkFinalReleaseNotes(input: ReleaseNotesRange & { toolingRoot?: string }) {
+  const release = parseReleaseVersion(input.tag.slice(1));
+  if (!release) {
+    throw new Error("Invalid release tag: " + input.tag);
+  }
+  if (classifyReleaseTrain(release) === "stable") {
+    checkNotesCoverage(input, loadPublicationReleaseNotes(input));
+  }
+}
+
+function checkNotesCoverage(
+  { rootDir, repository, tag, targetSha }: ReleaseNotesRange,
+  notes: ReturnType<typeof loadReleaseNotesForTag>,
+) {
   const release = parseReleaseVersion(tag.slice(1));
   if (!release) {
     throw new Error("Invalid release tag: " + tag);
   }
-  if (classifyReleaseTrain(release) !== "stable") {
-    return;
-  }
-  const notes = loadPublicationReleaseNotes({ rootDir, targetSha, tag, toolingRoot });
   const record = notes.record ?? notes.section;
   const recordedTarget = parseContributionRecordProvenance(record)?.target;
   if (
@@ -69,12 +79,15 @@ export function checkFinalReleaseNotes({
     return files;
   };
   const final = changes(recordedTarget, targetSha);
-  const changelog = final.filter(({ filename }) => isReleaseChangelogPath(filename));
-  if (changelog.length) {
-    if (!changelog.some(({ filename }) => filename === notes.sourcePath)) {
-      throw new Error("The release delta is missing the selected release notes.");
+  for (const { filename, status } of final) {
+    if (
+      isReleaseChangelogPath(filename) &&
+      ((filename === "CHANGELOG.md" && status !== "modified") ||
+        (filename !== "CHANGELOG.md" &&
+          ((filename !== notes.sourcePath && filename !== notes.recordPath) || status === "other")))
+    ) {
+      throw new Error("Unexpected release changelog delta after the notes audit: " + filename);
     }
-    classifyReleaseNotesDelta(changelog, notes.version);
   }
   const review = new Map<string, string>();
   for (const file of final) {
@@ -108,7 +121,7 @@ export function checkFinalReleaseNotes({
           assertReleaseVersionStamps([file], {
             baseSha: recordedTarget,
             headSha: targetSha,
-            version: release.baseVersion,
+            version: release.channel === "stable" ? release.baseVersion : release.version,
             sourcePackage,
             sourceVersion: JSON.parse(sourcePackage).version,
             readSourceFile,
@@ -227,5 +240,10 @@ if (import.meta.main) {
   if (!tag || !targetSha || !repository) {
     throw new Error("Expected tag, release SHA and repository.");
   }
-  checkFinalReleaseNotes({ rootDir: process.cwd(), tag, targetSha, repository, toolingRoot });
+  const candidate = { rootDir: process.cwd(), tag, targetSha, repository };
+  if (toolingRoot) {
+    checkFinalReleaseNotes({ ...candidate, toolingRoot });
+  } else {
+    checkCandidateNotesCoverage(candidate);
+  }
 }

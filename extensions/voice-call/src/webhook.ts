@@ -6,10 +6,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginLogger, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveConfiguredCapabilityProviderAsync } from "openclaw/plugin-sdk/provider-selection-runtime";
-import {
-  normalizeOptionalString,
-  normalizeStringEntries,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   createWebhookInFlightLimiter,
   normalizeWebhookPath,
@@ -23,6 +20,7 @@ import {
   sendHttpRequestRejection,
 } from "../api.js";
 import type { OpenClawPluginApi } from "../api.js";
+import { readCallSessionCreation } from "./call-session-creation.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -212,15 +210,15 @@ export class VoiceCallWebhookServer {
   }
 
   private shouldSuppressBargeInForInitialMessage(call: CallRecord | undefined): boolean {
-    // Suppress only while the initial greeting is actively being played.
-    // If playback fails and the call leaves "speaking", do not block auto-response.
+    // Suppress only while the initial greeting is actively being played. A failed greeting keeps
+    // its text for a retry, so the stored text alone must not block later replies.
     if (!call || call.direction !== "outbound" || call.state !== "speaking") {
       return false;
     }
 
     return (
       (call.metadata?.mode ?? "conversation") === "conversation" &&
-      Boolean(normalizeOptionalString(call.metadata?.initialMessage))
+      this.manager.isInitialMessageInFlight(call.callId)
     );
   }
 
@@ -550,18 +548,6 @@ export class VoiceCallWebhookServer {
     res: http.ServerResponse,
   ): Promise<WebhookResponsePayload | null> {
     const url = buildRequestUrl(req.url);
-
-    if (url.pathname === "/voice/hold-music") {
-      return {
-        statusCode: 200,
-        headers: { "Content-Type": "text/xml" },
-        body: `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Say voice="alice">All agents are currently busy. Please hold.</Say>
-  <Play loop="0">https://s3.amazonaws.com/com.twilio.music.classical/BusyStrings.mp3</Play>
-</Response>`,
-      };
-    }
 
     if (normalizeWebhookPath(url.pathname) !== normalizeWebhookPath(webhookPath)) {
       return { statusCode: 404, body: "Not Found" };
@@ -902,6 +888,7 @@ export class VoiceCallWebhookServer {
         from: call.from,
         senderIsOwner: call.direction === "inbound" ? false : undefined,
         agentId: resolveCallAgentId(call),
+        sessionCreation: readCallSessionCreation(call),
         transcript: call.transcript,
         userMessage,
         onEarlyText: speakResponse,

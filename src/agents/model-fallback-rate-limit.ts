@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { isFailoverError } from "./failover-error.js";
@@ -155,6 +156,21 @@ function prepareFallbackCandidateAuth(
   if (allowTransientCooldownProbe && runtime !== "openclaw" && runtime !== "auto") {
     return undefined;
   }
+  const userProfileId = params.userLockedAuthProfileId;
+  const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  const authProfileId =
+    userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+      ? userProfileId
+      : candidate.configuredFallbackProfileId;
+  if (authProfileId && !authStore?.profiles[authProfileId]) {
+    return undefined;
+  }
   const prepared = prepareAgentRuntimeAuth({
     provider: candidate.provider,
     modelId: candidate.model,
@@ -164,8 +180,8 @@ function prepareFallbackCandidateAuth(
     agentId: params.agentId,
     agentDir: params.agentDir,
     authProfileStore: authStore ?? { version: 1, profiles: {} },
-    sessionAuthProfileId: params.userLockedAuthProfileId,
-    sessionAuthProfileSource: params.userLockedAuthProfileId ? "user" : undefined,
+    sessionAuthProfileId: authProfileId,
+    sessionAuthProfileSource: authProfileId ? "user" : undefined,
     allowTransientCooldownProbe,
     harnessId: allowTransientCooldownProbe ? "openclaw" : runtime,
   });
@@ -182,7 +198,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       return { eligible: true };
     }
     const { model, prepared } = auth;
-    const authScope = params.userLockedAuthProfileId ?? prepared.plan.forwardedAuthProfileId;
+    const authScope = prepared.plan.forwardedAuthProfileId;
     if (
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&

@@ -2,7 +2,6 @@ import type { Model } from "@openclaw/llm-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { AiTransportHost } from "../host.js";
 import { buildGuardedModelFetch, buildManagedModelFetch } from "./host-policy.js";
-import { createBoundedOpenAIResponsesCompactionFetch } from "./openai-responses-compaction-window.js";
 import type { ResponsesRequestLifecycle } from "./openai-responses-request-lifecycle.js";
 
 export function formatResponsesJsonSseData(data: string): string {
@@ -41,27 +40,17 @@ function withDefaultResponsesStreamEncoding(
 export function createResponsesRequestFetch(
   model: Model,
   options: {
-    compact: boolean;
     stream?: boolean;
     lifecycle?: ResponsesRequestLifecycle;
     onSseComment?: () => void;
   },
 ): typeof globalThis.fetch {
   const lifecycle = options.lifecycle;
-  if (lifecycle && options.compact) {
-    throw new Error(
-      "Provider review continuation cannot replace its reviewed input with compaction",
-    );
-  }
   const fetch = buildGuardedModelFetch(model, undefined, {
     formatJsonSseData: formatResponsesJsonSseData,
-    onSseComment: options.stream && !options.compact ? options.onSseComment : undefined,
+    onSseComment: options.stream ? options.onSseComment : undefined,
   });
-  const dispatchFetch = options.compact
-    ? createBoundedOpenAIResponsesCompactionFetch(fetch)
-    : options.stream
-      ? withDefaultResponsesStreamEncoding(fetch)
-      : fetch;
+  const dispatchFetch = options.stream ? withDefaultResponsesStreamEncoding(fetch) : fetch;
   if (lifecycle) {
     return async (input, init) => {
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);

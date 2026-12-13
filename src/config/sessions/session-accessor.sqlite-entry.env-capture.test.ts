@@ -41,11 +41,6 @@ vi.mock("node:sqlite", () => ({
     throw new Error("native SQLite is outside this environment-capture test");
   },
 }));
-vi.mock("../../auto-reply/internal-turn-source.js", () => ({}));
-vi.mock("../../infra/sqlite-number.js", () => ({}));
-vi.mock("../../state/openclaw-agent-db-identity.js", () => ({}));
-vi.mock("../../state/openclaw-agent-db-readonly-scope.js", () => ({}));
-vi.mock("../../state/openclaw-agent-db-readonly.js", () => ({}));
 // mock-isolation: A native write must fail instead of opening the fixture's synthetic store.
 vi.mock("../../state/openclaw-agent-db-transaction.js", () => ({
   runOpenClawAgentWriteWithYieldingAdmission: () => {
@@ -70,73 +65,45 @@ vi.mock("../future-version-guard.js", () => ({
 vi.mock("../paths.js", async () => ({
   resolveStateDir: (await import("../state-dir.js")).resolveStateDir,
 }));
-vi.mock("./internal-session-key.js", () => ({}));
-vi.mock("./metadata.js", () => ({}));
-vi.mock("./session-accessor.sqlite-entry-cache.js", () => ({}));
-vi.mock("./session-accessor.sqlite-entry-equality.js", () => ({}));
 // mock-isolation: Synthetic capture paths must not load the native entry store or open SQLite.
-vi.mock("./session-accessor.sqlite-entry-store.js", () => ({
-  readSessionEntrySelectionSnapshot: () => [],
-  writeSessionEntry: (_database: unknown, _key: string, entry: InternalSessionEntry) => entry,
-}));
-vi.mock("./session-accessor.sqlite-exact-read.js", () => ({}));
-vi.mock("./session-accessor.sqlite-history.js", () => ({}));
+vi.mock("./session-accessor.sqlite-entry-store.js", () => ({}));
 vi.mock("./session-accessor.sqlite-identity.js", () => ({
   prepareSessionIdentityPublication: () => () => {},
 }));
-vi.mock("./session-accessor.sqlite-initial-entry.js", () => ({}));
 vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
   kickSessionEntryMaintenanceAfterWrite: boundary.maintain,
 }));
-vi.mock("./session-accessor.sqlite-normalize.js", () => ({}));
 vi.mock("./session-accessor.sqlite-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-accessor.sqlite-scope.js")>()),
   resolveSqliteTranscriptArchiveDirectory: () => "/synthetic/archive",
   runExclusiveSqliteSessionWrite: boundary.queue,
 }));
-vi.mock("./session-accessor.sqlite-status.js", () => ({}));
-vi.mock("./session-entry-lineage.js", () => ({}));
 // mock-isolation: Observe captured worker inputs without starting persistence on synthetic paths.
 vi.mock("./session-entry-patch.js", () => ({ patchSessionEntryInWorker: boundary.worker }));
-vi.mock("./session-entry-provenance.js", () => ({}));
 vi.mock("./session-history-eviction.js", () => ({
   kickSessionHistoryDiskBudgetMaintenance: boundary.history,
 }));
 vi.mock("./session-store-path.js", () => ({
   resolveSessionStorePathForScope: () => "/synthetic/store",
 }));
-vi.mock("./types.js", () => ({}));
 
 afterEach(() => {
   boundary.ready = Promise.resolve();
   vi.clearAllMocks();
 });
 
+const mixedCase = { key: "OpenClaw_State_Dir", readonlyKey: "OpenClaw_Config_Readonly" };
+
 it.each([
-  {
-    platform: "win32",
-    key: "OpenClaw_State_Dir",
-    readonlyKey: "OpenClaw_Config_Readonly",
-    input: "plain",
-  },
-  {
-    platform: "win32",
-    key: "OpenClaw_State_Dir",
-    readonlyKey: "OpenClaw_Config_Readonly",
-    input: "precloned",
-  },
+  { platform: "win32", ...mixedCase, input: "plain" },
+  { platform: "win32", ...mixedCase, input: "precloned" },
   {
     platform: "linux",
     key: "OPENCLAW_STATE_DIR",
     readonlyKey: "OPENCLAW_CONFIG_READONLY",
     input: "plain",
   },
-  {
-    platform: "linux",
-    key: "OpenClaw_State_Dir",
-    readonlyKey: "OpenClaw_Config_Readonly",
-    input: "plain",
-  },
+  { platform: "linux", ...mixedCase, input: "plain" },
 ] as const)("retains $input session-write environment on $platform with $key", async (fixture) => {
   await withMockedPlatform(fixture.platform, async () => {
     const root = path.resolve("/synthetic/captured");

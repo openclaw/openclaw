@@ -19,7 +19,11 @@ import {
 const aggregates = buildAggregatesFromSessions([]);
 Object.assign(aggregates.messages, { total: 4, user: 2, assistant: 2 });
 
-function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () => UsageAggregates) {
+function mountInsights(
+  currentTotals: () => UsageTotals,
+  currentAggregates: () => UsageAggregates,
+  throughputCostPerMin?: number,
+) {
   return mountView(() =>
     UsageInsights({
       get totals() {
@@ -28,7 +32,7 @@ function mountInsights(currentTotals: () => UsageTotals, currentAggregates: () =
       get aggregates() {
         return currentAggregates();
       },
-      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0 },
+      stats: { durationCount: 0, avgDurationMs: 0, errorRate: 0, throughputCostPerMin },
       errorHours: [],
     }),
   );
@@ -125,12 +129,17 @@ describe("UsageInsights", () => {
     const { container } = mountInsights(
       () => unpriced,
       () => ({ ...aggregates, byProvider: [{ provider: "ollama", count: 1, totals: unpriced }] }),
+      0,
     );
     const provider = [...container.querySelectorAll(".usage-list-item")].find((item) =>
       item.textContent?.toLowerCase().includes("ollama"),
     );
     expect(text(provider, ".usage-list-value")).toContain("Unpriced");
     expect(provider?.textContent).not.toContain("$0.00");
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(text(throughput, ".usage-summary-sub")).toBe("Unpriced");
   });
 
   it("names the provider of each top model so same-named models stay distinct", () => {

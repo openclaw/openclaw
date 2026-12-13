@@ -50,6 +50,7 @@ export default {
   litellm: "LiteLLM",
   "llama-app": "Llama",
   "llama-cpp": "llama.cpp",
+  llmman: "llmman server",
   lmstudio: "LM Studio",
   longcat: "LongCat",
   meta: "Meta",

@@ -196,6 +196,10 @@ suite.define(() => {
     expect(request.params).toEqual({ path: repoRoot });
     await pollLocatorText(trigger.locator(".new-session-page__trigger-label")).toBe("openclaw");
     await pollAttribute(trigger, "data-project-id").toBe("recorded-openclaw");
+
+    await trigger.click();
+    await place.getByRole("button", { name: "Browse folders" }).click();
+    await expect.poll(() => pathInput.inputValue()).toBe(repoRoot);
   });
 
   it("handles a legacy projects-only response for write-scoped operators", async () => {

@@ -344,7 +344,6 @@ export function buildOpenAIProvider(): ProviderPlugin {
           ...ctx.extraParams,
           transport: "sse",
           store: false,
-          responsesServerCompaction: false,
         };
       }
       const providerConfig = ctx.config?.models?.providers?.[PROVIDER_ID];

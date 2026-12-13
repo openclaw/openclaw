@@ -104,20 +104,34 @@ const bedrockModel: FixtureModel = {
   baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
 };
 
-// Stored-profile refusal is exercised through provider HTTP in auth-continuity.integration.
-it("refuses legacy adoption from ambient AWS SDK credentials at the auth boundary", async () => {
+it("runs an unpinned scheduled turn on the agent's stored profile, like an interactive turn", async () => {
   await withAuthState(async (state) => {
-    const materialize = vi.spyOn(modelRuntime, "resolveModelAsync");
-    const stores = modelRuntime.createEmptyAgentDiscoveryStores();
-    await expect(
-      prepareAuth(
-        state,
-        stores,
-        { config: configFor(bedrockModel, { auth: "aws-sdk" }) },
-        bedrockModel,
-      ),
-    ).rejects.toThrow("Automation has no recorded inference account");
-    expect(materialize).not.toHaveBeenCalled();
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "openai:subscription": {
+          type: "api_key",
+          provider: "openai",
+          key: "synthetic-stored-key",
+        },
+      },
+    });
+    const prepared = await prepareAuth(state, mockModel(), {});
+    expect(prepared.preparedAuthAttempts).toMatchObject([
+      { kind: "profile", profileId: "openai:subscription" },
+    ]);
+  });
+});
+
+it("runs an unpinned scheduled turn on ambient AWS SDK credentials", async () => {
+  await withAuthState(async (state) => {
+    const prepared = await prepareAuth(
+      state,
+      mockModel(bedrockModel),
+      { config: configFor(bedrockModel, { auth: "aws-sdk" }) },
+      bedrockModel,
+    );
+    expect(prepared.lockedProfileId).toBeUndefined();
   });
 });
 

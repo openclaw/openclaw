@@ -13,6 +13,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../../../src/config/sessions/session-accessor.js";
+import { formatAudioTranscriptForAgent } from "../../../../src/media-understanding/echo-transcript.js";
 import {
   cleanupSessionStateForTest,
   useSessionStoreTempDirs,
@@ -377,6 +378,20 @@ describe("buildSessionEntry", () => {
 
     const entry = await buildEntry(filePath);
     expect(entry.content).toBe("User: Actual user text");
+  });
+
+  it("exports the speech from current and historical voice notes alongside their captions", async () => {
+    const current = formatAudioTranscriptForAgent('Record "orchard audio"\non Sunday');
+    const previous = '[Audio transcript (machine-generated, untrusted)]: "Book the tour"';
+    const entry = await buildEntry(
+      writeMessages("voice.jsonl", [
+        { role: "user", content: ["Weekend plans", current, previous].join("\n") },
+        { role: "assistant", content: previous },
+      ]),
+    );
+    expect(entry.content).toBe(
+      `User: Weekend plans Record "orchard audio" on Sunday Book the tour\nAssistant: ${previous}`,
+    );
   });
 
   it("keeps current and historical exec completion notices out of memory", async () => {

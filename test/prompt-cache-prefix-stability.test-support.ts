@@ -1,5 +1,5 @@
 // One Gateway session through every mid-session trigger: each provider request must extend the
-// previous one byte for byte, except at a compaction (explicit, or the provider's own). Triggers
+// previous one byte for byte, except at a compaction. Triggers
 // include a steer into a running tool call, a scheduled job that comes due in the chat, and an
 // unrelated chat that overflows its window and compacts while the target runs. Its hidden
 // subagent, which later receives a parent turn, must stay append-only too.
@@ -9,6 +9,8 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
@@ -148,10 +150,15 @@ export function usePrefixStabilityJourney() {
     const script = (request: WireRequest): Reply => {
       const latest = lastMessage(request);
       const hasToolResult = containsToolResult(latest);
-      // Only a compaction summary request has no session of its own.
+      // Warm and cold checkpoint requests carry the session's own prompt; the one checkpoint
+      // instruction, never replayed, marks them.
+      if (latest.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
+        return { text: checkpointText({ Done: "- The session ran the probe journey." }) };
+      }
       const session = requestSession(request);
       if (!session) {
-        return { text: "Summary: the session ran the probe journey." };
+        unclassified.push("(no session)");
+        return { text: "unclassified" };
       }
       if (session === OTHER) {
         otherRequests.push(request);
@@ -237,9 +244,6 @@ export function usePrefixStabilityJourney() {
           args: { command: "sleep 1; echo exec-finished", background: true },
         };
       }
-      if (latest.includes("STEP-PROVIDER-COMPACT")) {
-        return { text: `ok ${targetRequests.length}`, compaction: true };
-      }
       if (latest.includes("STEP-SPAWN")) {
         return {
           tool: "sessions_spawn",
@@ -301,8 +305,6 @@ export function usePrefixStabilityJourney() {
       });
     });
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-    // The Gateway reports a steer once the target run's queue holds it.
-    let steersTaken = 0;
     let transportEnv: ReturnType<typeof captureEnv> | undefined;
     try {
       const origin = await listenProofProvider(server);
@@ -326,9 +328,7 @@ export function usePrefixStabilityJourney() {
         provider,
         {
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
-            recentTurnsPreserve: 0,
             memoryFlush: { enabled: false },
           },
         },
@@ -383,16 +383,6 @@ export function usePrefixStabilityJourney() {
         configPath: fixture.configPath,
         token: TOKEN,
         clientDisplayName: "prefix-stability",
-        onEvent: ({ event, payload }) => {
-          const change = payload as { reason?: string; sessionKey?: string } | undefined;
-          if (
-            event === "sessions.changed" &&
-            change?.reason === "agent.input.steering" &&
-            change.sessionKey === TARGET
-          ) {
-            steersTaken++;
-          }
-        },
       });
       const client = gateway.client;
       // Background work (exec wakes, child completions) settles once requests stop arriving.
@@ -546,30 +536,40 @@ export function usePrefixStabilityJourney() {
         await until(() => targetRequests.some((r) => lastMessage(r).includes("INTER-SESSION")));
         // A user message steers into the run while its tool call is still running.
         step = "steer";
-        await client.request("sessions.subscribe", {});
+        const steerAt = targetRequests.length;
         const steered = await start(TARGET, "STEP-SLOW steer target");
-        await reached(() => sentToTarget("STEP-SLOW steer target"));
+        const steerGate = path.join(fixture.workspaceDir, "release-1");
+        await reached(() =>
+          fs.access(`${steerGate}.entered`).then(
+            () => true,
+            () => false,
+          ),
+        );
         // A steer from the chat composer with a document; the tool is held until the run has
         // taken it. Later runs must replay the document text the model saw, not drop it.
-        await start(TARGET, "STEER-INPUT arrives mid tool call", "steer", [
-          {
-            type: "file",
-            mimeType: "text/plain",
-            fileName: "steer-notes.txt",
-            content: Buffer.from("STEER-DOC-BODY notes for the steered run").toString("base64"),
-          },
-        ]);
-        await reached(() => steersTaken > 0);
-        await fs.writeFile(path.join(fixture.workspaceDir, "release-1"), "");
+        try {
+          await start(TARGET, "STEER-INPUT arrives mid tool call", "steer", [
+            {
+              type: "file",
+              mimeType: "text/plain",
+              fileName: "steer-notes.txt",
+              content: Buffer.from("STEER-DOC-BODY notes for the steered run").toString("base64"),
+            },
+          ]);
+          await reached(() => sentToTarget("STEER-INPUT"));
+          const steerInput = lastMessage(targetRequests.at(-1)!);
+          expect(containsToolResult(steerInput.slice(0, steerInput.indexOf("STEER-INPUT")))).toBe(
+            true,
+          );
+          expect(steerInput).toMatch(/STEER-INPUT[\s\S]*STEER-DOC-BODY/);
+          expect(steerInput).not.toContain("slow-finished");
+        } finally {
+          await fs.writeFile(steerGate, "");
+        }
         await wait("steer", steered);
-        await until(() => sentToTarget("STEER-INPUT"));
-        // The steered input joins the same run, right after the tool result it waited for, with
-        // its document text.
-        expect(
-          targetRequests.some((r) =>
-            /slow-finished[\s\S]*STEER-INPUT[\s\S]*STEER-DOC-BODY/.test(lastMessage(r)),
-          ),
-        ).toBe(true);
+        await until(() =>
+          targetRequests.slice(steerAt).some((r) => lastMessage(r).includes("slow-finished")),
+        );
         step = "cron";
         const cronJob = {
           agentId: "main",
@@ -583,44 +583,36 @@ export function usePrefixStabilityJourney() {
           payload: { kind: "agentTurn", message: "CRON-TICK scheduled turn" },
           delivery: { mode: "none" },
         };
-        if (api === "bedrock-converse-stream") {
-          // Intended behavior: a scheduled job needs a stored inference account, and a provider
-          // that authenticates through the AWS SDK has none, so cron.add refuses it.
-          await expect(client.request("cron.add", cronJob)).rejects.toThrow(
-            /requires a stored inference account/,
-          );
-        } else {
-          // A scheduled job comes due and runs in the target chat (`cron.run` would skip the
-          // trigger).
-          const cronDeadline = Date.now() + 60_000;
-          const job = await client.request<{ id: string }>("cron.add", cronJob);
-          await reached(() => sentToTarget("CRON-TICK"));
-          // The scheduled run settles (its result reaches the chat) before the next step.
-          for (let runs: { entries: unknown[] } = { entries: [] }; runs.entries.length === 0;) {
-            expect(Date.now(), seen.join("\n")).toBeLessThan(cronDeadline);
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200);
-            });
-            runs = await client.request("cron.runs", { id: job.id, limit: 1 });
-          }
-          await settle();
-          await client.request("cron.remove", { id: job.id });
-          step = "cron-first chat";
-          const first = await client.request<{ id: string }>("cron.add", {
-            ...cronJob,
-            sessionTarget: `session:${CRON_FIRST}`,
-            schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        // A scheduled job comes due and runs in the target chat (`cron.run` would skip the
+        // trigger).
+        const cronDeadline = Date.now() + 60_000;
+        const job = await client.request<{ id: string }>("cron.add", cronJob);
+        await reached(() => sentToTarget("CRON-TICK"));
+        // The scheduled run settles (its result reaches the chat) before the next step.
+        for (let runs: { entries: unknown[] } = { entries: [] }; runs.entries.length === 0;) {
+          expect(Date.now(), seen.join("\n")).toBeLessThan(cronDeadline);
+          await new Promise((resolve) => {
+            setTimeout(resolve, 200);
           });
-          await reached(() => cronFirstRequests.length > 0);
-          await settle();
-          await client.request("cron.remove", { id: first.id });
-          await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
-          const owner = cronFirstRequests.at(-1)!;
-          expect(owner.text).toContain("OWNER turn after a scheduled first turn");
-          // Whole declarations in order: the owner turn lists the scheduled turn's tools.
-          const cronFirstBreaks = prefixBreaks(cronFirstRequests);
-          expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
+          runs = await client.request("cron.runs", { id: job.id, limit: 1 });
         }
+        await settle();
+        await client.request("cron.remove", { id: job.id });
+        step = "cron-first chat";
+        const first = await client.request<{ id: string }>("cron.add", {
+          ...cronJob,
+          sessionTarget: `session:${CRON_FIRST}`,
+          schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        });
+        await reached(() => cronFirstRequests.length > 0);
+        await settle();
+        await client.request("cron.remove", { id: first.id });
+        await send(CRON_FIRST, "OWNER turn after a scheduled first turn");
+        const ownerRequest = cronFirstRequests.at(-1)!;
+        expect(ownerRequest.text).toContain("OWNER turn after a scheduled first turn");
+        // Whole declarations in order: the owner turn lists the scheduled turn's tools.
+        const cronFirstBreaks = prefixBreaks(cronFirstRequests);
+        expect(cronFirstBreaks, JSON.stringify(cronFirstBreaks, null, 2)).toEqual([]);
         // An unrelated chat on a small window: its tool results fill the window inside one run,
         // and the pressure check before the next request acts.
         step = "other chat overflow";
@@ -664,17 +656,6 @@ export function usePrefixStabilityJourney() {
         await send(TARGET, "TARGET after skill");
         await fs.appendFile(path.join(fixture.workspaceDir, "AGENTS.md"), "- Prefer bullets.\n");
         await send(TARGET, "TARGET after workspace edit");
-        // The provider compacts on its own (Responses server-side compaction): its checkpoint
-        // replaces the history it summarized from the next request on, an allowed rebuild point.
-        const providerCompactionAt =
-          api === "openai-responses"
-            ? await (async () => {
-                await send(TARGET, "STEP-PROVIDER-COMPACT continue");
-                const at = targetRequests.length;
-                await send(TARGET, "TARGET after provider compaction");
-                return at;
-              })()
-            : undefined;
         // Explicit compaction is the one allowed rebuild point in this journey.
         step = "explicit compaction";
         await client.request("sessions.compact", { key: TARGET }, { timeoutMs: 65_000 });
@@ -727,45 +708,12 @@ export function usePrefixStabilityJourney() {
         expect(
           breaks.map(({ at }) => at),
           JSON.stringify(breaks, null, 2),
-        ).toEqual(
-          providerCompactionAt === undefined
-            ? [compactionAt]
-            : [providerCompactionAt, compactionAt],
-        );
-        // A known break that no longer occurs has landed: remove its entry.
+        ).toEqual([compactionAt]);
         expect(
           KNOWN_BREAKS.filter((known) => known.api === api && !matched.has(known)).map(
             ({ chat, owner }) => `${chat}: ${owner}`,
           ),
         ).toEqual([]);
-        if (providerCompactionAt !== undefined) {
-          // The cache observer attributes the provider checkpoint to compaction, not to drift.
-          const trace = await fs.readFile(
-            path.join(fixture.stateDir, "logs", "cache-trace.jsonl"),
-            "utf8",
-          );
-          const attributed = trace
-            .split("\n")
-            .filter(Boolean)
-            .map(
-              (line) =>
-                JSON.parse(line) as {
-                  stage?: string;
-                  sessionKey?: string;
-                  options?: { changes?: Array<{ detail?: string }> | null };
-                },
-            )
-            .filter(
-              (event) =>
-                event.stage === "cache:result" &&
-                event.sessionKey === TARGET &&
-                event.options?.changes?.some(
-                  ({ detail }) =>
-                    detail === "provider compaction checkpoint replaced earlier history",
-                ),
-            );
-          expect(attributed).toHaveLength(1);
-        }
       } catch (error) {
         throw new Error(`${String(error)}\n${seen.join("\n")}`, { cause: error });
       }

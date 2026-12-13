@@ -5,7 +5,6 @@ import {
   normalizeThinkLevel,
   type ThinkLevel,
 } from "../../auto-reply/thinking.js";
-import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
 import { hasSessionAutoModelSelection } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -85,35 +84,7 @@ import {
   parseAgentCommandModelRef,
 } from "./model-ref.js";
 import { prepareCommandModelCatalog } from "./model-selection-catalog.js";
-import type { AgentAttemptResult } from "./runtime-loaders.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
-
-export function withCommandThinkingClamp(
-  result: AgentAttemptResult,
-  params: {
-    requestedLevel?: ThinkLevel;
-    candidateThinkLevel?: ThinkLevel;
-    provider: string;
-    model: string;
-  },
-): AgentAttemptResult {
-  const thinking = result.meta.requestShaping?.thinking ?? params.candidateThinkLevel;
-  const thinkingClamp = formatThinkingLevelClampNotice({
-    requested: params.requestedLevel,
-    effective: thinking,
-    provider: result.meta.agentMeta?.provider ?? params.provider,
-    model: result.meta.agentMeta?.model ?? params.model,
-  });
-  return thinkingClamp
-    ? {
-        ...result,
-        meta: {
-          ...result.meta,
-          requestShaping: { ...result.meta.requestShaping, thinking, thinkingClamp },
-        },
-      }
-    : result;
-}
 
 export async function resolveEmbeddedModelSelection(params: {
   cfg: OpenClawConfig;
@@ -362,14 +333,10 @@ export async function resolveEmbeddedModelSelection(params: {
   }
   // A subagent completion continues on its spawning run's model where only the agent default
   // applied. The registry answers only for a child this session spawned.
-  const requesterSessionKey = params.sessionKey;
-  const producingRunModel = requesterSessionKey
-    ? params.opts.internalEvents
-        ?.map((event) =>
-          subagentRuns.getCompletionProducingRunModel(requesterSessionKey, event.childSessionKey),
-        )
-        .find(Boolean)
-    : undefined;
+  const producingRunModel = subagentRuns.getCompletionProducingRunModel(
+    params.sessionKey,
+    params.opts,
+  );
   if (
     producingRunModel &&
     !normalizedChannelOverride &&

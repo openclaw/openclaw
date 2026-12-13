@@ -4,7 +4,6 @@ import type { UserProfileRoleChange } from "../../state/user-profile-writes.js";
 export type PreparedMemberRole = {
   assignment: OpenClawIdProfileRoleAssignment;
   assertCurrent: () => void;
-  onCommitted: (profileId: string) => void;
-  onRoleChanged: (change: UserProfileRoleChange) => void;
-  settle: () => Promise<void>;
+  onRoleCommitted: (change: UserProfileRoleChange) => void;
+  settle: (recoveredCommit?: boolean) => Promise<void>;
 };

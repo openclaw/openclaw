@@ -151,7 +151,11 @@ export function createChatPaneMcpApps(options: {
     const detail = event.detail;
     const text = typeof detail?.text === "string" ? detail.text.trim() : "";
     if (text) {
-      void options.current()?.state.handleSendChat(text);
+      if (detail.widgetPrompt === true) {
+        void options.current()?.state.handleSendChat(text, { widgetPrompt: true });
+      } else {
+        void options.current()?.state.handleSendChat(text);
+      }
     }
   }
 
@@ -203,6 +207,7 @@ export function createChatPaneMcpApps(options: {
       try {
         await state.handleSendChat(turn.text, {
           attachmentsOverride: turn.attachments,
+          widgetPrompt: true,
           onOutboxAdmitted: () => {
             admitted = true;
           },

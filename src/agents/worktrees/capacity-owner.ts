@@ -8,15 +8,17 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import type {
+  EvictionPosition,
+  ForegroundSweep,
+  RepositoryInventory,
+} from "./capacity-contract.js";
 import { WorktreePendingContentionError } from "./errors.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { indexWorktreeEvictionDependencies } from "./gc-dependencies.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import type { ManagedWorktreeGcParams } from "./gc-removal.js";
-import type {
-  GitWorktreeOperations,
-  WorktreeEvictionCandidate,
-} from "./git-worktree-operations.js";
+import type { WorktreeEvictionCandidate } from "./git-worktree-operations.js";
 import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import {
@@ -27,7 +29,7 @@ import {
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { worktreeCleanupProtection } from "./registry-retirement.js";
-import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
+import { worktreeForegroundSweep } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
@@ -35,15 +37,11 @@ type WorktreeCapacityGuard = Pick<
   ManagedWorktreeGcParams,
   "signal" | "commitGuard" | "retryDeferred"
 >;
-type RepositoryInventory =
-  GitWorktreeOperations["worktree.eviction-repositories"]["output"][number];
-type ForegroundSweep = {
-  users: number;
-  repositories: Map<string, RepositoryInventory>;
-  settled?: Promise<void>;
-};
-// Gateway session requests can construct different service instances over one registry.
-const foregroundSweeps = new Map<string, ForegroundSweep>();
+
+function compareAge(a: EvictionPosition, b: EvictionPosition) {
+  return a.lastActiveAt - b.lastActiveAt || a.id.localeCompare(b.id);
+}
+
 const DEFAULT_WORKTREE_MAX_COUNT = 4096;
 const log = createSubsystemLogger("agents/worktrees");
 class WorktreeCountContention extends Error {}
@@ -72,7 +70,7 @@ export function createWorktreeCapacityOwner({
     params: Parameters<typeof withWorktreeAllocationLease>[0],
     commit: (guard: WorktreeAllocationGuard) => Promise<T>,
   ): Promise<T> {
-    let joined: { key: string; sweep: ForegroundSweep } | undefined;
+    let joined: ForegroundSweep | undefined;
     try {
       for (;;) {
         try {
@@ -83,21 +81,18 @@ export function createWorktreeCapacityOwner({
           }
         }
         if (!joined) {
-          const key = captureWorktreeRunEndContext(params.env).admission.coordinationKey;
-          const sweep = foregroundSweeps.get(key) ?? { users: 0, repositories: new Map() };
-          foregroundSweeps.set(key, sweep);
-          sweep.users++;
-          joined = { key, sweep };
+          joined = worktreeForegroundSweep(params.env);
+          joined.users++;
         }
-        const activeSweep = joined.sweep;
+        const activeSweep = joined;
         await timeWorktreePreparationPhase("capacityReclamation", () =>
           makeRoom(params, activeSweep),
         );
         // The allocation lease, not the sweep, grants a slot.
       }
     } finally {
-      if (joined && --joined.sweep.users === 0) {
-        foregroundSweeps.delete(joined.key);
+      if (joined && --joined.users === 0) {
+        joined.repositories.clear();
       }
     }
   }
@@ -113,7 +108,7 @@ export function createWorktreeCapacityOwner({
     const settled = Promise.withResolvers<void>();
     sweep.settled = settled.promise;
     try {
-      await evictForAllocation(guard, sweep.repositories);
+      await evictForAllocation(guard, sweep);
     } finally {
       sweep.settled = undefined;
       settled.resolve();
@@ -122,7 +117,7 @@ export function createWorktreeCapacityOwner({
 
   async function evictForAllocation(
     guard: WorktreeCapacityGuard,
-    repositories: Map<string, RepositoryInventory>,
+    sweep: ForegroundSweep,
   ): Promise<void> {
     // A pending creator can publish during planning; retain its wait/retry target.
     const pending = (await readPendingWorktrees(env ?? process.env)).find(
@@ -132,7 +127,7 @@ export function createWorktreeCapacityOwner({
     const target = () => configuredMaxCount() - 1;
     let batch;
     do {
-      batch = await enforce(target, progress, guard, repositories);
+      batch = await enforce(target, progress, guard, sweep);
     } while (batch.occupied > target() && batch.removed.length > 0);
     const maxCount = configuredMaxCount();
     if (
@@ -170,9 +165,11 @@ export function createWorktreeCapacityOwner({
     targetCount: () => number,
     progress: WorktreeGcProgress,
     guard: WorktreeCapacityGuard,
-    repositories: Map<string, RepositoryInventory>,
+    sweep: Pick<ForegroundSweep, "repositories" | "resumeAt">,
     ranked?: ReadonlyMap<string, WorktreeEvictionCandidate>,
   ): Promise<{ occupied: number; removed: string[]; attempted: number; more: boolean }> {
+    const { repositories, resumeAt } = sweep;
+    sweep.resumeAt = undefined;
     const started = performance.now();
     const foregroundEviction = ranked === undefined;
     const retryDeferred = foregroundEviction ? undefined : guard.retryDeferred;
@@ -239,18 +236,23 @@ export function createWorktreeCapacityOwner({
       ]),
     );
     const rank = (record: ManagedWorktreeRecord) => {
+      if (resumeAt) {
+        return compareAge(record, resumeAt) < 0 ? 1 : 0;
+      }
       const reason = reasons.get(record.id);
       return reason === "merged" ? 0 : reason === "squashed" ? 1 : 2;
     };
-    idle.sort(
-      (a, b) => rank(a) - rank(b) || a.lastActiveAt - b.lastActiveAt || a.id.localeCompare(b.id),
-    );
+    idle.sort((a, b) => rank(a) - rank(b) || compareAge(a, b));
     const removed: string[] = [];
     for (const record of idle) {
-      if (
-        state.occupied <= targetCount() ||
-        (yielded = attempted > 0 && (attempted >= 8 || performance.now() - started >= 5_000))
-      ) {
+      if (state.occupied <= targetCount()) {
+        break;
+      }
+      if (attempted > 0 && (attempted >= 8 || performance.now() - started >= 5_000)) {
+        yielded = true;
+        if (foregroundEviction) {
+          sweep.resumeAt = { lastActiveAt: record.lastActiveAt, id: record.id };
+        }
         break;
       }
       // Allocation owns checkout and repository dependencies. An external checkout
@@ -401,7 +403,7 @@ export function createWorktreeCapacityOwner({
       checkpoint,
     );
     for (;;) {
-      const batch = await enforce(() => target, progress, guard, repositories, ranked);
+      const batch = await enforce(() => target, progress, guard, { repositories }, ranked);
       result.removed.push(...batch.removed);
       result.limitsSatisfied = batch.occupied <= maxCount;
       for (let count = 0; count < Math.max(1, batch.attempted); count += 1) {
