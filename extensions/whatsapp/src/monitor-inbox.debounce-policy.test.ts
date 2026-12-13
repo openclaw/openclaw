@@ -169,64 +169,76 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
   ]);
 });
 
-it("recovers only the accepted mentioned edit after losing quiet group history", async () => {
-  const cfg: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
-  const durableInboundQueue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
-  const edit = (id: string, target: string) => ({
-    ...groupMessage(id, "", 1),
-    message: {
-      protocolMessage: { type: 14, key: { id: target }, editedMessage: tagged("Friday @123") },
-    },
-  });
-  const recovered: unknown[] = [];
-  const arrivals: string[] = [];
-  for (const restart of [false, true]) {
-    const context = createMonitorContext();
-    const handler = createWebOnMessageHandler({
-      ...context,
-      cfg,
-      buildContext: buildChannelInboundEventContext,
-      groupHistoryLimit: 20,
-      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
-        const history = replyOptions!.pendingGroupHistory!;
-        if (restart) {
-          recovered.push([ctx.MessageSid, ctx.RawBody, ctx.InboundHistory ?? [], history.restored]);
-          await replyOptions!.turnAdoptionLifecycle!.onAdopted();
-        } else {
-          await history.capture!({ entries: [] });
-          replyOptions!.turnAdoptionLifecycle!.onDeferred!();
-        }
-        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+it.each(["single", "broadcast"])(
+  "recovers only the accepted mentioned edit after losing quiet group history (%s)",
+  async (route) => {
+    const durableInboundQueue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const edit = (id: string, target: string) => ({
+      ...groupMessage(id, "", 1),
+      message: {
+        protocolMessage: { type: 14, key: { id: target }, editedMessage: tagged("Friday @123") },
       },
     });
-    const { sock, listener } = await startInboxMonitor(
-      async (msg) => {
-        if (restart && msg.event.isEdit && msg.event.id) {
-          arrivals.push(msg.event.id);
-        }
-        await handler(msg);
-      },
-      { cfg, durableInboundQueue, debounceMs: 0 },
-    );
-    try {
-      sock.ev.emit("messages.upsert", {
-        type: "notify",
-        messages: restart
-          ? [edit("unmatched", "missing")]
-          : [groupMessage("original", "Thursday", 0), edit("accepted", "original")],
+    const recovered: unknown[] = [];
+    const arrivals: string[] = [];
+    for (const restart of [false, true]) {
+      const agents = restart ? ["alice", "bob"] : ["alice"];
+      const cfg: OpenClawConfig = {
+        channels: { whatsapp: { groupPolicy: "open" } },
+        broadcast: route === "broadcast" ? { "123@g.us": agents } : undefined,
+      };
+      const context = createMonitorContext();
+      const handler = createWebOnMessageHandler({
+        ...context,
+        cfg,
+        buildContext: buildChannelInboundEventContext,
+        groupHistoryLimit: 20,
+        dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+          const history = replyOptions!.pendingGroupHistory!;
+          if (restart) {
+            recovered.push([
+              ctx.MessageSid,
+              ctx.RawBody,
+              ctx.InboundHistory ?? [],
+              history.restored,
+            ]);
+            await replyOptions!.turnAdoptionLifecycle!.onAdopted();
+          } else {
+            await history.capture!({ entries: [] });
+            replyOptions!.turnAdoptionLifecycle!.onDeferred!();
+          }
+          return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+        },
       });
-      await waitForInboundWorkDrained();
-      if (!restart) {
-        expect(await durableInboundQueue.listClaims()).toHaveLength(1);
+      const { sock, listener } = await startInboxMonitor(
+        async (msg) => {
+          if (restart && msg.event.isEdit && msg.event.id) {
+            arrivals.push(msg.event.id);
+          }
+          await handler(msg);
+        },
+        { cfg, durableInboundQueue, debounceMs: 0 },
+      );
+      try {
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: restart
+            ? [edit("unmatched", "missing")]
+            : [groupMessage("original", "Thursday", 0), edit("accepted", "original")],
+        });
+        await waitForInboundWorkDrained();
+        if (!restart) {
+          expect(await durableInboundQueue.listClaims()).toHaveLength(1);
+        }
+      } finally {
+        await listener.close();
+        await Promise.allSettled(context.backgroundTasks);
       }
-    } finally {
-      await listener.close();
-      await Promise.allSettled(context.backgroundTasks);
     }
-  }
-  expect(arrivals.toSorted()).toEqual(["missing", "original"]);
-  expect(recovered).toEqual([["original", "Friday @123", [], { entries: [] }]]);
-});
+    expect(arrivals.toSorted()).toEqual(["missing", "original"]);
+    expect(recovered).toEqual([["original", "Friday @123", [], { entries: [] }]]);
+  },
+);
 
 it("keeps linked-number and participant edits current without admitting outbound echoes", async () => {
   const cfg: OpenClawConfig = {

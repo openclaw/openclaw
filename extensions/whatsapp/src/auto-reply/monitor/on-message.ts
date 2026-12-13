@@ -42,6 +42,7 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
+import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
@@ -246,6 +247,33 @@ export function createWebOnMessageHandler(params: {
     if (conversationKind === "group" && !groupAccess) {
       return;
     }
+    function broadcastRoute(agentId: string) {
+      const sessionKey = buildAgentSessionKey({
+        agentId,
+        channel: "whatsapp",
+        accountId: route.accountId,
+        peer: { kind: conversationKind, id: peerId },
+        dmScope: cfg.session?.dmScope,
+        identityLinks: cfg.session?.identityLinks,
+      });
+      const mainSessionKey = buildAgentMainSessionKey({ agentId, mainKey: DEFAULT_MAIN_KEY });
+      const agentRoute = {
+        ...route,
+        agentId,
+        sessionKey,
+        mainSessionKey,
+        lastRoutePolicy: deriveLastRoutePolicy({ sessionKey, mainSessionKey }),
+      };
+      return conversationKind === "group"
+        ? resolveWhatsAppGroupSessionRoute(agentRoute)
+        : agentRoute;
+    }
+    const resolveBroadcast = () =>
+      configuredRoute.bindingResolution
+        ? undefined
+        : resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId });
+    const acceptedEdit = (sessionKey: string) =>
+      resolveWhatsAppIngressLifecycle(msg)?.groupHistory?.read(sessionKey) !== undefined;
     let edit: ReturnType<typeof editGroupHistory>;
     if (editId) {
       edit = editGroupHistory(
@@ -257,7 +285,18 @@ export function createWebOnMessageHandler(params: {
         groupText(msg.payload),
       );
       if (!edit) {
-        return;
+        if (!msg.wasMentioned) {
+          return;
+        }
+        const broadcastGroup = resolveBroadcast();
+        const accepted = broadcastGroup
+          ? broadcastGroup.agents.some((agentId) =>
+              acceptedEdit(broadcastRoute(agentId).sessionKey),
+            )
+          : acceptedEdit(route.sessionKey);
+        if (!accepted) {
+          return;
+        }
       }
       cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
@@ -578,9 +617,7 @@ export function createWebOnMessageHandler(params: {
 
     await runAudioPreflightOnce();
 
-    const broadcastGroup = !configuredRoute.bindingResolution
-      ? resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId })
-      : undefined;
+    const broadcastGroup = resolveBroadcast();
     const hasBroadcastTargets = broadcastGroup !== undefined;
     if (hasBroadcastTargets && statusReactionController) {
       await clearPreDispatchReaction();
@@ -610,33 +647,10 @@ export function createWebOnMessageHandler(params: {
           whatsappInboundLog.error(`Broadcast agent ${turn.agentId} failed: ${formatError(err)}`);
         },
         runTurn: async (turn) => {
-          const sessionKey = buildAgentSessionKey({
-            agentId: turn.agentId,
-            channel: "whatsapp",
-            accountId: route.accountId,
-            peer: {
-              kind: admission.conversation.kind,
-              id: peerId,
-            },
-            dmScope: cfg.session?.dmScope,
-            identityLinks: cfg.session?.identityLinks,
-          });
-          const mainSessionKey = buildAgentMainSessionKey({
-            agentId: turn.agentId,
-            mainKey: DEFAULT_MAIN_KEY,
-          });
-
-          const baseAgentRoute = {
-            ...route,
-            agentId: turn.agentId,
-            sessionKey,
-            mainSessionKey,
-            lastRoutePolicy: deriveLastRoutePolicy({ sessionKey, mainSessionKey }),
-          };
-          const agentRoute = isGroupConversation
-            ? resolveWhatsAppGroupSessionRoute(baseAgentRoute)
-            : baseAgentRoute;
-
+          const agentRoute = broadcastRoute(turn.agentId);
+          if (turn.round === 1 && editId && !edit && !acceptedEdit(agentRoute.sessionKey)) {
+            return false;
+          }
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
             groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
