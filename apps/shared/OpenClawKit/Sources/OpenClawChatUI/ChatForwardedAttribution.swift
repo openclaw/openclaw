@@ -48,7 +48,7 @@ struct ChatForwardedAttributionLine: View {
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawForwardedSession) private var open
     @Environment(\.openClawForwardedSessionAccess) private var access
-    @State private var readable: AccessTarget?
+    @State private var checked: (target: AccessTarget, readable: Bool)?
     let source: ChatForwardedSource
     let showsAssistantAvatar: Bool
 
@@ -61,9 +61,11 @@ struct ChatForwardedAttributionLine: View {
         let target = self.source.link.flatMap { link in
             self.access.map { AccessTarget(generation: $0.generation, link: link) }
         }
-        let canOpen = target != nil && self.readable == target && self.open != nil
+        let pending = target != nil && self.checked?.target != target && self.open != nil
+        let canOpen = target != nil && !pending && self.checked?.readable == true && self.open != nil
         Group {
-            let title = self.source.name.map { String(format: String(localized: "From %@"), $0) }
+            let format = canOpen || pending ? String(localized: "From %@") : String(localized: "Forwarded from %@")
+            let title = self.source.name.map { String(format: format, $0) }
                 ?? String(localized: "Forwarded message")
             let label = HStack(spacing: 5) {
                 Image(systemName: self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
@@ -71,8 +73,9 @@ struct ChatForwardedAttributionLine: View {
                     .imageScale(.small)
                     .foregroundStyle(OpenClawChatTheme.muted)
                     .accessibilityHidden(true)
-                Text(verbatim: title)
-                    .font(OpenClawChatTypography.footnoteSemiBold)
+                self.sourceTitle(title, canOpen: canOpen)
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(OpenClawChatTheme.placeholder)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if canOpen {
@@ -89,7 +92,6 @@ struct ChatForwardedAttributionLine: View {
                     Button { open(link) } label: {
                         label
                             .accessibilityHidden(true)
-                            .foregroundStyle(.primary)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -97,17 +99,28 @@ struct ChatForwardedAttributionLine: View {
                     .accessibilityHint(Text("Opens the source chat"))
                     .accessibilityAddTraits(.isLink)
                 } else {
-                    label.foregroundStyle(OpenClawChatTheme.muted)
+                    label
                 }
             }
             .accessibilityIdentifier("chat-forwarded-attribution")
             .padding(.leading, self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
         .task(id: target) {
-            self.readable = nil
-            guard let target, let access, await access.canRead(target.link), !Task.isCancelled else { return }
-            self.readable = target
+            guard let target, let access else { return }
+            let readable = await access.canRead(target.link)
+            guard !Task.isCancelled else { return }
+            self.checked = (target, readable)
         }
+    }
+
+    private func sourceTitle(_ title: String, canOpen: Bool) -> Text {
+        guard canOpen, let name = self.source.name else { return Text(verbatim: title) }
+        var text = AttributedString(title)
+        if let range = text.range(of: name, options: .backwards) {
+            text[range].font = OpenClawChatTypography.footnoteSemiBold
+            text[range].foregroundColor = OpenClawChatTheme.muted
+        }
+        return Text(text)
     }
 }
 #endif
