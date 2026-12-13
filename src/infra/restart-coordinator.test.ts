@@ -23,7 +23,6 @@ const scheduleGatewayRestart = vi.hoisted(() => vi.fn());
 // mock-isolation: Observe restart scheduling without signaling the test process.
 vi.mock("./restart.js", () => ({ scheduleGatewayRestart }));
 
-// The snapshot captures these counter functions when its module loads.
 vi.mock("../acp/control-plane/active-turns.js", { spy: true });
 vi.mock("../agents/bash-process-registry.js", { spy: true });
 vi.mock("../agents/media-generation-activity.js", { spy: true });
