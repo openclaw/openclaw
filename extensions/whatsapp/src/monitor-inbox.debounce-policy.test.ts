@@ -182,10 +182,10 @@ it.each(["single", "broadcast"])(
     const recovered: unknown[] = [];
     const arrivals: string[] = [];
     for (const restart of [false, true]) {
-      const agents = restart ? ["alice", "bob"] : ["alice"];
       const cfg: OpenClawConfig = {
         channels: { whatsapp: { groupPolicy: "open" } },
-        broadcast: route === "broadcast" ? { "123@g.us": agents } : undefined,
+        agents: route === "broadcast" && !restart ? { entries: { alice: {} } } : undefined,
+        broadcast: route === "broadcast" && restart ? { "123@g.us": ["bob", "alice"] } : undefined,
       };
       const context = createMonitorContext();
       const handler = createWebOnMessageHandler({
@@ -203,7 +203,7 @@ it.each(["single", "broadcast"])(
               ctx.InboundHistory ?? [],
               history.restored,
             ]);
-            await replyOptions!.turnAdoptionLifecycle!.onAdopted();
+            await replyOptions!.turnAdoptionLifecycle?.onAdopted();
           } else {
             await history.capture!({ entries: [] });
             replyOptions!.turnAdoptionLifecycle!.onDeferred!();
@@ -228,9 +228,7 @@ it.each(["single", "broadcast"])(
             : [groupMessage("original", "Thursday", 0), edit("accepted", "original")],
         });
         await waitForInboundWorkDrained();
-        if (!restart) {
-          expect(await durableInboundQueue.listClaims()).toHaveLength(1);
-        }
+        expect(await durableInboundQueue.listClaims()).toHaveLength(restart ? 0 : 1);
       } finally {
         await listener.close();
         await Promise.allSettled(context.backgroundTasks);
