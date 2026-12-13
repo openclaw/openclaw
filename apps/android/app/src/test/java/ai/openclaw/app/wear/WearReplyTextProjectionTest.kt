@@ -100,7 +100,7 @@ class WearReplyTextProjectionTest {
         val source = reply("Visible response", contentType = contentType)
         val controller =
           WearProxyController(
-            requestGateway = { method, _ ->
+            requestGateway = { method, _, _ ->
               assertEquals("chat.history", method)
               buildJsonObject {
                 put("messages", buildJsonArray { add(source.getValue("message")) })
@@ -150,7 +150,7 @@ class WearReplyTextProjectionTest {
         val source = reply("Visible response", contentType = contentType)
         val controller =
           WearProxyController(
-            requestGateway = { _, _ -> error("Full replies use the captured reply reader") },
+            requestGateway = { _, _, _ -> error("Full replies use the captured reply reader") },
             isGatewayConnected = { true },
             gatewayStatusText = { "Connected" },
             readChatReply = { session, agent, entry, offset, revision ->
@@ -188,7 +188,7 @@ class WearReplyTextProjectionTest {
       val source = reply(full)
       val controller =
         WearProxyController(
-          requestGateway = { method, _ ->
+          requestGateway = { method, _, _ ->
             assertEquals("chat.history", method)
             buildJsonObject {
               put(

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -25,6 +25,26 @@ export type FixtureReceiptChannel = {
   release(source: string, token: string): void;
   close(): Promise<void>;
 };
+
+export async function fixturePidBeforeSettlement(
+  receipts: Pick<FixtureReceiptChannel, "waitFor">,
+  pidPath: string,
+  operation: PromiseLike<unknown>,
+) {
+  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
+    const pid = existsSync(pidPath) ? Number(readFileSync(pidPath, "utf8")) : 0;
+    if (!Number.isInteger(pid) || pid <= 0) {
+      throw error;
+    }
+    return pid;
+  };
+  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
+  const settled = Promise.resolve(operation).then(
+    () => readPid(),
+    (error: unknown) => readPid(error),
+  );
+  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
+}
 
 type ExitWaiter = {
   source: string;

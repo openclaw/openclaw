@@ -4,7 +4,7 @@ import {
   matchesAgentLifecycleBinding,
 } from "../../agents/agent-lifecycle-registry.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
-import type { WorkerSshEndpoint } from "../../plugins/types.js";
+import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/types.js";
 import { recordAgentProvenance } from "../../state/agent-provenance.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../../state/openclaw-state-db-readonly.js";
@@ -17,10 +17,36 @@ import {
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import { hashWorkerCredential } from "./credential.js";
 import { createEnvironmentStoreFixture } from "./placement-test-fixtures.js";
 import { ensureWorkerEnvironmentStoreSchema } from "./store-schema.js";
 import { createWorkerEnvironmentStore, type WorkerEnvironmentStore } from "./store.js";
+import { createWorkerEnvironmentStoreKernel } from "./store.kernel.js";
+
+describe("worker environment snapshot writer", () => {
+  const tempDirs = useStateDatabaseTempDirs();
+  it("rejects null, empty, and non-object snapshots before the writer persists them", () => {
+    const database = openOpenClawStateDatabase({
+      env: { OPENCLAW_STATE_DIR: tempDirs.make("worker-snapshot-") },
+    });
+    const writer = createWorkerEnvironmentStoreKernel(database, () => 1_000);
+    for (const encoded of ["null", "{}", "[]", "42", '"profile"']) {
+      // Exercise untyped runtime input at the persistence boundary.
+      const profileSnapshot = JSON.parse(encoded) as WorkerProfile;
+      expect(() =>
+        writer.createIntent({
+          environmentId: "invalid-snapshot",
+          providerId: "provider",
+          profileId: "profile",
+          profileSnapshot,
+          provisionOperationId: "provision:invalid-snapshot",
+        }),
+      ).toThrow("Supply the selected worker profile");
+    }
+    expect(database.db.prepare("SELECT environment_id FROM worker_environments").all()).toEqual([]);
+  });
+});
 
 describe("worker environment store", () => {
   const tempDirs = useStateDatabaseTempDirs();
@@ -77,6 +103,109 @@ describe("worker environment store", () => {
     { environmentId, state }: Awaited<ReturnType<typeof makeReady>>,
     sessionId: string,
   ) => move(environmentId, state, "attached", attachedPatch(sessionId, environmentId));
+
+  it("lists healthy rows after restart while unreadable rows retain ownership and block cleanup", async () => {
+    await attach(await makeReady("bad-json", "held-lease"), "held-session");
+    await makeReady("healthy", "healthy-lease");
+    await createIntent("bad-null");
+    await createIntent("bad-empty");
+    await store.close();
+    await closeDatabase();
+    const raw = openNodeSqliteDatabase(database.path);
+    try {
+      const corrupt = raw.prepare(
+        "UPDATE worker_environments SET profile_snapshot_json = ? WHERE environment_id = ?",
+      );
+      for (const [id, encoded] of [
+        ["bad-json", "{"],
+        ["bad-null", "null"],
+        ["bad-empty", "{}"],
+      ] as const) {
+        corrupt.run(encoded, id);
+      }
+    } finally {
+      raw.close();
+    }
+    database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
+    store = await createWorkerEnvironmentStore({ database, now: () => nowMs });
+    const inventory = store.listForDisplay();
+    expect(inventory.environments.map((row) => row.environmentId)).toEqual(["healthy"]);
+    expect(inventory.unreadable).toEqual([
+      {
+        kind: "unreadable",
+        environmentId: "bad-empty",
+        reason: "Saved environment fields are invalid.",
+      },
+      {
+        kind: "unreadable",
+        environmentId: "bad-json",
+        reason: "Saved environment JSON is malformed.",
+      },
+      {
+        kind: "unreadable",
+        environmentId: "bad-null",
+        reason: "Saved environment fields are invalid.",
+      },
+    ]);
+    expect(store.get("healthy")?.state).toBe("ready");
+    expect(() => store.get("bad-json")).toThrow(/bad-json.*repair/);
+    expect(() => store.getCredential("bad-json")).toThrow(/bad-json/);
+    expect(() => store.listForReconcile()).toThrow(/bad-empty/);
+    expect(() => createIntent("new-allocation")).toThrow(/bad-empty/);
+    expect(() =>
+      store.preparedCapacity({
+        profileId: "test-profile",
+        projectKey: "project",
+        target: 1,
+        maxTotal: 4,
+      }),
+    ).toThrow(/bad-empty/);
+    expect(store.hasNodeEnrollmentOwner("possibly-owned-node")).toBe(true);
+    await expect(attach(store.get("healthy")!, "held-session")).rejects.toThrow(/bad-empty/);
+    await expect(store.pruneTerminalEnvironments()).rejects.toThrow(/bad-empty/);
+    await store.recordError({ environmentId: "healthy", state: "ready", error: "diagnostic" });
+    expect(store.listForDisplay().unreadable).toHaveLength(3);
+    expect(
+      database.db
+        .prepare("SELECT lease_id, state FROM worker_environments WHERE environment_id = ?")
+        .get("bad-json"),
+    ).toEqual({ lease_id: "held-lease", state: "attached" });
+  });
+
+  it("retains the immutable original provisioning source across store restart", async () => {
+    const channel: QueuedOperatorRecoverySource = {
+      kind: "channel",
+      snapshot: {
+        reference: { version: 1, id: "11111111-1111-4111-8111-111111111111" },
+        profileId: "original-person",
+        scopes: ["operator.admin"],
+      },
+    };
+    const unavailable: QueuedOperatorRecoverySource = { kind: "unavailable" };
+    const intents = [undefined, unavailable, channel].map((provisionSource, index) => ({
+      environmentId: `source-${index}`,
+      providerId: "provider",
+      profileId: "profile",
+      profileSnapshot: { settings: {} },
+      provisionOperationId: `provision-source-${index}`,
+      provisionSource,
+    }));
+    for (const intent of intents) {
+      await store.createIntent(intent);
+    }
+    await reopen();
+    for (const intent of intents) {
+      expect(store.get(intent.environmentId)?.provisionSource).toEqual(intent.provisionSource);
+      await expect(store.createIntent(intent)).resolves.toMatchObject({ state: "requested" });
+      const replacement = intent.provisionSource?.kind === "unavailable" ? channel : unavailable;
+      for (const provisionSource of [replacement, ...(intent.provisionSource ? [undefined] : [])]) {
+        await expect(store.createIntent({ ...intent, provisionSource })).rejects.toThrow(
+          "provisioning source is immutable",
+        );
+      }
+      expect(store.get(intent.environmentId)?.provisionSource).toEqual(intent.provisionSource);
+    }
+  });
 
   it("revalidates agent incarnation inside worker admission without joining its writer lock", async () => {
     const options = { path: database.path };
@@ -153,9 +282,12 @@ describe("worker environment store", () => {
       database.db.exec("PRAGMA ignore_check_constraints = OFF");
     }
     await closeDatabase();
-    await expect(createWorkerEnvironmentStore({ database, now: () => nowMs })).rejects.toThrow(
-      /SSH fallback ports|CHECK constraint failed in worker_environment_ssh_fallback_ports/u,
-    );
+    store = await createWorkerEnvironmentStore({ database, now: () => nowMs });
+    expect(store.listForDisplay()).toMatchObject({
+      environments: [],
+      unreadable: [{ environmentId: "worker-invalid-port" }],
+    });
+    expect(() => store.get("worker-invalid-port")).toThrow(/worker-invalid-port.*repair/u);
   });
 
   it("lazily ensures the companion table once for a current database", async () => {

@@ -38,8 +38,7 @@ import {
 } from "../../internal-runtime-context.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { testing as deliveryTesting } from "./subagent-announce-delivery.test-support.js";
-import { testing as outputTesting } from "./subagent-announce-output.test-support.js";
-import { announceTesting } from "./subagent-announce-overrides.test-support.js";
+import { announceTesting, outputTesting } from "./subagent-announce-overrides.test-support.js";
 import { runSubagentAnnounceFlow } from "./subagent-announce.js";
 import {
   visibleAgentResponse,
@@ -104,7 +103,7 @@ const { registry } = vi.hoisted(() => ({
     shouldIgnorePostCompletionAnnounceForSession: vi.fn(
       (_sessionKey: string, _childAgentId?: string) => false,
     ),
-    countPendingDescendantRuns: vi.fn((_sessionKey: string) => 0),
+    countPendingDescendantRuns: vi.fn((_key: string, _assert?: unknown, _options?: unknown) => 0),
     listSubagentRunsForRequester: vi.fn(
       (_sessionKey: string, _scope?: { requesterRunId?: string }): MockSubagentRun[] => [],
     ),
@@ -488,6 +487,30 @@ describe("subagent announce formatting", () => {
     },
   );
 
+  it.each(["top-level parent", "failed child", "nested parent"] as const)(
+    "offers a quiet NO_REPLY ending only for a %s whose completion owes the user nothing",
+    async (name) => {
+      const nested = name === "nested parent";
+      const failed = name === "failed child";
+      const call = await expectAnnouncement({
+        childSessionKey: nested ? `${orchestratorKey}:subagent:worker` : childKey,
+        requesterSessionKey: nested ? orchestratorKey : requesterKey,
+        requesterOrigin: nested ? whatsappOrigin : undefined,
+        expectsCompletionMessage: nested,
+        terminalReply: { disposition: "visible", text: "late duplicate result" },
+        ...(failed ? { outcome: { status: "error" as const, error: "boom" } } : {}),
+      });
+      const message = getAgentCallContext(call);
+      if (name === "top-level parent") {
+        expect(message).toContain(
+          "If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly NO_REPLY: that settles this completion quietly.",
+        );
+      } else {
+        expect(message).not.toContain(SILENT_REPLY_TOKEN);
+      }
+    },
+  );
+
   async function expectRealStoreUsage(
     entryPatch: Record<string, unknown>,
     expected: string,
@@ -513,7 +536,10 @@ describe("subagent announce formatting", () => {
         ...gatewayDeps,
         resolveSessionStorePathCore: () => storePath,
       });
-      await announceWithDefaults();
+      await announceWithDefaults({ startedAt: undefined, endedAt: undefined });
+      expect(getAgentCall().params?.internalEvents?.[0]).toMatchObject({
+        statsLine: `Stats: runtime n/a • ${expected}`,
+      });
       expectText(getAgentCallContext(), ["Stats:", expected], [excluded]);
     } finally {
       await closeOpenClawAgentDatabasesAsync(root);
@@ -523,6 +549,15 @@ describe("subagent announce formatting", () => {
   it.each([
     [{}, "tokens unknown", "tokens 0 (in 0 / out 0)"],
     [{ inputTokens: 0, outputTokens: 0 }, "tokens 0 (in 0 / out 0)", "tokens unknown"],
+    [
+      {
+        totalTokens: 500,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+      },
+      "tokens 500 context",
+      "tokens 0 (in 0 / out 0)",
+    ],
   ] as const)("announces real session-store usage %j", expectRealStoreUsage);
 
   it.each([true, false])("replays durable silence (completion required=%s)", async (required) => {
@@ -638,18 +673,6 @@ describe("subagent announce formatting", () => {
         .map(([call]) => call.params?.to)
         .toSorted((left, right) => String(left).localeCompare(String(right))),
     ).toEqual(["channel:thread-child-a", "channel:thread-child-b"]);
-  });
-
-  it.each([
-    [{ status: "timeout" }, "timed out"],
-    [
-      { status: "timeout", error: "child run failed before completing" },
-      "timed out: child run failed before completing",
-    ],
-  ] as const)("includes completion status details: %s", async (outcome, expectedStatus) => {
-    setCompletionSessions();
-    await deliverCompletion({ roundOneReply: "child details", outcome });
-    expectText(getAgentCallContext(), [expectedStatus, "child details"], ["✅ Subagent"]);
   });
 
   const telegramRoute = { channel: "telegram", to: "telegram:123" };
@@ -769,9 +792,13 @@ describe("subagent announce formatting", () => {
       sessionStore = { [childKey]: session("child-session-1", minimalUsage) };
       expect(
         await announceWithDefaults({ timeoutMs: 1000, expectsCompletionMessage: !settled }),
-      ).toBe(settled ? "delivered" : "retryable");
+      ).toBe(settled ? "delivered" : "undelivered");
       if (settled) {
-        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith("child-session-1", 1000);
+        expect(waitForEmbeddedAgentRunEndSpy).toHaveBeenCalledWith(
+          "child-session-1",
+          1000,
+          "run-default",
+        );
         expectText(getAgentCallContext(), ["raw subagent reply"], ["(no output)"]);
       } else {
         expect(agentSpy).not.toHaveBeenCalled();
@@ -797,8 +824,8 @@ describe("subagent announce formatting", () => {
       transcriptEvents.push(assistantEvent("new-a", "late-progress", false));
       agentSpy.mockResolvedValueOnce(visibleAgentResponse("run-parent-phase-2:wake"));
       const lifecycleGeneration = getAgentEventLifecycleGeneration();
-      registry.countPendingDescendantRuns.mockReturnValueOnce(1);
-      expect(await announceWake(parentKey, parentRunId)).toBe("retryable");
+      registry.countPendingDescendantRuns.mockReturnValueOnce(1).mockReturnValueOnce(1);
+      expect(await announceWake(parentKey, parentRunId)).toBe("undelivered");
       expect(agentSpy).not.toHaveBeenCalled();
       const didAnnounce = await announceWake(parentKey, parentRunId, {
         runTimeoutSeconds,
@@ -861,7 +888,7 @@ describe("subagent announce formatting", () => {
     registry.shouldIgnorePostCompletionAnnounceForSession.mockReturnValue(
       mode === "completed parent",
     );
-    registry.countPendingDescendantRuns.mockReturnValue(mode === "completed parent" ? 2 : 0);
+    registry.countPendingDescendantRuns.mockImplementation((_k, _a, opts) => (opts ? 0 : 1));
     if (destination) {
       registry.resolveRequesterForChildSession.mockReturnValue({
         requesterSessionKey: destination,
@@ -872,9 +899,10 @@ describe("subagent announce formatting", () => {
       await announceWithDefaults({
         childRunId: mode,
         requesterSessionKey: parentKey,
-        cleanup: mode === "missing fallback" ? "delete" : "keep",
+        cleanup: "delete",
       }),
-    ).toBe(mode === "missing fallback" ? "retryable" : "delivered");
+    ).toBe(mode === "missing fallback" ? "undelivered" : "delivered");
+    expect(sessionsDeleteSpy).not.toHaveBeenCalled();
     if (destination) {
       expectAgentCallFields(getAgentCall(), { sessionKey: destination, deliver: false });
       expect(getAgentCall().params?.channel).toBe(
@@ -883,7 +911,6 @@ describe("subagent announce formatting", () => {
     } else {
       expect(agentSpy).not.toHaveBeenCalled();
       expect(sendSpy).not.toHaveBeenCalled();
-      expect(sessionsDeleteSpy).not.toHaveBeenCalled();
     }
   });
 });

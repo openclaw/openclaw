@@ -1,5 +1,10 @@
 import type { ConversationRecord } from "./conversation-registry.types.js";
 
+/** Shared Home retains reply addresses even when ingress never observed that participant. */
+export function isUnobservedDirectParticipant(record: ConversationRecord): boolean {
+  return record.kind === "direct" && record.role === "participant" && !record.routeContextObserved;
+}
+
 export function normalizeStoredConversationRef(value: string): string {
   const normalized = value.trim().toLowerCase();
   if (!/^conv_[a-f0-9]{32}$/u.test(normalized)) {

@@ -1,6 +1,7 @@
 mod bundled_runtime;
 mod chrome_setup;
 mod cli;
+mod deep_links;
 #[cfg(target_os = "linux")]
 mod desktop_bridge;
 mod desktop_node;
@@ -27,6 +28,8 @@ mod keep_awake;
 mod keep_awake_platform;
 #[cfg(test)]
 mod keep_awake_tests;
+#[cfg(target_os = "linux")]
+mod microphone_linux;
 mod native_browser;
 mod native_browser_bridge;
 mod native_browser_platform;
@@ -87,7 +90,7 @@ pub(crate) fn native_auth_initialization_script(
 ) -> Result<String, String> {
     if request.transport == "direct" && request.tls_fingerprint.is_some() {
         return Err(
-            "The desktop dashboard cannot securely verify a pinned Gateway TLS certificate. \
+            "The desktop app cannot securely verify a pinned Gateway TLS certificate. \
              Connect using Remote over SSH instead."
                 .to_string(),
         );
@@ -184,53 +187,35 @@ fn is_release_version(version: &str) -> bool {
     version != "0.1.0"
 }
 
-// The openclaw:// URL contract is deliberately tiny and handled entirely in
-// Rust: `openclaw://dashboard` opens/connects the dashboard; anything else
-// just focuses the app. New routes are added to this enum — the renderer
-// (which is often navigated away to the remote dashboard) never sees URLs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DeepLinkRoute {
-    Dashboard,
-    FocusOnly,
-}
-
-fn deep_link_route(url: &Url) -> DeepLinkRoute {
+// The renderer never receives external URLs, only a validated review destination.
+fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
     let scheme = if test_profile::enabled() {
         "openclaw-aot"
     } else {
         "openclaw"
     };
-    if url.scheme() == scheme && url.host_str() == Some("dashboard") {
-        DeepLinkRoute::Dashboard
-    } else {
-        DeepLinkRoute::FocusOnly
-    }
-}
-
-fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
     for url in urls {
-        match deep_link_route(&url) {
-            DeepLinkRoute::Dashboard => {
-                tray::open_dashboard(app);
+        match deep_links::route(&url, scheme) {
+            deep_links::DeepLinkRoute::Dashboard => tray::open_dashboard(app),
+            deep_links::DeepLinkRoute::Review(review) => {
+                let current_app = app.clone();
+                if let Err(error) = app.run_on_main_thread(move || {
+                    if current_app.state::<DesktopState>().is_quitting() {
+                        return;
+                    }
+                    tray::show_window(&current_app);
+                    if let Err(error) = current_app
+                        .state::<gateway_windows::GatewayWindows>()
+                        .open_clawhub_review(&current_app, &review)
+                    {
+                        gateway_windows::show_error(&current_app, "main", &error);
+                    }
+                }) {
+                    eprintln!("Could not open ClawHub review: {error}");
+                }
             }
-            DeepLinkRoute::FocusOnly => tray::show_window(app),
+            deep_links::DeepLinkRoute::FocusOnly => tray::show_window(app),
         }
-    }
-}
-
-#[cfg(test)]
-mod deep_link_tests {
-    use super::{deep_link_route, DeepLinkRoute, Url};
-
-    #[test]
-    fn dashboard_route_matches_only_the_openclaw_dashboard_host() {
-        let dashboard = Url::parse("openclaw://dashboard/ignored?source=test").unwrap();
-        let other = Url::parse("openclaw://settings/dashboard").unwrap();
-        let other_scheme = Url::parse("https://dashboard/").unwrap();
-
-        assert_eq!(deep_link_route(&dashboard), DeepLinkRoute::Dashboard);
-        assert_eq!(deep_link_route(&other), DeepLinkRoute::FocusOnly);
-        assert_eq!(deep_link_route(&other_scheme), DeepLinkRoute::FocusOnly);
     }
 }
 
@@ -449,7 +434,7 @@ impl NavigationState {
         if loaded {
             // A loaded document is not proof of authenticated Gateway health.
             snapshot.phase = "remoteDashboard";
-            snapshot.status = "Remote dashboard".to_string();
+            snapshot.status = "Remote Gateway".to_string();
         }
         self.remote_snapshot = Some(snapshot.clone());
         Some(snapshot)
@@ -557,7 +542,7 @@ impl NavigationState {
             return if previous.generation == self.watch_generation {
                 Ok(())
             } else {
-                Err("Another connection now owns the dashboard.".to_string())
+                Err("Another connection is now using this window.".to_string())
             };
         }
         // Remote page callbacks retain their captured owner generation. Only
@@ -647,7 +632,7 @@ impl NavigationState {
 
     fn prepare_dashboard_url(&mut self, target: &str) -> Result<Url, String> {
         let mut url =
-            Url::parse(target).map_err(|_| "Dashboard returned an invalid URL.".to_string())?;
+            Url::parse(target).map_err(|_| "The Gateway returned an invalid URL.".to_string())?;
         if self.onboarding_pending {
             // Setup owns inference before chat; preserve Gateway base paths and fragment auth.
             // Saved first-run links may use either marker; new links use explicit.
@@ -661,7 +646,7 @@ impl NavigationState {
                 )
             };
             url.path_segments_mut()
-                .map_err(|_| "Dashboard returned an invalid URL.".to_string())?
+                .map_err(|_| "The Gateway returned an invalid URL.".to_string())?
                 .pop_if_empty()
                 .extend(path);
             let existing_query = url
@@ -998,8 +983,8 @@ impl DesktopState {
             .navigation
             .lock()
             .map_err(|_| {
-                "OpenClaw is installed, but preparing the Gateway dashboard failed: \
-                 Dashboard navigation lock is unavailable."
+                "OpenClaw is installed, but preparing the window failed: \
+                 the navigation lock is unavailable."
                     .to_string()
             })?
             .mark_onboarding_pending();
@@ -1012,9 +997,7 @@ impl DesktopState {
             format!("OpenClaw is installed, but connecting to the Gateway failed: {error}")
         })?;
         self.finish_local_connection(app, cli, ready, false)
-            .map_err(|error| {
-                format!("OpenClaw is installed, but opening the Gateway dashboard failed: {error}")
-            })
+            .map_err(|error| format!("OpenClaw is installed, but opening it failed: {error}"))
     }
 
     pub fn gateway_action(
@@ -1319,7 +1302,7 @@ impl DesktopState {
                         Ok(snapshot)
                     })
                 })
-                .ok_or_else(|| "Another connection now owns the dashboard.".to_string())??;
+                .ok_or_else(|| "Another connection is now using this window.".to_string())??;
             drop(navigation);
             state.update_tray(&snapshot);
             Ok(snapshot)
@@ -1372,10 +1355,7 @@ impl DesktopState {
                         .query_pairs_mut()
                         .append_pair("mode", "connectionSettings");
                     let _ = replace_main_webview(app, local, None, None);
-                    Err(
-                        "Could not open the remote Gateway dashboard. Try connecting again."
-                            .to_string(),
-                    )
+                    Err("Could not open the remote Gateway. Try connecting again.".to_string())
                 }
             }
         })?;
@@ -1456,9 +1436,9 @@ impl DesktopState {
             let remote_url = navigation
                 .remote_presentation_is_current()
                 .then(|| {
-                    main_window(app)?.url().map_err(|_| {
-                        "Could not retain the current dashboard. Try again.".to_string()
-                    })
+                    main_window(app)?
+                        .url()
+                        .map_err(|_| "Could not keep the current page. Try again.".to_string())
                 })
                 .transpose()?;
             #[cfg(not(target_os = "linux"))]
@@ -1467,9 +1447,9 @@ impl DesktopState {
                 SettingsReturnTarget::Remote(url)
             } else {
                 let window = main_window(app)?;
-                let mut target = window.url().map_err(|_| {
-                    "Could not retain the current dashboard. Try again.".to_string()
-                })?;
+                let mut target = window
+                    .url()
+                    .map_err(|_| "Could not keep the current page. Try again.".to_string())?;
                 if self.main_window_has_local_content(&window)
                     && (navigation.remote_dashboard
                         || navigation
@@ -1503,7 +1483,7 @@ impl DesktopState {
                 }
                 Ok(())
             })
-            .unwrap_or_else(|| Err("Another connection now owns the dashboard.".to_string()))
+            .unwrap_or_else(|| Err("Another connection is now using this window.".to_string()))
     }
 
     pub(crate) fn return_from_connection_settings(&self, app: &AppHandle) -> Result<bool, String> {
@@ -1512,7 +1492,7 @@ impl DesktopState {
             return Ok(false);
         };
         if self.is_quitting() || previous.generation != navigation.watch_generation {
-            return Err("The previous dashboard is no longer available.".to_string());
+            return Err("The previous page is no longer available.".to_string());
         }
         match previous.target.clone() {
             SettingsReturnTarget::SavedGateway => {
@@ -1523,16 +1503,16 @@ impl DesktopState {
                     #[cfg(target_os = "linux")]
                     if !navigation.remote_presentation_is_current() {
                         return Err(
-                            "The previous dashboard is unavailable. Retry or edit the connection."
+                            "The previous page is unavailable. Retry or edit the connection."
                                 .to_string(),
                         );
                     }
                     #[cfg(not(target_os = "linux"))]
-                    return Err("The previous dashboard is unavailable.".to_string());
+                    return Err("The previous page is unavailable.".to_string());
                 }
                 main_window(app)?
                     .navigate(url)
-                    .map_err(|_| "Could not return to the dashboard. Try again.".to_string())?;
+                    .map_err(|_| "Could not return to OpenClaw. Try again.".to_string())?;
             }
         }
         let monitor = navigation.finish_settings_return();
@@ -1561,7 +1541,7 @@ impl DesktopState {
                             previous.generation != navigation.watch_generation
                         })
                     {
-                        return Err("The dashboard is no longer available.".to_string());
+                        return Err("This window is no longer available.".to_string());
                     }
                     let ws_url = ws_url.ok_or("Select a Gateway in the desktop app first.")?;
                     let target = desktop_bridge::session_url(ws_url, session_key, agent_id)?;
@@ -1716,7 +1696,7 @@ impl DesktopState {
                     // replacement gets no further automatic retry until user intent.
                     app.state::<gateway_ws::GatewayClient>().resume_reconnect();
                     let mut snapshot = GatewaySnapshot::remote_opening();
-                    snapshot.status = "Remote dashboard".to_string();
+                    snapshot.status = "Remote Gateway".to_string();
                     state
                         .inner
                         .navigation
@@ -1896,7 +1876,7 @@ impl DesktopState {
             .navigate_document(&view, url.clone())?
         {
             view.navigate(url)
-                .map_err(|error| format!("Could not open dashboard: {error}"))?;
+                .map_err(|error| format!("Could not open OpenClaw: {error}"))?;
         }
         if reveal_window {
             tray::show_window(app);
@@ -1941,7 +1921,7 @@ impl DesktopState {
         replace_document: bool,
     ) -> Result<(), String> {
         let windows = app.state::<gateway_windows::GatewayWindows>();
-        let base = Url::parse(target).map_err(|_| "Dashboard returned an invalid URL.")?;
+        let base = Url::parse(target).map_err(|_| "The Gateway returned an invalid URL.")?;
         if dashboard {
             if !windows
                 .primary_selected(app, &base, None, gateway_ws::GatewayOwnership::Local)?
@@ -2144,8 +2124,10 @@ impl DesktopState {
                     state.update_tray(&snapshot);
                     if snapshot.reachable {
                         if let Ok(ready) = gateway::dashboard(&cli, snapshot) {
-                            app.state::<gateway_ws::GatewayClient>()
-                                .configure(&app, ready.gateway_ws.clone());
+                            let client = app.state::<gateway_ws::GatewayClient>();
+                            if !client.resume_if_configured(&ready.gateway_ws) {
+                                client.configure(&app, ready.gateway_ws);
+                            }
                             if preserve_dashboard {
                                 state.update_tray(&ready.snapshot);
                                 break;
@@ -3099,7 +3081,7 @@ pub(crate) fn replace_dashboard_webview(
     let bridge = app.state::<native_browser_bridge::NativeBrowserBridgeState>();
     let script = bridge
         .select(app, &url, true)?
-        .ok_or("Could not prepare the dashboard.")?;
+        .ok_or("Could not prepare the window.")?;
     replace_main_webview_for_target(
         app,
         url,
@@ -3137,13 +3119,13 @@ fn replace_main_webview_for_target(
     }
     let size = window
         .inner_size()
-        .map_err(|error| format!("Could not measure the dashboard: {error}"))?;
+        .map_err(|error| format!("Could not measure the window: {error}"))?;
     // Replace only the dashboard document, retaining the native window, tray and geometry.
     if let Some(previous) = previous {
         native_browser_platform::detach_surface(&previous)?;
         previous
             .close()
-            .map_err(|error| format!("Could not replace the dashboard: {error}"))?;
+            .map_err(|error| format!("Could not replace the page: {error}"))?;
     }
     let browser_app = app.clone();
     let document_token = app
@@ -3241,7 +3223,7 @@ fn replace_main_webview_for_target(
             window_chrome::observe_history(&view);
             Ok(view)
         })
-        .map_err(|error| format!("Could not open the dashboard: {error}"))?;
+        .map_err(|error| format!("Could not open OpenClaw: {error}"))?;
     if let Some(registration) = startup_registration {
         registration.start(view.clone(), move |view| {
             dashboard_document_ready(view, readiness_token.as_deref(), remote_generation);
@@ -3341,7 +3323,7 @@ async fn close_connection_settings(
         if state.return_from_connection_settings(&app)? {
             Ok(())
         } else {
-            Err("The previous dashboard is unavailable. Retry or edit the connection.".to_string())
+            Err("The previous page is unavailable. Retry or edit the connection.".to_string())
         }
     })
 }
@@ -3395,12 +3377,59 @@ async fn gateway_action(
     operations.execute(GatewayOperation::Action(action)).await
 }
 
+#[cfg(target_os = "linux")]
+const WEBKIT_DISABLE_DMABUF_RENDERER_ENV: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+#[cfg(target_os = "linux")]
+const WEBKIT_FORCE_DMABUF_RENDERER_ENV: &str = "WEBKIT_FORCE_DMABUF_RENDERER";
+#[cfg(target_os = "linux")]
+const NVIDIA_DRIVER_MARKERS: [&str; 3] = [
+    "/sys/module/nvidia_drm",
+    "/dev/nvidiactl",
+    "/proc/driver/nvidia/version",
+];
+
+#[cfg(any(target_os = "linux", test))]
+fn env_enables_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|raw| !raw.is_empty() && raw != "0")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn should_disable_webkit_dmabuf_renderer(
+    has_nvidia_driver: bool,
+    disable_dmabuf_env: Option<&std::ffi::OsStr>,
+    force_dmabuf_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    has_nvidia_driver && disable_dmabuf_env.is_none() && !env_enables_flag(force_dmabuf_env)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn nvidia_driver_present_at(markers: &[&std::path::Path]) -> bool {
+    markers.iter().any(|path| path.exists())
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_webkit_renderer() {
+    let markers: Vec<&std::path::Path> = NVIDIA_DRIVER_MARKERS
+        .iter()
+        .map(std::path::Path::new)
+        .collect();
+    if should_disable_webkit_dmabuf_renderer(
+        nvidia_driver_present_at(&markers),
+        std::env::var_os(WEBKIT_DISABLE_DMABUF_RENDERER_ENV).as_deref(),
+        std::env::var_os(WEBKIT_FORCE_DMABUF_RENDERER_ENV).as_deref(),
+    ) {
+        std::env::set_var(WEBKIT_DISABLE_DMABUF_RENDERER_ENV, "1");
+    }
+}
+
 fn main() {
     let context = tauri::generate_context!();
     if let Err(error) = test_profile::initialize(&context.config().identifier) {
         eprintln!("AOT test app isolation failed: {error}");
         std::process::exit(1);
     }
+    #[cfg(target_os = "linux")]
+    configure_linux_webkit_renderer();
     // Xlib requires thread initialization before GTK opens a display. Older
     // libX11 versions do not initialize it automatically for WebKit's threads.
     #[cfg(target_os = "linux")]
@@ -3642,6 +3671,8 @@ fn main() {
         quickchat::quickchat_ready,
         quickchat::quickchat_select_agent,
         quickchat::quickchat_send,
+        quickchat::quickchat_confirm_silent_reply,
+        quickchat::quickchat_recover_reply,
         quickchat::quickchat_set_expanded,
         quickchat::quickchat_set_shortcut,
         quickchat::quickchat_shortcut,
@@ -3743,4 +3774,60 @@ fn main() {
         #[cfg(not(target_os = "linux"))]
         let _ = (app, event);
     });
+}
+
+#[cfg(test)]
+mod linux_webkit_renderer_tests {
+    use super::{nvidia_driver_present_at, should_disable_webkit_dmabuf_renderer};
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    #[test]
+    fn disables_dmabuf_only_on_nvidia_without_explicit_override() {
+        let zero = OsStr::new("0");
+        let one = OsStr::new("1");
+        let empty = OsStr::new("");
+
+        assert!(should_disable_webkit_dmabuf_renderer(true, None, None));
+        assert!(!should_disable_webkit_dmabuf_renderer(false, None, None));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            Some(zero),
+            None
+        ));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            Some(one),
+            None
+        ));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            Some(empty),
+            None
+        ));
+        assert!(!should_disable_webkit_dmabuf_renderer(
+            true,
+            None,
+            Some(one)
+        ));
+        assert!(should_disable_webkit_dmabuf_renderer(
+            true,
+            None,
+            Some(zero)
+        ));
+        assert!(should_disable_webkit_dmabuf_renderer(
+            true,
+            None,
+            Some(empty)
+        ));
+    }
+
+    #[test]
+    fn detects_nvidia_driver_when_any_marker_path_exists() {
+        let missing = Path::new("/nonexistent-openclaw-nvidia-marker");
+        assert!(!nvidia_driver_present_at(&[missing]));
+
+        let temp_dir = std::env::temp_dir();
+        assert!(nvidia_driver_present_at(&[missing, temp_dir.as_path()]));
+    }
 }

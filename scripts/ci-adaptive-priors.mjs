@@ -21,9 +21,16 @@ const positive = (value) =>
   /^[1-9][0-9]*$/u.test(String(value)) && Number.isSafeInteger(Number(value));
 const time = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
 
+class PriorRestoreError extends Error {
+  constructor(reason, status = null) {
+    super(reason);
+    this.status = status;
+  }
+}
+
 function requirePrior(condition, reason) {
   if (!condition) {
-    throw new Error(reason);
+    throw new PriorRestoreError(reason);
   }
 }
 
@@ -34,6 +41,7 @@ async function readJson(
   endpoint,
   deadline,
   maxBytes = 2 * 1024 * 1024,
+  byteBudget = null,
 ) {
   const remaining = deadline - Date.now();
   requirePrior(remaining > 0, "deadline-exceeded");
@@ -48,50 +56,34 @@ async function readJson(
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error("metadata-unavailable");
+    throw new PriorRestoreError("metadata-unavailable", response.status);
   }
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.length;
-    requirePrior(size <= maxBytes, "metadata-too-large");
+    if (byteBudget !== null) {
+      byteBudget.remaining -= chunk.length;
+    }
+    requirePrior(
+      size <= maxBytes && (byteBudget === null || byteBudget.remaining >= 0),
+      "metadata-too-large",
+    );
     chunks.push(chunk);
   }
   return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)));
 }
 
 async function compareTrees(readTree, baseTree, headTree, root, deadline) {
-  const result = await readTree(baseTree);
-  requirePrior(
-    result.sha === baseTree && result.truncated === false && Array.isArray(result.tree),
-    "prior-tree-unavailable",
-  );
-  const prior = new Map();
-  const paths = new Set();
-  for (const entry of result.tree) {
-    requirePrior(
-      isObservationPath(entry.path) &&
-        !paths.has(entry.path) &&
-        SHA.test(entry.sha) &&
-        ((entry.type === "tree" && entry.mode === "040000") ||
-          (entry.type === "blob" && ["100644", "100755", "120000"].includes(entry.mode)) ||
-          (entry.type === "commit" && entry.mode === "160000")),
-      "invalid-prior-tree-entry",
-    );
-    paths.add(entry.path);
-    if (entry.type !== "tree") {
-      prior.set(entry.path, `${entry.mode} ${entry.type} ${entry.sha}`);
-    }
-  }
   const remaining = deadline - Date.now();
   requirePrior(remaining > 0, "deadline-exceeded");
-  const bytes = execFileSync("git", ["ls-tree", "-r", "-z", "--full-tree", headTree], {
+  const bytes = execFileSync("git", ["ls-tree", "-r", "-t", "-z", "--full-tree", headTree], {
     cwd: root,
     timeout: Math.min(1000, remaining),
     maxBuffer: MAX_TREE_BYTES,
     stdio: ["ignore", "pipe", "ignore"],
   });
-  const changed = new Set();
+  const current = new Map();
   for (const row of new TextDecoder("utf8", { fatal: true }).decode(bytes).split("\0")) {
     if (!row) {
       continue;
@@ -99,7 +91,65 @@ async function compareTrees(readTree, baseTree, headTree, root, deadline) {
     const separator = row.indexOf("\t");
     const path = row.slice(separator + 1);
     requirePrior(separator > 0 && isObservationPath(path), "invalid-head-tree-entry");
-    if (prior.get(path) !== row.slice(0, separator)) {
+    current.set(path, row.slice(0, separator));
+  }
+  const prior = new Map();
+  const unchanged = new Set();
+  const pending = [];
+  const readEntries = async (sha, prefix, recursive) => {
+    const result = await readTree(sha, recursive);
+    requirePrior(
+      result.sha === sha && result.truncated === false && Array.isArray(result.tree),
+      "prior-tree-unavailable",
+    );
+    const paths = new Set();
+    for (const entry of result.tree) {
+      requirePrior(
+        isObservationPath(entry.path) &&
+          (recursive || !entry.path.includes("/")) &&
+          !paths.has(entry.path) &&
+          SHA.test(entry.sha) &&
+          ((entry.type === "tree" && entry.mode === "040000") ||
+            (entry.type === "blob" && ["100644", "100755", "120000"].includes(entry.mode)) ||
+            (entry.type === "commit" && entry.mode === "160000")),
+        "invalid-prior-tree-entry",
+      );
+      paths.add(entry.path);
+      const path = `${prefix}${entry.path}`;
+      const identity = `${entry.mode} ${entry.type} ${entry.sha}`;
+      if (entry.type !== "tree") {
+        prior.set(path, identity);
+      } else if (!recursive) {
+        if (current.get(path) === identity) {
+          unchanged.add(path);
+        } else {
+          pending.push({ sha: entry.sha, prefix: `${path}/` });
+        }
+      }
+    }
+  };
+  // The complete repository can exceed GitHub's recursive-tree limit even for
+  // a small diff. Equal root subtrees need no inventory; expand only changed ones.
+  await readEntries(baseTree, "", false);
+  const results = await Promise.allSettled(
+    Array.from({ length: Math.min(2, pending.length) }, async () => {
+      while (pending.length > 0) {
+        const { sha, prefix } = pending.shift();
+        await readEntries(sha, prefix, true);
+      }
+    }),
+  );
+  for (const result of results) {
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+  }
+  const changed = new Set();
+  for (const [path, identity] of current) {
+    if (identity.startsWith("040000 tree ") || unchanged.has(path.split("/")[0])) {
+      continue;
+    }
+    if (prior.get(path) !== identity) {
       changed.add(path);
     }
     prior.delete(path);
@@ -144,6 +194,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
     },
     candidates: [],
     fallbackReasons: [],
+    restoreFailure: null,
   };
   const token = env.GITHUB_TOKEN;
   if (
@@ -160,6 +211,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const read = (endpoint) => readJson(fetchImpl, token, repository, endpoint, deadline);
   const comparisons = new Map();
+  let stage = "consumer-run";
   try {
     const current = await read(
       `actions/runs/${bundle.consumer.runId}/attempts/${bundle.consumer.runAttempt}`,
@@ -176,6 +228,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
     );
     bundle.cutoffAt = current.created_at;
     const cutoff = Date.parse(current.created_at);
+    stage = "prior-run-list";
     const listing = await read(
       "actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=5",
     );
@@ -201,6 +254,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
       ) {
         continue;
       }
+      stage = "prior-artifact-list";
       const artifacts = await read(`actions/runs/${run.id}/artifacts?per_page=100`);
       requirePrior(
         Array.isArray(artifacts.artifacts) && artifacts.total_count === artifacts.artifacts.length,
@@ -212,12 +266,19 @@ export async function restoreCiAdaptivePriors(options = {}) {
             artifact.name,
           ) &&
           artifact.expired === false &&
+          Number.isSafeInteger(artifact.size_in_bytes) &&
+          artifact.size_in_bytes > 0 &&
+          artifact.size_in_bytes <= MAX_ARCHIVE_BYTES &&
           time(artifact.created_at) &&
           Date.parse(artifact.created_at) < cutoff,
       );
+      // Small, slow shards can upload last. Favor broader evidence within the
+      // same run without spending more download attempts to inspect every shard.
       matches.sort(
         (left, right) =>
-          Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id,
+          right.size_in_bytes - left.size_in_bytes ||
+          Date.parse(right.created_at) - Date.parse(left.created_at) ||
+          right.id - left.id,
       );
       for (const artifact of matches) {
         if (downloads === 2) {
@@ -262,6 +323,51 @@ export async function restoreCiAdaptivePriors(options = {}) {
             allowPath: (name) => MEMBER.test(name),
             maxEntryBytes: () => MAX_MEMBER_BYTES,
           });
+          // Validate local bindings before spending the shared budget on repository comparisons.
+          const candidates = [];
+          for (const [memberPath, bytes] of files) {
+            requirePrior(Date.now() < deadline, "deadline-exceeded");
+            if (!memberPath.endsWith("/observations.json")) {
+              continue;
+            }
+            const observations = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+            const context = observations.observations?.context;
+            requirePrior(
+              observations.version === 1 &&
+                [1, 2].includes(observations.observations?.version) &&
+                String(observations.source?.runId) === String(run.id) &&
+                String(observations.source?.runAttempt) === String(run.run_attempt) &&
+                observations.source?.event === "schedule" &&
+                context?.repository === repository &&
+                context.revision === run.head_sha,
+              "prior-source-mismatch",
+            );
+            const preContext = observations.preExecution?.observations?.context;
+            requirePrior(
+              !preContext ||
+                (preContext.repository === repository &&
+                  preContext.revision === context.revision &&
+                  preContext.tree === context.tree),
+              "prior-inventory-mismatch",
+            );
+            const launchHash = observations.preExecution?.launchInputs?.sha256;
+            const launch = files.get(memberPath.replace(/observations\.json$/u, "launch.json"));
+            requirePrior(launch && hash(launch) === launchHash, "prior-launch-mismatch");
+            candidates.push({
+              artifactId: artifact.id,
+              runId: run.id,
+              runAttempt: run.run_attempt,
+              createdAt: artifact.created_at,
+              archiveSha256: hash(archiveBytes),
+              memberPath,
+              memberSha256: hash(bytes),
+              observations,
+            });
+          }
+          requirePrior(
+            candidates.length > 0 && candidates.length <= 2 && files.size === candidates.length * 2,
+            "prior-member-count",
+          );
           let comparison = comparisons.get(run.head_sha);
           if (!comparison) {
             // Test checkouts are shallow. Resolve the complete path diff once here,
@@ -276,19 +382,21 @@ export async function restoreCiAdaptivePriors(options = {}) {
                 Array.isArray(result.files),
               "prior-comparison-unavailable",
             );
-            // Compare caps file lists at 300. A single bounded base-tree download
-            // plus the checked-out head avoids both that cap and per-directory API calls.
+            // Compare caps file lists at 300. Compare root subtree identities before
+            // expanding changed directories within the shared byte and time budgets.
+            const treeBudget = { remaining: MAX_TREE_BYTES };
             const changedFiles =
               result.files.length >= 300
                 ? await compareTrees(
-                    (sha) =>
+                    (sha, recursive) =>
                       readJson(
                         fetchImpl,
                         token,
                         repository,
-                        `git/trees/${sha}?recursive=1`,
+                        `git/trees/${sha}${recursive ? "?recursive=1" : ""}`,
                         deadline,
                         MAX_TREE_BYTES,
+                        treeBudget,
                       ),
                     result.base_commit.commit.tree.sha,
                     tree,
@@ -322,52 +430,13 @@ export async function restoreCiAdaptivePriors(options = {}) {
             };
             comparisons.set(run.head_sha, comparison);
           }
-          const candidates = [];
-          for (const [memberPath, bytes] of files) {
-            requirePrior(Date.now() < deadline, "deadline-exceeded");
-            if (!memberPath.endsWith("/observations.json")) {
-              continue;
-            }
-            const observations = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
-            const context = observations.observations?.context;
+          for (const candidate of candidates) {
             requirePrior(
-              observations.version === 1 &&
-                [1, 2].includes(observations.observations?.version) &&
-                String(observations.source?.runId) === String(run.id) &&
-                String(observations.source?.runAttempt) === String(run.run_attempt) &&
-                observations.source?.event === "schedule" &&
-                context?.repository === repository &&
-                context.revision === run.head_sha &&
-                context.tree === comparison.baseTree,
+              candidate.observations.observations.context.tree === comparison.baseTree,
               "prior-source-mismatch",
             );
-            const preContext = observations.preExecution?.observations?.context;
-            requirePrior(
-              !preContext ||
-                (preContext.repository === repository &&
-                  preContext.revision === context.revision &&
-                  preContext.tree === context.tree),
-              "prior-inventory-mismatch",
-            );
-            const launchHash = observations.preExecution?.launchInputs?.sha256;
-            const launch = files.get(memberPath.replace(/observations\.json$/u, "launch.json"));
-            requirePrior(launch && hash(launch) === launchHash, "prior-launch-mismatch");
-            candidates.push({
-              artifactId: artifact.id,
-              runId: run.id,
-              runAttempt: run.run_attempt,
-              createdAt: artifact.created_at,
-              archiveSha256: hash(archiveBytes),
-              memberPath,
-              memberSha256: hash(bytes),
-              observations,
-              comparison,
-            });
+            candidate.comparison = comparison;
           }
-          requirePrior(
-            candidates.length > 0 && candidates.length <= 2 && files.size === candidates.length * 2,
-            "prior-member-count",
-          );
           requirePrior(Date.now() < deadline, "deadline-exceeded");
           bundle.candidates.push(...candidates);
         } catch {
@@ -378,8 +447,19 @@ export async function restoreCiAdaptivePriors(options = {}) {
     if (!bundle.candidates.length) {
       bundle.fallbackReasons.push("no-eligible-prior");
     }
-  } catch {
+  } catch (error) {
     bundle.fallbackReasons.push("restore-unavailable");
+    // Keep only our own reason codes and status, never remote bodies or transport messages.
+    bundle.restoreFailure = {
+      stage,
+      reason:
+        error instanceof PriorRestoreError
+          ? error.message
+          : error instanceof SyntaxError
+            ? "invalid-metadata"
+            : "request-failed",
+      status: error instanceof PriorRestoreError ? error.status : null,
+    };
   }
   bundle.restoredAt = new Date().toISOString();
   bundle.fallbackReasons = [...new Set(bundle.fallbackReasons)];
@@ -400,6 +480,9 @@ async function main() {
     writeFileSync(temporary, JSON.stringify(bundle), { flag: "wx", mode: 0o600 });
     renameSync(temporary, output);
     console.log(`[adaptive-ci] restored ${bundle.candidates.length} prior observations`);
+    if (bundle.restoreFailure) {
+      console.warn("[adaptive-ci] prior restore failed; tests unchanged:", bundle.restoreFailure);
+    }
   } finally {
     rmSync(temporary, { force: true });
   }

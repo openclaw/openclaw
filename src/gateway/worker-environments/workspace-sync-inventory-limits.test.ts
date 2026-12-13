@@ -79,7 +79,9 @@ it.each([
     const result = await runScript(prelude + script)(["", "all", "memo-v1"], {
       input: JSON.stringify(memo),
     });
-    expect(JSON.parse(await fs.readFile(auditPath, "utf8"))).toEqual([true, true]);
+    expect(JSON.parse(await fs.readFile(auditPath, "utf8"))).toEqual(
+      cached ? [true] : [true, true],
+    );
     if (!accepted) {
       expect(result.code).not.toBe(0);
       expect(result.stderr).toContain("eligible byte limit");

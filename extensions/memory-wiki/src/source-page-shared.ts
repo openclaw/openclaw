@@ -8,6 +8,7 @@ import {
   decodeWikiPageUtf8,
   preserveHumanNotesBlock,
   renderMarkdownFence,
+  escapeWikiTitle,
   renderWikiMarkdown,
 } from "./markdown.js";
 import {
@@ -31,7 +32,7 @@ export function renderImportedSourcePage(params: {
   return renderWikiMarkdown({
     frontmatter: params.frontmatter,
     body: [
-      `# ${params.frontmatter.title}`,
+      `# ${escapeWikiTitle(params.frontmatter.title)}`,
       "",
       `## ${params.sourceHeading}`,
       ...params.sourceDetails,
@@ -53,6 +54,7 @@ export async function writeImportedSourcePage(params: {
   sourcePath: string;
   sourceUpdatedAtMs: number;
   sourceSize: number;
+  readSource?: () => Promise<Buffer>;
   renderFingerprint: string;
   pagePath: string;
   group: MemoryWikiImportedSourceGroup;
@@ -79,7 +81,7 @@ export async function writeImportedSourcePage(params: {
   const pageStat = await readWikiPageStat(vault, params.pagePath);
   const created = !pageStat;
   const updatedAt = timestampMsToIsoString(params.sourceUpdatedAtMs) ?? new Date().toISOString();
-  const bytes = await fs.readFile(params.sourcePath);
+  const bytes = await (params.readSource?.() ?? fs.readFile(params.sourcePath));
   if (!isUtf8(bytes)) {
     throw new Error(
       `Imported source file must be valid UTF-8: ${params.sourcePath}. Restore the source as valid UTF-8 and retry the sync.`,

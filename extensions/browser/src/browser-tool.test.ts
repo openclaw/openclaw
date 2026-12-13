@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import "./browser-tool.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -44,6 +45,27 @@ beforeEach(resetBrowserToolMocks);
 afterEach(resetBrowserToolMocks);
 
 type ImageParams = Parameters<typeof runtime.imageResultFromFile>[0];
+function grayPng(width: number, height: number) {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.alloc((width + 1) * height))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
+}
+
 const hostUnavailableMessage = "Browser control host is not reachable on 127.0.0.1:18791.";
 const existingSessionProfile = {
   driver: "existing-session",
@@ -694,6 +716,33 @@ it.each([
     );
   },
 );
+
+it.each([
+  [{ width: 1920, height: 1080 }, 1],
+  [{ width: 1200, height: 675 }, 0],
+  [undefined, 0],
+] as const)("maps a resized %j viewport screenshot to clickCoords", async (viewport, notes) => {
+  actions.browserScreenshotAction.mockResolvedValueOnce({
+    ok: true,
+    path: "/tmp/test.png",
+    targetId: "tab-1",
+    ...(viewport && { viewport }),
+  });
+  runtime.imageResultFromFile.mockResolvedValueOnce({
+    content: [{ type: "image", data: grayPng(1200, 675), mimeType: "image/png" }],
+    details: {},
+  });
+  const result = await execute({ action: "screenshot", target: "host", targetId: "tab-1" });
+  const mapping = result.content.filter(
+    (block) => block.type === "text" && block.text.includes("clickCoords"),
+  );
+  expect(mapping).toHaveLength(notes);
+  if (notes) {
+    expect(mapping[0]).toMatchObject({
+      text: expect.stringContaining("multiply image x by 1.6 and image y by 1.6"),
+    });
+  }
+});
 
 it.each(["image sanitization", "vision text", "vision failure", "sharing failure"] as const)(
   "keeps screenshots private through %s",
@@ -1774,7 +1823,6 @@ describe("browser tool upload inbound media fallback (#83544)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("browser observation actions and tab previews", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -1977,7 +2025,7 @@ describe("browser observation actions and tab previews", () => {
       node: "Browser Node",
       targetId: payload.targetId,
     });
-    expect(firstResultText(result)).toBe(JSON.stringify(payload, null, 2));
+    expect(firstResultText(result)).toBe(JSON.stringify(payload));
     expect(result.details).toEqual(payload);
   });
 
@@ -2013,16 +2061,14 @@ describe("browser observation actions and tab previews", () => {
     maxChars?: number;
     outcome: "matching" | "empty" | "capped";
   }>([
+    { format: "ai", query: "  IN\tSIGN ", outcome: "matching" },
     { format: "aria", query: "  IN\tSIGN ", outcome: "matching" },
-    { format: "ai", query: "CAFÉ", name: "Cafe\u0301", outcome: "matching" },
-    { format: "aria", query: "CAFE\u0301", name: "Café", outcome: "matching" },
-    { format: "ai", query: "ǰ", name: "J\u030c", outcome: "matching" },
     { format: "aria", query: "cafe", name: "Cafe\u0301", outcome: "empty" },
     { format: "ai", query: "not found", outcome: "empty" },
     { format: "ai", query: "sign in", maxChars: 5, outcome: "capped" },
   ])(
     "filters $format snapshot queries with $outcome results and current stats",
-    async ({ format, query, name = "Sign in", maxChars, outcome }) => {
+    async ({ format, name = "Sign in", outcome, ...queryOptions }) => {
       const snapshotNodes = [
         { ref: "e1", role: "button", name },
         { ref: "e2", role: "button", name: "Sign out" },
@@ -2040,12 +2086,7 @@ describe("browser observation actions and tab previews", () => {
               stats: { lines: 2, chars: 100, refs: 2, interactive: 2 },
             }),
       });
-      const result = await execute({
-        action: "snapshot",
-        query,
-        snapshotFormat: format,
-        ...(maxChars !== undefined ? { maxChars } : {}),
-      });
+      const result = await execute({ action: "snapshot", snapshotFormat: format, ...queryOptions });
       if (outcome === "matching") {
         const text = firstResultText(result);
         expect(text).toContain("1 matching line");

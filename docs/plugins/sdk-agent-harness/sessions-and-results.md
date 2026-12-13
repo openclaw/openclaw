@@ -57,7 +57,9 @@ Core logs reset-hook failures once per harness ID per process, including across
 plugin reloads. Later resets still invoke the hook so it can recover.
 
 ACPX automatically migrates sessions from its former `<workspace>/state` default
-to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty. Set
+to `<OPENCLAW_STATE_DIR>/acpx` when the new default is empty and the old
+directory contains only recognizable ACPX session records. Mixed directories
+stay in place so other workspace tools can still read their files. Set
 `plugins.entries.acpx.config.stateDir` only to keep a different location; explicit
 values are never relocated. Failed adoption warns and retains the old location
 for the process so an update does not silently hide existing sessions.
@@ -330,11 +332,11 @@ continuation, or hook-requested revision paths. Finalization also skips plugin
 prompt mutation, `before_agent_run`, LLM input/output, terminal revision, and
 `agent_end` hooks. Core diagnostics still record the operation and its failure.
 
-When the settled turn stopped at the model's output token limit, the
-finalization prompt tells the model it was cut off and must say what was not
-finished. OpenClaw also adds a host notice under the recovered answer saying
-that the turn was cut off and some work may be unfinished, because a tool-free
-summary cannot show that the interrupted work completed.
+When the settled turn reports a `length` stop, the finalization prompt tells
+the model to say what it did not finish. The stop reason alone does not say
+whether the context window was full or the model hit its output limit.
+OpenClaw also warns the user that a tool-free summary cannot confirm that
+the interrupted work finished.
 
 An answered finalizer after a non-visible `length` stop preserves that original
 stop reason in terminal and completion metadata and records an `incomplete_turn`

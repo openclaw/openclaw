@@ -10,6 +10,8 @@ import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-
 
 export type ExecApprovalRequestPayload = {
   command: string;
+  /** Gateway-supplied turn attribution for display, never approval authority. */
+  turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
   scope?: ApprovalScope | null;
@@ -28,9 +30,24 @@ export type ExecApprovalRequestPayload = {
 
 export type ExecApprovalDecision = "allow-once" | "allow-always" | "deny";
 
+export type ApprovalTurnActor = { id: string; label: string };
+
+function parseApprovalTurnActor(value: unknown): ApprovalTurnActor | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const id = normalizeOptionalString(value.id);
+  const label = normalizeOptionalString(value.label);
+  return id && label ? { id, label } : undefined;
+}
+
 export type ExecApprovalRequest = {
   id: string;
+  /** Canonical shellless review document, including the Control UI base path. */
+  urlPath?: string;
   kind: "exec" | "plugin" | "system-agent";
+  /** Exact recipient eligibility projected by the Gateway; never derived from turnActor. */
+  canDecide?: boolean;
   request: ExecApprovalRequestPayload;
   pluginTitle?: string;
   pluginDescription?: string | null;
@@ -44,6 +61,11 @@ export type ExecApprovalRequest = {
   createdAtMs: number;
   expiresAtMs: number;
 };
+
+/** Presentation only: resolve always rechecks the Gateway's exact approval binding. */
+export function canDecideApproval(approval: ExecApprovalRequest, canGrantApprovals: boolean) {
+  return approval.canDecide ?? canGrantApprovals;
+}
 
 export type ExecApprovalPromptState = {
   client: {
@@ -59,16 +81,6 @@ export type ExecApprovalPromptState = {
 
 const APPROVAL_ALREADY_RESOLVED = "APPROVAL_ALREADY_RESOLVED";
 const APPROVAL_NOT_FOUND = "APPROVAL_NOT_FOUND";
-
-const APPROVAL_EVENT_KINDS = [
-  ["exec", "exec"],
-  ["plugin", "plugin"],
-  ["openclaw", "system-agent"],
-] as const;
-
-function approvalKindForEvent(event: string, phase: "requested" | "resolved") {
-  return APPROVAL_EVENT_KINDS.find(([prefix]) => event === `${prefix}.approval.${phase}`)?.[1];
-}
 
 function parseCommandSpans(
   value: unknown,
@@ -175,10 +187,18 @@ function parseApprovalRequested(
   if (!id || !createdAtMs || !expiresAtMs) {
     return null;
   }
-  const base = { id, kind, createdAtMs, expiresAtMs };
+  const base = {
+    id,
+    kind,
+    createdAtMs,
+    expiresAtMs,
+    ...(typeof payload.canDecide === "boolean" ? { canDecide: payload.canDecide } : {}),
+  };
+  const turnActor = parseApprovalTurnActor(request.turnActor);
   const source = {
     agentId: readStringValue(request.agentId) ?? null,
     sessionKey: readStringValue(request.sessionKey) ?? null,
+    ...(turnActor ? { turnActor } : {}),
   };
   if (kind === "exec") {
     const command = readNonBlankString(request.command);
@@ -224,7 +244,7 @@ function parseApprovalRequested(
       pluginActions: request.actions,
     };
   }
-  const description = normalizeOptionalString(request.description);
+  const description = readNonBlankString(request.description);
   const command = normalizeOptionalString(request.command);
   const proposalHash = normalizeOptionalString(request.proposalHash);
   if (!description || !command || !proposalHash) {
@@ -240,7 +260,12 @@ function parseApprovalRequested(
 }
 
 export function parseApprovalResolvedEvent(event: string, payload: unknown): { id: string } | null {
-  if (!approvalKindForEvent(event, "resolved") || !isRecord(payload)) {
+  if (
+    (event !== "exec.approval.resolved" &&
+      event !== "plugin.approval.resolved" &&
+      event !== "openclaw.approval.resolved") ||
+    !isRecord(payload)
+  ) {
     return null;
   }
   const id = normalizeOptionalString(payload.id);
@@ -251,7 +276,14 @@ export function parseApprovalRequestedEvent(
   event: string,
   payload: unknown,
 ): ExecApprovalRequest | null {
-  const kind = approvalKindForEvent(event, "requested");
+  const kind =
+    event === "exec.approval.requested"
+      ? "exec"
+      : event === "plugin.approval.requested"
+        ? "plugin"
+        : event === "openclaw.approval.requested"
+          ? "system-agent"
+          : undefined;
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
@@ -260,16 +292,36 @@ export async function resolveApprovalRequest(
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
 ): Promise<void> {
-  if (approval.kind === "system-agent") {
-    await client.request("approval.resolve", {
-      id: approval.id,
-      kind: "system-agent",
-      decision,
-    });
-    return;
+  await client.request("approval.resolve", {
+    id: approval.id,
+    kind: approval.kind,
+    decision,
+  });
+}
+
+/** The pending owner supplies complete reviewer-safe text; the hash binds its display. */
+export async function loadSystemAgentApprovalEvidence(
+  client: NonNullable<ExecApprovalPromptState["client"]>,
+  id: string,
+  proposalHash: string,
+): Promise<string | null> {
+  const pending = await client.request("openclaw.approval.list", {});
+  if (!Array.isArray(pending)) {
+    return null;
   }
-  const method = approval.kind === "plugin" ? "plugin.approval.resolve" : "exec.approval.resolve";
-  await client.request(method, { id: approval.id, decision });
+  for (const value of pending) {
+    if (
+      !isRecord(value) ||
+      (value.approvalKind !== undefined && value.approvalKind !== "system-agent")
+    ) {
+      continue;
+    }
+    const approval = parseApprovalRequested("system-agent", value);
+    if (approval?.id === id && approval.proposalHash === proposalHash) {
+      return approval.pluginDescription ?? null;
+    }
+  }
+  return null;
 }
 
 function pruneExecApprovalQueue(queue: ExecApprovalRequest[]): ExecApprovalRequest[] {

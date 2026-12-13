@@ -63,7 +63,6 @@ export function createSubscriptionMock(): SubscriptionMock {
     getMessagingToolSourceReplyPayloads: () => [] as MessagingToolSourceReplyPayload[],
     getSourceReplyDelivered: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
-    endsWithSourceProgress: () => false,
     getPendingToolMediaReply: () => null,
     getToolAutoDeliveryMediaUrls: () => [] as string[],
     hasToolMediaBlockReply: () => false,

@@ -1,6 +1,5 @@
 import { normalizeChannelDmPolicy } from "openclaw/plugin-sdk/channel-config-helpers";
 import {
-  buildChannelInboundEventContext,
   buildMentionRegexes,
   formatMediaPlaceholderText,
   filterChannelInboundQuoteContext,
@@ -167,7 +166,7 @@ function classifyIMessageSelfChat(
   const chatIdentifier = normalizeIMessageHandle(message.chat_identifier ?? "") || undefined;
   const destination = normalizeIMessageHandle(message.destination_caller_id ?? "") || undefined;
   const matchesThread = !isGroup && chatIdentifier != null && senderNormalized === chatIdentifier;
-  // A missing destination is ambiguous: ordinary DM rows can also match their sender (#63980).
+  // A missing destination is ambiguous: ordinary DM rows can also match their sender.
   return {
     isSelfChat: matchesThread && destination != null && destination === senderNormalized,
     isAmbiguousSelfThread: matchesThread && destination == null,
@@ -788,7 +787,7 @@ export async function buildIMessageInboundContext(params: {
   historyLimit: number;
   groupHistories: Map<string, HistoryEntry[]>;
   dmHistory?: IMessageDmHistoryContext;
-  buildContext?: (
+  buildContext: (
     params: BuildChannelInboundEventContextParams,
   ) => BuiltChannelInboundEventContext | Promise<BuiltChannelInboundEventContext>;
 }) {
@@ -909,7 +908,7 @@ export async function buildIMessageInboundContext(params: {
     messageId: messageSid,
     inboundEventKind: "user_request",
   });
-  const ctxPayload = await (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await params.buildContext({
     channelIngress,
     channel: "imessage",
     supplemental: {
@@ -983,5 +982,3 @@ export async function buildIMessageInboundContext(params: {
 
   return { ctxPayload, fromLabel, chatTarget, imessageTo, inboundHistory };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

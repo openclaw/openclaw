@@ -93,6 +93,11 @@ function extractLinks(body: string): string[] {
   );
   const links = new Set<string>();
   void markdown.walkTokens(tokens, (token) => {
+    if (token.type === "image") {
+      // Marked visits children after this callback. Prune only these fresh
+      // extraction tokens to match the inert renderer and linkSpans.
+      token.tokens = [];
+    }
     if (token.type === "wikilink") {
       links.add(wikiHref(token.target));
     }
@@ -250,6 +255,7 @@ function resolveHref(
   parent: string,
   index: LinkIndex,
   canonical?: (id: string) => string,
+  hasRetainedClaim?: (id: string) => boolean,
 ): LinkResolution | undefined {
   const wiki = href.startsWith("#wiki=");
   if (!wiki && (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href) || !/\.md(?:#.*)?$/i.test(href))) {
@@ -295,6 +301,9 @@ function resolveHref(
       .map((r) => (canonical ? canonical(r.id) : r.id))
       .filter((id) => !canonical || (index.byId.has(id) && canonical(id) === id)),
   );
+  if (wiki && !ids.size && hasRetainedClaim?.(target)) {
+    ids.add(target);
+  }
   const [only] = ids;
   return {
     href,
@@ -309,6 +318,7 @@ export function resolveLinks(
   record: LinkRecord,
   records: LinkRecord[],
   canonical?: (id: string) => string,
+  hasRetainedClaim?: (id: string) => boolean,
 ): LinkResolution[] {
   const index = linkIndex(records),
     parent = record.path.split("/").slice(0, -1).join("/");
@@ -318,7 +328,9 @@ export function resolveLinks(
     parsed = { body: record.body, hrefs: extractLinks(record.body) };
     extracted.set(owner, parsed);
   }
-  return parsed.hrefs.flatMap((href) => resolveHref(href, parent, index, canonical) ?? []);
+  return parsed.hrefs.flatMap(
+    (href) => resolveHref(href, parent, index, canonical, hasRetainedClaim) ?? [],
+  );
 }
 /** Where one href leads from a record at path `from`, under the same rules as resolveLinks. */
 export const resolveLinkHref = (

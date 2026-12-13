@@ -6,16 +6,15 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatCliFailureLines, formatCliJsonFailure } from "../failure-output.js";
 import { CronCliError } from "./cron-cli-error.js";
+import { parseAt, parsePositiveCronDurationMs } from "./input-options.js";
 import { resolveCronCreateScheduleFromArgs as createSchedule } from "./schedule-options.js";
 import {
   coerceCronDeliveryPreviews,
   enrichCronJsonWithStatus,
   getCronChannelOptions,
   handleCronCliError,
-  parseAt,
   parseCronCommandEnv,
   parseCronStringList,
-  parsePositiveCronDurationMs,
   printCronList,
   printCronShow,
 } from "./shared.js";
@@ -168,8 +167,8 @@ const disabled = (reason: "consecutive-failures" | "schedule-errors", count: num
   });
 it.each`
   name                                     | job                                                                                                                                                                                                                                       | list                                   | show                                                              | listNot      | json
-  ${"extended ISO year"}                   | ${makeJob({ schedule: { kind: "at", at: "+010000-01-15T12:34:56.789Z" }, state: {} })}                                                                                                                                                    | ${["at +010000-01-15 12:34Z"]}         | ${[]}                                                             | ${undefined} | ${undefined}
-  ${"invalid ISO time"}                    | ${makeJob({ schedule: { kind: "at", at: "not-a-time" }, state: {} })}                                                                                                                                                                     | ${["at -"]}                            | ${[]}                                                             | ${undefined} | ${undefined}
+  ${"extended ISO year"}                   | ${makeJob({ schedule: { kind: "at", at: "+010000-01-15T14:34:56.789+02:00" }, state: {} })}                                                                                                                                               | ${["at +010000-01-15 12:34Z"]}         | ${["schedule: at +010000-01-15 12:34:56.789Z"]}                   | ${undefined} | ${undefined}
+  ${"invalid ISO time"}                    | ${makeJob({ schedule: { kind: "at", at: "not-a-time" }, trigger: { script: "json({ fire: true })" }, state: {} })}                                                                                                                        | ${["at -+trigger"]}                    | ${["schedule: at -+trigger"]}                                     | ${undefined} | ${undefined}
   ${"malformed row"}                       | ${{ id: "malformed-job", enabled: true } as unknown as CronJob}                                                                                                                                                                           | ${["malformed-job"]}                   | ${[]}                                                             | ${undefined} | ${undefined}
   ${"staggered cron"}                      | ${makeJob({ schedule: { kind: "cron", expr: "* * * * *", staggerMs: 1_001 }, state: {} })}                                                                                                                                                | ${["cron * * * * * (stagger 1s 1ms)"]} | ${["schedule: cron * * * * * (stagger 1s 1ms)"]}                  | ${undefined} | ${undefined}
   ${"exact cron"}                          | ${makeJob({ schedule: { kind: "cron", expr: "0 7 * * *", staggerMs: 0 }, state: {} })}                                                                                                                                                    | ${["cron 0 7 * * * (exact)"]}          | ${["schedule: cron 0 7 * * * (exact)"]}                           | ${undefined} | ${undefined}
@@ -182,6 +181,32 @@ it.each`
   ${"auto-disabled after run failures"}    | ${disabled("consecutive-failures", 10)}                                                                                                                                                                                                   | ${["disabled (10x)"]}                  | ${["status: disabled (10x)"]}                                     | ${undefined} | ${{ status: "disabled", state: { autoDisabled: { reason: "consecutive-failures", consecutiveErrors: 10 } } }}
   ${"auto-disabled after schedule errors"} | ${disabled("schedule-errors", 3)}                                                                                                                                                                                                         | ${["disabled (schedule)"]}             | ${[]}                                                             | ${undefined} | ${undefined}
 `("renders $name", expectRendering);
+
+it("shows the next admission retry and waiting reason without changing the last run outcome", () => {
+  const now = Date.now();
+  vi.useFakeTimers().setSystemTime(now);
+  const due = now - 60_000;
+  const reason = "Outside this automation's active hours";
+  const job = makeJob({
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    state: {
+      nextRunAtMs: due,
+      lastRunStatus: "ok",
+      admissionDeferred: { reason, sinceMs: due, retryAtMs: now + 30_000, attempts: 1 },
+    },
+  });
+  const { list, show } = renderJob(job);
+  expect(list[1]).toMatch(/\bin <1m\s+-\s+waiting\s/u);
+  expect(list).toContain(`  waiting: ${reason}`);
+  expectText(show, "next: in <1m", "status: waiting", `waiting: ${reason}`);
+  expect(enrichCronJsonWithStatus(job)).toMatchObject({
+    status: "ok",
+    state: { nextRunAtMs: due },
+  });
+  expect(enrichCronJsonWithStatus({ jobs: [job] })).toMatchObject({
+    jobs: [{ status: "ok" }],
+  });
+});
 
 it("sanitizes, truncates and aligns names and session targets by terminal width", () => {
   const prefix20 = "x".repeat(20);
@@ -317,7 +342,7 @@ it.each([
   ["0.5ms", 1],
   ["0.001ms", null],
   ["abc", null],
-  // A finite mantissa can overflow when multiplied by a unit factor (#83906).
+  // A finite mantissa can overflow when multiplied by a unit factor.
   [`1${"0".repeat(302)}d`, null],
   ["8640000000000000ms", 8_640_000_000_000_000],
   ["8640000000000001ms", null],
@@ -326,7 +351,7 @@ it.each([
 });
 
 describe("handleCronCliError", () => {
-  const recovery =
+  const machineMessage =
     "Automation not found: missing-job. Run `openclaw cron list` to see recent automation ids.";
   const missingJob = () =>
     new GatewayClientRequestError({
@@ -334,15 +359,15 @@ describe("handleCronCliError", () => {
       message: "transport-neutral lookup miss",
       details: { code: "CRON_JOB_NOT_FOUND", jobId: "missing-job" },
     });
-  it("renders typed lookup misses as expected machine failures", () => {
+  it("guides typed lookup misses to disabled automations without changing machine output", () => {
     const { thrown, json, stderr } = renderJsonError(
       missingJob(),
-      ["cron", "show", "missing-job"],
+      ["cron", "get", "missing-job"],
       "Could not start the CLI.",
     );
     expect(thrown).toBeInstanceOf(ExpectedCliError);
-    expect(json).toEqual({ ok: false, error: { type: "cli_error", message: recovery } });
-    expect(stderr).toContain(recovery);
+    expect(json).toEqual({ ok: false, error: { type: "cli_error", message: machineMessage } });
+    expect(stderr).toContain("`openclaw cron list --all`");
     for (const forbidden of ["Could not start the CLI.", "openclaw doctor", "OPENCLAW_DEBUG"]) {
       expect(stderr).not.toContain(forbidden);
     }

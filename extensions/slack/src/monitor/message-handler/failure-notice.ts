@@ -20,6 +20,22 @@ type SlackFailurePolicyParams = {
   statusThreadTs?: string;
 };
 
+/** Whether the sender addressed this bot directly (mention, mention pattern or command). */
+export function isSlackTurnExplicitlyAddressed(
+  context: Pick<MsgContext, "ExplicitlyMentionedBot" | "MentionSource" | "CommandTurn">,
+): boolean {
+  return (
+    context.ExplicitlyMentionedBot === true ||
+    context.MentionSource === "explicit_bot" ||
+    context.MentionSource === "subteam" ||
+    context.MentionSource === "mention_pattern" ||
+    context.MentionSource === "command_bypass" ||
+    (context.CommandTurn?.kind !== undefined &&
+      context.CommandTurn.kind !== "normal" &&
+      context.CommandTurn.authorized)
+  );
+}
+
 /** One outage policy for immediate replies and later origin-routed queue drains. */
 export function createSlackFailureNoticePolicy(
   params: SlackFailurePolicyParams,
@@ -57,15 +73,7 @@ export function createSlackFailureNoticePolicy(
       return payload;
     }
 
-    const explicitlyAddressed =
-      context.ExplicitlyMentionedBot === true ||
-      context.MentionSource === "explicit_bot" ||
-      context.MentionSource === "subteam" ||
-      context.MentionSource === "mention_pattern" ||
-      context.MentionSource === "command_bypass" ||
-      (context.CommandTurn?.kind !== undefined &&
-        context.CommandTurn.kind !== "normal" &&
-        context.CommandTurn.authorized);
+    const explicitlyAddressed = isSlackTurnExplicitlyAddressed(context);
     const noticeThreadTs =
       failureNoticeThreadTs ?? (explicitlyAddressed ? statusThreadTs : undefined);
 

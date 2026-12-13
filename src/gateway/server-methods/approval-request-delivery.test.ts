@@ -31,11 +31,16 @@ async function createDeliveryFixture(
     approvalKind,
   });
   const record = manager.create(payload, 60_000, `${approvalKind}:${source}`);
+  record.requestedByConnId = "requester-connection";
+  record.requestedByDeviceId = "requester-device";
+  record.requestedByClientId = "requester-client";
+  record.requestedByDeviceTokenAuth = true;
+  record.approvalReviewerDeviceIds = ["reviewer-device"];
   await manager.register(record, 60_000);
   const decision = createDeferredCore<ExecApprovalDecision | null>();
   // Persistence/decision custody is a separate owner; delivery still uses its real work tracker.
   vi.spyOn(manager, "registerDecisionHandoff").mockImplementation((_id, run) => ({
-    observation: decision.promise.then(run),
+    observation: decision.promise.then((verdict) => manager.trackActiveWork(() => run(verdict))),
     abandon: () => decision.resolve(null),
   }));
   const expire = vi.spyOn(manager, "expire").mockImplementation(async () => {
@@ -80,7 +85,11 @@ async function createDeliveryFixture(
       decision.resolve("deny");
       await request;
     },
-    start: (forwardRequest?: DeliveryParams["forwardRequest"], ios?: IosDelivery) => {
+    start: (
+      forwardRequest?: DeliveryParams["forwardRequest"],
+      ios?: IosDelivery,
+      afterDecision?: DeliveryParams["afterDecision"],
+    ) => {
       const request = handlePendingApprovalRequestWithDelivery({
         approvalKind,
         source,
@@ -88,6 +97,7 @@ async function createDeliveryFixture(
         twoPhase: true,
         forwardRequest,
         getIosPushDelivery: () => ios,
+        afterDecision,
       });
       requests.push(request);
       return request;
@@ -132,6 +142,73 @@ it("expires a request when no external routes or approval clients exist", async 
   expectExpired(fixture);
 });
 
+it.for(approvalDeliveryCallers)(
+  "cleans up an unconfirmed %s push after no-route expiry without decision follow-up",
+  async (caller, test) => {
+    const fixture = await createDeliveryFixture(test, caller);
+    const handleRequested = vi.fn(async () => false);
+    const handleExpired = vi.fn(async () => {});
+    const afterDecision = vi.fn();
+
+    await fixture.start(undefined, { handleRequested, handleExpired }, afterDecision);
+
+    expectExpired(fixture);
+    expect(handleRequested).toHaveBeenCalledExactlyOnceWith(fixture.record);
+    expect(handleExpired).toHaveBeenCalledExactlyOnceWith(fixture.event);
+    expect(afterDecision).not.toHaveBeenCalled();
+  },
+);
+
+it.for(approvalDeliveryCallers)(
+  "responds to no-route %s requests while retaining stalled cleanup",
+  async (caller, test) => {
+    const fixture = await createDeliveryFixture(test, caller);
+    const cleanup = createDeferredCore();
+    const handleExpired = vi.fn(() => cleanup.promise);
+    const finished = vi.fn();
+    const request = fixture
+      .start(undefined, { handleRequested: async () => false, handleExpired })
+      .then(finished);
+    let draining: Promise<void> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expectExpired(fixture);
+      expect(handleExpired).toHaveBeenCalledExactlyOnceWith(fixture.event);
+      expect(finished).toHaveBeenCalledOnce();
+      let drained = false;
+      draining = fixture.manager.drain().then(() => {
+        drained = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drained).toBe(false);
+    } finally {
+      cleanup.resolve();
+      await request;
+      await draining;
+    }
+  },
+);
+
+it("logs a late no-route cleanup failure after responding", async (test) => {
+  const fixture = await createDeliveryFixture(test);
+  const cleanup = createDeferredCore();
+  const request = fixture.start(undefined, {
+    handleRequested: async () => false,
+    handleExpired: () => cleanup.promise,
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expectExpired(fixture);
+    expectErrors(fixture);
+    cleanup.reject(new Error("cleanup offline"));
+    await fixture.manager.drain();
+    expectErrors(fixture, "iOS push expire failed: Error: cleanup offline");
+  } finally {
+    cleanup.resolve();
+    await request;
+  }
+});
+
 it("accepts a request delivered by Web Push", async (test) => {
   const fixture = await createDeliveryFixture(test);
   fixture.webPush.mockResolvedValue(true);
@@ -172,9 +249,7 @@ it.for(
       { dropIfSlow: true },
     );
     expect(forwardRequest).toHaveBeenCalledExactlyOnceWith(event);
-    expect(handleRequested).toHaveBeenCalledExactlyOnceWith(event, {
-      isTargetVisible: expect.any(Function),
-    });
+    expect(handleRequested).toHaveBeenCalledExactlyOnceWith(fixture.record);
     await fixture.settle(request);
     expect(fixture.respond).toHaveBeenLastCalledWith(
       true,
@@ -245,27 +320,3 @@ it.for(["forward", "push"] as const)(
     await fixture.settle(request);
   },
 );
-
-it("limits mobile delivery to the bound requester, reviewers, and administrators", async (test) => {
-  const fixture = await createDeliveryFixture(test);
-  fixture.record.requestedByDeviceId = "requester";
-  fixture.record.approvalReviewerDeviceIds = ["reviewer"];
-  const visible: boolean[] = [];
-  const request = fixture.start(undefined, {
-    handleRequested: async (_event, options) => {
-      for (const target of [
-        { deviceId: "requester", scopes: [] },
-        { deviceId: "reviewer", scopes: ["operator.approvals"] },
-        { deviceId: "reviewer", scopes: [] },
-        { deviceId: "other", scopes: ["operator.approvals"] },
-        { deviceId: "admin", scopes: ["operator.admin"] },
-      ]) {
-        visible.push(options?.isTargetVisible?.(target) === true);
-      }
-      return true;
-    },
-  });
-  await expectAccepted(fixture);
-  expect(visible).toEqual([true, true, false, false, true]);
-  await fixture.settle(request);
-});

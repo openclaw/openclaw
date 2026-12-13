@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  type AgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import { logVerbose } from "../../globals.js";
@@ -24,10 +28,12 @@ import { observeAgentRunStart } from "../agent-run-start.js";
 import {
   isNativeCommandTurn,
   isExplicitFollowupCommandTurn,
-  resolveCommandTurnContext,
   resolveCommandTurnTargetSessionKey,
 } from "../command-turn-context.js";
-import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isExplicitCommandTurnContext,
+  resolveDetectedCommandTurnContext,
+} from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import {
@@ -210,14 +216,10 @@ export function createDispatchReplyOperationCoordinator(
   ): Promise<DispatchReplyOperationAcquisition> => {
     const input = readReplySourceInput(params.replyOptions);
     const assertRequestCurrent = () => {
-      const sourceAuthority = input?.sourceAdapter?.authority;
-      sourceAuthority?.assertCurrent();
-      if (params.replyOptions?.operatorAuthority !== sourceAuthority) {
-        params.replyOptions?.operatorAuthority?.assertCurrent();
-      }
+      input?.sourceAdapter?.authority?.assertCurrent?.();
       params.replyOptions?.internalEventExecution?.assertCurrent?.();
     };
-    const commandTurn = resolveCommandTurnContext(params.ctx);
+    const commandTurn = resolveDetectedCommandTurnContext(params.ctx, params.cfg);
     const activeRunSafe = isActiveRunSafeCommandTurn({
       commandTurn,
       cfg: params.cfg,
@@ -409,6 +411,11 @@ export function createDispatchReplyOperationCoordinator(
         return { status: "ready" };
       }
       if (!mailboxClaim) {
+        // Commands skip ingress staging; a blocked turn still needs visible input custody.
+        await params.replyOptions?.userTurnTranscriptRecorder?.stageApproved?.({
+          runId: params.replyOptions?.runId ?? input.instance.id,
+          assertCurrent: assertRequestCurrent,
+        });
         const selected = claimSessionControllerTask(input, () => {}, replyTurnKind);
         try {
           using _ = observeDiagnosticsTimelinePhases("reply.admission.mailbox_wait");
@@ -425,6 +432,7 @@ export function createDispatchReplyOperationCoordinator(
     try {
       admission = await admitReplyTurn({
         mailboxClaim,
+        operatorAuthority: params.replyOptions?.operatorAuthority,
         runId: params.replyOptions?.runId,
         onDatabaseRegistration: params.replyOptions?.onDatabaseRegistration,
         assertRequestCurrent,
@@ -536,7 +544,7 @@ export function createDispatchReplyOperationCoordinator(
       return { status: "busy" };
     }
     // Mark both initial and replacement admissions before a sibling can mistake
-    // this recovery for the terminal predecessor it observed (#86827).
+    // this recovery for the terminal predecessor it observed.
     if (
       replyTurnKind === "visible" &&
       isRecoverableTerminalSessionStatus(params.operationSessionStoreEntry.entry?.status) &&
@@ -594,7 +602,7 @@ export function createDispatchReplyOperationCoordinator(
     dispatchReplyOperation?.abortSignal ??
     params.replyOptions?.abortSignal;
   let observedReplyDelivery = false;
-  let agentRunTerminalOutcome: "completed" | "failed" | undefined;
+  let agentRunTerminalOutcome: AgentRunTerminalOutcome | undefined;
   const observeDeliveryProgress = (
     deliveryOutcome: Promise<ReplyDispatchDeliveryOutcome> | undefined,
     event: string,
@@ -640,9 +648,7 @@ export function createDispatchReplyOperationCoordinator(
         params.messageAuditTerminal?.observeRunId(start.runId);
       }),
       onAgentRunTerminalOutcome: (outcome) => {
-        if (outcome === "failed" || agentRunTerminalOutcome === undefined) {
-          agentRunTerminalOutcome = outcome;
-        }
+        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, outcome);
         params.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
       },
       ...(dispatchReplyOperation ? { replyOperation: dispatchReplyOperation } : {}),

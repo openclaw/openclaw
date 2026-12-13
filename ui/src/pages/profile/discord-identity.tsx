@@ -44,6 +44,7 @@ export function DiscordIdentity() {
   return (
     <>
       <SettingsRow
+        setting="profile.discord"
         title={t("profilePage.discord.title")}
         description={
           <span class="profile-discord-description">
@@ -59,7 +60,11 @@ export function DiscordIdentity() {
                   <span class="identity-account">{view.read().selected?.senderIds.join(", ")}</span>
                 </span>
               ) : unavailable() ? (
-                t("profilePage.discord.unavailable")
+                view.read().available && view.read().accounts.length === 0 ? (
+                  t("profilePage.discord.noGatewayAccount")
+                ) : (
+                  t("profilePage.discord.unavailable")
+                )
               ) : (
                 // Holds the line while the status is pending or failed; the failure has its own row.
                 <span
@@ -96,18 +101,29 @@ export function DiscordIdentity() {
                   <Show
                     when={view.read().flow}
                     fallback={
-                      <button
-                        class="btn btn--sm"
-                        disabled={
-                          !view.read().available ||
-                          !view.read().selected?.available ||
-                          view.read().busy
+                      // Linking that isn't set up has no action here; the description says why.
+                      <Show
+                        when={!unavailable()}
+                        fallback={
+                          <SettingsStatus
+                            kind="muted"
+                            label={t("profilePage.discord.notConnected")}
+                          />
                         }
-                        aria-label={t("profilePage.discord.connect")}
-                        onClick={() => void state.connect()}
                       >
-                        {t("profilePage.discord.connectShort")}
-                      </button>
+                        <button
+                          class="btn btn--sm"
+                          disabled={
+                            !view.read().available ||
+                            !view.read().selected?.available ||
+                            view.read().busy
+                          }
+                          aria-label={t("profilePage.discord.connect")}
+                          onClick={() => void state.connect()}
+                        >
+                          {t("profilePage.discord.connectShort")}
+                        </button>
+                      </Show>
                     }
                   >
                     {(flow) => (
@@ -147,6 +163,7 @@ export function DiscordIdentity() {
       <Show when={view.read().accounts.length > 1}>
         <div class="settings-subrows">
           <SettingsRow
+            info
             title={t("profilePage.discord.gatewayAccount")}
             stackedOnNarrow
             control={
@@ -171,7 +188,7 @@ export function DiscordIdentity() {
       </Show>
       <Show when={view.read().error}>
         {(error) => (
-          <div class="settings-row identity-error" role="alert">
+          <div class="settings-row identity-error" role="alert" data-settings-info>
             <span class="settings-row__desc">{error()}</span>
             <div class="settings-row__control">
               <button class="btn btn--sm" onClick={() => void state.load()}>

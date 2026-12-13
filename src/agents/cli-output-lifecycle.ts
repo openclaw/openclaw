@@ -12,12 +12,14 @@ export function parseCliBackendLifecycleLine(params: {
   backendId: string;
   backend: CliBackendConfig;
   parse?: CliBackendParseJsonlLifecycleEvent;
+  observe?: (line: string) => void;
 }): { events: readonly CliBackendParsedJsonlLifecycleEvent[] } | { errorText: string } | undefined {
-  if (!params.parse) {
+  if (!params.parse && !params.observe) {
     return undefined;
   }
   try {
-    const parsed = params.parse(params.line, {
+    params.observe?.(params.line);
+    const parsed = params.parse?.(params.line, {
       backendId: params.backendId,
       backend: params.backend,
     });
@@ -38,7 +40,15 @@ export function parseCliBackendLifecycleLine(params: {
 export function projectCliBackendLifecycleEvent(
   event: CliBackendParsedJsonlLifecycleEvent,
 ): CliCompactionDelta {
-  return event.phase === "start"
-    ? { phase: "start" }
-    : { phase: "end", completed: event.completed };
+  if (event.phase === "start") {
+    return { phase: "start" };
+  }
+  // Copy only the contract fields; this delta is published verbatim on the agent event.
+  return {
+    phase: "end",
+    completed: event.completed,
+    ...(event.trigger ? { trigger: event.trigger } : {}),
+    ...(event.tokensBefore !== undefined ? { tokensBefore: event.tokensBefore } : {}),
+    ...(event.tokensAfter !== undefined ? { tokensAfter: event.tokensAfter } : {}),
+  };
 }

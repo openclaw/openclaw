@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSessionsBranchesListParams,
@@ -18,7 +22,6 @@ import {
 import type { SessionMessageCutResult as MessageCutMutationResult } from "../../config/sessions/session-message-cut.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
-import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
 import {
   captureSessionTarget,
   isCompetingSessionControllerWorkActive,
@@ -50,7 +53,6 @@ import { SessionMutationAuthorizationChangedError } from "../session-sharing.js"
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
-import { LocalWorkspaceConflictError } from "../worker-environments/local-workspace-conflict-error.js";
 import {
   readSessionWorkerPlacementAsync,
   resolveSessionWorkerPlacementMutationError,
@@ -61,6 +63,7 @@ import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionForkFilesystemRoot } from "./session-create-root.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { resolveEditorMediaAttachments } from "./session-rewind-editor-media.js";
+import { rejectSessionMessageCutFailure } from "./session-rewind-failure-log.js";
 import { prepareRewindRepositoryEntries } from "./session-rewind-repository-entries.js";
 import { waitForTerminalSessionRunSettlement } from "./session-run-settlement.js";
 import { listSessionBranchesForGateway } from "./sessions-branches-list.js";
@@ -162,6 +165,10 @@ async function mutatePreparedSessionAtMessage({
   assertSourceCurrent: () => void;
 }): Promise<void> {
   const { params, respond, context, client } = options;
+  const includeAttachmentWarnings = hasGatewayClientCap(
+    client?.connect.caps,
+    GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+  );
   const memory = getSessionActorStorageBinding({
     sessionKey: initial.canonicalKey,
     agentId: initial.agentId,
@@ -170,7 +177,8 @@ async function mutatePreparedSessionAtMessage({
   const reject = (message: string, code: ErrorCode = ErrorCodes.INVALID_REQUEST) =>
     respond(false, undefined, errorShape(code, message));
   const { sessionMutationCommitGuard, sessionMutationAuthorization } = options;
-  const commitGuard = () => {
+  const assertMutationCurrent = () => {
+    assertSourceCurrent();
     sessionMutationCommitGuard?.();
     sessionMutationAuthorization?.assertCurrent();
   };
@@ -180,8 +188,7 @@ async function mutatePreparedSessionAtMessage({
     withGatewaySessionEntryReadOnly(
       { key: sessionKey, cfg, agentId: requestedAgentId, excludeInternalEffects: true },
       async (current) => {
-        assertSourceCurrent();
-        commitGuard();
+        assertMutationCurrent();
         return current;
       },
     );
@@ -210,10 +217,6 @@ async function mutatePreparedSessionAtMessage({
       return;
     }
   }
-  const assertMutationCurrent = () => {
-    assertSourceCurrent();
-    commitGuard();
-  };
   const initialSessionId = initial.entry.sessionId;
   const initialLifecycleRevision = initial.entry.lifecycleRevision;
   const upstreamContext = captureSessionUpstreamLinkReadSource();
@@ -228,7 +231,7 @@ async function mutatePreparedSessionAtMessage({
     if (error instanceof SessionMutationAuthorizationChangedError) {
       throw error;
     }
-    reject(`Failed to ${action} the local session. Try again.`, ErrorCodes.UNAVAILABLE);
+    rejectSessionMessageCutFailure(action, "upstream presence", error, reject);
     return;
   }
   using preparedUpstream = upstreamPresence;
@@ -248,7 +251,6 @@ async function mutatePreparedSessionAtMessage({
     canonicalKey: initial.canonicalKey,
     sessionId: initialSessionId,
     agentId: requestedAgentId,
-    defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
     signal: options.signal,
   });
   let blockedByActiveRun = false;
@@ -462,7 +464,7 @@ async function mutatePreparedSessionAtMessage({
       }
       const forkWorkspace =
         action === "fork"
-          ? prepareSessionForkFilesystemRoot({
+          ? await prepareSessionForkFilesystemRoot({
               cfg,
               parent: current.entry,
               targetAgentId: current.agentId,
@@ -470,6 +472,7 @@ async function mutatePreparedSessionAtMessage({
               sandboxRequired: sandbox === "required",
             })
           : undefined;
+      assertMutationCurrent();
       if (forkWorkspace && !forkWorkspace.ok) {
         respond(false, undefined, forkWorkspace.error);
         return;
@@ -578,15 +581,7 @@ async function mutatePreparedSessionAtMessage({
         if (error instanceof SessionMutationAuthorizationChangedError) {
           throw error;
         }
-        if (error instanceof ModelSelectionLockedError) {
-          reject(error.message);
-          return;
-        }
-        if (error instanceof LocalWorkspaceConflictError) {
-          reject(error.message, ErrorCodes.UNAVAILABLE);
-          return;
-        }
-        reject(`Failed to ${action} the local session. Try again.`, ErrorCodes.UNAVAILABLE);
+        rejectSessionMessageCutFailure(action, "local mutation", error, reject);
         return;
       } finally {
         if (forkRepository && !repositoryForkCommitted) {
@@ -614,7 +609,7 @@ async function mutatePreparedSessionAtMessage({
           "already-active": `branch is already active: ${entryId}`,
           "not-user-message": `entry is not a user message: ${entryId}`,
           "off-active-path": `message entry is not on the active path: ${entryId}`,
-          "unsupported-storage": `session transcript storage does not support ${actionLabel}`,
+          "unsupported-storage": `chat history storage does not support ${actionLabel}`,
           failed: `failed to ${actionLabel} session`,
         }[result.status];
         reject(
@@ -625,23 +620,46 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
-        const editorAttachments =
-          action === "switch"
-            ? []
-            : [
-                ...("editorAttachments" in committedResult
-                  ? (committedResult.editorAttachments ?? [])
-                  : []),
-                ...(await resolveEditorMediaAttachments(
-                  "editorMediaRefs" in committedResult
-                    ? committedResult.editorMediaRefs
-                    : undefined,
-                )),
-              ];
+        const editorPayload = {
+          ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
+          ...("editorText" in committedResult && committedResult.editorText
+            ? { editorText: committedResult.editorText }
+            : {}),
+        };
+        const inline =
+          "editorAttachments" in committedResult ? committedResult.editorAttachments : undefined;
+        const refs =
+          "editorMediaRefs" in committedResult ? committedResult.editorMediaRefs : undefined;
+        let incomplete =
+          "editorAttachmentsIncomplete" in committedResult &&
+          committedResult.editorAttachmentsIncomplete;
+        let attachments = inline ?? [];
+        if (action !== "switch" && (attachments.length || refs?.length)) {
+          const envelopeBytes = Buffer.byteLength(
+            JSON.stringify({
+              type: "res",
+              id: options.req.id,
+              ok: true,
+              payload: {
+                ...editorPayload,
+                editorAttachments: [],
+                ...(includeAttachmentWarnings ? { editorAttachmentsIncomplete: true } : {}),
+              },
+            }),
+          );
+          const editor = await resolveEditorMediaAttachments(refs, attachments, {
+            client: client?.connect.client,
+            isBrowser: Boolean(client?.browserOrigin),
+            acceptsWarnings: includeAttachmentWarnings,
+            envelopeBytes,
+          });
+          attachments = editor.attachments;
+          incomplete ||= editor.incomplete;
+        }
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
-            cancelCapturedSessionControllerSource(queuedWork);
+            cancelCapturedSessionControllerSource(queuedWork, { cause: "rewind" });
           }
         } else {
           await recordSessionCreated(cfg, {
@@ -655,11 +673,11 @@ async function mutatePreparedSessionAtMessage({
           action === "switch"
             ? {}
             : {
-                ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
-                ...("editorText" in committedResult && committedResult.editorText
-                  ? { editorText: committedResult.editorText }
+                ...editorPayload,
+                ...(attachments.length > 0 ? { editorAttachments: attachments } : {}),
+                ...(incomplete && includeAttachmentWarnings
+                  ? { editorAttachmentsIncomplete: true }
                   : {}),
-                ...(editorAttachments.length > 0 ? { editorAttachments } : {}),
               },
           undefined,
         );

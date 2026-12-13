@@ -93,7 +93,6 @@ export function registerSessionsSpawnInputTests({
       "unsupported visible parameters",
       {
         runtime: "acp",
-        thinking: "high",
         thread: true,
         mode: "session",
         lightContext: true,
@@ -101,12 +100,12 @@ export function registerSessionsSpawnInputTests({
         attachAs: { mountPath: "inputs" },
         visible: true,
       },
-      'Parameters unavailable with visible=true: runtime: supports runtime="subagent" only; thinking: thinking overrides are not wired to the sessions.create path; thread: visible sessions route to the dashboard, not a channel thread; mode: visible sessions are persistent dashboard sessions; lightContext: bootstrap staging is not wired to the sessions.create path; attachments: attachment staging is not wired to the sessions.create path; attachAs: attachment staging is not wired to the sessions.create path',
+      'Parameters unavailable with visible=true: runtime: supports runtime="subagent" only; thread: visible sessions route to the dashboard, not a channel thread; mode: visible sessions are persistent dashboard sessions; lightContext: bootstrap staging is not wired to the sessions.create path; attachments: attachment staging is not wired to the sessions.create path; attachAs: attachment staging is not wired to the sessions.create path',
     ],
     [
       "hidden cloud placement",
       { placement: { kind: "profile", profileId: "build" } },
-      "Cloud placement requires visible=true and worktree=true. Corrected call: sessions_spawn(",
+      "Cloud and device placement require visible=true and worktree=true. Corrected call: sessions_spawn(",
     ],
   ] as const)("%s is rejected before dispatch", async (_name, input, error) => {
     registerAcpBackendForTest();
@@ -194,6 +193,7 @@ export function registerSessionsSpawnInputTests({
     const corrected: unknown = JSON.parse(match[1]);
     expect(corrected).toEqual({
       ...visibleArgs,
+      thinking: "high",
       worktree: true,
       runtime: "subagent",
       visible: true,
@@ -261,23 +261,20 @@ export function registerSessionsSpawnInputTests({
     expect(descriptionFor("agent:main:main")).toContain(omitDefault);
   });
 
-  it("applies sender restrictions and requester policy to native and ACP guidance", () => {
+  it("keeps one sessions_spawn definition for a sender-restricted turn", () => {
     registerAcpBackendForTest();
     const config = {
       acp: { defaultAgent: "main", allowedAgents: ["main"] },
       agents: { entries: { main: { subagents: { requireAgentId: true } }, planner: {} } },
     };
-    const description = createTool({
+    // A session lists one tool set; the sender restriction refuses the call instead.
+    const owner = createTool({ config, workspaceDir: "/work" }).description;
+    const sender = createTool({
       config,
       workspaceDir: "/work",
       inheritedToolPolicySource: "sender",
     }).description;
-    expect(description).toContain(
-      'With runtime="subagent" (default): Sender policy allows only hidden helpers of the requester agent',
-    );
-    expect(description).toContain(
-      'With runtime="acp": ACP harness id from: main. agentId is required.',
-    );
-    expect(description).not.toContain('`runtime="acp"` ids: codex, claude');
+    expect(sender).toBe(owner);
+    expect(sender).not.toContain("Sender policy allows only hidden helpers");
   });
 }

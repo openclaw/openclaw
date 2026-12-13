@@ -35,6 +35,10 @@ import { commitCronConversationResult } from "../conversation-result.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { createCliDeps } from "../isolated-agent.delivery.test-helpers.js";
+import {
+  claimCronRunReceiptForTest,
+  receiptFenceForTest,
+} from "../store/run-receipt-store.test-support.js";
 import type { CronStoredJob } from "../types.js";
 import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import type { dispatchCronDelivery } from "./delivery-dispatch.js";
@@ -123,6 +127,7 @@ async function createCompletionFixture(
   const payload: ReplyPayload = { text: "Example report", mediaUrl: imagePath };
   const job: CronStoredJob = {
     ...makeCronJob({ id: "report-job", sessionTarget, sessionKey }),
+    agentId: "main",
     ...(sessionTarget === "isolated"
       ? {
           sourceConversation: { sessionKey, ...generation },
@@ -131,14 +136,18 @@ async function createCompletionFixture(
       : {}),
   };
   const params: DispatchCronDeliveryParams = {
-    deliveryAttemptFence: null,
+    deliveryAttemptFence: receiptFenceForTest(
+      claimCronRunReceiptForTest(path.join(state.stateDir, "cron", "jobs.json"), job, 1000),
+    ),
     cfgWithAgentDefaults: cfg,
     deps: createCliDeps(),
     job,
     agentId: "main",
     agentSessionKey: "agent:main:cron:report-job",
     sourceSessionKey: sessionKey,
-    sourceSessionGeneration: generation,
+    // Run preparation links an automation's creating conversation by key alone.
+    sourceSessionGeneration:
+      sessionTarget === "isolated" ? { sessionId, lifecycleRevision: undefined } : generation,
     runSessionKey: "agent:main:cron:report-job:run:report-run",
     sessionId: "report-run",
     lifecycleRevision: "run-generation",

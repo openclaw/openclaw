@@ -16,7 +16,13 @@ import type {
   ManagedWorktreeGcResult,
 } from "../agents/worktrees/types.js";
 import { getRuntimeConfigSnapshotMetadata } from "../config/runtime-snapshot.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import {
+  captureSessionStoreEnvironment,
+  captureSessionStoreInventoryRouting,
+} from "../config/sessions/session-store-target-routing.js";
 import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets-configured-agents.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -28,15 +34,17 @@ import {
 } from "../infra/scratch-cleanup.js";
 import {
   isGatewayWorkAdmissionClosed,
+  onGatewaySuspendAdmissionChange,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { onMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
 import { prepareScratchMaintenanceTargets } from "./scratch-maintenance-custody.js";
 import { sweepLocalWorkspaceManifests } from "./worker-environments/local-workspace-gc.js";
 
 type MaintenanceRequest = { jobId?: string; retryDeferred?: boolean };
 type MaintenanceOwner = {
   request: (options?: MaintenanceRequest) => ManagedWorktreeGcReceipt;
-  notifyArchive: () => void;
+  notifyArchive: () => boolean;
   stop: () => Promise<void>;
 };
 const owners = new WeakMap<() => OpenClawConfig, MaintenanceOwner>();
@@ -80,9 +88,15 @@ export function startWorktreeMaintenance(params: {
   const scheduler = params.scheduler.scope();
   const inOwnerContext = AsyncLocalStorage.snapshot();
   let receipt: ManagedWorktreeGcReceipt | undefined;
-  let archivePending = false;
+  let sweepPending = false;
+  const suspended = new Error("Worktree cleanup yielded to Gateway suspension");
+  const configChanged = new Error(
+    "Worktree cleanup canceled because its runtime configuration changed",
+  );
+  let manifestSweepPending = true;
   let nextRemovalAt = 0;
   const scratchCursor: ScratchCleanupCursor = {};
+  const scratchDeferred = new Error("host IO pressure");
   const hasIoPressure = createHostIoPressureProbe();
   const isActive = () =>
     !scheduler.signal.aborted &&
@@ -95,19 +109,23 @@ export function startWorktreeMaintenance(params: {
       );
     }
   };
-  const pause = (delayMs: number) =>
+  const pause = (delayMs: number, wake?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
       const abort = () =>
         reject(toErrorObject(scheduler.signal.reason, "Worktree cleanup canceled"));
       scheduler.signal.addEventListener("abort", abort, { once: true });
-      scheduler.schedule({
-        id: "maintenance:worktrees:resume",
+      const resume = () => {
+        scheduler.signal.removeEventListener("abort", abort);
+        wake?.removeEventListener("abort", resume);
+        job.cancel();
+        resolve();
+      };
+      const job = scheduler.schedule({
+        id: `maintenance:worktrees:resume:${randomUUID()}`,
         delayMs,
-        run: () => {
-          scheduler.signal.removeEventListener("abort", abort);
-          resolve();
-        },
+        run: resume,
       });
+      wake?.addEventListener("abort", resume, { once: true });
     });
   const warmPending = new Map<
     string,
@@ -214,14 +232,22 @@ export function startWorktreeMaintenance(params: {
         error: null,
       };
       receipt = current;
+      // A suspension wakes a paused sweep, which then ends; the next pass resumes the
+      // backlog. Guards also run inside removals, so they only see the suspension once
+      // the sweep has reached a point between removals.
+      const suspension = new AbortController();
+      let yielding = false;
       const assertCurrent = () => {
+        if (yielding) {
+          throw suspended;
+        }
         assertActive();
         const nextConfig = params.getRuntimeConfig();
         const publication = getRuntimeConfigSnapshotMetadata();
         // Recheck once per publication, including a republished object edited in place.
         if (nextConfig !== checkedConfig || publication !== checkedPublication) {
           if (!isDeepStrictEqual(captureCleanupInputs(nextConfig), cleanupInputs)) {
-            throw new Error("Worktree cleanup canceled because its runtime configuration changed");
+            throw configChanged;
           }
           checkedConfig = nextConfig;
           checkedPublication = publication;
@@ -232,20 +258,25 @@ export function startWorktreeMaintenance(params: {
           id: "maintenance:worktrees:run",
           delayMs: 0,
           run: () => {
+            let stopObserving: (() => void) | undefined;
             current.state = "running";
             current.startedAt = scheduler.now();
             let batchStartedAt = scheduler.now();
             let batchItems = 0;
-            const beforeRemoval = async () => {
+            const assertBetweenRemovals = () => {
+              yielding ||= suspension.signal.aborted;
               assertCurrent();
+            };
+            const beforeRemoval = async () => {
+              assertBetweenRemovals();
               if (scheduler.now() < nextRemovalAt) {
-                await pause(nextRemovalAt - scheduler.now());
+                await pause(nextRemovalAt - scheduler.now(), suspension.signal);
               }
               while (await hasIoPressure()) {
-                assertCurrent();
-                await pause(PRESSURE_BACKOFF_MS);
+                assertBetweenRemovals();
+                await pause(PRESSURE_BACKOFF_MS, suspension.signal);
               }
-              assertCurrent();
+              assertBetweenRemovals();
               nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
               batchStartedAt = scheduler.now();
               batchItems = 0;
@@ -254,8 +285,59 @@ export function startWorktreeMaintenance(params: {
             // Preserve that work scope when admitting the maintenance root.
             return runWithGatewayIndependentRootWorkAdmission(
               async () => {
+                // A pass that had to wait out a suspension must not yield to it afterwards.
+                stopObserving = onGatewaySuspendAdmissionChange((phase) => {
+                  if (phase !== "accepting") {
+                    suspension.abort();
+                  }
+                });
                 await previousDrain;
                 assertCurrent();
+                let scratchPressure = false;
+                try {
+                  scratchPressure = await hasIoPressure();
+                  const assertScratchCurrent = () => {
+                    assertBetweenRemovals();
+                    if (scratchPressure) {
+                      throw scratchDeferred;
+                    }
+                  };
+                  assertScratchCurrent();
+                  const scratch = await prepareScratchMaintenanceTargets(config);
+                  try {
+                    current.scratch = await cleanScratch({
+                      targets: scratch.targets,
+                      now: scheduler.now(),
+                      assertCurrent: assertScratchCurrent,
+                      pause: async (milliseconds) => {
+                        assertBetweenRemovals();
+                        await pause(milliseconds, suspension.signal);
+                        assertBetweenRemovals();
+                        scratchPressure = await hasIoPressure();
+                      },
+                      cursor: scratchCursor,
+                      signal: scheduler.signal,
+                      onProgress: (progress) => {
+                        current.scratch = progress;
+                      },
+                    });
+                  } finally {
+                    scratch.release();
+                  }
+                } catch (error) {
+                  assertCurrent();
+                  if (error === scratchDeferred) {
+                    current.scratchDeferred = "io-pressure";
+                  } else {
+                    params.onError(`Scratch cleanup failed: ${String(error)}`);
+                  }
+                }
+                // Scratch consumes fresh commit counters; preserve their backoff for GC admission.
+                if (scratchPressure) {
+                  nextRemovalAt = Math.max(nextRemovalAt, scheduler.now() + PRESSURE_BACKOFF_MS);
+                }
+                // Archives committed during scratch cleanup are included in the upcoming census.
+                sweepPending = false;
                 const result = await managedWorktrees.gc({
                   ...createManagedWorktreeOwnerPolicy(config),
                   retryDeferred,
@@ -266,37 +348,41 @@ export function startWorktreeMaintenance(params: {
                     await beforeRemoval();
                   },
                   beforeTemplateRemoval: beforeRemoval,
+                  beforeArtifactRemoval: assertBetweenRemovals,
+                  beforeOrphanRemoval: beforeRemoval,
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
+                    // Runs while removal errors propagate, so it leaves the throw to the next guard.
+                    if ((yielding ||= suspension.signal.aborted)) {
+                      return;
+                    }
                     assertCurrent();
                     if (++batchItems < 8 && scheduler.now() - batchStartedAt < 5_000) {
                       return;
                     }
-                    await pause(1_000);
+                    await pause(1_000, suspension.signal);
+                    if ((yielding ||= suspension.signal.aborted)) {
+                      return;
+                    }
                     assertCurrent();
                     batchItems = 0;
                     batchStartedAt = scheduler.now();
                   },
                 });
                 assertCurrent();
-                await sweepLocalWorkspaceManifests({ signal: scheduler.signal, assertCurrent });
-                assertCurrent();
-                const scratch = await prepareScratchMaintenanceTargets(config);
-                try {
-                  result.scratch = await cleanScratch({
-                    targets: scratch.targets,
-                    now: scheduler.now(),
-                    assertCurrent,
-                    pause,
-                    cursor: scratchCursor,
-                    onProgress: (progress) => {
-                      current.scratch = progress;
-                    },
-                  });
-                } finally {
-                  scratch.release();
+                // Archive wakes reclaim checkouts; the hourly job owns the global CAS scan.
+                if (manifestSweepPending) {
+                  manifestSweepPending = false;
+                  try {
+                    await sweepLocalWorkspaceManifests({ signal: scheduler.signal, assertCurrent });
+                  } catch (error) {
+                    manifestSweepPending = true;
+                    throw error;
+                  }
                 }
                 assertCurrent();
+                result.scratch = current.scratch;
+                result.scratchDeferred = current.scratchDeferred;
                 Object.assign(current, result);
                 params.onComplete(result);
                 current.state = "completed";
@@ -305,14 +391,19 @@ export function startWorktreeMaintenance(params: {
               scheduler.signal,
             )
               .catch((error: unknown) => {
+                sweepPending ||= error === configChanged;
                 current.state = "failed";
                 current.error = error instanceof Error ? error.message : String(error);
-                params.onError(current.error);
+                if (error !== suspended) {
+                  params.onError(current.error);
+                }
               })
               .finally(() => {
+                stopObserving?.();
                 current.completedAt = scheduler.now();
-                if (archivePending && isActive()) {
-                  archivePending = false;
+                // After a suspension attempt the next pass takes this, so a retry finds cleanup idle.
+                if (sweepPending && !suspension.signal.aborted && isActive()) {
+                  sweepPending = false;
                   owner.request();
                 }
               });
@@ -323,16 +414,18 @@ export function startWorktreeMaintenance(params: {
     },
     notifyArchive: () => {
       if (!isActive()) {
-        return;
+        return false;
       }
       if (receipt?.state === "running") {
         // The current sweep may already have passed this newly archived session.
-        archivePending = true;
+        sweepPending = true;
       } else {
         owner.request();
       }
+      return true;
     },
     stop: async () => {
+      stopStoreArchives();
       stopWarmPool();
       warmPending.clear();
       // Aborting also wakes a paused batch before joining worker settlement.
@@ -344,14 +437,68 @@ export function startWorktreeMaintenance(params: {
       }
     },
   };
+  const stopStoreArchives = onMaintenanceWorktreeArchive(resolveStateDir(), async (store) => {
+    try {
+      if (store) {
+        const config = params.getRuntimeConfig();
+        const { logicalPaths } = captureSessionStoreInventoryRouting(
+          captureSessionStoreEnvironment(config),
+          [store.agentId],
+        );
+        if (!logicalPaths.has(store.selector ?? store.databasePath)) {
+          // Explicit SQLite paths can alias a configured selector (including split stores).
+          const resolve = (storePath: string) =>
+            preparePhysicalSessionStorePath({ agentId: store.agentId, storePath }, config);
+          const [source, ...targets] = await Promise.all([
+            resolve(store.databasePath),
+            ...Array.from(logicalPaths, resolve),
+          ]);
+          if (!targets.includes(source)) {
+            return false;
+          }
+        }
+      }
+      return owner.notifyArchive();
+    } catch (error) {
+      params.onError(`Worktree archive wake failed: ${String(error)}`);
+      return false;
+    }
+  });
   owners.set(params.getRuntimeConfig, owner);
+  // Cleanup can wait hours for paced removals or host pressure. Git owns its own
+  // lease, hourly deadline, and bounded backlog policy independently of that sweep.
+  scheduler.schedule({
+    id: "maintenance:worktrees:git",
+    delayMs: PRESSURE_BACKOFF_MS,
+    everyMs: PRESSURE_BACKOFF_MS,
+    phase: "maintenance",
+    run: () =>
+      runWithGatewayIndependentRootWorkAdmission(
+        async () => {
+          await previousDrain;
+          assertActive();
+          await managedWorktrees.maintainGit({
+            signal: scheduler.signal,
+            commitGuard: assertActive,
+            checkBacklog: true,
+          });
+        },
+        "runtime:worktree-git-maintenance",
+        scheduler.signal,
+      ).catch((error: unknown) =>
+        params.onError(`Worktree Git maintenance failed: ${String(error)}`),
+      ),
+  });
   scheduler.schedule({
     id: "maintenance:worktrees",
-    delayMs: WORKTREE_GC_INTERVAL_MS,
+    // The startup owner already waits for post-ready admission; do not lose an
+    // entire interval after each restart before reclaiming expired scratch.
+    delayMs: 0,
     everyMs: WORKTREE_GC_INTERVAL_MS,
     phase: "maintenance",
     run: () => {
       if (!isGatewayWorkAdmissionClosed()) {
+        manifestSweepPending = true;
         owner.request();
       }
     },

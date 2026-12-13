@@ -1,11 +1,9 @@
-import { readAcpSessionControlInWorker } from "../acp/runtime/session-meta-source.worker.js";
 import {
   requestSessionEntriesCurrentAdmission,
   requestSessionEntryCurrentAdmission,
 } from "../config/sessions/session-entry-current-admission.worker.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
-import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { SESSION_WATCH_PROVENANCE_EXPLICIT } from "../state/session-watch-cursor-provenance.js";
 import type {
   WorkerOperationHandlers,
@@ -13,14 +11,10 @@ import type {
 } from "../state/worker-operation-registry.js";
 import {
   getSessionStateKysely,
-  hasSessionStateWatchersInDatabase,
   isAmbientGroupWatchCursor,
-  isSessionStateUpstreamCurrentInDatabase,
   pruneSessionStateEventsInDatabase,
   readCursor,
-  recordSessionStateEventsInDatabase,
   upsertSeedCursor,
-  type SessionStateEventInput,
   type SessionStateNotice,
 } from "./session-state-events.kernel.js";
 import { readSessionStateSequence } from "./session-state-events.read.worker.js";
@@ -194,6 +188,9 @@ export const sessionStateOperations = {
     admit("transaction");
     return context.write(({ db }) => {
       const followups: SessionStateNotice[] = [];
+      const watcherStorePaths = new Set(
+        cursors.map((cursor) => cursor.watcherStorePath).filter((storePath) => storePath !== null),
+      );
       for (const { targetSessionKey, watcherStorePath } of cursors) {
         const row = readCursor(db, watcherSessionKey, targetSessionKey);
         if (!row || row.watcher_store_path !== watcherStorePath) {
@@ -213,13 +210,50 @@ export const sessionStateOperations = {
             .where("watcher_session_key", "=", watcherSessionKey)
             .where("target_session_key", "=", targetSessionKey),
         );
-        if (material > notified) {
+        if (material > notified && !isAmbientGroupWatchCursor(row)) {
           followups.push({
             watcherSessionKey,
             watcherStorePath,
             targetSessionKey,
             lastSeenSequence: notified,
-            queueOnly: isAmbientGroupWatchCursor(row),
+            queueOnly: false,
+          });
+        }
+      }
+      // Refill only released slots without advancing undelivered watermarks.
+      // Explicit followups keep their wakes; ambient retries share oldest-first ordering.
+      // A consumed notice also frees capacity after its target cursor has been deleted.
+      for (const watcherStorePath of watcherStorePaths) {
+        const available = cursors.length - followups.length;
+        if (available === 0) {
+          break;
+        }
+        const pending = executeSqliteQuerySync(
+          db,
+          getSessionStateKysely(db)
+            .selectFrom("session_watch_cursors")
+            .select(["target_session_key", "last_seen_sequence"])
+            .where("watcher_session_key", "=", watcherSessionKey)
+            .where("watcher_store_path", "=", watcherStorePath)
+            .$if(followups.length > 0, (query) =>
+              query.where(
+                "target_session_key",
+                "not in",
+                followups.map((notice) => notice.targetSessionKey),
+              ),
+            )
+            .whereRef("material_sequence", ">", "last_seen_sequence")
+            .orderBy("notified_sequence", "asc")
+            .orderBy("target_session_key", "asc")
+            .limit(available),
+        ).rows;
+        for (const row of pending) {
+          followups.push({
+            watcherSessionKey,
+            watcherStorePath,
+            targetSessionKey: row.target_session_key,
+            lastSeenSequence: normalizeSqliteNumber(row.last_seen_sequence) ?? 0,
+            queueOnly: true,
           });
         }
       }
@@ -241,41 +275,6 @@ export const sessionStateOperations = {
     return context.write(({ db }) => {
       pruneSessionStateEventsInDatabase(db, input.now);
       admit("commit");
-    });
-  },
-  "sessionState.record": (
-    input: SessionStateWorkerOperations["sessionState.record"]["input"],
-    context,
-  ) => {
-    const database = context.open();
-    const admit = (stage: "transaction" | "commit") =>
-      requestSessionEntryCurrentAdmission(input.sessionEntryCurrentSource, {
-        stage,
-        facts: undefined,
-      });
-    const { events, now, onlyIfWatched, expectedUpstream, acpControl } = input;
-    const assertAcpControl = () => {
-      if (acpControl && !readAcpSessionControlInWorker(database, acpControl).row) {
-        throw new Error("ACP task owner could not be verified.");
-      }
-    };
-    const current = (db: OpenClawStateDatabase["db"], event: SessionStateEventInput) =>
-      (!onlyIfWatched || hasSessionStateWatchersInDatabase(db, event.sessionKey)) &&
-      (!expectedUpstream || isSessionStateUpstreamCurrentInDatabase(db, expectedUpstream));
-    // Unwatched human turns stay write-free; queued writes repeat the check under the lock.
-    if (!events.some((event) => current(database.db, event))) {
-      return { rows: [], notices: [] };
-    }
-    admit("transaction");
-    return context.write(({ db }) => {
-      assertAcpControl();
-      const recorded = recordSessionStateEventsInDatabase(
-        db,
-        events.filter((event) => current(db, event)).map((event) => ({ event, now })),
-      );
-      admit("commit");
-      assertAcpControl();
-      return recorded;
     });
   },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

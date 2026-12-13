@@ -1,0 +1,98 @@
+.oc-sheet__panel,
+.oc-overlay[popover][data-picker-phone-sheet]:popover-open {
+  inset: auto var(--safe-area-right)
+    calc(var(--sheet-viewport-height, 100%) - var(--shell-canvas-height)) var(--safe-area-left) !important;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(
+    var(--sheet-visible-height, var(--shell-canvas-height)) - var(--safe-area-top) - var(--space-7)
+  );
+  border-radius: var(--overlay-modal-radius) var(--overlay-modal-radius) 0 0;
+  background: var(--popover);
+  box-shadow: var(--overlay-shadow);
+  animation: oc-sheet-in var(--motion-sheet);
+}
+
+.oc-sheet__grabber {
+  position: relative;
+  flex: none;
+  align-self: center;
+  width: 36px;
+  height: 4px;
+  margin-block: 8px 2px;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  /* The grabber swipes the sheet down; its touch target extends past the pill. */
+  touch-action: none;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -12px -64px;
+  }
+}
+
+@keyframes oc-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oc-sheet__panel,
+  .oc-overlay[popover][data-picker-phone-sheet]:popover-open {
+    animation: none;
+  }
+}
+
+/* A long list at phone width: the same list and search in a bottom sheet, matching PhoneSheet's
+   panel. The native top layer's backdrop keeps the page behind it from taking taps. */
+.oc-overlay[popover][data-picker-phone-sheet]:popover-open {
+  /* The visible height excludes the keyboard's pan offset; the canvas supplies its bottom. */
+  --sheet-viewport-height: 100dvh;
+  --sheet-visible-height: var(--shell-visible-height, var(--shell-canvas-height));
+  position: fixed;
+  position-area: none;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0 var(--chat-mobile-edge-inset) calc(var(--space-2) + var(--shell-safe-area-bottom));
+  backdrop-filter: none;
+
+  &::backdrop {
+    background: var(--overlay-modal-backdrop);
+  }
+
+  /* Filtering leaves the sheet at its viewport maximum under the keyboard. */
+  &:has(.header-search[data-searching]) {
+    height: 100dvh;
+  }
+
+  .header-search {
+    font-size: 16px;
+  }
+
+  .header-search__clear,
+  .picker-select__sheet-close {
+    min-width: var(--menu-item-height);
+    min-height: var(--menu-item-height);
+  }
+
+  .picker-select__page-header {
+    min-height: 44px;
+    padding-inline-end: max(36px, var(--menu-item-height));
+  }
+}
+
+/* Leave the grabber's swipe area above the first menu row. */
+.picker-select__grabber {
+  margin-block-end: 14px;
+}
+
+.picker-select__sheet-close {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 14px;
+  inset-inline-end: var(--space-2);
+}

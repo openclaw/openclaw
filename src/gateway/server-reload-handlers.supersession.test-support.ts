@@ -145,9 +145,10 @@ export function registerGatewaySupersededReloadTests({
   });
 
   it.each([
-    { name: "replaced models with current config", superseded: false, cancelled: true },
-    { name: "failed superseded publication", superseded: true, cancelled: false },
-  ])("preserves the recovery distinction for a $name", async ({ superseded, cancelled }) => {
+    { name: "replaced models with current config", superseded: false, replaced: true },
+    { name: "replaced models with superseded config", superseded: true, replaced: true },
+    { name: "failed superseded publication", superseded: true, replaced: false },
+  ])("preserves the recovery distinction for $name", async ({ superseded, replaced }) => {
     const handlers = createGatewayReloadHandlers({});
     using _ = { [Symbol.dispose]: () => handlers.stopRestartRetries() };
     const config: OpenClawConfig = {
@@ -160,7 +161,7 @@ export function registerGatewaySupersededReloadTests({
     let current = true;
     refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async () => {
       current = !superseded;
-      throw cancelled
+      throw replaced
         ? new PreparedModelRuntimePublicationSupersededError("publication replaced")
         : new Error("catalog build failed");
     });
@@ -169,13 +170,13 @@ export function registerGatewaySupersededReloadTests({
       config,
       createHotReloadPublication(config, () => current),
     );
-    const recoveryRequired = !cancelled;
-    if (!recoveryRequired) {
+    const deferToSuccessor = replaced && superseded;
+    if (deferToSuccessor) {
       await expect(reload).rejects.toBeInstanceOf(GatewayConfigReloadSupersededError);
     } else {
       await expect(reload).resolves.toBe("applied-restart-required");
     }
-    expect(handlers.hasOutstandingGatewayRestart()).toBe(recoveryRequired && !superseded);
+    expect(handlers.hasOutstandingGatewayRestart()).toBe(!superseded);
   });
 
   it("reports a failed context tail without restarting the newer config", async () => {

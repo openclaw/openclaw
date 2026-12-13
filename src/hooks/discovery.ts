@@ -7,6 +7,7 @@ import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-
 import { parseFrontmatterBlockResult } from "../../packages/markdown-core/src/frontmatter.js";
 import { MANIFEST_KEY } from "../compat/legacy-names.js";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "../infra/boundary-file-read.js";
+import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { isPathInsideWithRealpath } from "../security/scan-paths.js";
 import { resolveHookManifestMetadata } from "./frontmatter.js";
 import type { Hook, HookEntry, HookSource } from "./types.js";
@@ -186,7 +187,7 @@ export function loadHookEntriesFromDir(
   return (
     rootHooks ??
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-      if (!entry.isDirectory()) {
+      if (!entry.isDirectory() || entry.name.startsWith(INSTALL_TRANSACTION_DIR_PREFIX)) {
         return [];
       }
       return (

@@ -20,6 +20,9 @@ export const WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS = {
 export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_CLIENT_CREDENTIAL_PATH,
   "code-mode-node.worker.mjs",
+  "code-mode-quickjs.worker.mjs",
+  "file-log.worker.mjs",
+  "fs-safe-copy.worker.mjs",
   "openclaw-state-read.worker.mjs",
   "worker-native-lifecycle.worker.mjs",
   WORKER_BUNDLE_FILE_TOOL_PLANNING_PATH,
@@ -30,6 +33,7 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_IMAGE_PROCESSOR_PATH,
   "service-child-group-anchor.mjs",
   "service-child-relay.mjs",
+  runtimeProcessDeployEntryFileName("session-transcript.worker"),
   WORKER_BUNDLE_SQLITE_SOURCE_REVISION_PATH,
   WORKER_BUNDLE_SQLITE_STORE_PATH,
   WORKER_BUNDLE_ENTRY_PATH,

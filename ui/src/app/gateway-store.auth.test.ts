@@ -8,7 +8,6 @@ import type { EventLogEntry } from "../api/event-log.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
-import { goalOperationScopePrefix } from "../lib/chat/goal-operation-storage.ts";
 import {
   readAvatarGatewayContext,
   setAvatarGatewayOrigin,
@@ -269,7 +268,9 @@ describe("createApplicationGateway authentication diagnostics", () => {
         rejectStaleBuild();
       }
       expect(fetchMock).toHaveBeenCalledOnce();
-      expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("HEAD");
+      expect(
+        new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("X-OpenClaw-Reachability-Probe"),
+      ).toBe("1");
       probe.resolve(new Response(null, { status: 200 }));
       if (handoff === "retired") {
         await nextTurn();
@@ -407,15 +408,8 @@ describe("createApplicationGateway authentication diagnostics", () => {
     });
 
     it.each(["account-a", ""])(
-      "retires unowned goal payloads for resolved scope %j",
+      "publishes the avatar storage scope for resolved scope %j",
       (recoveryScope) => {
-        const ownKey = `${goalOperationScopePrefix(gateway.connection.gatewayUrl, recoveryScope)}session`;
-        const oldKey = `${goalOperationScopePrefix(gateway.connection.gatewayUrl, "account-b")}session`;
-        const otherGatewayKey = `${goalOperationScopePrefix(B_URL, "account-b")}session`;
-        const request = JSON.stringify({ objective: "Private goal edit", issuedAtMs: Date.now() });
-        for (const key of [ownKey, oldKey, otherGatewayKey]) {
-          sessionStorage.setItem(key, request);
-        }
         if (recoveryScope === "") {
           accept();
         }
@@ -423,9 +417,6 @@ describe("createApplicationGateway authentication diagnostics", () => {
         Object.defineProperty(current(), "recoveryScopeReady", { value: true });
         current().testOptions.onRecoveryScopeChange?.();
         expect(readAvatarGatewayContext().storageScope).toBe(recoveryScope || undefined);
-        expect(sessionStorage.getItem(ownKey)).toBe(recoveryScope ? request : null);
-        expect(sessionStorage.getItem(oldKey)).toBeNull();
-        expect(sessionStorage.getItem(otherGatewayKey)).toBe(request);
       },
     );
 

@@ -28,7 +28,7 @@ Add the bundled plugin to your OpenClaw configuration and define a separate bear
 }
 ```
 
-Set `A2A_HERMES_TOKEN` to a strong, unique secret in the gateway environment, then restart the gateway. Use your externally reachable HTTPS origin as `advertisedUrl` when the gateway runs behind a reverse proxy. If omitted, the plugin derives the advertised origin from the incoming discovery request.
+Set `A2A_HERMES_TOKEN` to a strong, unique secret in the gateway environment, then restart the gateway. Use your externally reachable HTTPS origin as `advertisedUrl` when the gateway runs behind a reverse proxy. When `advertisedUrl` is omitted, the plugin uses the request origin, honoring forwarded HTTPS only from `gateway.trustedProxies` (the proxy must forward the original `Host`).
 
 ## Discover the Agent Card
 
@@ -99,6 +99,15 @@ To return immediately while the agent continues working, add `"configuration": {
 When another turn is active in the same context, the new task queues behind it. Its reply
 and terminal state remain attached to the original task ID, so the peer can keep polling
 `GetTask`. Queued replies do not require an outbound peer URL or start a reverse-direction message.
+In `steer` queue mode, a message steered into the active turn settles its own task when that
+turn ends, with the replies the turn delivered after the message joined it, or
+`TASK_STATE_FAILED` if the turn fails or is stopped.
+
+When the agent yields to subagents, the original task stays working until the resumed
+turn finishes. Poll `GetTask` to receive its answer on the same task. Waiting
+acknowledgments do not complete the task, and no outbound peer URL is required.
+If delivery was denied when the turn started, the task can complete without answer text.
+Resetting the requester before delivery fails the retained task, even if its answer is ready.
 
 Older clients can use `message/send` as an alias for `SendMessage`.
 

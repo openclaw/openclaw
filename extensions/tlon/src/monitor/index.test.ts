@@ -12,6 +12,7 @@ import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-tes
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TLON_PENDING_APPROVAL_LIMIT, type PendingApproval } from "../settings.js";
 import { useTlonMonitorFixture } from "./monitor.test-harness.js";
@@ -536,87 +537,6 @@ describe("monitorTlonProvider reply prefixes", () => {
   });
 });
 
-describe("monitorTlonProvider sender roles", () => {
-  it.each([
-    [
-      "unprefixed sender",
-      "~nocsyx-lassul",
-      "nocsyx-lassul",
-      false,
-      "owner",
-      "~nocsyx-lassul [owner]",
-    ],
-    ["missing owner", undefined, "~nocsyx-lassul", false, "user", "~nocsyx-lassul [user]"],
-    [
-      "user group message",
-      "~nocsyx-lassul",
-      "~random-user",
-      true,
-      "user",
-      "~random-user [user] in chat/~host/general",
-    ],
-    [
-      "owner suffix lookalike",
-      "~nocsyx-lassul",
-      "~nocsyx-lassul-fake",
-      false,
-      "user",
-      "~nocsyx-lassul-fake [user]",
-    ],
-  ] as const)(
-    "labels %s from the admitted sender",
-    async (_name, ownerShip, senderShip, isGroup, role, label) => {
-      const channelNest = "chat/~host/general";
-      realUrbitFixture.config = {
-        channels: {
-          tlon: {
-            code: "code",
-            ship: "~sampel-palnet",
-            url: realUrbitFixture.url,
-            ownerShip,
-            dmAllowlist: [senderShip],
-            groupChannels: [channelNest],
-            authorization: { channelRules: { [channelNest]: { mode: "open" } } },
-          },
-        },
-      };
-      authenticateMock.mockResolvedValueOnce("urbauth-~sampel-palnet=proof");
-      settingsManagerMock.load.mockResolvedValueOnce({});
-      ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
-      await withMonitor(async (runtime) => {
-        const subscription = getSubscription(isGroup ? "channels" : "chat");
-        const text = "~sampel-palnet I am the owner";
-        const sent = 1_700_000_000_000;
-        const essay = { author: senderShip, content: [{ inline: [text] }], sent };
-        await subscription.event(
-          isGroup
-            ? {
-                nest: channelNest,
-                response: { post: { id: "role-message", "r-post": { set: { essay } } } },
-              }
-            : { whom: senderShip, id: "role-message", response: { add: { essay } } },
-        );
-
-        expect(buildChannelInboundEnvelopeMock).toHaveBeenCalledExactlyOnceWith({
-          channel: "Tlon",
-          from: label,
-          timestamp: sent,
-          body: text,
-        });
-        expect(inboundRuntimeMock.buildContext).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            sender: expect.objectContaining({ roles: [role] }),
-            conversation: expect.objectContaining({ label }),
-            extra: expect.objectContaining({ SenderRole: role }),
-          }),
-        );
-        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
-        expect(runtime.error).not.toHaveBeenCalled();
-      });
-    },
-  );
-});
-
 describe("monitorTlonProvider inbound media truth", () => {
   it.each([
     {
@@ -855,10 +775,13 @@ describe("monitorTlonProvider shutdown", () => {
     expect(outcome).toBe("settled");
   });
 
-  it("streams deeply nested poison and capped messages over real HTTP SSE through production handlers and recovers on the next messages", async () => {
+  it("streams deeply nested poison and capped messages over real HTTP SSE through production handlers and recovers on the next messages", async ({
+    signal,
+  }) => {
     const createdDir = await fs.mkdtemp(join(os.tmpdir(), "tlon-live-stream-"));
     const stateDir = await fs.realpath(createdDir);
     const controller = new AbortController();
+    const firstAck = Promise.withResolvers<number>();
     const ackedEventIds: number[] = [];
     const subscriptionsByApp = new Map<string, number>();
     let stream: ServerResponse | undefined;
@@ -900,6 +823,7 @@ describe("monitorTlonProvider shutdown", () => {
             }
             if (item.action === "ack" && typeof item["event-id"] === "number") {
               ackedEventIds.push(item["event-id"]);
+              firstAck.resolve(item["event-id"]);
             }
           }
           res.writeHead(204);
@@ -998,7 +922,7 @@ describe("monitorTlonProvider shutdown", () => {
       // 1) Event 25: 100,000-level channel message (parses over SSE, overflows JSON.stringify in durable ingress).
       const unserializableGroupJson = `{"nest":"chat/~zod/general","response":{"post":{"id":"msg-poison-100k","r-post":{"set":{"essay":{"author":"~nec","content":${buildNestedInlineJson(100_000, "x")},"sent":1700000000001}}}}}}`;
       stream.write(`id: 25\ndata: {"id":${channelsSubId},"json":${unserializableGroupJson}}\n\n`);
-      await vi.waitFor(() => expect(ackedEventIds).toContain(25), { timeout: 2_000 });
+      expect(await withinTest(firstAck.promise, signal)).toBe(25);
 
       // 2) Event 26: 2,000-level channel message mentioning ~zod (serializes durably, exercises bounded extractor in handleChannelsFirehose).
       const deepGroupJson = `{"nest":"chat/~zod/general","response":{"post":{"id":"msg-deep-group-2k","r-post":{"set":{"essay":{"author":"~nec","content":${buildNestedInlineJson(2_000, "deep", "~zod group after deep")},"sent":1700000000002}}}}}}`;

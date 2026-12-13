@@ -3,8 +3,9 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { formatDurationCompact } from "../../../lib/format-duration.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../../lib/format.ts";
-import { formatCost } from "../../../lib/reactive/format.ts";
+import { formatCost, formatNumber } from "../../../lib/reactive/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -148,6 +149,7 @@ export function ChatTimestamp(props: { timestamp: number; metadata?: JSX.Element
 
 type GroupMeta = {
   usageUnavailable?: true;
+  generationTokensPerSecond?: number;
   input: number;
   output: number;
   cacheRead: number;
@@ -172,6 +174,7 @@ export function extractGroupMeta(
   let maxLegacyPromptTokens = 0;
   let hasContextUsage = false;
   let usageUnavailable = false;
+  let generationTokensPerSecond: number | undefined;
 
   for (const { message } of group.messages) {
     // SAFETY: Grouped transcript entries are admitted message objects; the role is checked below.
@@ -182,12 +185,18 @@ export function extractGroupMeta(
     if (typeof m.model === "string" && m.model !== "gateway-injected") {
       model = m.model;
     }
-    if (asNullableRecord(asNullableRecord(m.usage)?.usageReport)?.state === "unavailable") {
+    const usageRecord = asNullableRecord(m.usage);
+    // SAFETY: Gateway display projection validates numeric usage, including the generation rate.
+    const usage = usageRecord as Record<string, number> | null;
+    // The metric belongs to the last call; don't carry a previous step's rate forward.
+    generationTokensPerSecond =
+      group.isStreaming || m.stopReason === "error" || m.stopReason === "aborted"
+        ? undefined
+        : usage?.generationTokensPerSecond;
+    if (asNullableRecord(usageRecord?.usageReport)?.state === "unavailable") {
       usageUnavailable = true;
       continue;
     }
-    // SAFETY: The message producer supplies numeric token counts under these usage field names.
-    const usage = m.usage as Record<string, number> | undefined;
     if (usage) {
       hasUsage = true;
       const callInput = usage.input ?? usage.inputTokens ?? 0;
@@ -199,7 +208,7 @@ export function extractGroupMeta(
       cacheRead += callCacheRead;
       cacheWrite += callCacheWrite;
       // A context marker holds the latest call; the counters may cover a whole multi-call turn.
-      const context = asOptionalRecord(asOptionalRecord(m.usage)?.contextUsage);
+      const context = asOptionalRecord(usageRecord?.contextUsage);
       if (context?.state === "available" && typeof context.promptTokens === "number") {
         hasContextUsage = true;
         maxPromptTokens = Math.max(maxPromptTokens, context.promptTokens);
@@ -228,6 +237,7 @@ export function extractGroupMeta(
   if (usageUnavailable) {
     return {
       usageUnavailable: true,
+      generationTokensPerSecond,
       input: 0,
       output: 0,
       cacheRead: 0,
@@ -248,29 +258,49 @@ export function extractGroupMeta(
       ? Math.min(Math.round((promptTokens / contextWindow) * 100), 100)
       : null;
 
-  return { input, output, cacheRead, cacheWrite, cost, model, contextPercent };
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    cost,
+    model,
+    contextPercent,
+    generationTokensPerSecond,
+  };
 }
 
 const TOKEN_FIELDS = [
   ["input", "↑", "msg-meta__tokens"],
   ["output", "↓", "msg-meta__tokens"],
+  ["generationTokensPerSecond", "", "msg-meta__rate"],
   ["cacheRead", "R", "msg-meta__cache"],
   ["cacheWrite", "W", "msg-meta__cache"],
 ] as const;
 
-function MessageMetadata(props: { meta: GroupMeta | null }) {
+function MessageMetadata(props: { meta: GroupMeta | null; duration: string | undefined }) {
   return (
     <>
+      <Show when={props.duration}>
+        <span class="msg-meta__duration">
+          {t("chat.messages.turnDuration", { duration: props.duration ?? "" })}
+        </span>
+      </Show>
       <Show when={props.meta?.usageUnavailable}>
         <span class="msg-meta__tokens">{t("chat.messages.usageUnavailable")}</span>
       </Show>
       <For each={TOKEN_FIELDS} keyed={(entry) => entry[0]}>
         {(entry) => (
           <Show when={props.meta?.[entry()[0]]}>
-            <span class={entry()[2]}>
-              {entry()[1]}
-              {formatCompactTokenCount(props.meta?.[entry()[0]] ?? 0)}
-            </span>
+            {(value) => (
+              <span class={entry()[2]}>
+                {entry()[0] === "generationTokensPerSecond"
+                  ? t("chat.messages.generationRate", {
+                      rate: formatNumber(value(), { maximumSignificantDigits: 3 }),
+                    })
+                  : entry()[1] + formatCompactTokenCount(value())}
+              </span>
+            )}
           </Show>
         )}
       </For>
@@ -299,21 +329,28 @@ function MessageMetadata(props: { meta: GroupMeta | null }) {
   );
 }
 
-export function MessageMeta(props: { timestamp: number; meta: GroupMeta | null }) {
+export function MessageMeta(props: {
+  timestamp: number;
+  meta: GroupMeta | null;
+  durationMs?: number;
+}) {
+  const duration = createMemo(() => formatDurationCompact(props.durationMs));
   const hasMetadata = () =>
-    props.meta &&
-    Boolean(
-      props.meta.usageUnavailable ||
-      props.meta.input ||
-      props.meta.output ||
-      props.meta.cacheRead ||
-      props.meta.cacheWrite ||
-      props.meta.cost > 0 ||
-      props.meta.contextPercent !== null ||
-      props.meta.model,
-    );
+    duration() ||
+    (props.meta &&
+      Boolean(
+        props.meta.usageUnavailable ||
+        props.meta.generationTokensPerSecond ||
+        props.meta.input ||
+        props.meta.output ||
+        props.meta.cacheRead ||
+        props.meta.cacheWrite ||
+        props.meta.cost > 0 ||
+        props.meta.contextPercent !== null ||
+        props.meta.model,
+      ));
   const metadata = createMemo(() =>
-    hasMetadata() ? [<MessageMetadata meta={props.meta} />] : undefined,
+    hasMetadata() ? [<MessageMetadata meta={props.meta} duration={duration()} />] : undefined,
   );
   return <ChatTimestamp timestamp={props.timestamp} metadata={metadata()} />;
 }

@@ -30,6 +30,7 @@ export type RemoteControlUiHttpRoute =
   | "document"
   | "resource"
   | "assistant-media"
+  | "video-upload"
   | "outgoing-media"
   | "artifact"
   | "board"
@@ -78,6 +79,9 @@ export function resolveRemoteControlUiHttpRoute(
       ? "assistant-media"
       : undefined;
   }
+  if (req.method === "PUT" && relative === "/api/chat/video-upload" && !url.search) {
+    return "video-upload";
+  }
   if (!read) {
     return undefined;
   }
@@ -123,6 +127,7 @@ export function resolveRemoteControlUiHttpRoute(
         "pluginIcon",
         "pluginActivityIcon",
         "pluginThemeArt",
+        "projectIcon",
         "workspaceIcon",
       ] as const
     ).some((route) => parseControlUiResourcePath(route, pathname, basePath).matched)

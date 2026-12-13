@@ -19,8 +19,9 @@ export function createProvisionOwnerFixture(
   const canonical = join(root, "repo");
   const home = join(root, "home");
   const bin = join(root, "bin");
+  // These private fixture ancestors must not inherit a group-writable host umask.
   for (const dir of [canonical, home, bin]) {
-    mkdirSync(dir);
+    mkdirSync(dir, { mode: 0o700 });
   }
   const isolation = createProvisionIsolationFixture(root, canonical);
   const env: NodeJS.ProcessEnv = {
@@ -61,6 +62,7 @@ printf 'HTTP/2.0 200 OK\\r\\n\\r\\n{"login":"fixture"}\\n'
   git(canonical, "config", "core.hooksPath", "/dev/null");
   if (mode === "native") {
     git(canonical, "config", "extensions.worktreeConfig", "true");
+    git(canonical, "config", "--worktree", "core.hooksPath", "/dev/null");
   }
   writeFileSync(join(canonical, ".gitignore"), ".worktrees/\n.local/\n");
   mkdirSync(join(canonical, "src"));

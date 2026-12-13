@@ -7,6 +7,7 @@ import type { RequestClient } from "./internal/rest.js";
 
 export class DiscordSendError extends Error {
   status?: number;
+  discordCode?: number;
 
   constructor(message: string, opts?: Partial<DiscordSendError>) {
     super(message);
@@ -191,6 +192,8 @@ export type DiscordChannelEdit = {
   locked?: boolean;
   autoArchiveDuration?: number;
   availableTags?: DiscordForumTag[];
+  /** Tag IDs to apply to a forum/media thread (Discord `applied_tags`). */
+  appliedTags?: string[];
 };
 
 export type DiscordChannelMove = {

@@ -1,5 +1,5 @@
 import { normalizeInputProvenance } from "../../../sessions/input-provenance.js";
-import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type {
   SessionEntry as SessionManagerEntry,
   SessionMessageEntry,
@@ -103,6 +103,7 @@ export function resolveOrphanRepairPlan(params: {
   if (
     !candidate ||
     !isUserSessionMessageEntry(candidate.messageEntry) ||
+    candidate.messageEntry.message["__openclaw"]?.humanAddressed === true ||
     !params.sessionManager.hasLoadedTranscriptTail(
       candidate.messageEntry.id,
       candidate.messageEntry.parentId,

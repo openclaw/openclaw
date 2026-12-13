@@ -1,19 +1,29 @@
-import { createMemo, createSignal, lazy, Loading, onSettled, Show } from "solid-js";
-import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
+import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
+import {
+  HARNESS_UPDATE_REQUIRED_CODE,
+  type RunFailureCause,
+} from "../../../../../src/shared/run-failure-notice.js";
 import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
-import { providerDisplayLabel } from "../../../components/provider-icon-data.ts";
+import {
+  providerDisplayLabel,
+  type ProviderPresentation,
+} from "../../../components/provider-icon-data.ts";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
+import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
-import type { FailedMessageEditSource } from "../failed-message-edit.ts";
-import { openChatRewindConfirmation } from "./chat-message-confirmation-view.tsx";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
+import { openModelProviderSettings } from "../../model-providers/navigation.ts";
+import { ChatRetryStatus } from "./chat-retry-status.tsx";
+import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
-// Failure facts and continuation stay eager; only this optional action is deferred.
-const ChatFailedMessageEditButton = lazy(() => import("./chat-failed-message-edit-button.tsx"));
+registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 let nextPanelId = 0;
 // A rejected key or billing problem is fixed under Models, not by another attempt.
@@ -35,30 +45,62 @@ function panelPlacement(line: HTMLElement, panel: HTMLElement): "bottom" | "top"
 
 /** One terminal notice, separate from assistant prose and preserved partial output. */
 export function ChatRunFailureNotice(props: {
+  feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   summary: string;
+  summaryAsTitle?: true;
   cause?: RunFailureCause;
+  /** The cause provider's presentation from the chat's model catalog. */
+  presentation?: Pick<ProviderPresentation, "providerName">;
   repeatCount?: number;
   onRetry?: () => void;
-  editSource?: FailedMessageEditSource;
-  onFocusComposer?: () => void;
+  runId?: string;
+  onStartNewSession?: () => void;
+  retryTimer?: ChatThreadProps["retryTimer"];
 }) {
+  const schedule = createMemo(() => {
+    const resetAt = props.cause?.rateLimitResetAt;
+    if (
+      !props.onRetry ||
+      !props.runId ||
+      !props.retryTimer ||
+      resetAt === undefined ||
+      props.cause?.failoverReason !== "rate_limit"
+    ) {
+      return undefined;
+    }
+    const waiting = props.retryTimer.runId === props.runId;
+    return waiting || resetAt > readVisibleTime(1_000)
+      ? {
+          waiting,
+          runId: props.runId,
+          resetAt,
+          time: new Date(resetAt).toLocaleTimeString(undefined, {
+            hour: "numeric",
+            minute: "2-digit",
+          }),
+        }
+      : undefined;
+  });
   const panelId = `chat-run-failure-${++nextPanelId}`;
   const [line, setLine] = createSignal<HTMLElement>();
   const [open, setOpen] = createSignal(false);
   const [placement, setPlacement] = createSignal<"bottom" | "top">("bottom");
   let panel: PopoverHandle | undefined;
   const fixTitle = () => props.cause && FIX_TITLES.get(props.cause.failoverReason!);
-  const title = () =>
-    t(`chat.recovery.${fixTitle() ?? "failedTitle"}`, {
-      provider: providerDisplayLabel(props.cause?.provider ?? ""),
-    });
   const app = useOptionalApplication();
   const openModels = () => (app && fixTitle() ? props.cause?.provider : undefined);
+  const startNewSession = () =>
+    props.cause?.code === HARNESS_UPDATE_REQUIRED_CODE && props.onStartNewSession;
   const detail = createMemo(() => formatWebUiIconErrorText(props.summary).trim());
   const concise = createMemo(() => {
     const firstLine = detail().split(/\r?\n/u)[0] ?? "";
     return firstLine.length <= 240 ? firstLine : undefined;
   });
+  const title = () =>
+    (props.summaryAsTitle ? concise() : undefined) ||
+    t(`chat.recovery.${fixTitle() ?? "failedTitle"}`, {
+      provider: providerDisplayLabel(props.cause?.provider ?? "", props.presentation),
+    });
   // The well always holds the full error, so a one-line error is not repeated above it.
   const lead = createMemo(() => (concise() === detail() ? undefined : concise()));
   const logRef = createScrollStateRef(
@@ -89,11 +131,29 @@ export function ChatRunFailureNotice(props: {
           triggerAriaLabel={null}
           trigger={
             <>
-              <span class="chat-run-failure__icon" aria-hidden="true">
-                <Icon name="circleX" />
+              <span
+                class="chat-run-failure__icon"
+                style={{ color: schedule()?.waiting ? "inherit" : undefined }}
+                aria-hidden="true"
+              >
+                <Icon name={schedule()?.waiting ? "clock" : "circleX"} />
               </span>
-              <span class="chat-run-failure__title">{title()}</span>
-              <Show when={(props.repeatCount ?? 1) > 1}>
+              <span class="chat-run-failure__title">
+                <Show when={schedule()?.waiting} fallback={title()}>
+                  <Show
+                    when={schedule()!.resetAt - readVisibleTime(1_000) <= 60_000}
+                    fallback={t("chat.recovery.tryingAt", { time: schedule()!.time })}
+                  >
+                    <ChatRetryStatus retryAt={schedule()!.resetAt} />
+                  </Show>
+                </Show>
+              </span>
+              <Show when={schedule() && !schedule()!.waiting}>
+                <span class="chat-run-failure__repeat">
+                  · {t("chat.recovery.limitResetsAt", { time: schedule()!.time })}
+                </span>
+              </Show>
+              <Show when={!schedule() && (props.repeatCount ?? 1) > 1}>
                 <span class="chat-run-failure__repeat">
                   · {t("chat.recovery.failedRepeatCount", { count: String(props.repeatCount) })}
                 </span>
@@ -154,39 +214,69 @@ export function ChatRunFailureNotice(props: {
             </span>
           </div>
         </Popover>
-        <Show when={props.editSource}>
-          <Loading fallback={null}>
-            <ChatFailedMessageEditButton
-              source={props.editSource}
-              confirm={openChatRewindConfirmation}
-              onFocusComposer={props.onFocusComposer}
-            />
-          </Loading>
-        </Show>
-        <Show when={openModels()}>
-          {(provider) => (
+        <Switch>
+          <Match when={openModels()}>
+            {(provider) => (
+              <button
+                type="button"
+                class="btn primary btn--sm chat-run-failure__retry"
+                onClick={() => openModelProviderSettings(app, provider())}
+              >
+                {t("chat.recovery.openModels")}
+              </button>
+            )}
+          </Match>
+          <Match when={startNewSession()}>
             <button
               type="button"
               class="btn primary btn--sm chat-run-failure__retry"
-              onClick={() =>
-                app?.navigate("model-providers", {
-                  search: `?provider=${encodeURIComponent(provider())}`,
-                })
-              }
+              onClick={() => props.onStartNewSession?.()}
             >
-              {t("chat.recovery.openModels")}
+              {t("chat.recovery.startNewSession")}
+            </button>
+          </Match>
+          <Match when={props.onRetry && !schedule()?.waiting}>
+            <button
+              type="button"
+              class="btn primary btn--sm chat-run-failure__retry"
+              onClick={() => props.onRetry?.()}
+            >
+              <Icon name="refresh" />
+              {t("chat.recovery.tryAgain")}
+            </button>
+          </Match>
+        </Switch>
+        <Show when={schedule()}>
+          {(scheduled) => (
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost chat-run-failure__retry"
+              title={new Date(scheduled().resetAt).toLocaleString()}
+              onClick={() => {
+                if (scheduled().waiting) {
+                  props.retryTimer?.cancel();
+                } else if (props.onRetry) {
+                  props.retryTimer?.schedule(scheduled().runId, scheduled().resetAt, props.onRetry);
+                }
+              }}
+            >
+              <Show when={!scheduled().waiting}>
+                <Icon name="clock" />
+              </Show>
+              {scheduled().waiting
+                ? t("common.cancel")
+                : t("chat.recovery.tryAt", { time: scheduled().time })}
             </button>
           )}
         </Show>
-        <Show when={props.onRetry}>
-          <button
-            type="button"
-            class={`btn ${openModels() ? "" : "primary "}btn--sm chat-run-failure__retry`}
-            onClick={() => props.onRetry?.()}
-          >
-            <Icon name="refresh" />
-            {t("chat.recovery.tryAgain")}
-          </button>
+        <Show when={props.feedback}>
+          {(feedback) => (
+            <PluginSurface
+              surface="run-failure-feedback"
+              props={feedback()}
+              renderDefault={() => null}
+            />
+          )}
         </Show>
       </div>
     </openclaw-chat-run-failure-notice>

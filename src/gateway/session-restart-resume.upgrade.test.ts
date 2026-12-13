@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
@@ -7,6 +8,7 @@ import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -14,7 +16,7 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { resumeMarkedSessions } from "./session-restart-resume.js";
 
 it.for(["message", "interrupted", "shared-message"] as const)(
-  "recovers v2026.11.2 serialized yield records without new markers (%s)",
+  "refuses source-less v2026.11.2 yields while retaining saved results (%s)",
   (source) =>
     withOpenClawTestState(
       { scenario: "minimal", env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
@@ -32,6 +34,11 @@ it.for(["message", "interrupted", "shared-message"] as const)(
         const target = { agentId, sessionKey: `agent:${agentId}:dashboard:stable-root`, storePath };
         const runId = "stable-root-run";
         const childRunId = "stable-child-run";
+        const completion = {
+          required: true,
+          resultText: "Saved result from the stable child",
+          capturedAt: Date.now(),
+        };
         const session = {
           sessionId: "stable-root",
           lifecycleRevision: "stable-revision",
@@ -86,10 +93,9 @@ it.for(["message", "interrupted", "shared-message"] as const)(
                         },
                     pauseReason: waiting ? "sessions_yield" : undefined,
                     waitForMessage: waiting ? true : undefined,
-                    completion: { required: true },
+                    completion,
                     delivery: {
                       status: "pending",
-                      ...(waiting ? { disposition: "intentional_non_delivery" } : {}),
                     },
                     requesterSettleWake: {
                       status: "pending",
@@ -118,6 +124,7 @@ it.for(["message", "interrupted", "shared-message"] as const)(
           }),
           cancel: () => false,
         });
+        const warn = vi.fn();
         try {
           expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(1);
           expect(subagentRuns.get(childRunId)?.requesterSettleWake).not.toHaveProperty(
@@ -130,15 +137,30 @@ it.for(["message", "interrupted", "shared-message"] as const)(
             await resumeMarkedSessions({
               context: createContext([], () => cfg),
               signal: new AbortController().signal,
-              log: { warn() {} },
+              log: { warn },
             });
           }
-          expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual(
-            source === "interrupted" ? [target.sessionKey] : [],
+          expect(resume).not.toHaveBeenCalled();
+          const retained = subagentRuns.get(childRunId);
+          expect(retained?.requesterOperatorSource).toBeUndefined();
+          expect(retained?.completion).toEqual(completion);
+          expect(retained?.delivery?.status, JSON.stringify(warn.mock.calls)).toBe("discarded");
+          expect(retained?.suppressCompletionDelivery).toBe(true);
+          expect(retained?.requesterSettleWake).toBeUndefined();
+          const events = await loadSessionTranscriptEvents({
+            ...target,
+            sessionId: session.sessionId,
+          });
+          const notices = events.filter(
+            (event) =>
+              isRecord(event) &&
+              event.type === "custom_message" &&
+              event.customType === "openclaw.system-note" &&
+              event.content ===
+                "I did not deliver a background task's result. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           );
-          if (waiting) {
-            expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(session);
-          }
+          expect(notices).toHaveLength(1);
+          expect(JSON.stringify(notices[0])).not.toContain(completion.resultText);
         } finally {
           resume.mockRestore();
           subagentRuns.delete(childRunId);

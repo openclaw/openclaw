@@ -14,6 +14,7 @@ import {
   type GitHubIdentityScope,
   type GitHubOAuthRecord,
 } from "../agents/github-oauth-records.js";
+import { refreshNativeGitHubConfiguration } from "../agents/github-read-identity.js";
 import type { GitHubToolAccount } from "../agents/github-tool-account.js";
 import {
   GitHubAccountMismatchError,
@@ -23,6 +24,8 @@ import {
 } from "../agents/github-tool-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
+import type { GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { subscribeSecretStoreChanges } from "../secrets/store/secret-store-changes.js";
 import {
   registerOpenClawStateDatabaseAsyncResource,
@@ -33,6 +36,18 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 export const REFRESH_SKEW_MS = 10 * 60_000;
 export const MAINTENANCE_INTERVAL_MS = 60_000;
 export const SHUTDOWN_DRAIN_TIMEOUT_MS = 31_000;
+
+export function scheduleGitHubOAuthMaintenance(
+  scope: GatewaySchedulerScope | undefined,
+  atMs: number,
+  run: () => Promise<void>,
+): void {
+  if (scope) {
+    runOutsidePluginRuntimeGenerationScope(() =>
+      scope.schedule({ id: "maintenance:github-oauth", atMs, mode: "earliest", run }),
+    );
+  }
+}
 
 type GitHubOAuthInventory = Awaited<ReturnType<typeof listGitHubAuthorizationRecords>>;
 
@@ -161,6 +176,25 @@ export function configuredOAuthIdentities(config: OpenClawConfig): ConfiguredOAu
     }
     return identities;
   });
+}
+
+/** No native process discovery is needed when every agent selects a managed identity. */
+export async function maintainNativeGitHubConfig(
+  config: OpenClawConfig,
+  nextMaintenanceAtMs: number,
+): Promise<number> {
+  if (
+    config.tools?.github ||
+    !withAgentRosterFactsBatch(config, () =>
+      listAgentIds(config).some(
+        (agentId) => !resolveConfiguredGitHubToolIdentity({ config, agentId, scope: "agent" }),
+      ),
+    )
+  ) {
+    return nextMaintenanceAtMs;
+  }
+  await refreshNativeGitHubConfiguration();
+  return Math.min(nextMaintenanceAtMs, Date.now() + MAINTENANCE_INTERVAL_MS);
 }
 
 export function nextGitHubOAuthMaintenanceAtMs(

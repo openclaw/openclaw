@@ -3,10 +3,25 @@ import OpenClawDiscovery
 import SwiftUI
 
 extension OnboardingView {
+    @discardableResult
+    func beginNodeInvitation() -> Task<Void, Never>? {
+        let task = self.openClawID.begin(.joinNode)
+        if task != nil { self.finishState.connectionCompletion = nil }
+        self.showOpenClawID = true
+        return task
+    }
+
+    func beginOpenClawIDSignIn() {
+        self.openClawID.begin(.connect)
+        self.showOpenClawID = true
+    }
+
     func selectLocalGateway() {
         if state.connectionMode != .local {
             resetGatewayBoundAIState()
         }
+        remoteSetupSelected = false
+        savedBrowserGatewayName = nil
         defaultsToLocalGateway = false
         state.connectionMode = .local
         showRemoteChoices = false
@@ -16,6 +31,8 @@ extension OnboardingView {
 
     func selectUnconfiguredGateway() {
         resetGatewayBoundAIState()
+        remoteSetupSelected = false
+        savedBrowserGatewayName = nil
         defaultsToLocalGateway = false
         state.connectionMode = .unconfigured
         showRemoteChoices = false
@@ -23,8 +40,8 @@ extension OnboardingView {
     }
 
     func handleRemoteSelection() {
-        showRemoteChoices = true
-        showConnectionEditor = true
+        remoteSetupSelected = true
+        savedBrowserGatewayName = nil
     }
 
     func selectRemoteGateway(_: GatewayDiscoveryModel.DiscoveredGateway) {
@@ -33,6 +50,7 @@ extension OnboardingView {
     }
 
     func didSaveRemoteConnection() {
+        self.savedBrowserGatewayName = nil
         self.defaultsToLocalGateway = false
         self.retireGatewayStateForRemoteEndpointEdit()
         self.probeConfiguredGatewayForDashboard()
@@ -46,14 +64,8 @@ extension OnboardingView {
 
     func handleNext() {
         guard canAdvance else { return }
-        let remoteDecision = Self.remoteGatewayAdvanceDecision(
-            connectionMode: state.connectionMode,
-            activePageIndex: activePageIndex,
-            connectionPageIndex: connectionPageIndex,
-            authIssue: remoteAuthIssue,
-            probeState: remoteProbeState,
-            input: remoteGatewayProbeInput)
-        guard remoteDecision.canAdvance else {
+        let remoteDecision = self.findPageAdvanceDecision
+        guard self.activePageIndex != self.findPageIndex || remoteDecision.canAdvance else {
             if remoteDecision.shouldProbe {
                 Task { await self.probeRemoteConnection(advanceOnSuccess: true) }
             }
@@ -68,11 +80,30 @@ extension OnboardingView {
     }
 
     func commitRecommendedConnectionIfNeeded(for pageIndex: Int) {
-        if pageIndex == connectionPageIndex,
-           defaultsToLocalGateway,
+        if pageIndex == welcomePageIndex,
+           defaultsToLocalGateway, !remoteSetupSelected,
            state.connectionMode == .unconfigured
         {
             self.selectLocalGateway()
+        }
+    }
+
+    /// A verified AI connection completes setup: there is no tour or confirmation
+    /// page. OpenClaw ID builds first offer optional reachability for this Mac.
+    func advanceAfterInference() {
+        guard self.activePageIndex != self.reachabilityPageIndex,
+              self.activePageIndex != self.readyPageIndex else { return }
+        if self.state.connectionMode == .local, MacOpenClawIDFeature.isEnabled,
+           let cursor = self.pageOrder.firstIndex(of: self.reachabilityPageIndex)
+        {
+            withAnimation { self.currentPage = cursor }
+            return
+        }
+        // Finish after the connected callback returns: closing the window resets
+        // route-bound AI state that its caller still reads.
+        Task { @MainActor in
+            guard self.aiSetup.connected else { return }
+            self.finish()
         }
     }
 
@@ -83,11 +114,20 @@ extension OnboardingView {
         aiSetup.clearCompletedHandoffIfOwned()
         OnboardingController.markComplete()
         OnboardingController.shared.close()
-        guard openPrimaryDashboard, state.connectionMode != .unconfigured else { return true }
-        // Fresh activation hands off to the dashboard's custodian onboarding, which
-        // owns the remaining first-run steps (memory import, channels, permissions,
-        // hatch). A live-verified pre-existing setup reopens the normal dashboard.
-        dashboardHandoffOpener(aiSetup.verifiedExistingInference ? .dashboard : .custodianOnboarding)
+        guard openPrimaryDashboard, finishState.connectionCompletion == nil,
+              state.connectionMode != .unconfigured else { return true }
+        // The verified completion owns its destination: a fresh primary model opens
+        // the agent chat, a utility-only model opens OpenClaw help, and a verified
+        // pre-existing setup reopens the normal dashboard. Optional setup (channels,
+        // memory import, permissions) stays available from Settings.
+        let handoff: OnboardingDashboardHandoff = if primaryIsJoinedClaw {
+            .dashboard
+        } else if case let .connected(handoff) = aiSetup.phase {
+            handoff
+        } else {
+            .custodianOnboarding
+        }
+        dashboardHandoffOpener(handoff)
         return true
     }
 }

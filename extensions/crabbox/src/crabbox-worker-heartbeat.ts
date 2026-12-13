@@ -1,4 +1,4 @@
-import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
+import { withCommandProcessScope, type SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import {
   crabboxCommandError,
   runCrabboxCommandWithCoordinatorRetry,
@@ -33,6 +33,30 @@ function providerDoesNotSupportHeartbeat(result: SpawnResult): boolean {
     result.code === 2 &&
     /\bprovider=\S+ does not support lease heartbeat\b/iu.test(output)
   );
+}
+
+function coordinatorEndedHeartbeat(result: SpawnResult, leaseId: string): boolean {
+  if (result.termination !== "exit" || result.code === 0) {
+    return false;
+  }
+  const prefix = `coordinator POST /v1/leases/${leaseId}/heartbeat: http 409: `;
+  const diagnostic = result.stderr.trim();
+  if (!diagnostic.startsWith(prefix)) {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(diagnostic.slice(prefix.length));
+    return (
+      typeof response === "object" &&
+      response !== null &&
+      "error" in response &&
+      typeof response.error === "string" &&
+      // Cleanup has already claimed the lease; heartbeat cannot cancel it.
+      ["lease_ended", "lease_expired", "cleanup_in_progress"].includes(response.error)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function createCrabboxHeartbeatManager(dependencies: { warn: (message: string) => void }) {
@@ -70,14 +94,33 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
     }
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
-      entry.pending = heartbeat(entry);
+      // Join physical command cleanup before retrying, without giving the next timer a closed scope.
+      entry.pending = withCommandProcessScope(() => heartbeat(entry)).then((retry) => {
+        if (retry === "ended") {
+          if (isCurrent(entry)) {
+            entries.delete(entry.id);
+          }
+        } else if (retry) {
+          schedule(entry);
+        }
+      });
+      void entry.pending.catch((error: unknown) => {
+        if (isCurrent(entry)) {
+          entry.failureWarned = true;
+          warn(
+            entry,
+            error instanceof Error ? error.message : "Crabbox heartbeat cleanup failed",
+            false,
+          );
+        }
+      });
     }, delayMs);
     entry.timer.unref?.();
   };
 
-  const heartbeat = async (entry: HeartbeatEntry): Promise<void> => {
+  const heartbeat = async (entry: HeartbeatEntry): Promise<boolean | "ended"> => {
     if (!isCurrent(entry)) {
-      return;
+      return false;
     }
     let result: SpawnResult;
     const startedAt = Date.now();
@@ -103,11 +146,10 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
         entry.failureWarned = true;
         warn(entry, error instanceof Error ? error.message : "Crabbox heartbeat failed");
       }
-      schedule(entry);
-      return;
+      return true;
     }
     if (!isCurrent(entry)) {
-      return;
+      return false;
     }
     if (result.termination === "exit" && result.code === 0) {
       try {
@@ -130,12 +172,16 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
           );
         }
         entry.failureWarned = true;
-        schedule(entry);
-        return;
+        return true;
       }
       entry.failureWarned = false;
-      schedule(entry);
-      return;
+      return true;
+    }
+    if (coordinatorEndedHeartbeat(result, entry.id)) {
+      dependencies.warn(
+        `Crabbox worker lease ${entry.id} can no longer be renewed. OpenClaw stopped its heartbeat. Start a new cloud session if you still need a device. ${crabboxCommandError("heartbeat", result).message}`,
+      );
+      return "ended";
     }
     if (providerDoesNotSupportHeartbeat(result)) {
       warn(
@@ -143,14 +189,14 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
         `Crabbox provider ${entry.provider} does not support heartbeat for worker lease ${entry.id}`,
         false,
       );
-      return;
+      return false;
     }
     if (!entry.failureWarned) {
       entry.failureWarned = true;
       const message = crabboxCommandError("heartbeat", result).message;
       warn(entry, message.replace("(timeout)", `(timeout after ${Date.now() - startedAt} ms)`));
     }
-    schedule(entry);
+    return true;
   };
 
   const stop = async (leaseId: string): Promise<void> => {

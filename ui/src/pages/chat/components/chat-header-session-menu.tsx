@@ -28,7 +28,10 @@ import type {
   HeaderMenuAction,
   HeaderMenuActionKind,
 } from "../chat-pane-session-menu-contract.ts";
-import type { HeaderSessionMenuMobileHost } from "./chat-header-session-menu-mobile.tsx";
+import type {
+  HeaderMenuPresentationActions,
+  HeaderSessionMenuMobileHost,
+} from "./chat-header-session-menu-mobile.tsx";
 import type { HeaderMenuSessionAction, HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { ChatSessionSharingProps } from "./chat-session-sharing-shared.tsx";
 
@@ -37,8 +40,6 @@ registerEnglishCatalog(registerChatSessionEnglish);
 const Content = lazy(() => import("./chat-header-session-menu-content.tsx"), {
   export: "ChatHeaderSessionMenuContent",
 });
-
-export type { HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 
 export type CompactMenuView = CompactSessionMenuView | "sharing" | "view" | "versions";
 /** Desktop conversation versions; mobile lists them in Details instead. */
@@ -66,14 +67,14 @@ export type HeaderMenuProps = {
     UiSettings,
     | "chatShowThinking"
     | "chatShowToolCalls"
+    | "chatInlineCommands"
     | "chatPersistCommentary"
     | "chatBubbleSessionKeys"
     | "chatBubbleDisabledSessionKeys"
   >;
   sessionActions: HeaderMenuSessionAction[];
-  composeSessionActions?: (nativeActions: HeaderMenuSessionAction[]) => HeaderMenuSessionAction[];
+  readPresentationActions?: () => HeaderMenuPresentationActions;
   viewActions?: HeaderMenuQuickAction[];
-  viewContent?: JSX.Element;
   versions?: HeaderMenuVersions;
   boardWidgetMenu?: BoardWidgetPageMenu;
   sharing: ChatSessionSharingProps | null;
@@ -243,7 +244,7 @@ function ChatHeaderSessionMenuShell(
       panelClass="chat-header-session-menu__panel"
       placement="bottom-end"
       label={label()}
-      triggerClass={[iconButtonClass(), "chat-header-session-menu__trigger"]}
+      triggerClass={[iconButtonClass({ size: 28 }), "chat-header-session-menu__trigger"]}
       trigger={<Icon name="moreHorizontal" />}
       items={items}
       onSelect={(item, event) => handlers?.select(item, event)}
@@ -298,11 +299,10 @@ export const ChatHeaderSessionMenu = defineSolidBridge<HeaderMenuProps, HeaderMe
         default: { chatShowThinking: false, chatShowToolCalls: false },
         attribute: false,
       },
-      viewContent: { default: undefined, attribute: false },
       versions: { default: undefined, attribute: false },
       viewActions: { default: undefined, attribute: false },
       sessionActions: { default: [], attribute: false },
-      composeSessionActions: { default: undefined, attribute: false },
+      readPresentationActions: { default: undefined, attribute: false },
       boardWidgetMenu: { default: undefined, attribute: false },
       sharing: { default: null, attribute: false },
       groups: { default: [], attribute: false },

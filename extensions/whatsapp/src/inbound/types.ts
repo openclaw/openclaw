@@ -45,14 +45,23 @@ export type ActiveWebListener = {
   close?: () => Promise<void>;
 };
 
-export type WhatsAppStructuredContactContext = {
-  kind: "contact" | "contacts";
-  total: number;
-  contacts: Array<{
-    name?: string;
-    phones?: string[];
-  }>;
+export type { WhatsAppStructuredContactContext } from "../vcard.js";
+
+export type WhatsAppGroupText = {
+  id?: string;
+  timestamp?: number;
+  body: string;
+  structuredContext?: WebInboundCallbackMessage["payload"]["channelStructuredContext"];
 };
+
+export function groupText(payload: WebInboundCallbackMessage["payload"], body = payload.body) {
+  return {
+    body,
+    structuredContext: payload.channelStructuredContext?.filter(
+      (entry) => entry.type === "contact" || entry.type === "contacts",
+    ),
+  };
+}
 
 export type WebInboundCallbackMessage = {
   admission: WhatsAppInboundAdmission;
@@ -60,6 +69,7 @@ export type WebInboundCallbackMessage = {
     id?: string;
     timestamp?: number;
     isBatched?: boolean;
+    isEdit?: boolean;
   };
   payload: {
     body: string;
@@ -111,6 +121,8 @@ export type WebInboundCallbackMessage = {
     };
   };
   group?: {
+    batchedMessages?: WhatsAppGroupText[];
+    mentionText?: string;
     subject?: string;
     participants?: string[];
     mentions?: {

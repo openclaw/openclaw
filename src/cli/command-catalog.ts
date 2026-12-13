@@ -45,6 +45,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
         options?.reset === true || hasFlag(argv, "--reset") ? "defer" : "skip",
       loadPlugins: "never",
       ensureCliPath: false,
+      networkProxy: ({ argv }) => (hasCliOption(argv, "--terminal-path") ? "bypass" : "default"),
     },
   },
   {
@@ -91,6 +92,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   // The message runner selects config preparation from the action's execution mode.
   { commandPath: ["message"], policy: { configGuard: "defer", loadPlugins: "never" } },
   { commandPath: ["docs"], policy: { configGuard: "skip" } },
+  { commandPath: ["tools", "usage"], policy: PASSIVE_STARTUP_POLICY },
   // Destructive maintenance owns a validity-aware, non-observing config read.
   // Startup migrations would mutate the SQLite state these commands may refuse to remove.
   { commandPath: ["reset"], policy: { configGuard: "skip" } },
@@ -148,6 +150,11 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { loadPlugins: "never" },
   })),
+  {
+    commandPath: ["agents", "render-blobster"],
+    exact: true,
+    policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
+  },
   {
     commandPath: ["configure"],
     policy: { configGuard: "skip", stateStoreGuard: "run", loadPlugins: "never" },
@@ -343,8 +350,8 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     },
     route: { id: "models-status" },
   },
-  // These unregistered roots are reserved so plugin registration cannot claim them;
-  // the catalog entries preserve their startup policy.
+  // The unregistered legacy root stays reserved so plugin registration cannot claim it.
+  // The built-in tools root shares its policy so stray Gateway RPC names fail fast.
   ...["tool", "tools"].map((command): CliCommandCatalogEntry => ({
     commandPath: [command],
     policy: { loadPlugins: "never", ensureCliPath: false, networkProxy: "bypass" },
@@ -529,7 +536,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   { commandPath: ["uninstall"], policy: { networkProxy: "bypass" } },
   // Update commands retain their own config, state, and protocol admission boundaries.
-  ...["migrate", "restore", "finish"].map((action): CliCommandCatalogEntry => ({
+  ...["migrate", "restore", "finish", "publish-app"].map((action): CliCommandCatalogEntry => ({
     commandPath: ["update", action],
     exact: true,
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true, ownsProtocolStdout: true },
@@ -645,6 +652,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
     }),
   ),
+  { commandPath: ["skills", "lint"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["skills", "install"], exact: true },
   {
     commandPath: ["skills", "search"],

@@ -10,9 +10,11 @@ import {
   resolveCronDeliveryDefaultsScope,
   resolveCronDeliveryMode,
 } from "../cron/delivery-defaults.js";
-import { hasExplicitCronDeliveryTarget } from "../cron/delivery-target-validation.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
-import { normalizeDirectCronDeliveryPayloads } from "../cron/isolated-agent/delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "../cron/isolated-agent/delivery-payload-normalization.js";
 import {
   resolveDeliveryTarget,
   requiresExternalCronDelivery,
@@ -31,7 +33,6 @@ import type {
 } from "../cron/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { getChildLogger } from "../logging.js";
-import { toAgentStoreSessionKey } from "../routing/session-key.js";
 
 export function pickDefined<T extends Record<string, unknown>>(
   obj: T,
@@ -50,6 +51,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   job: CronStoredJob;
   text?: string;
+  runSessionKey?: string;
   suppressionReason?: NormalizeReplySkipReason;
   diagnostics?: CronRunDiagnostics;
   runStartedAtMs?: number;
@@ -130,7 +132,9 @@ export async function finalizeCronCompletionAnnouncement(params: {
     if (!resolved.ok && requiresExternalCronDelivery(plan, resolved)) {
       throw resolved.error;
     }
-    const conversation = resolved.ok ? undefined : params.job.sourceConversation;
+    // Automations reach their creating conversation by key, through edits and resets.
+    const source = params.job.sourceConversation;
+    const conversation = resolved.ok || !source ? undefined : { sessionKey: source.sessionKey };
     if ((conversation || resolved.ok) && params.runStartedAtMs === undefined) {
       throw new Error("cron result is missing its occurrence start time");
     }
@@ -143,19 +147,9 @@ export async function finalizeCronCompletionAnnouncement(params: {
         cfg,
         agentId,
         jobId: params.job.id,
-        target: resolved,
+        jobName: params.job.name,
+        target: { ...resolved, sessionKey: params.runSessionKey },
         transcriptRoute: resolved.sessionRoute,
-        transcriptExpectedGeneration:
-          params.job.sourceConversation &&
-          !hasExplicitCronDeliveryTarget(plan) &&
-          resolved.sessionRoute?.sessionKey ===
-            toAgentStoreSessionKey({
-              agentId,
-              requestKey: params.job.sourceConversation.sessionKey,
-              mainKey: cfg.session?.mainKey,
-            })
-            ? params.job.sourceConversation
-            : undefined,
         onTranscriptDiagnostic: (message) => {
           diagnostics = mergeCronRunDiagnostics(
             diagnostics,
@@ -175,8 +169,8 @@ export async function finalizeCronCompletionAnnouncement(params: {
               },
             }),
         onDeliveryReceipt: (receipt) => (delivery.receipts ??= []).push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (result.status !== "sent") {
@@ -200,6 +194,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         }
         return finish(true);
       }
+      diagnostics = mergeCronRunDiagnostics(diagnostics, result.diagnostics);
       deliveryState.status = "delivered";
       deliveryState.delivered = true;
       return finish(true);
@@ -211,7 +206,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         jobId: params.job.id,
         runStartedAt: params.runStartedAtMs,
         conversation,
-        payloads: normalized.payload,
+        payloads: labelCronDeliveryPayloads(normalized.payload, params.job),
         signal: abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });

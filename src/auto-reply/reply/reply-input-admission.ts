@@ -3,17 +3,25 @@ import { patchSessionEntryTarget } from "../../config/sessions/session-accessor.
 import type { SessionEntryTargetPatchScope } from "../../config/sessions/session-accessor.types.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
+import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
+import { captureMemoryImportStart } from "../../gateway/operator-run-recovery-source.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
-import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import {
+  assertAgentRunLifecycleGenerationCurrent,
+  getAgentEventLifecycleGeneration,
+} from "../../infra/agent-events.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import {
   bindSessionControllerSourceTurnId,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { getRpcSourceForSignal } from "../../sessions/session-controller.rpc-sources.js";
 import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import type { RunReplyAgentParams } from "./agent-runner-core.js";
@@ -26,10 +34,11 @@ export type PendingReplyDelivery = {
   text: string;
 };
 
-/** Transfers ordinary accepted input into its admitted session, without restart checkpoints. */
+/** Transfers accepted input and its running identity in one transcript transaction. */
 export function createReplyInputAdmission(params: {
   followupRun: RunReplyAgentParams["followupRun"];
   replyOperation: ReplyOperation;
+  runId: string;
   sessionKey?: string;
   storePath?: string;
   sourceTurnId?: string;
@@ -42,7 +51,6 @@ export function createReplyInputAdmission(params: {
     if (replyOperation.lifecycleGeneration) {
       assertAgentRunLifecycleGenerationCurrent(replyOperation.lifecycleGeneration);
     }
-    followupRun.operatorAuthority?.assertCurrent();
   };
   const bindSource = () => {
     assertCurrent();
@@ -85,8 +93,14 @@ export function createReplyInputAdmission(params: {
         bindSource();
         return;
       }
+      const deferToBeforeAgentRun = getGlobalHookRunner()?.hasHooks("before_agent_run") === true;
+      if (deferToBeforeAgentRun) {
+        bindDeferredUserTurnAdmission(recorder);
+      }
       if (!sessionKey || !storePath) {
-        await recorder.persistApproved();
+        if (!deferToBeforeAgentRun) {
+          await recorder.persistApproved();
+        }
         bindSource();
         return;
       }
@@ -98,32 +112,80 @@ export function createReplyInputAdmission(params: {
         readEntry: read,
         assertCurrent,
       });
-      // Remote placement and staged system events are consumed by the runtime writer.
+      const input = followupRun.controllerInput;
+      const selection = followupRun.run.toolBindings?.knowledge_scribe;
+      const memoryImportStart =
+        selection !== undefined &&
+        ((input?.protocolRunId &&
+          getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
+            "chat-send") ||
+          (followupRun.run.internalEventExecution?.requiredQueuedStartScope === "operator.write" &&
+            followupRun.run.inputProvenance?.sourceTool === "restart"))
+          ? captureMemoryImportStart(
+              params.runId,
+              selection,
+              followupRun.operatorAuthority,
+              followupRun.originatingChannel,
+            )
+          : undefined;
       if (
         !stagedWorkerInput &&
         recorder &&
         !recorder.hasPersisted() &&
         !(
+          !memoryImportStart &&
           followupRun.run.inputProvenance?.kind === "internal_system" &&
           recorder.getPendingInputMessage?.()
         )
       ) {
+        const admissionTarget = {
+          agentId: followupRun.run.agentId,
+          sessionId: entry.sessionId,
+          sessionKey,
+          sessionEntry: entry,
+          storePath: target?.readSource?.path ?? target?.storePath ?? storePath,
+          cwd: followupRun.run.workspaceDir,
+          config: followupRun.run.config,
+        };
+        const sessionLifecyclePatch = {
+          ...derivePersistedSessionLifecyclePatch({
+            entry,
+            currentLifecycleGeneration:
+              replyOperation.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
+            event: {
+              runId: params.runId,
+              ts: Date.now(),
+              data: { phase: "start", startedAt: replyOperation.startedAtMs },
+            },
+          }),
+          activeWriterRunId: params.runId,
+          ...memoryImportStart,
+        };
         bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
-        const persisted = await recorder.persistApproved({
-          target: {
-            agentId: followupRun.run.agentId,
-            sessionId: entry.sessionId,
-            sessionKey,
-            sessionEntry: entry,
-            storePath: target?.readSource?.path ?? target?.storePath ?? storePath,
-            cwd: followupRun.run.workspaceDir,
-            config: followupRun.run.config,
-          },
-          expectedSessionId: entry.sessionId,
-          expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
-        });
-        if (persisted?.sessionEntry) {
-          params.setEntry(persisted.sessionEntry);
+        if (deferToBeforeAgentRun) {
+          // Keep pending input custody as the sole recovery owner until before_agent_run
+          // resolves; on approval, commit the transcript and lifecycle/writer handoff together.
+          bindDeferredUserTurnAdmission(recorder, {
+            target: admissionTarget,
+            sessionLifecyclePatch,
+            onPersisted: (persistedEntry) => params.setEntry(persistedEntry),
+          });
+        } else {
+          const persisted = await recorder.persistApproved({
+            target: admissionTarget,
+            expectedSessionId: entry.sessionId,
+            expectedSessionState: buildSessionTranscriptTurnExpectedState(entry),
+            // Consuming queued custody must not precede the durable run fact used
+            // by restart recovery, even if execution dies before source adoption.
+            // Like fresh chat input, this run also takes the writer claim here:
+            // runtimes that do not claim it themselves (such as Claude CLI) would
+            // otherwise leave the previous run's claim in place, and Stop would
+            // refuse to save this run's partial reply.
+            sessionLifecyclePatch,
+          });
+          if (persisted?.sessionEntry) {
+            params.setEntry(persisted.sessionEntry);
+          }
         }
       }
       bindSource();

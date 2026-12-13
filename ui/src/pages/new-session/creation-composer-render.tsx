@@ -67,7 +67,7 @@ export function CreationComposer(props: {
             modelCatalog: [],
             modelSwitching: false,
             sessions: null,
-            assistantName: "",
+            assistantName: composer.assistantName,
             sendShortcut: context.theme?.settings.chatSendShortcut,
             uploadConfig: context.config,
             attachmentLimits: resolveChatAttachmentLimits(context.gateway.snapshot.hello?.policy),
@@ -93,9 +93,14 @@ export function CreationComposer(props: {
           };
         });
         const questions = createComposerQuestions("creation-" + composer.id, prepared);
+        const setupStatus = () => owner()?.read().setupStatus;
         const error = () => {
           owner()?.read();
-          return composer.error;
+          return composer.error ?? composer.recovery?.error;
+        };
+        const errorAction = () => {
+          owner()?.read();
+          return composer.recovery;
         };
         return (
           <section
@@ -103,8 +108,43 @@ export function CreationComposer(props: {
             class="creation-composer"
             aria-label={t("newSession.followUps")}
           >
+            <Show when={setupStatus()}>
+              {(status) => (
+                <InlineAlert
+                  tone="info"
+                  action={
+                    <Show when={status().check}>
+                      <button
+                        type="button"
+                        class="btn btn--sm"
+                        onClick={() => status().check?.read()}
+                      >
+                        {status().check?.label}
+                      </button>
+                    </Show>
+                  }
+                >
+                  {status().message}
+                </InlineAlert>
+              )}
+            </Show>
             <Show when={error()}>
-              <InlineAlert tone="danger" role="alert">
+              <InlineAlert
+                tone="danger"
+                role="alert"
+                action={
+                  <Show when={errorAction()}>
+                    <button
+                      type="button"
+                      class="btn btn--sm"
+                      disabled={errorAction()?.pending}
+                      onClick={() => errorAction()?.retry()}
+                    >
+                      {errorAction()?.label}
+                    </button>
+                  </Show>
+                }
+              >
                 {error()}
               </InlineAlert>
             </Show>

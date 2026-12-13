@@ -119,6 +119,7 @@ describe("Codex terminal dynamic-tool release", () => {
     const resources = {
       prompt: {
         context: {
+          attemptTools: { toolState: { yieldDetected: true } },
           runtime: {
             connection: {
               params: { timeoutMs: 60_000 },
@@ -280,6 +281,35 @@ describe("Codex terminal dynamic-tool release", () => {
       );
       expect(harness.resolveCompletion).toHaveBeenCalledOnce();
       expect(harness.sourceReplies).toEqual([]);
+    },
+  );
+
+  it.each(["yield", "read"] as const)(
+    "ends an accepted yield after a sibling read when %s finishes first",
+    async (first) => {
+      await using harness = createTerminalReleaseHarness({ yieldDetected: true });
+      const results = {
+        yield: terminalYieldResult(true),
+        read: dynamicToolResult("read", { success: true }),
+      };
+      await harness.observeResponse([results.yield.call.callId, results.read.call.callId]);
+      for (const result of Object.values(results)) {
+        harness.pendingOpenClawDynamicToolCompletionIds.add(result.call.callId);
+      }
+      for (const name of [first, first === "yield" ? "read" : "yield"] as const) {
+        const result = results[name];
+        harness.pendingOpenClawDynamicToolCompletionIds.delete(result.call.callId);
+        harness.controller.recordDynamicToolResult(result);
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+        expect(harness.state.completed).toBe(name !== first);
+      }
+      expect(harness.request).toHaveBeenCalledWith(
+        "turn/interrupt",
+        { threadId: "thread-1", turnId: "turn-1" },
+        expect.anything(),
+      );
+      expect(harness.request).toHaveBeenCalledOnce();
     },
   );
 

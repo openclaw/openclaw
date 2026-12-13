@@ -1,9 +1,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startChatSendDiagnostics } from "../../gateway/server-methods/chat-send-diagnostics.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import { withWorktreePreparationTiming } from "../worktrees/preparation-timing.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import {
   prepareSandboxDependencyTemplate,
@@ -101,7 +104,62 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function prepare(config = cfg, signal?: AbortSignal, rollbackGuard = vi.fn()) {
+it("shares the dependency template across agents with identical builder settings", async () => {
+  const sandbox = { docker: { image: "fixture:mutable" } };
+  const config = { agents: { entries: { builder: { sandbox }, reviewer: { sandbox } } } };
+  const options = { assertCurrent: () => {} };
+  const builder = await resolveSandboxDependencyTemplateIdentity(
+    resolveSandboxConfigForAgent(config, "builder"),
+    options,
+  );
+  const reviewer = await resolveSandboxDependencyTemplateIdentity(
+    resolveSandboxConfigForAgent(config, "reviewer"),
+    options,
+  );
+  expect(builder?.image).toBe(image);
+  expect(reviewer?.key).toBe(builder?.key);
+});
+
+it("changes dependency identity when a mutable image is rebuilt or the engine target changes", async () => {
+  const config = { ...cfg, backend: "podman" };
+  const target = { key: "first", globalArgs: ["--url", "unix:///first.sock"] };
+  vi.mocked(resolvePodmanSandboxRuntimeInfo).mockResolvedValue({
+    machine: false,
+    rootless: true,
+    version: "5.7.0",
+    target,
+  });
+  vi.mocked(bindPodmanSandboxEngine).mockImplementation((selected) => ({
+    id: "podman",
+    command: "podman",
+    displayName: "Podman",
+    globalArgs: selected.globalArgs,
+  }));
+  const options = { assertCurrent: () => {} };
+  const first = await resolveSandboxDependencyTemplateIdentity(config, options);
+  const rebuilt = `sha256:${"c".repeat(64)}`;
+  mocks.exec.mockResolvedValue({ code: 0, stdout: rebuilt, stderr: "" });
+  const second = await resolveSandboxDependencyTemplateIdentity(config, options);
+  expect(first?.image).toBe(image);
+  expect(second?.image).toBe(rebuilt);
+  expect(second?.key).not.toBe(first?.key);
+  vi.mocked(resolvePodmanSandboxRuntimeInfo).mockResolvedValue({
+    machine: false,
+    rootless: true,
+    version: "5.7.0",
+    target: { key: "second", globalArgs: ["--url", "unix:///second.sock"] },
+  });
+  const third = await resolveSandboxDependencyTemplateIdentity(config, options);
+  expect(third?.key).not.toBe(second?.key);
+  expect(mocks.exec.mock.lastCall?.[0].globalArgs).toEqual(["--url", "unix:///second.sock"]);
+});
+
+async function prepare(
+  config = cfg,
+  signal?: AbortSignal,
+  rollbackGuard = vi.fn(),
+  idleIoPriority?: boolean,
+) {
   const identity = await resolveSandboxDependencyTemplateIdentity(config, {
     assertCurrent: () => {},
   });
@@ -116,6 +174,7 @@ async function prepare(config = cfg, signal?: AbortSignal, rollbackGuard = vi.fn
           cfg: config,
           scopeKey: "fixture",
           identity: identity!,
+          idleIoPriority,
           signal,
           assertCurrent: () => {},
           rollbackGuard,
@@ -137,7 +196,17 @@ it.each([undefined, "PNPM_CONFIG_STORE_DIR", "npm_config_store_dir"])(
             ...cfg,
             docker: { ...cfg.docker, env: { ...cfg.docker.env, [key]: storeDir } },
           };
-    expect(await prepare(config)).toEqual({ installed: true });
+    const spans = new Map<string, number>();
+    const prepared = await withDiagnosticsTimelineObserver(
+      (name, _attributes, duration) => {
+        if (duration !== undefined) {
+          spans.set(name, duration);
+        }
+      },
+      () => withWorktreePreparationTiming("managed", () => prepare(config)),
+    );
+    expect(prepared).toEqual({ installed: true });
+    expect(spans.get("worktree.managed.templateRetire")).toEqual(expect.any(Number));
     const admitted = mocks.ensure.mock.calls[0]![0];
     expect(admitted.cfg.docker).toMatchObject({
       image,
@@ -272,13 +341,69 @@ it.each(["stdout", "stderr"] as const)(
   },
 );
 
-it("uses offline installation without skipping source lifecycle scripts", async () => {
-  const offlineCfg = { ...cfg, docker: { ...cfg.docker, network: "none" } };
-  await prepare(offlineCfg);
-  expect(mocks.exec.mock.calls.find(([, args]) => args[0] === "exec")?.[1]).toContain(
-    'exec pnpm install --offline --frozen-lockfile --config.optimistic-repeat-install=false --store-dir "$PNPM_CONFIG_STORE_DIR"',
-  );
-});
+it.each(["ENOSPC", "No space left on device", "No space left\n      on device (os error 28)"])(
+  "fails preparation on %s instead of publishing a partial install or source-only success",
+  async (failure) => {
+    mocks.exec.mockImplementation(async (_engine, args: string[]) => ({
+      code: args[0] === "exec" ? 1 : 0,
+      stdout: args[0] === "image" ? image : containerId,
+      stderr: args[0] === "exec" ? `${failure}\n${"progress\n".repeat(400)}` : "",
+    }));
+    await expect(prepare()).rejects.toThrow(
+      /Sandbox dependency installation ran out of space.*PNPM_CONFIG_STORE_DIR/u,
+    );
+    expect(mocks.retire).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([false, true])(
+  "installs offline with lifecycle scripts at the requested IO priority (idle=%s)",
+  async (idle) => {
+    const offlineCfg = { ...cfg, docker: { ...cfg.docker, network: "none" } };
+    await prepare(offlineCfg, undefined, undefined, idle);
+    const command = mocks.exec.mock.calls.find(([, args]) => args[0] === "exec")?.[1].at(-1);
+    expect(command).toContain(
+      'pnpm install --offline --frozen-lockfile --config.optimistic-repeat-install=false --store-dir "$PNPM_CONFIG_STORE_DIR"',
+    );
+    expect(command?.includes("ionice -c 3")).toBe(idle);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "runs the background install when the image lacks ionice",
+  async () => {
+    const bin = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-install-priority-"));
+    try {
+      await fs.writeFile(path.join(bin, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', {
+        mode: 0o700,
+      });
+      let installOutput = "";
+      mocks.exec.mockImplementation(async (_engine, args: string[]) => {
+        if (args[0] !== "exec") {
+          return { code: 0, stdout: args[0] === "image" ? image : containerId, stderr: "" };
+        }
+        const shell = spawnSync("/bin/sh", ["-c", args.at(-1)!], {
+          encoding: "utf8",
+          env: { PATH: bin, PNPM_CONFIG_STORE_DIR: "/store" },
+        });
+        installOutput = shell.stdout;
+        return { code: shell.status, stdout: shell.stdout, stderr: shell.stderr };
+      });
+      await expect(prepare(cfg, undefined, undefined, true)).resolves.toEqual({ installed: true });
+      expect(installOutput.split("\n")).toEqual([
+        "install",
+        "--frozen-lockfile",
+        "--config.optimistic-repeat-install=false",
+        "--store-dir",
+        "/store",
+        "",
+      ]);
+      expect(mocks.retire).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(bin, { recursive: true, force: true });
+    }
+  },
+);
 
 it("settles cancellation through independent cleanup authority", async () => {
   const controller = new AbortController();

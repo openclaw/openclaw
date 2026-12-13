@@ -76,8 +76,9 @@ async function mountCatalog(
     request,
     preview: () =>
       mounted.container.querySelector(".agent-tools-group__preview .mono")?.textContent?.trim(),
-    setPanel(nextPanel: AgentsPanel) {
-      page.setRouteData(route(nextPanel));
+    setPanel(nextPanel: AgentsPanel, hash = "") {
+      const data = route(nextPanel);
+      page.setRouteData({ ...data, location: { ...data.location, hash } });
     },
     catalogCalls: () => request.mock.calls.filter(([method]) => method === "tools.catalog"),
   };
@@ -108,7 +109,7 @@ describe("Agents tools catalog read", () => {
     expect(
       view.container.querySelector('.settings-loading-skeleton[aria-busy="true"]'),
     ).not.toBeNull();
-    expect(profileButton()?.disabled).toBe(true);
+    await waitForSolid(() => expect(profileButton()?.disabled).toBe(true));
     const identityHost = view.container.querySelector("openclaw-github-identity");
     expect(identityHost).not.toBeNull();
 
@@ -166,6 +167,32 @@ describe("Agents tools catalog read", () => {
     view.setPanel("files");
     view.setPanel("tools");
     await waitForSolid(() => expect(view.catalogCalls()).toHaveLength(2));
+  });
+
+  it("reveals the linked tool once its group arrives without opening unrelated groups", async () => {
+    const catalog = deferred<ToolsCatalogResult>();
+    const view = await mountCatalog(() => catalog.promise);
+    view.setPanel("tools", "#agent-tool-read");
+    await waitForSolid(() => expect(view.catalogCalls()).toHaveLength(1));
+    expect(view.container.querySelector(".agent-tools-group")).toBeNull();
+    const result = createReadToolCatalog();
+    result.groups.push({ ...result.groups[0]!, id: "other", label: "Other", tools: [] });
+    catalog.resolve(result);
+    await waitForSolid(() => {
+      expect(view.container.querySelectorAll(".agent-tools-group[open]")).toHaveLength(1);
+      expect(document.activeElement).toBe(
+        view.container.querySelector("#agent-tool-read[open] > summary"),
+      );
+    });
+    const summary = view.container.querySelector<HTMLElement>("#agent-tool-read > summary")!;
+    summary.click();
+    view.setPanel("tools", "#agent-tool-missing");
+    emitGatewaySnapshot(view.currentGateway, snapshot(view.client));
+    await waitForSolid(() =>
+      expect(view.container.querySelector(".agent-tool-card[open]")).toBeNull(),
+    );
+    expect(view.catalogCalls()).toHaveLength(1);
+    expect(view.request.mock.calls.some(([method]) => method === "config.set")).toBe(false);
   });
 
   it("retains a successful catalog across a same-client reconnect", async () => {

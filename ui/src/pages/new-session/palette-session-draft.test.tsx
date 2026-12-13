@@ -242,7 +242,7 @@ describe("PaletteSessionDraft", () => {
     await select("local", "registered");
     await select("runtime:agentsapi");
     expect(setting(host, "workspace")?.textContent).toContain("Hosted workspace");
-    expect(setting(host, "workspace")?.textContent).toContain("OpenAI (Agents API)");
+    expect(setting(host, "workspace")?.getAttribute("aria-label")).toContain("OpenAI (Agents API)");
     expect(setting(host, "worktree")).toBeNull();
     await select("local", "registered");
     expect(setting(host, "workspace")?.textContent).toContain("Local project");
@@ -410,7 +410,7 @@ describe("PaletteSessionDraft", () => {
       expect(host.draft.message).toBe("");
       const notice = showToast.mock.calls.at(-1)?.[0];
       expect(notice).toMatchObject({
-        message: "Session created, but couldn't start: Initial turn rejected",
+        message: "OpenClaw created the session but couldn’t finish starting it.",
         dedupeKey: "session-create:main:agent:main:dashboard:rejected",
         severity: "error",
       });
@@ -853,13 +853,7 @@ describe("palette-only remembered settings", () => {
     "leaves workspace-search composition keys untouched: %j",
     async (composition) => {
       const { host } = await mountPreferences();
-      setting(host, "trigger")!.click();
       expectDefined(setting(host, "workspace"), "workspace picker").click();
-      await host.updateComplete;
-      expectDefined(
-        host.querySelector<HTMLButtonElement>(".header-search__toggle"),
-        "workspace search toggle",
-      ).click();
       await host.updateComplete;
       const search = expectDefined(
         host.querySelector<HTMLInputElement>(".palette-session-settings__search"),

@@ -26,7 +26,10 @@ vi.mock("../plugins/hardlink-policy.js", () => ({
   shouldRejectHardlinkedPluginFiles: mocks.rejectHardlinks,
 }));
 
-import { loadChannelSecretContractApi } from "./channel-contract-api.js";
+import {
+  inspectChannelSecretContractApi,
+  loadChannelSecretContractApi,
+} from "./channel-contract-api.js";
 
 function loadContract(options: Partial<Parameters<typeof loadChannelSecretContractApi>[0]> = {}) {
   return loadChannelSecretContractApi({
@@ -71,7 +74,7 @@ describe("external channel secret contract api", () => {
 
   afterEach(() => cleanupTrackedTempDirs(tempDirs));
 
-  it("loads a healthy dist contract after another external artifact fails", () => {
+  it("loads a healthy dist contract after another external artifact fails", async () => {
     const broken = writePlugin({ pluginId: "custom", channelId: "custom" });
     const healthy = writePlugin({ pluginId: "custom-alt", channelId: "custom", directory: "dist" });
     fs.writeFileSync(
@@ -80,9 +83,14 @@ describe("external channel secret contract api", () => {
     );
     usePlugins(broken, healthy);
 
-    const api = loadChannelSecretContractApi({ channelId: "custom", config: {}, env: {} });
-
-    expect(contractIds(api)).toEqual(["channels.custom.token"]);
+    const config = {
+      plugins: { entries: { custom: { enabled: true }, "custom-alt": { enabled: true } } },
+    };
+    for (const load of [loadChannelSecretContractApi, inspectChannelSecretContractApi]) {
+      expect(contractIds(await load({ channelId: "custom", config, env: {} }))).toEqual([
+        "channels.custom.token",
+      ]);
+    }
   });
 
   it.runIf(process.platform !== "win32")(
@@ -109,6 +117,44 @@ describe("external channel secret contract api", () => {
     const api = loadContract({ loadablePluginOrigins: new Map([["other", "global"]]) });
 
     expect(api).toBeUndefined();
+  });
+
+  it.each([
+    { name: "inactive", config: {}, allowed: false },
+    {
+      name: "denied",
+      config: { plugins: { allow: ["custom"], deny: ["custom"] } },
+      allowed: false,
+    },
+    {
+      name: "disabled",
+      config: { plugins: { entries: { custom: { enabled: false } } } },
+      allowed: false,
+    },
+    {
+      name: "enabled",
+      config: { plugins: { entries: { custom: { enabled: true } } } },
+      allowed: true,
+    },
+  ])("requires activation for $name workspace secret contracts", ({ config, allowed }) => {
+    const record = {
+      ...writePlugin({ pluginId: "custom", channelId: "custom" }),
+      origin: "workspace",
+    };
+    const marker = path.join(record.rootDir, "imported");
+    fs.appendFileSync(
+      path.join(record.rootDir, "secret-contract-api.cjs"),
+      `\nrequire("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed");\n`,
+    );
+    usePlugins(record);
+    const api = loadChannelSecretContractApi({
+      channelId: "custom",
+      config,
+      env: {},
+      loadablePluginOrigins: new Map([["custom", "workspace"]]),
+    });
+    expect(contractIds(api)).toEqual(allowed ? ["channels.custom.token"] : undefined);
+    expect(fs.existsSync(marker)).toBe(allowed);
   });
 
   it.each(["missing artifact", "unavailable metadata"])(

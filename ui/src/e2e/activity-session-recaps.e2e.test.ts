@@ -115,6 +115,42 @@ suite.define(() => {
     },
   );
 
+  it("keeps the next session link in place while an empty recap updates on a phone", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, locale: "en-US" },
+      async ({ page }) => {
+        const nextKey = "agent:main:next-activity-session";
+        const next = {
+          ...session("current"),
+          key: nextKey,
+          sessionId: "next-activity-session",
+          label: "Check release notes",
+          updatedAt: Date.now() - 120_000,
+        };
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          deferredMethods: [ensureMethod],
+          methodResponses: {
+            "sessions.list": chatSessionListResponse([session("stale", ""), next]),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}activity`);
+        const recap = page.locator(`[data-activity-recap="${key}"]`);
+        const nextLink = page.locator(`[data-activity-session="${nextKey}"]`);
+        await gateway.waitForRequest(ensureMethod);
+        await expectAttribute(recap, "data-state").toBe("stale");
+        await nextLink.waitFor();
+        const before = await nextLink.boundingBox();
+        expect(before).not.toBeNull();
+
+        await gateway.resolveDeferred(ensureMethod, ensuring(""));
+        await expectAttribute(recap, "data-state").toBe("updating");
+        expect(await nextLink.boundingBox()).toEqual(before);
+        await recap.getByText("Updating recap…", { exact: true }).waitFor();
+      },
+    );
+  });
+
   it("shows cached recaps to read-only viewers without issuing generation requests", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, locale: "en-US" },

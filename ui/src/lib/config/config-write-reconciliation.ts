@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import {
   adoptConfigWriteAck,
   applyConfigSnapshot,
@@ -11,7 +12,11 @@ import {
   resetStaleAutoSaveStatus,
   serializeFormForSubmit,
 } from "./config-draft-model.ts";
-import { teardownFlushConfigDraft, type ConfigSubmission } from "./config-gateway-operations.ts";
+import {
+  teardownFlushConfigDraft,
+  type ConfigSubmission,
+  type ConfigWriteCoordinatorContext,
+} from "./config-gateway-operations.ts";
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
@@ -19,6 +24,8 @@ import {
   type LoadConfigOptions,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
+
+registerSettingsSidebarEnglish();
 
 type ConfigWriteReceipt = ConfigSubmission & { gatewayUrl: string };
 
@@ -43,10 +50,7 @@ export function createConfigWriteReconciliation({
   state: RuntimeConfigState;
   getFlight: () => ConfigWriteFlight | null;
   invalidateConfigLoad: () => void;
-  refreshConnectionState: (
-    beforeApplySnapshot: () => void,
-    preservePendingChanges: boolean,
-  ) => Promise<boolean>;
+  refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"];
   refreshSnapshot: () => Promise<unknown>;
   isDisposed: () => boolean;
   pauseAutoSaveDraftConnection: () => void;
@@ -75,9 +79,12 @@ export function createConfigWriteReconciliation({
     client !== null &&
     (submission.gatewayUrl === client.gatewayUrl ||
       gatewayCredentialScope(submission.gatewayUrl) === gatewayCredentialScope(client.gatewayUrl));
-  const canWriteDraft = () => {
+  const draftWriteMatchesCurrentGateway = () => {
     const submitted = unacknowledgedDraftWrite();
-    if (!submitted || matchesGateway(submitted, state.client)) {
+    return !submitted || matchesGateway(submitted, state.client);
+  };
+  const canWriteDraft = () => {
+    if (draftWriteMatchesCurrentGateway()) {
       return true;
     }
     if (!state.client) {
@@ -137,6 +144,9 @@ export function createConfigWriteReconciliation({
   return {
     applySnapshot,
     canWriteDraft,
+    get draftWriteTargetsDifferentGateway() {
+      return state.client !== null && !draftWriteMatchesCurrentGateway();
+    },
     unacknowledgedDraftWrite,
     hasUnacknowledgedDraftWrite,
     get latestSubmission() {
@@ -251,9 +261,12 @@ export function createConfigWriteReconciliation({
         submittedRaw: state.configFormDirty ? serializeFormForSubmit(state) : state.configRaw,
       });
       let draftBefore: ReturnType<typeof captureDraft> | null = null;
-      void refreshConnectionState(() => {
-        draftBefore = captureDraft();
-      }, interruptedRaw !== null).then((loaded) => {
+      void refreshConnectionState({
+        beforeApplySnapshot: () => {
+          draftBefore = captureDraft();
+        },
+        preservePendingChanges: interruptedRaw !== null,
+      }).then((loaded) => {
         if (isDisposed()) {
           return;
         }

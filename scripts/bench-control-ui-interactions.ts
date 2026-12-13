@@ -36,6 +36,7 @@ import {
 } from "./lib/control-ui-interaction-scenarios.ts";
 import {
   clipInteractionCpuProfile,
+  collectInteractionStyleSheets,
   summarizeInteractionSelectors,
   summarizeInteractionTrace,
   summarizeLongTaskCpuProfiles,
@@ -338,6 +339,7 @@ type Result = {
     after?: Awaited<ReturnType<typeof captureRetention>> & { artifact: string };
   };
   longTasks?: { count: number; totalMs: number; maxMs: number };
+  geometryReads?: { clientHeight: number; scrollHeight: number };
   cls?: number;
   requests?: Record<string, number>;
   scenarioEvidence?: InteractionEvidence;
@@ -858,7 +860,7 @@ try {
               viewerProfileId: "interaction-viewer",
               now: 1_800_000_000_000,
               defaults: { model: "model-0", modelProvider: "example", contextTokens: 128_000 },
-              owners: [],
+              owners: scenario.sessionOwners ?? [],
             });
             const boardResponse = createProjectionBoardResponses();
             const defaultRequestHandlers: Record<string, (params: unknown) => unknown> = {
@@ -962,19 +964,7 @@ try {
               };
             }
             if (values["selector-stats"]) {
-              cdp.on(
-                "CSS.styleSheetAdded",
-                ({ header }: { header: InteractionStyleSheet & { styleSheetId: string } }) =>
-                  styleSheets.set(header.styleSheetId, {
-                    sourceURL: header.sourceURL,
-                    origin: header.origin,
-                    title: header.title,
-                    startLine: header.startLine,
-                    startColumn: header.startColumn,
-                  }),
-              );
-              await cdp.send("DOM.enable");
-              await cdp.send("CSS.enable");
+              await collectInteractionStyleSheets(cdp, styleSheets);
             }
             if (trace) {
               cdp.on("Tracing.dataCollected", ({ value }: { value: unknown[] }) =>
@@ -1104,7 +1094,28 @@ try {
                 observation.error = String(error);
               }
             }
-            const taskProbe = await page.evaluateHandle(() => {
+            const taskProbe = await page.evaluateHandle((countGeometry) => {
+              const geometryReads = { clientHeight: 0, scrollHeight: 0 };
+              const geometryProperties: Array<[keyof typeof geometryReads, PropertyDescriptor]> =
+                [];
+              if (countGeometry) {
+                for (const key of ["clientHeight", "scrollHeight"] as const) {
+                  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, key)!;
+                  geometryProperties.push([key, descriptor]);
+                  Object.defineProperty(Element.prototype, key, {
+                    ...descriptor,
+                    get(this: Element): number {
+                      if (
+                        performance.getEntriesByName("interaction:start").length &&
+                        !performance.getEntriesByName("interaction:end").length
+                      ) {
+                        geometryReads[key] += 1;
+                      }
+                      return descriptor.get!.call(this);
+                    },
+                  });
+                }
+              }
               const durations: number[] = [];
               const observer = new PerformanceObserver((list) => {
                 durations.push(...list.getEntries().map((entry) => entry.duration));
@@ -1127,6 +1138,9 @@ try {
               shiftObserver?.observe({ type: "layout-shift" });
               return {
                 read() {
+                  for (const [key, descriptor] of geometryProperties) {
+                    Object.defineProperty(Element.prototype, key, descriptor);
+                  }
                   durations.push(...observer.takeRecords().map((entry) => entry.duration));
                   observer.disconnect();
                   if (shiftObserver) {
@@ -1154,6 +1168,7 @@ try {
                     cls = Math.max(cls, windowValue);
                   }
                   return {
+                    geometryReads: countGeometry ? geometryReads : undefined,
                     longTasks: {
                       count: durations.length,
                       totalMs: durations.reduce((sum, duration) => sum + duration, 0),
@@ -1163,7 +1178,7 @@ try {
                   };
                 },
               };
-            });
+            }, values["function-counts"]);
             const before = await metrics(cdp);
             if (values["function-counts"]) {
               const artifact = `${artifactPrefix}.preparation-function-coverage.json`;

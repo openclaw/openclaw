@@ -24,6 +24,7 @@ import {
   runAfterReplyOperationClear,
 } from "../../sessions/session-controller.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   type DeliveryContext,
@@ -43,6 +44,7 @@ import type {
   ReplyAgentTurnContext,
   RuntimeFallbackAttempt,
 } from "./agent-runner-execution.types.js";
+import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
@@ -343,6 +345,8 @@ export async function handleReplyAgentRunError(
     resolvedVerboseLevel: VerboseLevel;
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
     sessionCtx: TemplateContext;
+    config?: OpenClawConfig;
+    audience?: ReplyFailureAudience;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -376,8 +380,10 @@ export async function handleReplyAgentRunError(
   }
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     err: error,
+    config: context.config,
     sessionCtx,
     resolvedVerboseLevel,
+    audience: context.audience,
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);
@@ -420,6 +426,7 @@ export async function cleanupReplyAgentRun(context: {
     typing,
   } = context;
 
+  markReplyRunStep(replyOperation, "source-admission-release");
   try {
     await releaseSourceAdmission?.();
   } catch (error) {
@@ -427,6 +434,7 @@ export async function cleanupReplyAgentRun(context: {
       `failed to release reply admission for ${sessionKey ?? "unknown"}: ${String(error)}`,
     );
   }
+  markReplyRunStep(replyOperation, "reply-operation-completion");
   if (shouldDrainQueuedFollowupsAfterClear) {
     scheduleFollowupDrainAfterReplyOperationClear({
       operation: replyOperation,

@@ -15,6 +15,7 @@ import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
 import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
 import { NODE_WORKER_BUNDLE_TRANSFER_PATH } from "../worker/node-bundle-install-protocol.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
+import { parseBrowserPairRequestPath } from "./browser-pair-route.js";
 import { parseControlUiResourcePath } from "./control-ui-contract.js";
 import { respondNotFound, respondPlainText } from "./control-ui-http-utils.js";
 import {
@@ -24,7 +25,7 @@ import {
 import { controlUiPluginAssetRoot } from "./control-ui-plugin-assets-contract.js";
 import { resolveAssistantMediaRoutePath } from "./control-ui-resource-routes.js";
 import {
-  classifyControlUiRequest,
+  isControlUiHttpRequest,
   isControlUiApprovalDocumentPath,
   isControlUiPluginManagerRequest,
 } from "./control-ui-routing.js";
@@ -72,6 +73,7 @@ import {
 import {
   getNativeHookRelayModule,
   getControlUiModule,
+  getControlUiAssistantMediaHandler,
   getControlUiPluginAssetsModule,
   getCanvasServeModule,
   getBoardHttpModule,
@@ -85,6 +87,7 @@ import {
   getSessionHistoryHttpModule,
   getSessionKillHttpModule,
   getToolsInvokeHttpModule,
+  getBrowserPairHttpModule,
   getDevicePairingJoinHttpModule,
   getPluginNodeCapabilityAuthModule,
   getHttpAuthUtilsModule,
@@ -345,22 +348,8 @@ export function createGatewayHttpRequestHandler(
         config: configSnapshot,
         ...routeAuth,
       };
-      const loadControlUi = () => {
-        const url = req.url ? new URL(req.url, "http://localhost") : undefined;
-        // Media owns its method/query policy, including explicit-allow POSTs.
-        // Classify the current URL so plugin fallthrough cannot load unrelated UI code.
-        return url &&
-          (url.pathname === resolveAssistantMediaRoutePath(controlUiBasePath) ||
-            classifyControlUiRequest({
-              basePath: normalizeControlUiBasePath(controlUiBasePath),
-              pathname: url.pathname,
-              search: url.search,
-              method: req.method,
-              accept: req.headers.accept,
-            }).kind !== "not-control-ui")
-          ? getControlUiModule()
-          : undefined;
-      };
+      const loadControlUi = () =>
+        isControlUiHttpRequest(req, controlUiRouteBasePath) ? getControlUiModule() : undefined;
       const handleControlUiRequest = async () =>
         (await loadControlUi())?.handleControlUiHttpRequest(req, res, {
           ...controlUiRouteOptions,
@@ -433,7 +422,15 @@ export function createGatewayHttpRequestHandler(
         }),
       );
 
-      const devicePairingJoinShortcode = parseDevicePairingJoinRequestPath(scopedRequestPath);
+      const devicePairingJoinShortcode = await parseDevicePairingJoinRequestPath(
+        scopedRequestPath,
+        async (contextPath) =>
+          contextPath === "" ||
+          contextPath === controlUiRouteBasePath ||
+          (await (
+            await getDevicePairingJoinHttpModule()
+          ).isDevicePairingJoinContextPath(contextPath, configSnapshot)),
+      );
       if (devicePairingJoinShortcode !== null) {
         addAdmittedStage(true, async () =>
           (await getDevicePairingJoinHttpModule()).handleDevicePairingJoinHttpRequest({
@@ -443,8 +440,27 @@ export function createGatewayHttpRequestHandler(
         );
       }
 
+      const browserPairAction = controlUiEnabled
+        ? parseBrowserPairRequestPath(scopedRequestPath, controlUiRouteBasePath)
+        : null;
+      if (browserPairAction) {
+        addAdmittedStage(true, async () =>
+          (await getBrowserPairHttpModule()).handleBrowserPairHttpRequest({
+            ...transferRequest,
+            action: browserPairAction,
+            config: configSnapshot,
+          }),
+        );
+      }
+
       addAdmittedStage(scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH, () =>
         handleProviderOAuthCallback(req, res),
+      );
+      addAdmittedStage(
+        scopedRequestPath === "/api/chat/video-upload" ||
+          scopedRequestPath === `${controlUiRouteBasePath}/api/chat/video-upload`,
+        async () => (await import("./chat-video-upload.js")).receiveChatVideo(req, res, clients),
+        "video-upload",
       );
       addAdmittedStage(
         scopedRequestPath.startsWith(ARTIFACT_DOWNLOAD_PATH) ||
@@ -483,7 +499,10 @@ export function createGatewayHttpRequestHandler(
         (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
       );
       addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
-        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, operatorAuth()),
+        (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
+          ...operatorAuth(),
+          isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
+        }),
       );
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
@@ -603,13 +622,12 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
-        async () => {
-          const standalone = await getMcpAppStandaloneModule();
-          return await standalone.handleMcpAppStandaloneHttpRequest(req, res, {
+        async () =>
+          (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
             sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
-          });
-        },
+            policyContext: opts.getGatewayRequestContext?.(),
+          }),
       );
       // Core and recovery routes run first, then plugin routes, then read-only Control UI
       // surfaces. Non-GET requests the SPA does not claim reach the startup 503 before final 404.
@@ -645,18 +663,13 @@ export function createGatewayHttpRequestHandler(
             });
             return !pluginAuthorization;
           },
-          () => {
-            if (pluginAuthorization?.requestAuth.hasCurrentClientAuthority?.() === false) {
-              sendGatewayAuthFailure(res, { ok: false, reason: "unauthorized" });
-              return true;
-            }
-            return handlePluginRequest(req, res, pluginPathContext, {
+          () =>
+            handlePluginRequest(req, res, pluginPathContext, {
               gatewayAuthSatisfied: pluginAuthorization !== null,
               gatewayRequestAuth: pluginAuthorization?.requestAuth,
               gatewayRequestOperatorScopes: pluginAuthorization?.operatorScopes,
               gatewayRequestClientIp: requestClientIp,
-            });
-          },
+            }),
         );
       }
 
@@ -697,7 +710,7 @@ export function createGatewayHttpRequestHandler(
       addRequestStage(
         scopedRequestPath === resolveAssistantMediaRoutePath(controlUiBasePath),
         async () =>
-          (await loadControlUi())?.handleControlUiAssistantMediaRequest(req, res, {
+          (await getControlUiAssistantMediaHandler(req.url, controlUiBasePath))?.(req, res, {
             ...controlUiRouteOptions,
             agentId: resolveAssistantAgentId(configSnapshot),
           }) ?? false,
@@ -729,6 +742,14 @@ export function createGatewayHttpRequestHandler(
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Retry-After", "1");
         respondPlainText(res, 503, "Plugin runtime is starting");
+        return undefined;
+      }
+      // Crash-loop safe mode withholds channel accounts, and with them their webhook
+      // routes, until the stable window clears. Providers drop 404s permanently.
+      if (opts.isChannelAutostartSuppressed?.() === true) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Retry-After", "1");
+        respondPlainText(res, 503, "Channel autostart is suppressed by crash-loop safe mode");
         return undefined;
       }
 

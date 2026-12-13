@@ -10,15 +10,18 @@ import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   cronJobMatchesCallerScope,
+  cronPersonalJobMatches,
+  cronPatchSessionRefsMatchCaller,
   cronTrustedJobOwnedByCaller,
   readCronCallerScope,
   type CronCallerScope,
 } from "./cron-caller-scope.js";
 import {
   canHumanManageCronJob,
+  cronTransferRecipient,
   isHumanCronJobOwner,
   isHumanCronMutation,
 } from "./cron-human-owner.js";
@@ -59,13 +62,11 @@ export function resolveCronScopedToolEditRefusal(params: {
     job.owner?.accountId === callerScope.accountId;
   // A payload or trigger edit runs with the job's tool authority, so only the
   // recorded owner may make it; other jobs need a Gateway owner or operator.
-  if (!ownedByCaller) {
+  if (!ownedByCaller && !cronPersonalJobMatches(job, callerScope)) {
     return job.owner?.sessionKey
       ? "This automation belongs to another conversation or account. Only its owner, a Gateway " +
           "owner or an operator can change its prompt or tools; you can create a new automation here instead."
-      : "This automation has no recorded owner, so only a Gateway owner or an operator can change " +
-          "its prompt or tools (for example on the Automations page). You can still enable, " +
-          "disable, reschedule or remove it, or create a new automation here.";
+      : operatorRefusalText("automation-edit-chat-unrecorded", "change this automation");
   }
   return requiresExplicitAgentRuntimeToolsAllow({ job: nextJob, callerScope }) &&
     !isLegacyCreatorPromptUpdate(job, patch)
@@ -107,8 +108,9 @@ export function assertTrustedJobNarrowingOwner(
   callerScope: CronCallerScope | undefined,
 ): void {
   if (!callerScope || !cronTrustedJobOwnedByCaller(job, callerScope, { requireAccount: true })) {
+    const reason = job.owner ? "its owner record has no account" : "it has no owner conversation";
     throw new TypeError(
-      "This automation runs with operator access and its owner record has no account, so from " +
+      `This automation runs with operator access and ${reason}, so from ` +
         "here you can only pause, resume, reschedule or remove it. To change what it runs or its name, " +
         "where it reports or where failures alert, create a new automation here or use the Automations page.",
     );
@@ -125,16 +127,12 @@ export function respondRefusedCronAgent(agentId: string | undefined, respond: Re
 }
 
 export function assertCronReadCurrent(
-  options: Pick<
-    GatewayRequestHandlerOptions,
-    "client" | "context" | "signal" | "hasCurrentClientAuthority"
-  >,
+  options: Pick<GatewayRequestHandlerOptions, "signal" | "hasCurrentClientAuthority">,
 ) {
   options.signal?.throwIfAborted();
   if (options.hasCurrentClientAuthority?.() === false) {
     throw new Error("Cron history authority closed");
   }
-  assertActiveAgentRuntimeAuthority(options.client, options.context);
 }
 
 export function resolveCronJobId(params: CronJobIdParams): string | undefined {
@@ -152,6 +150,24 @@ export function respondInvalidCronParams(respond: RespondFn, method: string, rea
 
 export function respondMissingCronJobId(respond: RespondFn, method: string): void {
   respondInvalidCronParams(respond, method, "missing id");
+}
+
+/** Refuses an update that leaves the caller's scope: another agent or another conversation. */
+export function respondCronPatchOutsideCallerScope(
+  patch: CronJobPatch,
+  callerScope: CronCallerScope | undefined,
+  respond: RespondFn,
+): boolean {
+  if (callerScope && !callerScope.manageAll && "agentId" in patch) {
+    const refusal = operatorRefusalText("automation-agent-admin-only", "change this automation");
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
+    return true;
+  }
+  if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
+    respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    return true;
+  }
+  return false;
 }
 
 export function respondCronJobNotFound(
@@ -176,6 +192,7 @@ export function respondCronJobNotFound(
 }
 
 type ScopedCronMethod =
+  | "cron.acknowledgeFailure"
   | "cron.get"
   | "cron.scratch.get"
   | "cron.scratch.set"
@@ -216,18 +233,25 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
     const callerScope = readCronCallerScope(client);
     const job = prepareVisibility ? context.cron.getJob(jobId) : loaded;
     const visibility = scope.checkVisibility ? visibilityRead.resolve() : undefined;
+    const personalRead = method === "cron.get" && job && cronPersonalJobMatches(job, callerScope);
     if (
       !job ||
       (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
       (scope.checkVisibility &&
-        !(method === "cron.get" && isHumanCronJobOwner(client, job)) &&
+        !personalRead &&
+        !(method === "cron.get" && cronTransferRecipient(client, job)) &&
+        !(
+          (method === "cron.get" || method === "cron.acknowledgeFailure") &&
+          isHumanCronJobOwner(client, job)
+        ) &&
         !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
-      !cronJobMatchesCallerScope({
-        job,
-        callerScope,
-        defaultAgentId: context.cron.getDefaultAgentId(),
-        allowCurrentJob: scope.allowCurrentJob,
-      })
+      (!personalRead &&
+        !cronJobMatchesCallerScope({
+          job,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+          allowCurrentJob: scope.allowCurrentJob,
+        }))
     ) {
       respondCronJobNotFound(respond, jobId, scope);
       return;

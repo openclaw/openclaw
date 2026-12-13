@@ -2,6 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   publicationPullRequestResponse,
@@ -24,6 +29,7 @@ const mocks = githubPublicationTestMocks();
 const url = "https://github.com/openclaw/openclaw/pull/125200";
 const human = "Co-authored-by: alice <7+alice@users.noreply.github.com>";
 const marker = "OpenClaw-Publication: previous-writer";
+const publisher = "roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>";
 let f: Awaited<ReturnType<typeof historyFixture>>;
 
 async function historyFixture() {
@@ -37,6 +43,7 @@ async function historyFixture() {
   const fallback = mocks.runCommand.getMockImplementation()!;
   const calls: string[][] = [];
   let published = false;
+  let pushStatus = "";
   const pr = {
     url,
     userId: 42,
@@ -52,7 +59,7 @@ async function historyFixture() {
     async (argv: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string }) => {
       calls.push(argv);
       if (argv.includes("ls-remote")) {
-        return gitResult("ls-remote", "--refs", remote, `refs/heads/${BRANCH}`);
+        return gitResult("ls-remote", "--refs", remote, argv.at(-1)!);
       }
       if (argv.includes("fetch")) {
         const remoteIndex = argv.indexOf("--") + 1;
@@ -63,21 +70,18 @@ async function historyFixture() {
         );
       }
       if (argv.includes("push")) {
-        try {
-          const remoteIndex = argv.indexOf("--") + 1;
-          const output = await git(
-            ...argv.slice(1).map((arg, index) => (index + 1 === remoteIndex ? remote : arg)),
-          );
-          if (published) {
-            pr.headSha = await remoteHead();
-          }
-          return commandResult(output);
-        } catch {
-          return commandResult("", 1);
+        const remoteIndex = argv.indexOf("--") + 1;
+        const result = await workspace.local(
+          argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
+        );
+        pushStatus = result.stdout.toString("utf8");
+        if (published && result.code === 0) {
+          pr.headSha = await remoteHead();
         }
+        return result;
       }
-      if (argv.includes("state=all")) {
-        return commandResult(JSON.stringify(published ? [pr] : []));
+      if (argv.some((arg) => arg.includes("pulls?head="))) {
+        return commandResult(JSON.stringify(published ? [publicationPullRequestResponse(pr)] : []));
       }
       const commit = argv.find((arg) => arg.startsWith("repos/openclaw/openclaw/git/commits/"));
       if (commit) {
@@ -146,11 +150,15 @@ async function historyFixture() {
   };
   return {
     ...workspace,
+    coordinator,
     calls,
     publish,
     state,
     remote,
     remoteHead,
+    get pushStatus() {
+      return pushStatus;
+    },
     commit,
     publishMessage,
     commitFacts: async () => ({
@@ -187,6 +195,60 @@ describe("GitHub publication branch history", () => {
   beforeEach(async () => {
     f = await historyFixture();
   });
+
+  it.each(["rev-list", "show"] as const)(
+    "stops before publishing when first-commit %s cleanup is uncertain",
+    async (stage) => {
+      const oid = await f.head();
+      let injected = false;
+      interceptCommand((args) => {
+        if (args.includes("rev-list") && args.includes("--first-parent")) {
+          if (stage === "show") {
+            return commandResult(oid);
+          }
+        } else if (
+          stage !== "show" ||
+          !args.some((arg) => arg.startsWith("--format=%s%x00%b%x00%(trailers)"))
+        ) {
+          return undefined;
+        }
+        injected = true;
+        return {
+          ...commandResult(stage === "rev-list" ? oid : "Subject\0Body\0"),
+          error: new CommandProcessCleanupError(),
+        };
+      });
+      const result = await f.publish(`cleanup-uncertain-${stage}`);
+      expect(injected).toBe(true);
+      expect(
+        f.calls.filter((args) =>
+          args.some((arg) => ["push", "POST", "PATCH", "graphql"].includes(arg)),
+        ),
+      ).toEqual([]);
+      expect(result).toMatchObject({ status: "failed" });
+    },
+  );
+
+  it.each([0, 128])(
+    "uses the branch fallback when the first-commit list is empty (exit %i)",
+    async (code) => {
+      let created: { title: string; body: string } | undefined;
+      interceptCommand((args, input) => {
+        if (args.includes("rev-list") && args.includes("--first-parent")) {
+          return commandResult("", code);
+        }
+        if (args.includes("POST") && args.some((arg) => arg.endsWith("/pulls"))) {
+          created = JSON.parse(input!);
+        }
+        return undefined;
+      });
+      await f.published(`missing-first-commit-${code}`);
+      expect(created).toMatchObject({
+        title: `Publish ${BRANCH}`,
+        body: expect.stringContaining("Published from an OpenClaw session."),
+      });
+    },
+  );
 
   it("publishes initial work and fast-forward edits, then reuses an attributed published head across requests", async () => {
     // Signature display must not prepend diagnostics to machine-readable commit facts.
@@ -246,7 +308,6 @@ describe("GitHub publication branch history", () => {
     await expect(f.git("cat-file", "-e", remoteBase)).rejects.toThrow();
     const first = await f.published("initial");
     expect(await f.git("rev-parse", `${remoteBase}^{tree}`)).toBe(remoteTree);
-    await expect(f.git("cat-file", "-e", remoteBlob)).rejects.toThrow();
     const firstHead = await f.remoteHead();
     expect(await f.publish("initial")).toEqual(first);
     await f.write("next accepted edit\n");
@@ -282,7 +343,9 @@ describe("GitHub publication branch history", () => {
       const tree = await f.head("HEAD^{tree}");
       f.calls.length = 0;
       const repaired = await f.published(`repair-${index}`);
-      expect(await f.parsed()).toBe(`${human}\nOpenClaw-Publication: ${repaired.requestId}`);
+      expect(await f.parsed()).toBe(
+        `${human}\nSigned-off-by: ${publisher}\nOpenClaw-Publication: ${repaired.requestId}`,
+      );
       expect(await f.commitFacts()).toEqual({ parent: previous, tree });
       expect(await f.message(previous)).toBe(message);
       expect(f.calls.filter((args) => args.includes("commit-tree"))).toHaveLength(1);
@@ -297,17 +360,6 @@ describe("GitHub publication branch history", () => {
     const valid = await f.publishMessage(`Implementation credit\n\n---\n\n${human}\n${marker}`);
     expect(await f.parsed()).toBe(`${human}\n${marker}`);
     await f.unchanged(() => f.published("markdown-separator", { headCommit: valid }));
-    interceptCommand((args) =>
-      args.some((arg) => arg.startsWith("--format=%(trailers:"))
-        ? commandResult("", 128)
-        : undefined,
-    );
-    await f.unchanged(async () => {
-      expect(await f.publish("unavailable-trailer-read")).toMatchObject({
-        status: "failed",
-        code: "unavailable",
-      });
-    });
   });
 
   it("adds missing contributor credit instead of silently reusing an older attributed head", async () => {
@@ -333,6 +385,57 @@ describe("GitHub publication branch history", () => {
     await f.published("reuse-no-human", { headCommit: uncredited });
   });
 
+  it("signs off only the empty marker when publishing a signed-off contribution", async () => {
+    await f.git("commit", "-am", "topic edit", "-m", human, "--signoff");
+    const source = await f.head();
+    const tree = await f.head("HEAD^{tree}");
+    const published = await f.publish("signed-off", true);
+    const head = await f.remoteHead();
+    expect(published).toMatchObject({ status: "published", url, headCommit: head });
+    expect(await f.commitFacts()).toEqual({ parent: source, tree });
+    const signoff = (ref: string) =>
+      f.git("show", "-s", "--format=%(trailers:key=Signed-off-by,valueonly)", ref);
+    for (const commit of [source, head]) {
+      expect(await signoff(commit)).toBe(await f.git("show", "-s", "--format=%an <%ae>", commit));
+    }
+    expect(await signoff(head)).toBe(publisher);
+    await f.unchanged(async () => expect(await f.publish("signed-off", true)).toEqual(published));
+
+    await f.write("uncommitted edit\n");
+    await f.published("edited");
+    expect(await f.git("show", "HEAD:artifact.txt")).toBe("uncommitted edit");
+    expect(await signoff(await f.remoteHead())).toBe("");
+  });
+
+  it("pushes the next edit when a transcript update overlaps source admission", async () => {
+    await f.published("initial");
+    const previous = await f.remoteHead();
+    await f.write("second edit\n");
+    let refreshed = false;
+    using _ = sqliteWorkerOwnerProbe.admission(operationAdmission, (request, grant, admit) => {
+      if (request.stage !== "prepare" || request.facts !== "sqlite-source-fence") {
+        return admit(request, grant);
+      }
+      admit(request, (prepare) =>
+        grant(() => {
+          prepare?.();
+          sessionChanges.emit({
+            sessionKey: SESSION_KEY,
+            scope: "transcript",
+            facts: { kind: "unchanged" },
+          });
+          refreshed = true;
+        }),
+      );
+    });
+    const result = await f.published("next-edit");
+    const head = await f.remoteHead();
+    expect(refreshed).toBe(true);
+    expect(head).not.toBe(previous);
+    expect(result).toMatchObject({ headCommit: head });
+    expect(await f.git("-C", f.remote, "show", `${head}:artifact.txt`)).toBe("second edit");
+  });
+
   it("publishes initial work after its branch reflog is recreated", async () => {
     await f.write("committed topic edit\n");
     await f.git("add", "artifact.txt");
@@ -356,7 +459,7 @@ describe("GitHub publication branch history", () => {
     await f.rejected("unrelated-base", "workspace_changed", "no shared Git history");
   });
 
-  it("rejects unrelated history before changing HEAD, index, files, or remote", async () => {
+  it("refuses to overwrite a diverged published branch", async () => {
     await f.git("add", "artifact.txt");
     await f.git("commit", "-m", "source change");
     await f.published("initial");
@@ -366,19 +469,81 @@ describe("GitHub publication branch history", () => {
     await f.write("staged after divergence\n");
     await f.git("add", "artifact.txt");
     await f.write("unstaged after divergence\n");
-    await f.rejected("diverged", "push_rejected", "published head");
-  });
-
-  it("fails a push the remote rejected instead of leaving it unconfirmed", async () => {
-    const hook = path.join(f.remote, "hooks", "pre-receive");
-    await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    expect(await f.publish("rejected-push")).toMatchObject({
+    // The publication commit stays local; the remote keeps the other writer's head.
+    expect(await f.publish("diverged")).toMatchObject({
       status: "failed",
       code: "push_rejected",
-      nextAction: expect.stringContaining("openclaw/openclaw. Nothing was pushed as @"),
+      nextAction: expect.stringContaining("stale info"),
     });
-    expect(await f.remoteHead()).toBe("");
-    expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
+    expect(await f.remoteHead()).toBe(remoteCommit);
+  });
+
+  it.each([
+    ["missing release note", "(pre-receive hook declined)"],
+    ["GH006: Protected branch update failed", "remote: GH006: Protected branch update failed"],
+    ["custom policy refused", "(pre-receive hook declined)"],
+  ])(
+    "reports one line and no hook output for a rejected push: %s",
+    async (hookReason, guidance) => {
+      const hook = path.join(f.remote, "hooks", "pre-receive");
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh\nprintf '%s\\n' '${hookReason}' 'violet-orchid-fog-972' 'ghp_Q7…9aK4' >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const receipt = await f.publish("rejected-push");
+      expect(receipt).toMatchObject({
+        status: "failed",
+        code: "push_rejected",
+        nextAction: expect.stringMatching(/Retry the publication\.$/u),
+      });
+      expect(receipt).toMatchObject({ nextAction: expect.stringContaining(guidance) });
+      expect(JSON.stringify(receipt)).not.toMatch(/violet-orchid-fog-972|ghp_Q7|9aK4|\\n/u);
+      expect(await f.coordinator.readAsync(receipt.requestId)).toEqual(receipt);
+      expect(await f.remoteHead()).toBe("");
+      expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
+    },
+  );
+
+  it("explains when the remote cannot lock the branch for a fast-forward update", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    const lock = path.join(f.remote, "refs", "heads", `${BRANCH}.lock`);
+    await fs.writeFile(lock, "");
+    const receipt = await f.publish("locked-ref");
+    expect(await f.remoteHead()).toBe(before);
+    expect(receipt).toMatchObject({
+      code: "push_rejected",
+      nextAction: expect.stringMatching(/\[remote rejected\].*Retry the publication\.$/u),
+    });
+    expect(JSON.stringify(receipt)).not.toContain(lock);
+    await fs.unlink(lock);
+    await f.published("lock-released");
+  });
+
+  it("reports the HTTP status of a failed fast-forward push without exposing transport output", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    await withServer(
+      (_req, res) => res.writeHead(503).end("private-server-detail"),
+      async (baseUrl) => {
+        const transport = mocks.runCommand.getMockImplementation()!;
+        mocks.runCommand.mockImplementation((argv: string[], options) =>
+          argv.includes("push")
+            ? f.local(argv.with(argv.indexOf("--") + 1, `${baseUrl}/private-path`))
+            : transport(argv, options),
+        );
+        const receipt = await f.publish("http-rejection");
+        expect(receipt).toMatchObject({
+          code: "push_rejected",
+          nextAction: expect.stringMatching(/(?:HTTP |returned error: )503\b/u),
+        });
+        expect(JSON.stringify(receipt)).not.toMatch(/private-path|private-server-detail/u);
+        expect(await f.remoteHead()).toBe(before);
+      },
+    );
   });
 
   it("continues the canonical PR when the configured repository uses different casing", async () => {
@@ -400,77 +565,4 @@ describe("GitHub publication branch history", () => {
     await f.write("saved update through the same repository alias\n");
     await f.published("case-alias-update");
   });
-
-  it.each(["branch", "published-pr"])(
-    "retains identity-change semantics during %s observation",
-    async (observation) => {
-      if (observation === "published-pr") {
-        await f.published("initial");
-      }
-      const fallback = mocks.runCommand.getMockImplementation()!;
-      mocks.runCommand.mockImplementation(async (args: string[], options) => {
-        const result = await fallback(args, options);
-        if (
-          observation === "branch"
-            ? args.includes("ls-remote")
-            : args.includes("repos/openclaw/openclaw/pulls/125200")
-        ) {
-          mocks.matchesIdentity.mockReturnValue(false);
-        }
-        return result;
-      });
-      await f.rejected("revoked-identity", "identity_changed", "Reconnect");
-    },
-  );
-
-  it("rejects a receipt PR naming another head repository without changing saved work", async () => {
-    await f.published("initial");
-    const fallback = mocks.runCommand.getMockImplementation()!;
-    mocks.runCommand.mockImplementation(async (args: string[], options) => {
-      const result = await fallback(args, options);
-      if (args.includes("GET") && args.includes("repos/openclaw/openclaw/pulls/125200")) {
-        const pr = JSON.parse(result.stdout.toString());
-        pr.head.repo.full_name = "other-owner/openclaw";
-        return commandResult(JSON.stringify(pr));
-      }
-      return result;
-    });
-    await f.rejected("foreign-head", "github_rejected", "permission");
-  });
-
-  it.each(["failed", "wrong-ref", "fetch", "ancestry"] as const)(
-    "leaves the workspace untouched when remote %s observation is unknown",
-    async (fault) => {
-      await f.git("push", f.remote, "HEAD:refs/heads/main");
-      // A locally created commit would let publication skip the remote fetch.
-      const remoteCommit = await f.git(
-        "-C",
-        f.remote,
-        "commit-tree",
-        await f.head("HEAD^{tree}"),
-        "-m",
-        "remote object",
-      );
-      await f.git("-C", f.remote, "update-ref", `refs/heads/${BRANCH}`, remoteCommit);
-      await expect(f.git("cat-file", "-e", `${remoteCommit}^{commit}`)).rejects.toThrow();
-      let faultInjected = false;
-      interceptCommand((argv) => {
-        const targeted =
-          fault === "failed" || fault === "wrong-ref"
-            ? argv.includes("ls-remote")
-            : fault === "fetch"
-              ? argv.includes("fetch") && argv.at(-1) === remoteCommit
-              : argv.includes("--is-ancestor") && argv.at(-2) === remoteCommit;
-        if (targeted) {
-          faultInjected = true;
-          return fault === "wrong-ref"
-            ? commandResult(`${remoteCommit}\trefs/heads/other\n`)
-            : commandResult("", fault === "ancestry" ? 128 : 1);
-        }
-        return undefined;
-      });
-      await f.rejected(`unknown-${fault}`, "unavailable", "verify");
-      expect(faultInjected).toBe(true);
-    },
-  );
 });

@@ -12,7 +12,7 @@ export interface CompactionDetails {
   modifiedFiles: string[];
   /** Run-owned request that remains active across another compaction generation. */
   latestUnresolvedUserRequest?: string;
-  /** The best available summary was committed without passing the safeguard audit. */
+  /** The checkpoint still has a validation problem or was written without part of the history. */
   qualityDegraded?: true;
   /** Recent history was retained without a new summary after a provider refusal. */
   summaryRefused?: true;

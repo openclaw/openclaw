@@ -12,7 +12,8 @@ export function shouldMirrorAgentEventToHiddenSessionMessages(
     stream === "thinking" ||
     stream === "approval" ||
     stream === "lifecycle" ||
-    (stream === "compaction" && (data.phase === "start" || data.phase === "end")) ||
+    (stream === "compaction" &&
+      (data.phase === "start" || data.phase === "end" || data.phase === "context_bounded")) ||
     (!isAborted &&
       stream === "assistant" &&
       ((typeof data.text === "string" && data.text.length > 0) ||
@@ -35,9 +36,10 @@ export function createAgentEventAdmission({
   return Object.assign(
     (event: AgentEventRuntimePayload) =>
       runOutsideAsyncWorkScope(() => {
-        if (!closed && isCurrent(event)) {
-          handleEvent(event);
+        if (closed || !isCurrent(event)) {
+          return;
         }
+        handleEvent(event);
       }),
     {
       dispose: async () => {

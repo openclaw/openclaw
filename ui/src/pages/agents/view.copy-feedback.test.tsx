@@ -1,21 +1,19 @@
 import { expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.ts";
+import * as toast from "../../lib/toast.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { AgentsPageMenu } from "./agents-page-menu.tsx";
-
-const showToast = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/toast.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../lib/toast.ts")>()),
-  showToast,
-}));
 
 function menuProps() {
   return {
     agentId: "alpha",
+    canCreateAgent: true,
+    canSetDefault: true,
+    canDeleteAgent: true,
     defaultLabel: "Set default",
     defaultDisabled: false,
     pinLabel: "Pin",
-    deleteDisabled: false,
+    deletingAgent: false,
     onDelete: vi.fn(),
     showPhoneActions: false,
     createLabel: "New agent",
@@ -34,34 +32,67 @@ const openItems = (container: HTMLElement) => {
   return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 };
 
-it("copies the agent ID from the page menu and confirms with a toast", async () => {
-  const writeText = vi.fn(async (_text: string) => undefined);
+it("toasts a confirmed Copy ID failure once and keeps the ordinary action usable", async () => {
+  const writeText = vi
+    .fn(async (_text: string) => undefined)
+    .mockRejectedValueOnce(new Error("Clipboard unavailable"));
+  const fallback = vi.fn(() => false);
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const previousExec = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "execCommand", { configurable: true, value: fallback });
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const container = document.body.appendChild(document.createElement("div"));
-  const view = mountSolid(AgentsPageMenu, menuProps(), container);
+  const props = menuProps();
+  const view = mountSolid(AgentsPageMenu, props, container);
   try {
     await vi.waitFor(() => expect(openItems(container).length).toBeGreaterThan(0));
-    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      .find((item) => item.textContent?.trim() === t("agents.copyId"))!
-      .click();
+    const trigger = container.querySelector<HTMLButtonElement>(".agents-page-menu__trigger")!;
+    const copy = document.querySelector<HTMLButtonElement>('[role="menuitem"][data-value="copy"]')!;
+    copy.click();
     await vi.waitFor(() =>
-      expect(showToast).toHaveBeenCalledWith({ severity: "success", message: t("common.copied") }),
+      expect(notify).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: t("common.copyFailed"),
+        anchor: copy.closest('[role="menu"]')?.querySelector(".agents-page-menu__toast-anchor"),
+      }),
     );
-    expect(writeText).toHaveBeenCalledWith("alpha");
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(copy.textContent?.trim()).toBe(t("agents.copyId"));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    copy.click();
+    await vi.waitFor(() =>
+      expect(copy.querySelector('[role="status"]')?.textContent).toBe(t("common.copied")),
+    );
+    expect(writeText.mock.calls).toEqual([["alpha"], ["alpha"]]);
+    expect(notify).toHaveBeenCalledOnce();
+    document.querySelector<HTMLButtonElement>('[role="menuitem"][data-value="pin"]')!.click();
+    expect(props.onTogglePinned).toHaveBeenCalledWith("alpha");
+    trigger.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-value="copy"] [role="status"]')?.textContent).toBe(
+        t("agents.copyId"),
+      ),
+    );
   } finally {
+    notify.mockRestore();
+    if (previousExec) {
+      Object.defineProperty(document, "execCommand", previousExec);
+    } else {
+      Reflect.deleteProperty(document, "execCommand");
+    }
     view.dispose();
     container.remove();
     vi.unstubAllGlobals();
   }
 });
 
-it.each([false, true, "denied"] as const)(
+it.each([false, true, "pending"] as const)(
   "handles selected agent deletion from the page menu (%s)",
   async (mode) => {
     const props = {
       ...menuProps(),
       showPhoneActions: mode === true,
-      deleteDisabled: mode === "denied",
+      deletingAgent: mode === "pending",
     };
     const container = document.body.appendChild(document.createElement("div"));
     const view = mountSolid(AgentsPageMenu, props, container);
@@ -76,7 +107,9 @@ it.each([false, true, "denied"] as const)(
       );
       expect(deletion).toBeDefined();
       deletion!.click();
-      if (mode === "denied") {
+      if (mode === "pending") {
+        expect(deletion?.getAttribute("aria-busy")).toBe("true");
+        expect(deletion?.querySelector(".btn__spinner")).not.toBeNull();
         expect(props.onDelete).not.toHaveBeenCalled();
       } else {
         await vi.waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("alpha"));
@@ -110,27 +143,27 @@ it("leads with New agent and adds Refresh on the phone", async () => {
   }
 });
 
-it("keeps the recovery reason on a denied New agent", async () => {
-  const onCreate = vi.fn();
+it("hides unavailable management actions while retaining personal actions and refresh", async () => {
   const container = document.body.appendChild(document.createElement("div"));
   const view = mountSolid(
     AgentsPageMenu,
     {
       ...menuProps(),
       showPhoneActions: true,
-      createDisabled: true,
-      createDisabledReason: "Reconnect with operator.admin",
-      onCreate,
+      canCreateAgent: false,
+      canSetDefault: false,
+      canDeleteAgent: false,
     },
     container,
   );
   try {
-    await vi.waitFor(() => {
-      const first = openItems(container)[0];
-      expect(first?.textContent).toContain("Reconnect with operator.admin");
-    });
-    document.querySelector<HTMLElement>('[role="menuitem"]')!.click();
-    expect(onCreate).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(openItems(container).map((item) => item.textContent?.trim())).toEqual([
+        t("agents.copyId"),
+        "Pin",
+        "Refresh",
+      ]),
+    );
   } finally {
     view.dispose();
     container.remove();

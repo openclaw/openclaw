@@ -88,7 +88,7 @@ for (const stopMethod of ["button", "slash"] as const) {
         request: {
           params:
             stopMethod === "slash"
-              ? { key: fixture.key, clearQueued: true }
+              ? { key: fixture.key }
               : { sessionKey: fixture.key, runId: expect.any(String) },
         },
         response: {

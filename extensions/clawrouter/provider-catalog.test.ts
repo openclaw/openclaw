@@ -1,8 +1,9 @@
-import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClawRouterCapabilityOffer } from "./capability-offers.js";
+import { selectOpenCodeProxyOffer } from "./opencode-offer.js";
 import {
   buildClawRouterProviderConfig,
   normalizeClawRouterResolvedModel,
@@ -57,6 +58,7 @@ const CATALOG = {
       ["llm.responses", "llm.chat"],
       [["/v1/responses", "openai.responses"]],
       {
+        input: ["text", "image"],
         supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
         pricing: PRICING,
       },
@@ -102,6 +104,9 @@ function buildFetchGuard() {
 describe("ClawRouter provider catalog", () => {
   beforeEach(() => {
     clearLiveCatalogCacheForTests();
+    // These fixtures check catalog mapping and cache identity, not discovery timing.
+    // Keep the monotonic budget independent of runner stalls; cache TTL uses Date.now().
+    vi.spyOn(performance, "now").mockReturnValue(0);
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -140,7 +145,6 @@ describe("ClawRouter provider catalog", () => {
       max: "max",
     });
     expect(openai?.compat).toEqual({
-      supportsStrictMode: true,
       supportsReasoningEffort: true,
       supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
     });
@@ -165,20 +169,14 @@ describe("ClawRouter provider catalog", () => {
     });
   });
 
-  it("retains known native image inputs without granting unknown OpenAI models", async () => {
-    const upstreamIds = [
-      "gpt-6.1-sol",
-      "gpt-6-sol",
-      "gpt-6-astra",
-      "gpt-4.1",
-      "gpt-4.1-mini",
-      "gpt-4.1-nano",
-      "gpt-6-unknown",
-    ];
+  it("takes reasoning and image input from the bundled row for the same upstream model", async () => {
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({
         providers: [
-          ...upstreamIds.map((id) => catalogProvider("openai", "OpenAI", id, ["llm.responses"])),
+          ...["gpt-6-luna", "gpt-6.2-astra", "gpt-4.1", "gpt-6-unknown"].map((id) =>
+            catalogProvider("openai", "OpenAI", id, ["llm.responses"]),
+          ),
+          { ...catalogProvider("xai", "xAI", "grok-4.7", ["llm.chat"]), openaiCompatible: true },
           catalogProvider("deepseek", "DeepSeek", "gpt-6.1-sol", ["llm.chat"]),
         ],
       }),
@@ -186,15 +184,17 @@ describe("ClawRouter provider catalog", () => {
       release: async () => undefined,
     }));
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
-    expect(Object.fromEntries(provider.models.map((model) => [model.id, model.input]))).toEqual({
-      "openai/gpt-6.1-sol": ["text", "image"],
-      "openai/gpt-6-sol": ["text", "image"],
-      "openai/gpt-6-astra": ["text", "image"],
-      "openai/gpt-4.1": ["text", "image"],
-      "openai/gpt-4.1-mini": ["text", "image"],
-      "openai/gpt-4.1-nano": ["text", "image"],
-      "openai/gpt-6-unknown": ["text"],
-      "deepseek/gpt-6.1-sol": ["text"],
+    expect(
+      Object.fromEntries(
+        provider.models.map(({ id, reasoning, input }) => [id, { reasoning, input }]),
+      ),
+    ).toEqual({
+      "openai/gpt-6-luna": { reasoning: true, input: ["text", "image"] },
+      "openai/gpt-6.2-astra": { reasoning: true, input: ["text", "image"] },
+      "openai/gpt-4.1": { reasoning: false, input: ["text", "image"] },
+      "openai/gpt-6-unknown": { reasoning: false, input: ["text"] },
+      "xai/grok-4.7": { reasoning: false, input: ["text"] },
+      "deepseek/gpt-6.1-sol": { reasoning: false, input: ["text"] },
     });
   });
 
@@ -335,49 +335,6 @@ describe("ClawRouter provider catalog", () => {
     }
   });
 
-  it("keeps optional tool inputs optional on the discovered OpenAI Responses route", async () => {
-    buildFetchGuard();
-    const provider = await buildClawRouterProviderConfig({
-      apiKey: "synthetic-router-key",
-      baseUrl: "https://clawrouter.example",
-    });
-    const row = provider.models.find((model) => model.id === "openai/gpt-5.6")!;
-    const model = { ...row, provider: "clawrouter" } as Model<"openai-responses">;
-    let payload: Record<string, unknown> | undefined;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      payload = (await new Request(input, init).json()) as Record<string, unknown>;
-      return new Response(
-        `data: ${JSON.stringify({
-          type: "response.completed",
-          response: {
-            status: "completed",
-            output: [],
-            usage: { input_tokens: 1, output_tokens: 0 },
-          },
-        })}\n\n`,
-        { headers: { "Content-Type": "text/event-stream" } },
-      );
-    });
-    const parameters = {
-      type: "object",
-      properties: { document: { type: "string" }, recommendation: { type: "string" } },
-      required: ["document"],
-      additionalProperties: false,
-    };
-    const result = await streamSimple(
-      model,
-      {
-        messages: [{ role: "user", content: "Send the synthetic document", timestamp: 1 }],
-        tools: [{ name: "send_report", description: "Send a document", parameters }],
-      },
-      { apiKey: "synthetic-router-key", cacheRetention: "none" },
-    ).result();
-    expect(result.stopReason).toBe("stop");
-    expect(payload).toMatchObject({
-      tools: [{ type: "function", name: "send_report", strict: false, parameters }],
-    });
-  });
-
   it("rewrites only native protocol model ids at the request boundary", async () => {
     buildFetchGuard();
     const provider = await buildClawRouterProviderConfig({
@@ -508,4 +465,136 @@ describe("ClawRouter provider catalog", () => {
       now.mockRestore();
     }
   });
+});
+
+describe("OpenCode catalog offer selection", () => {
+  // Independent wire expectations: do not derive these from the production transport table.
+  const transports = [
+    ["openai-responses", "llm.responses", "openai.responses", "/responses"],
+    ["openai-completions", "llm.chat", "openai.chat_completions", "/chat/completions"],
+    ["anthropic-messages", "llm.messages", "anthropic.messages", "/v1/messages"],
+  ] as const;
+  const capabilities = ["llm.responses", "llm.chat", "llm.messages"];
+  function offer(index: number, routeKind: "native" | "unified"): ClawRouterCapabilityOffer {
+    const [api, , format, suffix] = transports[index]!;
+    return {
+      providerId: "opencode",
+      endpoint: api,
+      path: suffix,
+      url: `https://clawrouter.example${routeKind === "native" ? "/v1/native/opencode" : "/v1"}${suffix}`,
+      routeKind,
+      methods: ["POST"],
+      requestFormat: format,
+      responseFormat: format,
+      model: { id: "opencode/model", upstream: "model" },
+    };
+  }
+  const select = (offers: ClawRouterCapabilityOffer[]) =>
+    selectOpenCodeProxyOffer("opencode", "opencode/model", "model", capabilities, offers);
+
+  it.each(transports)("preserves the %s native transport", (api, capability) => {
+    const native = offer(
+      transports.findIndex((row) => row[0] === api),
+      "native",
+    );
+    expect(
+      selectOpenCodeProxyOffer("opencode", "opencode/model", "model", [capability], [native]),
+    ).toEqual({
+      providerId: "opencode",
+      modelId: "opencode/model",
+      upstream: "model",
+      api,
+      endpoint: api,
+      routeKind: "native",
+      url: native.url,
+      baseUrl: "https://clawrouter.example/v1/native/opencode",
+    });
+  });
+
+  it.each(transports.slice(0, 2))(
+    "accepts one unified %s offer and prefers native in either order",
+    (api) => {
+      const index = transports.findIndex((row) => row[0] === api);
+      const native = offer(index, "native");
+      const unified = offer(index, "unified");
+      expect(select([unified])).toMatchObject({ api, routeKind: "unified", url: unified.url });
+      for (const offered of [
+        [native, unified],
+        [unified, native],
+      ]) {
+        expect(select(offered)).toMatchObject({ api, routeKind: "native", url: native.url });
+      }
+    },
+  );
+
+  it.each(transports)("keeps native opaque catalog identity for %s", (api, capability) => {
+    const index = transports.findIndex((row) => row[0] === api);
+    const model = { id: "opencode/opaque-catalog-id", upstream: "opaque/upstream-model" };
+    const native = { ...offer(index, "native"), model };
+    expect(
+      selectOpenCodeProxyOffer("opencode", model.id, model.upstream, [capability], [native]),
+    ).toMatchObject({ modelId: model.id, upstream: model.upstream, api, routeKind: "native" });
+    expect(
+      selectOpenCodeProxyOffer(
+        "opencode",
+        model.id,
+        model.upstream,
+        [capability],
+        [{ ...native, model: { ...model, upstream: "foreign" } }],
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each(["openai-responses", "openai-completions"])(
+    "does not use an opaque alias on unified %s",
+    (api) => {
+      const index = transports.findIndex((row) => row[0] === api);
+      const model = { id: "opencode/opaque-catalog-id", upstream: "upstream-model" };
+      expect(
+        selectOpenCodeProxyOffer("opencode", model.id, model.upstream, capabilities, [
+          { ...offer(index, "unified"), model },
+        ]),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { id: "opencode-go/foreign-provider", upstream: "model" },
+    { id: "opencode/", upstream: "model" },
+    { id: "opencode/opaque-catalog-id", upstream: "" },
+  ])("rejects an invalid native identity %j", (model) => {
+    expect(
+      selectOpenCodeProxyOffer("opencode", model.id, model.upstream, capabilities, [
+        { ...offer(0, "native"), model },
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("prioritizes Responses then Chat before preferring a native route within that transport", () => {
+    expect(select([offer(2, "native"), offer(1, "native"), offer(0, "unified")])).toMatchObject({
+      api: "openai-responses",
+      routeKind: "unified",
+    });
+    expect(select([offer(2, "native"), offer(1, "unified")])).toMatchObject({
+      api: "openai-completions",
+      routeKind: "unified",
+    });
+  });
+
+  it.each(["native", "unified"] as const)(
+    "rejects ambiguous preferred %s entries without falling through",
+    (routeKind) => {
+      const first = offer(0, routeKind);
+      const second = {
+        ...first,
+        endpoint: "other-responses",
+        path: "/other/responses",
+        url: first.url.replace(/responses$/, "other/responses"),
+      };
+      const lowerPreference = routeKind === "native" ? [offer(0, "unified")] : [];
+      expect(
+        select([first, second, ...lowerPreference, offer(1, "native"), offer(2, "native")]),
+      ).toBeUndefined();
+    },
+  );
 });

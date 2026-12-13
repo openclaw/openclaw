@@ -24,6 +24,7 @@ import { ChatDetailsEnvironmentMobile } from "./chat-details-environment-mobile.
 import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
 import { ChatDetailsSession } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
+import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import { publication, sessionBranch, pullRequest } from "./chat-pull-requests.test-support.ts";
 
 async function mount(overrides: Partial<ChatDetailsProps> = {}, context?: ApplicationContext) {
@@ -137,6 +138,41 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   publish({ ...gateway.snapshot, selfUser: { id: "alex", name: "Alex" } });
   await waitForSolid(() => expect(section()).not.toBeNull());
   publish({ ...gateway.snapshot, selfUser: undefined });
+  await waitForSolid(() => expect(section()).not.toBeNull());
+  // The pane projects its account-scoped display profile while hello is pending. A
+  // solitary matching profile still isn't proof that the previous People list settled.
+  await updateDetails(element, { sessionFactsReady: false, userId: self.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, {
+    cachedDetails: {
+      locale: "en",
+      selfOnlyPeople: true,
+      session: { createdActor: actor, participantCount: 0 },
+    },
+  });
+  expect(section()).toBeNull();
+  await select({ ...onlySelf, participantCount: 2 }, true);
+  await select({ ...onlySelf, createdActor: { type: "human", id: "untyped" } }, true);
+  await select({ ...onlySelf, participants: [other] }, true);
+  await select(onlySelf, false);
+  const sharing: NonNullable<ChatDetailsProps["sharing"]> = {
+    loading: false,
+    result: {
+      sessionKey: "agent:main:details",
+      members: [{ identityId: "silent", addedAt: 1 }],
+      identities: [{ type: "human", id: "silent" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+    },
+  };
+  await updateDetails(element, { sharing });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { sharing: { ...sharing, sessionId: "previous-session" } });
+  expect(section()).toBeNull();
+  await updateDetails(element, { userId: other.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { userId: self.identity.id });
+  publish({ ...gateway.snapshot, selfUser: null });
   await waitForSolid(() => expect(section()).not.toBeNull());
 });
 it("omits empty linked-work disclosures and opens arriving pull requests", async () => {
@@ -641,6 +677,43 @@ it("demands mobile changes only while presented and retires native navigation ca
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("honors live mobile machine placement overrides without replacing the selected worktree", () => {
+  const selectedSession: GatewaySessionRow = {
+    key: "agent:main:details",
+    kind: "direct",
+    placement: createActiveSessionPlacement(),
+    worktree: { id: "details", branch: "feature/details", repoRoot: "/workspace/project" },
+  };
+  const [placement, setPlacement] = createSignal<ChatPanePlacementProps>();
+  const view = mountSolid(() =>
+    createComponent(ChatDetailsEnvironmentMobile, {
+      details: { selectedSession },
+      presented: true,
+      onOpenMachine: vi.fn(),
+      get placement() {
+        return placement();
+      },
+    }),
+  );
+  expect(view.getByRole("button", { name: "worker:device" })).toBeTruthy();
+  setPlacement({
+    session: {
+      key: selectedSession.key,
+      kind: "direct",
+      placement: createActiveSessionPlacement({ environmentId: "worker:studio" }),
+    },
+  });
+  flush();
+  expect(view.getByRole("button", { name: "worker:studio" })).toBeTruthy();
+  setPlacement({ session: undefined, machineName: "Studio" });
+  flush();
+  expect(view.queryByRole("button")).toBeNull();
+  expect(view.getByText("Worktree")).toBeTruthy();
+  setPlacement(undefined);
+  flush();
+  expect(view.getByRole("button", { name: "worker:device" })).toBeTruthy();
+});
+
 it.each([false, true])(
   "keeps branch publication on the existing Environment row (desktop=%s)",
   async (desktop) => {
@@ -660,6 +733,7 @@ it.each([false, true])(
     element.desktop = desktop;
     await element.updateComplete;
     const environment = element.querySelector('[data-details-group="environment"]')!;
+    await vi.dynamicImportSettled();
     await waitForSolid(() =>
       expect(environment.querySelector("button.chat-pr__create")?.textContent).toBe("Create PR"),
     );
@@ -895,4 +969,68 @@ it("reloads missing branchless facts even when Environment was collapsed", async
   setUncommitted(result);
   await waitForSolid(() => expect(stop).toHaveBeenCalledOnce());
   expect(view.container.querySelector('[data-details-group="environment"]')).not.toBeNull();
+});
+
+it("shows two members who have never sent, dedupes contributors, and removes revoked membership immediately", async () => {
+  const owner = {
+    type: "human",
+    id: "owner",
+    identity: { type: "profile", id: "owner" },
+    label: "Owner Person",
+  } as const;
+  const member = (id: string) => ({
+    type: "human" as const,
+    id,
+    identity: { type: "profile" as const, id },
+    label: id,
+  });
+  const sharing = {
+    sessionKey: "agent:main:details",
+    role: "owner" as const,
+    allowedVisibilities: [],
+    members: ["speaker", "Silent One", "Silent Two"].map((identityId) => ({
+      identityId,
+      addedAt: 1,
+    })),
+    identities: [member("speaker"), member("Silent One"), member("Silent Two")],
+  };
+  const element = await mount({
+    selectedSession: {
+      key: sharing.sessionKey,
+      kind: "direct",
+      owner: { actor: owner },
+      createdActor: owner,
+      participants: [member("speaker")],
+      participantCount: 1,
+    },
+    sharing: { loading: false, result: sharing },
+    desktopPresentation: {
+      peopleLabel: "People",
+      outputsLabel: "Outputs",
+      subagentsWorkingLabel: "Working",
+    },
+    desktopDisclosures: { expanded: { people: true }, onExpandedChange() {} },
+  });
+  element.desktop = true;
+  await updateDetails(element);
+  await vi.dynamicImportSettled();
+  await waitForSolid(() =>
+    expect(element.querySelectorAll(".chat-details-people__row")).toHaveLength(4),
+  );
+  expect(element.querySelector(".chat-details-people")?.textContent).toContain("Silent One");
+  expect(element.querySelector(".chat-details-people")?.textContent).toContain("Silent Two");
+  expect(element.querySelector(".chat-details-people")?.textContent).not.toContain("Can send");
+  await updateDetails(element, {
+    sharing: {
+      loading: false,
+      result: {
+        ...sharing,
+        members: sharing.members.filter(({ identityId }) => identityId !== "Silent Two"),
+      },
+    },
+  });
+  await waitForSolid(() =>
+    expect(element.querySelectorAll(".chat-details-people__row")).toHaveLength(3),
+  );
+  expect(element.querySelector(".chat-details-people")?.textContent).not.toContain("Silent Two");
 });

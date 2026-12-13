@@ -56,6 +56,20 @@ export function normalizeMessageActionInput(params: {
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
+  // Parameter readers accept these spellings too. Normalize them before target
+  // precedence can discard a canonical field and expose its fallback again.
+  for (const [key, alias] of [
+    ["channelId", "channel_id"],
+    ["threadId", "thread_id"],
+  ] as const) {
+    if (!Object.hasOwn(normalizedArgs, alias) || params.targetAliasSpec?.aliases.includes(alias)) {
+      continue;
+    }
+    if (!Object.hasOwn(normalizedArgs, key)) {
+      normalizedArgs[key] = normalizedArgs[alias];
+    }
+    delete normalizedArgs[alias];
+  }
   const { action, toolContext } = params;
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
   const inferredChannel =

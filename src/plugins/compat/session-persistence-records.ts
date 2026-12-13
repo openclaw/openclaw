@@ -53,7 +53,6 @@ export const SESSION_PERSISTENCE_COMPAT_RECORDS = [
       "GatewayRequestHandlerOptions.context.githubOAuthService.personal.cancelAuthorization",
       "GatewayRequestHandlerOptions.context.githubOAuthService.personal.disconnect",
       "GitHubPublicationRequester",
-      "GitHubPublicationRequesterPolicy",
       "PersonalGitHubSessionAction",
       "getPluginRuntimeGatewayRequestScope().context.githubPublicationService",
       "getPluginRuntimeGatewayRequestScope().context.githubOAuthService.personal",

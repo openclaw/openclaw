@@ -8,6 +8,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 import {
   applyUsageQuery,
   openUsageFilter,
+  selectUsageTimeZone,
   installUsageOverviewGateway as installMockGateway,
 } from "./usage-overview-fixture.test-support.ts";
 
@@ -33,6 +34,7 @@ const totals = {
   cacheReadCost: 6,
   cacheWriteCost: 2,
   missingCostEntries: 0,
+  cacheUnmeasuredInput: 0,
 };
 
 const emptyTotals = createEmptyCostUsageTotals();
@@ -177,9 +179,7 @@ suite.define(() => {
             },
           });
           await page.goto(`${suite.server.baseUrl}usage`);
-          await page
-            .getByRole("combobox", { name: "Time zone", exact: true })
-            .selectOption(timeZone);
+          await selectUsageTimeZone(page, timeZone);
           // The page title stays with its subtitle instead of moving into the toolbar row.
           await page.locator(".content-header--stacked .page-title").waitFor();
           const content = page.locator("main.content");
@@ -201,7 +201,6 @@ suite.define(() => {
             .poll(async () => (await gateway.getRequests("sessions.usage")).at(-1)?.params)
             .toMatchObject(match);
           const hours = page.locator(".usage-error-list--hours");
-          const cells = page.locator(".usage-hour-cell");
           const refresh = page
             .locator("openclaw-usage-page")
             .getByRole("button", { name: "Refresh", exact: true });
@@ -211,10 +210,6 @@ suite.define(() => {
             await refresh.click();
             await gateway.waitForRequest("sessions.usage", { after: requests });
             await expect.poll(() => refresh.isEnabled()).toBe(true);
-            await expect.poll(() => cells.count()).toBe(24);
-            await expect
-              .poll(() => cells.nth(2).getAttribute("aria-label"))
-              .toBe("2:00 · 100 tokens");
             await expectTexts(page.locator(".daily-bar-label"), ["Jan 15"]);
             await expect
               .poll(() => page.locator(".daily-bar-wrapper").getAttribute("aria-label"))
@@ -229,23 +224,12 @@ suite.define(() => {
               }))
               .toEqual({ labels: ["2 AM"], rates: ["50.00%"], details: ["5 errors · 10 msgs"] });
           }
-          await cells.nth(2).click();
-          await expect.poll(() => cells.nth(2).getAttribute("aria-pressed")).toBe("true");
-          await expectTexts(page.locator(".session-bar-title"), ["Historical hour"]);
-          await expectText(hours.locator(".usage-list-label")).toBe("2 AM");
-          await cells.nth(2).click();
-          await cells.nth(3).click();
-          await expectTexts(page.locator(".session-bar-title"), []);
-          await expect.poll(() => hours.count()).toBe(0);
-          await page.getByRole("button", { name: "Remove hours filter", exact: true }).click();
-          await expectTexts(page.locator(".session-bar-title"), ["Historical hour"]);
-          await expectText(hours.locator(".usage-list-label")).toBe("2 AM");
         },
       );
     },
   );
 
-  it.each(["recent-sort", "filtered", "recent-tab"])(
+  it.each(["recent-sort", "filtered"])(
     "selects the visible session range with Shift-click (%s)",
     async (scenario) => {
       const updatedAt = Date.now();
@@ -274,7 +258,7 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}usage`);
         const card = page.locator(".sessions-card");
-        let list = card.locator(".session-bars").first();
+        const list = card.locator(".session-bars").first();
         await expectTexts(
           list.locator(".session-bar-title"),
           sessions.map((session) => session.label),
@@ -282,20 +266,6 @@ suite.define(() => {
         if (scenario === "filtered") {
           await applyUsageQuery(page, "label:Visible");
           await expect.poll(() => list.locator(".session-bar-row").count()).toBe(3);
-        }
-        if (scenario === "recent-tab") {
-          for (const name of ["Visible C", "Visible A", "Visible B"]) {
-            await list.getByRole("button", { name, exact: true }).click();
-            await expectText(page.locator(".session-detail-title")).toBe(name);
-          }
-          await card.getByRole("button", { name: "Recently viewed", exact: true }).click();
-          list = card.locator(".session-bars--recent");
-          await expectTexts(list.locator(".session-bar-title"), [
-            "Visible B",
-            "Visible A",
-            "Visible C",
-          ]);
-          await card.getByRole("button", { name: "Clear selection", exact: true }).click();
         }
         const names = await list.locator(".session-bar-title").allTextContents();
         await list.getByRole("button", { name: names[0], exact: true }).click();
@@ -371,7 +341,7 @@ suite.define(() => {
         const cachedRow = page.locator(".session-bar-row").filter({ hasText: "Cached session" });
         await expect.poll(() => pendingRow.count(), { timeout: 10_000 }).toBe(1);
 
-        await page.getByRole("combobox", { name: "Time zone", exact: true }).selectOption("utc");
+        await selectUsageTimeZone(page, "utc");
         await expect
           .poll(async () => (await gateway.getRequests("sessions.usage")).at(-1)?.params)
           .toMatchObject({ mode: "utc" });
@@ -508,19 +478,14 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("sessions.usage")).length)
         .toBeGreaterThan(requestsBeforeRangeChange);
+      const display = page.getByRole("button", { name: "Display", exact: true });
+      await display.click();
       await page.getByRole("button", { name: "Cost", exact: true }).click();
+      await display.click();
 
-      const windowCards = page.locator(".cost-window");
-      await expect.poll(() => windowCards.count()).toBe(4);
       await expect
-        .poll(async () => ({
-          labels: await windowCards.locator(".cost-window__label").allTextContents(),
-          values: await trimmedTexts(windowCards.locator(".cost-window__value")),
-        }))
-        .toEqual({
-          labels: ["Selected range", "Today", "Last 7 days", "Last 30 days"],
-          values: ["$32.00", "$11.00", "$20.00", "$27.00"],
-        });
+        .poll(async () => (await trimmedTexts(page.locator(".usage-metric-badge strong")))[1])
+        .toBe("$32.00");
       await expectTexts(page.locator(".daily-chart-scale span"), ["$20", "$10", "$0"]);
       await expectText(page.locator(".usage-insight-card", { hasText: "Top providers" })).toContain(
         "OpenAI",

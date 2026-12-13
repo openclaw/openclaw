@@ -7,6 +7,10 @@ import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles.js";
+import {
+  getRuntimeAuthProfileStoreSnapshotCore,
+  updateRuntimeAuthProfileStoreSnapshot,
+} from "../agents/auth-profiles/runtime-snapshots.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { listConfiguredOwnerInputs } from "../agents/prepared-model-runtime.configured.js";
 import {
@@ -14,6 +18,7 @@ import {
   markPreparedModelRuntimeSnapshotsStale,
   refreshPreparedModelRuntimeSnapshots,
 } from "../agents/prepared-model-runtime.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
@@ -99,9 +104,11 @@ async function closeDatabases() {
 }
 
 function expectPreparedModel(agentId: string) {
-  const input = listConfiguredOwnerInputs(getRuntimeConfig(), undefined, true).find(
-    (entry) => entry.agentId === agentId,
-  );
+  const input = listConfiguredOwnerInputs(
+    getRuntimeConfig(),
+    resolveDefaultAgentWorkspaceDir(),
+    true,
+  ).find((entry) => entry.agentId === agentId);
   expect(input).toBeDefined();
   expect(input && getPreparedModelRuntimeSnapshot(input)).toBeDefined();
 }
@@ -195,7 +202,10 @@ it.for([
         !process.versions.bun &&
         ["recover", "shutdown", "shutdown-preparation"].includes(outcome));
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, worker: {} } };
-    testState.agentConfig = { systemAgent: { agentId: "main" } };
+    testState.agentConfig = {
+      systemAgent: { agentId: "main" },
+      ...(agentId === "main" && outcome === "recover" ? { workspace: undefined } : {}),
+    };
     const recoverySecret = "synthetic-startup-recovery-secret";
     if (outcome === "recover") {
       vi.stubEnv("OPENCLAW_TEST_RECOVERY_SECRET", recoverySecret);
@@ -366,16 +376,37 @@ it.for([
         },
       );
     }
-    if (outcome === "superseded") {
+    if (outcome === "superseded" || (outcome === "recover" && agentId === "main")) {
       const model = await import("../agents/prepared-model-runtime.js");
       const refresh = model.refreshPreparedModelRuntimeSnapshots;
+      let authPublished = false;
       vi.spyOn(model, "refreshPreparedModelRuntimeSnapshots").mockImplementation(
         async (config, options) => {
           await refresh(config, options);
           if (options?.agentIds?.has(agentId)) {
-            markPreparedModelRuntimeSnapshotsStale("same-config publication superseded", {
-              agentIds: new Set([agentId]),
-            });
+            if (outcome === "superseded") {
+              markPreparedModelRuntimeSnapshotsStale("same-config publication superseded", {
+                agentIds: new Set([agentId]),
+              });
+            } else if (!authPublished) {
+              authPublished = true;
+              const agentDir = path.dirname(agentPath);
+              const store = getRuntimeAuthProfileStoreSnapshotCore(agentDir)!;
+              updateRuntimeAuthProfileStoreSnapshot(
+                {
+                  ...store,
+                  profiles: {
+                    ...store.profiles,
+                    "anthropic:concurrent-recovery": {
+                      type: "api_key",
+                      provider: "anthropic",
+                      key: recoverySecret,
+                    },
+                  },
+                },
+                agentDir,
+              );
+            }
           }
         },
       );
@@ -408,7 +439,7 @@ it.for([
         await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
         inspectionSettled = admission.pendingPreparation;
         waitForHealthyAgent = () =>
-          admission.waitForAgentPreparation(healthyAgentId, { env, signal, forWrite: true });
+          admission.waitForAgentPreparation(healthyAgentId, { env, signal });
         // Other Unix hosts exercise the broker context without pretending their OS is Linux.
         if (brokerExpected && !nativeBroker) {
           suppliedBroker = await spawnBroker.startGatewaySpawnBroker({
@@ -504,6 +535,7 @@ it.for([
         // while the default agent is still unavailable to protect inherited auth.
         await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
           gatewayLifecycle: true,
+          defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
           catalogMode: "static",
           allowGatewaySubagentBinding: true,
         });
@@ -617,6 +649,12 @@ it.for([
         expect(refusal()).toMatchObject({
           code: "agent-database-inspection-pending",
         });
+        if (agentId === "worker") {
+          expectPreparedModel(agentId);
+          markPreparedModelRuntimeSnapshotsStale("concurrent model publication", {
+            agentIds: new Set([agentId]),
+          });
+        }
         preparationRelease.resolve();
         await waitForRecovery();
         await withinTest(maintenanceCompleted.promise, signal);

@@ -12,10 +12,20 @@ import type { ChannelMessageActionName } from "../channels/plugins/types.public.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDeliveredCurrentSourceReply } from "../infra/outbound/source-reply-mirror.js";
 import { normalizeTargetForProvider } from "../infra/outbound/target-normalization.js";
+import { stampAgentControls } from "../interactive/agent-control.js";
 import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
 } from "../interactive/payload.js";
+import {
+  deliveredMessageTextKey,
+  getProgressPost,
+  progressPostKey,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  readDeliveredMessageText,
+  readEmbeddedMessageDeliveryFact,
+} from "./embedded-agent-message-delivery.js";
 import { isMessagingToolTargetEvidenceAction } from "./embedded-agent-messaging.js";
 import type {
   MessagingToolSend,
@@ -52,7 +62,7 @@ export function extractToolAuthoredSourceReplyPayload(
   if (!details || !sourceReply || sourceReply.final === false) {
     return undefined;
   }
-  const payload = readSourceReplyPayload(sourceReply);
+  const payload = readSourceReplyPayload(stampAgentControls(sourceReply));
   if (!payload) {
     return undefined;
   }
@@ -340,7 +350,16 @@ export function extractMessagingToolSendResult(
     pending.tool === "message"
       ? normalizeOptionalString(readToolResultDetails(result)?.accountId)
       : undefined;
-  const confirmed = routedAccountId ? { ...pending, accountId: routedAccountId } : pending;
+  const text = readDeliveredMessageText(result);
+  const post = getProgressPost(
+    readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery),
+  );
+  const confirmed = {
+    ...pending,
+    ...(post ? { [progressPostKey]: post } : {}),
+    ...(routedAccountId ? { accountId: routedAccountId } : {}),
+    ...(text !== undefined ? { [deliveredMessageTextKey]: text } : {}),
+  };
   const providerId = normalizeChannelId(confirmed.provider);
   const extracted = providerId
     ? getChannelPlugin(providerId)?.actions?.extractToolSendResult?.({

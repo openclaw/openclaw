@@ -189,6 +189,8 @@ describe("Slack durable ingress", () => {
         : expect(receiving).resolves.toBeUndefined();
       try {
         await ackStarted.promise;
+        // Slack must be able to retry until its event is safely stored.
+        expect((await queue.listPending()).map((row) => row.id)).toContain("Ev-ack-order");
         expect(processEvent).not.toHaveBeenCalled();
 
         ackGate.resolve();
@@ -287,13 +289,17 @@ describe("Slack durable ingress", () => {
           key: "logical-message",
           onWaiting: () => lifecycle.onDispatchWaiting?.(),
         });
-        retrySignal = lifecycle.abortSignal;
+        const signal = lifecycle.abortSignal;
+        if (!signal) {
+          throw new Error("Durable ingress always supplies its cancellation signal.");
+        }
+        retrySignal = signal;
         // A newly admitted owner must still be covered while routing stalls.
         await new Promise<void>((resolve) => {
-          lifecycle.abortSignal.addEventListener("abort", () => resolve(), { once: true });
+          signal.addEventListener("abort", () => resolve(), { once: true });
         });
         handle.release();
-        lifecycle.abortSignal.throwIfAborted();
+        signal.throwIfAborted();
       });
       const { ingress, receive } = attachIngress(queue, processEvent, {
         adoptionStallTimeoutMs: 160,

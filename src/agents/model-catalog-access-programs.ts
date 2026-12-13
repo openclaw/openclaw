@@ -1,10 +1,25 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { resolveConfiguredCyberAccessProgram } from "./model-extra-params.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "./operator-access-program.js";
 import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
+
+export function resolveOperatorCompatibleCyberAccessProgram(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  programs: readonly CyberAccessProgram[] | undefined,
+  selected: CyberAccessProgram | undefined,
+): CyberAccessProgram | undefined {
+  return resolveCompatibleCyberAccessProgram(
+    programs,
+    selected,
+    resolvePermittedOperatorCyberAccessPrograms(authority),
+  );
+}
 
 /** Missing metadata is unknown. Neither model presence nor auth type grants a program. */
 export function resolveModelCatalogAccessPrograms(params: {
@@ -15,13 +30,22 @@ export function resolveModelCatalogAccessPrograms(params: {
   isCurrent: () => boolean;
 }): CyberAccessProgram[] | undefined {
   const { snapshot, entry, evaluation, runtimeId } = params;
+  const provider = normalizeProviderId(entry.provider);
+  // Another provider's failed refresh says nothing about this account. A failure without a
+  // provider scope (or a bare flag) still counts for every provider: stale rows never grant.
+  const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
+    ?.length
+    ? snapshot.refreshFailures
+    : snapshot.refreshFailed
+      ? [{ acquisition: "provider" }]
+      : [];
   if (
     !params.isCurrent() ||
     evaluation.availability !== true ||
-    snapshot.refreshFailed ||
-    snapshot.pendingProviders?.some(
-      (provider) => normalizeProviderId(provider) === normalizeProviderId(entry.provider),
-    )
+    failures.some(
+      (failure) => !failure.provider || normalizeProviderId(failure.provider) === provider,
+    ) ||
+    snapshot.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider)
   ) {
     return undefined;
   }
@@ -70,17 +94,14 @@ export function resolveModelCatalogAccessPrograms(params: {
   return observation ? [...observation.cyber] : undefined;
 }
 
-/** One default selection for catalog presentation and physical runtime requests. */
-export function resolveModelCyberAccessProgramDefault(params: {
-  config?: OpenClawConfig;
-  agentId?: string;
+/** Only OpenAI's official Responses routes and the Codex runtime send an Access program. */
+export function consumesCyberAccessPrograms(params: {
   provider: string;
-  modelId: string;
   runtimeId: string;
   route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
-}): CyberAccessProgram | undefined {
-  const { provider, modelId, runtimeId, route } = params;
-  const consumesAccessPrograms =
+}): boolean {
+  const { provider, runtimeId, route } = params;
+  return (
     normalizeProviderId(provider) === "openai" &&
     (runtimeId === "codex" ||
       (runtimeId === "openclaw" &&
@@ -97,16 +118,35 @@ export function resolveModelCyberAccessProgramDefault(params: {
                 ? "https://api.openai.com/v1"
                 : "https://chatgpt.com/backend-api/codex",
           },
-        })));
-  return consumesAccessPrograms
-    ? resolveConfiguredCyberAccessProgram(
-        {
-          config: params.config,
-          agentId: params.agentId,
-          provider,
-          modelId,
-        },
-        "standard",
+        })))
+  );
+}
+
+export function resolveModelCyberAccessProgramDefault(params: {
+  config?: OpenClawConfig;
+  agentId?: string;
+  provider: string;
+  modelId: string;
+  runtimeId: string;
+  route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
+  /** The selected account's programs for this model, route, and runtime; undefined when unknown. */
+  advertised?: readonly CyberAccessProgram[];
+  permitted?: readonly CyberAccessProgram[];
+}): CyberAccessProgram | undefined {
+  const { advertised } = params;
+  return consumesCyberAccessPrograms(params)
+    ? resolveCompatibleCyberAccessProgram(
+        advertised,
+        resolveConfiguredCyberAccessProgram(
+          {
+            config: params.config,
+            agentId: params.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+          },
+          "standard",
+        ),
+        params.permitted,
       )
     : undefined;
 }
@@ -189,6 +229,7 @@ export function projectModelCatalogAccessPrograms(
     modelId: params.entry.id,
     runtimeId: params.runtimeId,
     route: params.evaluation.selectedRoute,
+    advertised: cyber,
   });
   return {
     ...(cyber === undefined ? {} : { availableAccessPrograms: { cyber } }),

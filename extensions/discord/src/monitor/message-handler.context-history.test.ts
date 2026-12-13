@@ -156,7 +156,7 @@ describe("Discord native recent history through process context", () => {
     expect(get).not.toHaveBeenCalled();
     const accepted = await preflightDiscordMessage({
       ...preflight,
-      precedingMessages: [first],
+      batch: [{ message: first }, { message: current }],
       data: event(current),
     });
     expect(accepted).not.toBeNull();

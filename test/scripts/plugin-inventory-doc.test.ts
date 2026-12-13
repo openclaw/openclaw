@@ -170,3 +170,83 @@ it("detects a manifest directory omitted from the collected source entries", () 
     doc.assertPluginInventoryCoverage(entries("packaged"), entries("manifest-only", "packaged")),
   ).toThrow(/missing dirNames: manifest-only.*missing ids: manifest-only/u);
 });
+
+it("generates capability regions from contracts and rejects stale docs or manifests", () => {
+  const { root, manifest } = createInventoryRepository();
+  const coreManifest = {
+    id: "core",
+    contracts: { imageGenerationProviders: ["z-image"], mediaUnderstandingProviders: ["audio"] },
+    mediaUnderstandingProviderMetadata: {
+      audio: { capabilities: ["audio"], defaultModels: { audio: "transcribe-fixture" } },
+      unowned: { capabilities: ["audio"], defaultModels: { audio: "not-a-provider" } },
+    },
+  };
+  manifest("core", coreManifest);
+  manifest("external", { id: "external", contracts: { imageGenerationProviders: ["a-image"] } });
+  manifest("source", { id: "source", contracts: { imageGenerationProviders: ["source-image"] } });
+  const pages = [
+    "docs/nodes/audio.md",
+    "docs/nodes/media-understanding.md",
+    "docs/tools/image-generation.md",
+    "docs/tools/video-generation.md",
+    "docs/tools/music-generation.md",
+    "docs/tools/media-overview.md",
+    "docs/tools/tts/quickstart.md",
+    "docs/concepts/memory-builtin.md",
+    "docs/tools/web.md",
+  ];
+  for (const file of pages) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.copyFileSync(path.resolve(file), path.join(root, file));
+  }
+  fs.mkdirSync(path.join(root, "docs/plugins"), { recursive: true });
+  const run = (mode: string) =>
+    spawnSync(process.execPath, [path.resolve("scripts/generate-plugin-inventory-doc.mts"), mode], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  expect(run("--write").status).toBe(0);
+  expect(run("--check").status).toBe(0);
+  const image = fs.readFileSync(path.join(root, "docs/tools/image-generation.md"), "utf8");
+  const externalRow = image.split("\n").find((line) => line.includes("`a-image`"));
+  expect(externalRow).toContain("[external](/plugins/reference/external)");
+  expect(externalRow).toContain("[Install separately](/plugins/reference/external#distribution)");
+  const coreRow = image.split("\n").find((line) => line.includes("`z-image`"));
+  expect(coreRow).toContain("[core](/plugins/reference/core)");
+  expect(coreRow).toContain("Included in OpenClaw");
+  expect(image.indexOf("`a-image`")).toBeLessThan(image.indexOf("`z-image`"));
+  expect(image).not.toContain("source-image");
+  const audioPath = path.join(root, "docs/nodes/audio.md");
+  const audio = fs.readFileSync(audioPath, "utf8");
+  expect(audio).toContain("`transcribe-fixture`");
+  expect(audio).not.toContain("not-a-provider");
+  expect(audio).toContain("## Auto-detection (default)");
+
+  fs.writeFileSync(audioPath, audio.replace("`transcribe-fixture`", "`stale-model`"));
+  const staleDoc = run("--check");
+  expect(staleDoc.status).toBe(1);
+  expect(staleDoc.stderr).toContain("docs/nodes/audio.md is stale");
+  fs.writeFileSync(audioPath, audio);
+  manifest("core", {
+    ...coreManifest,
+    contracts: { mediaUnderstandingProviders: ["audio"] },
+  });
+  const staleManifest = run("--check");
+  expect(staleManifest.status).toBe(1);
+  expect(staleManifest.stderr).toContain("is stale");
+  expect(run("--write").status).toBe(0);
+  expect(fs.readFileSync(path.join(root, "docs/tools/image-generation.md"), "utf8")).not.toContain(
+    "`z-image`",
+  );
+  manifest("core", {
+    ...coreManifest,
+    contracts: { mediaUnderstandingProviders: ["audio"] },
+    mediaUnderstandingProviderMetadata: {
+      audio: { capabilities: ["audio"], defaultModels: { audio: "updated-model" } },
+    },
+  });
+  const staleDefault = run("--check");
+  expect(staleDefault.status).toBe(1);
+  expect(staleDefault.stderr).toContain("docs/nodes/audio.md is stale");
+});

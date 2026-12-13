@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
+import type { Stats } from "node:fs";
 import path from "node:path";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { root as openSafeFilesystemRoot } from "openclaw/plugin-sdk/file-access-runtime";
-import { readCodexSessionMeta } from "../session-catalog-provenance.js";
+import { readCodexSessionMetaRecord } from "../session-catalog-provenance.js";
 import type { CodexAppServerClient } from "./client.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
+import { canResumeCodexRollout } from "./rollout-file-version.js";
 
 /** Codex's model-visible AGENTS.md section; null text means Codex shows none. */
 export type CodexAgentsMdSnapshot = { directory: string | null; text: string | null };
@@ -21,20 +23,29 @@ export type CodexNativeModelContext = {
 type CodexModelContextScan = {
   sessionsRoot: string;
   rolloutPath: string;
+  stat?: Stats;
   /** Byte offset after the last complete rollout line already applied. */
   offset: number;
   baseline: boolean;
   agentsMd?: CodexAgentsMdSnapshot;
 };
 
+type CodexWorkspaceSessionMeta = {
+  sessionsRoot: string;
+  rolloutPath: string;
+  metadata: JsonObject;
+  bytes: number;
+};
+
 export type CodexClientWorkspaceState = {
   closed: boolean;
-  sessionMetadata: Map<string, { sessionsRoot: string; rolloutPath: string; metadata: JsonObject }>;
+  sessionMetadata: Map<string, CodexWorkspaceSessionMeta>;
   modelContextScans: Map<string, CodexModelContextScan>;
   workspaceReferences: Map<string, { digest?: string; needsReintroduction: boolean }>;
 };
 
 const MODEL_CONTEXT_READ_CHUNK_BYTES = 1024 * 1024;
+const MAX_WORKSPACE_SESSION_META_BYTES = 4 * 1024 * 1024;
 
 export function prepareCodexWorkspaceReferenceState(
   state: CodexClientWorkspaceState | undefined,
@@ -59,25 +70,25 @@ export function prepareCodexWorkspaceReferenceState(
   };
 }
 
-export async function readCodexWorkspaceSessionMeta(
+async function readCodexWorkspaceSessionMetaRecord(
   client: CodexAppServerClient,
   state: CodexClientWorkspaceState | undefined,
   sessionsRoot: string,
   boundRolloutPath: string | undefined,
   threadId: string,
   maxCachedSessions: number,
-): Promise<JsonObject> {
+): Promise<CodexWorkspaceSessionMeta> {
   let rolloutPath = boundRolloutPath;
   if (!state || state.closed) {
     throw new Error("Codex native metadata requires a live selected client");
   }
-  const cached = state.sessionMetadata.get(threadId);
+  const cachedRecord = state.sessionMetadata.get(threadId);
   if (
-    cached &&
-    cached.sessionsRoot === sessionsRoot &&
-    (!rolloutPath || cached.rolloutPath === rolloutPath)
+    cachedRecord &&
+    cachedRecord.sessionsRoot === sessionsRoot &&
+    (!rolloutPath || cachedRecord.rolloutPath === rolloutPath)
   ) {
-    return cached.metadata;
+    return cachedRecord;
   }
   if (!rolloutPath) {
     // The original imported-target materializer may bind before native storage
@@ -88,13 +99,45 @@ export async function readCodexWorkspaceSessionMeta(
     }
     rolloutPath = thread.path;
   }
-  const metadata = await readCodexSessionMeta(sessionsRoot, rolloutPath, threadId);
-  if (state.closed || !metadata) {
+  const record = await readCodexSessionMetaRecord(sessionsRoot, rolloutPath, threadId);
+  if (state.closed || !record) {
     throw new Error("Codex native metadata is unavailable on the selected client");
   }
-  state.sessionMetadata.delete(threadId);
-  state.sessionMetadata.set(threadId, { sessionsRoot, rolloutPath, metadata });
-  pruneMapToMaxSize(state.sessionMetadata, maxCachedSessions);
+  const entry = { sessionsRoot, rolloutPath, ...record };
+  const cache = state.sessionMetadata;
+  cache.delete(threadId);
+  cache.set(threadId, entry);
+  pruneMapToMaxSize(cache, maxCachedSessions);
+  let bytes = 0;
+  for (const cached of cache.values()) {
+    bytes += cached.bytes;
+  }
+  for (const [id, cached] of cache) {
+    if (bytes <= MAX_WORKSPACE_SESSION_META_BYTES) {
+      break;
+    }
+    cache.delete(id);
+    bytes -= cached.bytes;
+  }
+  return entry;
+}
+
+export async function readCodexWorkspaceSessionMeta(
+  client: CodexAppServerClient,
+  state: CodexClientWorkspaceState | undefined,
+  sessionsRoot: string,
+  boundRolloutPath: string | undefined,
+  threadId: string,
+  maxCachedSessions: number,
+): Promise<JsonObject> {
+  const { metadata } = await readCodexWorkspaceSessionMetaRecord(
+    client,
+    state,
+    sessionsRoot,
+    boundRolloutPath,
+    threadId,
+    maxCachedSessions,
+  );
   return metadata;
 }
 
@@ -115,13 +158,17 @@ function readAgentsMdSnapshot(value: JsonValue | undefined): CodexAgentsMdSnapsh
  * without the dropped turns' patches; rather than mirror that turn-segment replay, the
  * scan drops its baseline, so AGENTS.md reads as unverified until the next full snapshot.
  */
-function applyModelContextRolloutLine(scan: CodexModelContextScan, line: string): void {
-  if (!/"type":"(?:world_state|compacted|thread_rolled_back)"/u.test(line)) {
+function applyModelContextRolloutLine(scan: CodexModelContextScan, line: Buffer): void {
+  if (
+    !line.includes('"type":"world_state"') &&
+    !line.includes('"type":"compacted"') &&
+    !line.includes('"type":"thread_rolled_back"')
+  ) {
     return;
   }
   let record: unknown;
   try {
-    record = JSON.parse(line);
+    record = JSON.parse(line.toString("utf8"));
   } catch {
     return;
   }
@@ -160,7 +207,7 @@ function applyModelContextRolloutLine(scan: CodexModelContextScan, line: string)
     : undefined;
 }
 
-/** Applies rollout lines appended since the previous scan; a shrunken file restarts the scan. */
+/** Applies rollout lines appended since the previous scan. */
 async function scanCodexModelContextRollout(
   scan: CodexModelContextScan,
   signal: AbortSignal | undefined,
@@ -173,26 +220,28 @@ async function scanCodexModelContextRollout(
   const opened = await safeRoot.open(path.relative(scan.sessionsRoot, scan.rolloutPath));
   try {
     const size = opened.stat.size;
-    if (size < scan.offset) {
+    if (scan.stat && !canResumeCodexRollout(scan.stat, opened.stat)) {
       scan.offset = 0;
       scan.baseline = false;
       scan.agentsMd = undefined;
     }
+    scan.stat = opened.stat;
     let carry = Buffer.alloc(0);
     let position = scan.offset;
     while (position < size) {
       // Each completed chunk is kept, so an abandoned first scan resumes on the next turn.
       signal?.throwIfAborted();
-      const chunk = Buffer.alloc(Math.min(MODEL_CONTEXT_READ_CHUNK_BYTES, size - position));
+      const chunk = Buffer.allocUnsafe(Math.min(MODEL_CONTEXT_READ_CHUNK_BYTES, size - position));
       const { bytesRead } = await opened.handle.read(chunk, 0, chunk.length, position);
       if (bytesRead === 0) {
         break;
       }
       position += bytesRead;
-      const bytes = Buffer.concat([carry, chunk.subarray(0, bytesRead)]);
+      const read = bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead);
+      const bytes = carry.length === 0 ? read : Buffer.concat([carry, read]);
       let start = 0;
       for (let end; (end = bytes.indexOf(0x0a, start)) !== -1; start = end + 1) {
-        applyModelContextRolloutLine(scan, bytes.toString("utf8", start, end));
+        applyModelContextRolloutLine(scan, bytes.subarray(start, end));
         scan.offset += end + 1 - start;
       }
       // Codex may still be appending the final line; it is applied on a later scan.
@@ -213,7 +262,7 @@ export async function readCodexWorkspaceModelContext(
   maxCachedSessions: number,
   signal?: AbortSignal,
 ): Promise<CodexNativeModelContext> {
-  const metadata = await readCodexWorkspaceSessionMeta(
+  const { metadata, rolloutPath } = await readCodexWorkspaceSessionMetaRecord(
     client,
     state,
     sessionsRoot,
@@ -221,8 +270,7 @@ export async function readCodexWorkspaceModelContext(
     threadId,
     maxCachedSessions,
   );
-  const rolloutPath = state?.sessionMetadata.get(threadId)?.rolloutPath;
-  if (!state || state.closed || !rolloutPath) {
+  if (!state || state.closed) {
     throw new Error("Codex native model context is unavailable on the selected client");
   }
   const previous = state.modelContextScans.get(threadId);

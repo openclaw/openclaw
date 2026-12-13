@@ -2,23 +2,29 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import "../agents/prepared-model-runtime.js";
+import "./server-start.js";
 import { expect, it } from "vitest";
 import {
   closeHttpServer,
   readRequestText,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
-import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createPluginEnabledGatewayTestEnv } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 // Registered in gatewayDatabaseWorkerTestFiles: only that project's forked pool gives this Gateway a
 // host SQLite broker. One Gateway for the file, no handler or transport mocks.
-it("continuation-skip stops re-sending workspace instructions on the next turn", async () => {
+it("continuation-skip keeps the pinned workspace prompt without re-injecting it on the next turn", async ({
+  signal,
+}) => {
   const state = await createOpenClawTestState({
     label: "continuation-skip-bootstrap",
     env: createPluginEnabledGatewayTestEnv(),
@@ -84,25 +90,60 @@ it("continuation-skip stops re-sending workspace instructions on the next turn",
       hooks: { enabled: false },
     } satisfies OpenClawConfig;
     await state.writeConfig(cfg);
+    let pending: { runId: string; terminal: Deferred<Record<string, unknown>> } | undefined;
     const { client, server } = await startGatewayWithClient({
       cfg,
       configPath: state.configPath,
       token,
       scopes: ["operator.admin"],
+      onEvent: (event) => {
+        const turn = pending;
+        if (event.event !== "chat" || !turn) {
+          return;
+        }
+        const payload = asOptionalRecord(event.payload);
+        if (
+          payload?.runId === turn.runId &&
+          (payload.state === "final" || payload.state === "error" || payload.state === "aborted")
+        ) {
+          turn.terminal.resolve(payload);
+        }
+      },
     });
     try {
-      await server.startupSettled;
+      await withinTest(server.startupSettled, signal);
       const sessionKey = `agent:main:continuation-${randomUUID()}`;
-      const turn = async (message: string): Promise<string> => {
+      const turn = async (message: string): Promise<{ input: unknown[] }> => {
         const requestStart = requests.length;
-        await sendChatAndWait(client, sessionKey, message);
+        const runId = randomUUID();
+        const terminal = createDeferredCore<Record<string, unknown>>();
+        pending = { runId, terminal };
+        try {
+          const accepted = await client.request<{ runId: string; status: string }>(
+            "chat.send",
+            { sessionKey, message, deliver: false, idempotencyKey: runId },
+            { signal },
+          );
+          expect(accepted).toMatchObject({ runId, status: "started" });
+          expect(await withinTest(terminal.promise, signal)).toMatchObject({ state: "final" });
+        } finally {
+          pending = undefined;
+        }
         const sent = requests.slice(requestStart);
         expect(sent).toHaveLength(1);
-        return sent[0]!;
+        return JSON.parse(sent[0]!) as { input: unknown[] };
       };
 
-      expect(await turn("Name the workspace sentinel.")).toContain(sentinel);
-      expect(await turn("And now the sentinel again?")).not.toContain(sentinel);
+      const first = await turn("Name the workspace sentinel.");
+      expect(JSON.stringify(first.input[0])).toContain(sentinel);
+
+      const continuation = await turn("And now the sentinel again?");
+      const [initialSystemPrompt, ...appendedContext] = continuation.input;
+      expect(initialSystemPrompt).toMatchObject({ role: "system" });
+      // The initial prompt stays pinned; continuation-skip only withholds fresh injection.
+      expect(JSON.stringify(initialSystemPrompt)).toContain(sentinel);
+      expect(initialSystemPrompt).toEqual(first.input[0]);
+      expect(JSON.stringify(appendedContext)).not.toContain(sentinel);
     } finally {
       try {
         await disconnectGatewayClient(client);

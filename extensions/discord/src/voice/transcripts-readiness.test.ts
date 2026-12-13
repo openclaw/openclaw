@@ -192,9 +192,8 @@ defineDiscordVoiceTests(
             }),
           ]);
           vi.useFakeTimers();
-          // Native speaking state exists before OpenClaw installs its receive listeners.
           f.speaking.onPacket("guest");
-          expect(f.connection.receiver.subscribe).not.toHaveBeenCalled();
+          expect(f.connection.receiver.subscribe).toHaveBeenCalledTimes(stage === "ready" ? 0 : 1);
           if (overlap === "before") {
             // Roster publication follows listener installation and session-map publication.
             enqueueSystemEventMock.mockImplementationOnce(() => {
@@ -336,7 +335,8 @@ defineDiscordVoiceTests(
           );
           if (origin === "native" && mode === "stt-tts") {
             expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledExactlyOnceWith({
-              getToolAuthorityOverlay: expect.any(Function),
+              assertCurrent: expect.any(Function),
+              getToolAuthorityOverlayAsync: expect.any(Function),
               sessionKey: expectDefined(entry.route?.sessionKey, "voice session route"),
               text: "Do not\nsend the update",
             });
@@ -348,7 +348,10 @@ defineDiscordVoiceTests(
             expect(controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
             expect(agentCommandMock).not.toHaveBeenCalled();
           }
-          if (origin === "native" && mode !== "stt-tts") {
+          if (
+            (origin === "native" && mode !== "stt-tts") ||
+            (origin === "playback" && mode === "bidi")
+          ) {
             expect(sentAudioCount()).toBeGreaterThan(0);
           } else {
             expect(sentAudioCount()).toBe(0);

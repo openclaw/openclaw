@@ -1,8 +1,6 @@
 import { createMemo, onCleanup, onSettled, refresh } from "solid-js";
-import { listen } from "../../../lib/reactive/listener.ts";
 import type { ChatPositionIndex } from "./chat-position-projection.ts";
 import {
-  syncPositionRailPreview,
   syncPositionRailTabStop,
   syncPositionRailVisibility,
   type PositionRailAssistant,
@@ -44,9 +42,7 @@ export function createPositionRail(props: PositionRailParams) {
 
   let session: ChatTranscriptSession | null = null;
   let interactionState = initialInteraction();
-  let previewElement: HTMLElement | undefined;
-  let previewDescription: (() => string) | undefined;
-  let stopPreviewKeydown: (() => void) | undefined;
+  let previewLayout: Parameters<PositionRailViewParams["bindPreview"]>[0];
   let scrollElement: HTMLElement | undefined;
   let resizeObserver: ResizeObserver | undefined;
   let observationPending = false;
@@ -111,7 +107,7 @@ export function createPositionRail(props: PositionRailParams) {
       return;
     }
     // Native observers supply geometry; offset-only changes read it in the queued frame.
-    const height = scroller.clientHeight;
+    const height = scroller.checkVisibility() ? scroller.clientHeight : 0;
     viewportVisible = height > 0;
     if (!viewportVisible) {
       // Hidden rails retain their mounted window and scroll reserve until they return.
@@ -193,7 +189,7 @@ export function createPositionRail(props: PositionRailParams) {
     );
   }
 
-  function refreshWindow(): void {
+  function refreshWindow(revealOffset?: number): void {
     if (connected && session) {
       const scroller = scrollElement;
       const focused = scroller?.ownerDocument.activeElement;
@@ -203,15 +199,16 @@ export function createPositionRail(props: PositionRailParams) {
       void refresh(view);
       onSettled(() => {
         refreshingWindow = false;
+        if (!connected || !scroller || scroller !== scrollElement) {
+          return;
+        }
         // A virtual window change can move the retained marker out of DOM order.
         // Restore its focus after commit without treating it as new navigation.
         if (
-          connected &&
-          scroller === scrollElement &&
           !pendingFocusId &&
           focusedId &&
           focused instanceof HTMLElement &&
-          scroller?.contains(focused) &&
+          scroller.contains(focused) &&
           scroller.ownerDocument.activeElement === scroller.ownerDocument.body
         ) {
           interactionState.focusedId = focusedId;
@@ -221,6 +218,9 @@ export function createPositionRail(props: PositionRailParams) {
           } finally {
             restoringFocus = false;
           }
+        }
+        if (viewportOffset === revealOffset) {
+          scroller.scrollTop = revealOffset;
         }
       });
     }
@@ -475,6 +475,7 @@ export function createPositionRail(props: PositionRailParams) {
     // Reader offsets can move the anchor without changing any intersections.
     syncVisibleMarks();
     syncTabStop();
+    const offsetBeforeReveal = viewportOffset;
     if (initialize || reader.followActive) {
       // An older queued frame must retain navigation until its final viewport is measured.
       reader.followActive = viewportResizePending || observationPending;
@@ -492,7 +493,7 @@ export function createPositionRail(props: PositionRailParams) {
     }
     const indexes = windowIndexes();
     if (!transcriptArraysEqual(indexes, renderedIndexes)) {
-      refreshWindow();
+      refreshWindow(viewportOffset === offsetBeforeReveal ? undefined : viewportOffset);
       syncTabStop();
     }
     // Reserve only the trailing space needed to keep this offset when the viewport grows.
@@ -502,10 +503,8 @@ export function createPositionRail(props: PositionRailParams) {
     scroller.toggleAttribute("data-overflow-top", viewportOffset > 1);
     scroller.toggleAttribute("data-overflow-bottom", contentBottom - height - viewportOffset > 1);
     const previewId = interactionState.hoveredId ?? interactionState.focusedId;
-    syncPositionRailPreview(
-      previewElement,
+    previewLayout?.(
       markerElements.get(previewId ?? ""),
-      previewDescription?.() ?? "",
       ((markerIndexes.get(previewId ?? "") ?? 0) + 0.5) * MARKER_HEIGHT - viewportOffset,
       height,
     );
@@ -567,19 +566,9 @@ export function createPositionRail(props: PositionRailParams) {
     refreshWindow();
   };
 
-  const bindPreview = (element?: Element, description?: () => string) => {
-    stopPreviewKeydown?.();
-    stopPreviewKeydown = undefined;
-    previewElement = element instanceof HTMLElement ? element : undefined;
-    previewDescription = description;
-    // Solid refs run before the preview leaves its inert template document.
-    // The mounted rail supplies the actual event window.
-    const previewWindow = element ? scrollElement?.ownerDocument.defaultView : null;
+  const bindPreview: PositionRailViewParams["bindPreview"] = (layout) => {
+    previewLayout = layout;
     scheduleLayout();
-    // Focused markers handle Escape before the window fallback dismisses hover-only previews.
-    if (previewWindow) {
-      stopPreviewKeydown = listen(previewWindow, "keydown", dismissPreview);
-    }
   };
 
   function readView(params: PositionRailParams): PositionRailViewParams | undefined {
@@ -635,7 +624,7 @@ export function createPositionRail(props: PositionRailParams) {
     if (!transcriptArraysEqual(indexes, renderedIndexes) || markersChanged) {
       renderedIndexes = indexes;
     }
-    if (markersChanged || targetsChanged || refreshingWindow || previewElement) {
+    if (markersChanged || targetsChanged || refreshingWindow || previewLayout) {
       scheduleLayout();
     }
     const rovingId = interaction.focusedId ?? currentActiveId ?? markers[0]!.id;
@@ -669,9 +658,10 @@ export function createPositionRail(props: PositionRailParams) {
       visibleIds,
       rovingId,
       hoveredId: interaction.hoveredId,
-      previewId: interaction.dismissed
+      previewMarker: interaction.dismissed
         ? undefined
-        : (interaction.hoveredId ?? interaction.focusedId),
+        : markers[markerIndexes.get(interaction.hoveredId ?? interaction.focusedId ?? "") ?? -1],
+      dismissPreview,
       bindMarker,
       bindScroller,
       bindPreview,

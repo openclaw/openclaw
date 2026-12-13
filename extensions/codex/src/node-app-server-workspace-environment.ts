@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import type { IncomingMessage } from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginNodeHostCommandIo } from "openclaw/plugin-sdk/node-host";
 import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
@@ -18,7 +19,19 @@ export async function createCodexNodeWorkspaceEnvironment(params: {
   signal: AbortSignal;
   assertExecAuthorized: () => void;
 }) {
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, maxPayload: 64 * 1024 * 1024 });
+  const route = `/${randomUUID()}`;
+  const controller = new AbortController();
+  const signal = AbortSignal.any([params.signal, controller.signal]);
+  let acquired = false;
+  const isUnavailable = (request: IncomingMessage) =>
+    Boolean(acquired || request.url !== route || request.headers.origin || signal.aborted);
+  const server = new WebSocketServer({
+    host: "127.0.0.1",
+    port: 0,
+    maxPayload: 64 * 1024 * 1024,
+    // Refused peers must not receive the authenticated-size WebSocket receiver.
+    verifyClient: ({ req }: { req: IncomingMessage }) => !isUnavailable(req),
+  });
   try {
     await once(server, "listening", { signal: params.signal });
   } catch (error) {
@@ -30,10 +43,6 @@ export async function createCodexNodeWorkspaceEnvironment(params: {
     throw new Error("Worker execution environment did not bind loopback");
   }
   const id = `openclaw-workspace-${randomUUID()}`;
-  const route = `/${randomUUID()}`;
-  const controller = new AbortController();
-  const signal = AbortSignal.any([params.signal, controller.signal]);
-  let acquired = false;
   let running: Promise<string> | undefined;
   let socket: WebSocket | undefined;
   signal.addEventListener("abort", () => socket?.terminate(), { once: true });
@@ -41,7 +50,7 @@ export async function createCodexNodeWorkspaceEnvironment(params: {
   let serverClosed = false;
   const processes = new Set<() => Promise<void>>();
   server.on("connection", (connected, request) => {
-    if (acquired || request.url !== route || request.headers.origin || signal.aborted) {
+    if (isUnavailable(request)) {
       connected.close(1008, "Execution environment is unavailable");
       return;
     }

@@ -27,7 +27,6 @@ import {
   COGNITIVE_SERVICES_RESOURCE,
   FOUNDRY_ANTHROPIC_SCOPE,
   buildFoundryAuthResult,
-  formatFoundryApiLabel,
   type FoundryProviderApi,
   isFoundryMaiImageModel,
   requiresFoundryMaxCompletionTokens,
@@ -624,19 +623,15 @@ describe("microsoft-foundry plugin", () => {
     expect(isFoundryMaiImageModel("MAI-Image-2.5-Flash")).toBe(true);
   });
 
-  it("labels all Foundry API surfaces for onboarding summaries", () => {
-    expect(formatFoundryApiLabel("openai-completions")).toBe("Chat Completions");
-    expect(formatFoundryApiLabel("openai-responses")).toBe("Responses");
-    expect(formatFoundryApiLabel("anthropic-messages")).toBe("Anthropic Messages");
-  });
-
   it.each`
-    modelName               | api                     | reasoning | input                | contextWindow | maxTokens  | compat                                                                                                                                      | thinkingLevelMap
-    ${"MAI-DS-R1"}          | ${"openai-completions"} | ${true}   | ${["text"]}          | ${163_840}    | ${163_840} | ${{ supportsReasoningEffort: false, maxTokensField: "max_tokens" }}                                                                         | ${undefined}
-    ${"claude-3.5-sonnet"}  | ${"anthropic-messages"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${undefined}                                                                                                                                | ${undefined}
-    ${"gpt-5.1-codex-mini"} | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportsReasoningEffort: true, supportedReasoningEfforts: ["none", "low", "medium", "high"], maxTokensField: "max_completion_tokens" }} | ${{ off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
-    ${"gpt-5-codex"}        | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportedReasoningEfforts: ["low", "medium", "high"] }}                                                                                 | ${{ off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
-    ${"gpt-5-chat"}         | ${"openai-completions"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${{ supportsReasoningEffort: false, maxTokensField: "max_completion_tokens" }}                                                              | ${undefined}
+    modelName               | api                     | reasoning | input                | contextWindow | maxTokens  | compat                                                                                                                                              | thinkingLevelMap
+    ${"MAI-DS-R1"}          | ${"openai-completions"} | ${true}   | ${["text"]}          | ${163_840}    | ${163_840} | ${{ supportsReasoningEffort: false, maxTokensField: "max_tokens" }}                                                                                 | ${undefined}
+    ${"claude-3.5-sonnet"}  | ${"anthropic-messages"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${undefined}                                                                                                                                        | ${undefined}
+    ${"gpt-5.1-codex-mini"} | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportsReasoningEffort: true, supportedReasoningEfforts: ["none", "low", "medium", "high"], maxTokensField: "max_completion_tokens" }}         | ${{ off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
+    ${"gpt-5-codex"}        | ${"openai-completions"} | ${true}   | ${["text", "image"]} | ${400_000}    | ${128_000} | ${{ supportedReasoningEfforts: ["low", "medium", "high"] }}                                                                                         | ${{ off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null }}
+    ${"gpt-6.2-sol"}        | ${"openai-responses"}   | ${true}   | ${["text", "image"]} | ${1_050_000}  | ${128_000} | ${{ supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"], maxTokensField: "max_completion_tokens" }} | ${{ off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" }}
+    ${"claude-opus-5-5"}    | ${"anthropic-messages"} | ${true}   | ${["text", "image"]} | ${1_000_000}  | ${128_000} | ${undefined}                                                                                                                                        | ${{ xhigh: "xhigh", max: "max" }}
+    ${"gpt-5-chat"}         | ${"openai-completions"} | ${false}  | ${["text", "image"]} | ${128_000}    | ${16_384}  | ${{ supportsReasoningEffort: false, maxTokensField: "max_completion_tokens" }}                                                                      | ${undefined}
   `("builds $modelName", ({ modelName, api, compat, thinkingLevelMap, ...expected }) => {
     const model = builtModel({ modelId: "prod-model", modelNameHint: modelName, api });
     expect(model).toMatchObject({ id: "prod-model", name: modelName, api, ...expected });

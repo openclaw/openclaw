@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
+import { registerSessionMenuPermissionsEnglish } from "../i18n/locales/en-session-menu-permissions.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccessRequest,
@@ -53,6 +54,26 @@ describe("readSessionMethodAccess", () => {
         cause: "missing-scope",
       });
     }
+  });
+
+  it("explains the Gateway write access required to assign a session", () => {
+    registerSessionMenuPermissionsEnglish();
+    const request = {
+      method: "sessions.assignOwner",
+      params: { key: "agent:main:notes", owner: { type: "human", id: "profile-ada" } },
+      missingScopeReasonKey: "sessionsView.assignPermissionDenied",
+      requiredScope: "operator.write",
+    } as const;
+    expect(access(["operator.read", "operator.sessions.write"], request)).toEqual({
+      allowed: false,
+      cause: "missing-scope",
+      requiredScope: "operator.write",
+      reason: "You need Gateway write access to assign this session.",
+    });
+    expect(access(["operator.write"], request)).toEqual({
+      allowed: true,
+      requiredScope: "operator.write",
+    });
   });
 
   it("keeps profile placement admin-only through the caller's scope", () => {
@@ -126,6 +147,49 @@ describe("readSessionMethodAccess", () => {
         session: { sharingRole: "viewer" },
       }),
     ).toEqual({ allowed: true, requiredScope: "operator.sessions.write" });
+  });
+
+  it("lets a session writer send the first turn only to a session proven absent", () => {
+    const scoped = snapshot({
+      methods: ["chat.send", "sessions.patch"],
+      scopes: ["operator.sessions.write"],
+    });
+    const send = {
+      method: "chat.send",
+      requiredScope: "operator.write",
+      sessionScope: true,
+    } as const;
+    expect(readSessionMethodAccess(scoped, { ...send, sessionAbsent: true })).toEqual({
+      allowed: true,
+      requiredScope: "operator.sessions.write",
+    });
+    // Unproven absence and another creator's row keep the ownership requirement.
+    for (const request of [
+      send,
+      { ...send, sessionAbsent: true, session: { sharingRole: "member" } },
+      {
+        method: "sessions.patch",
+        params: { key: "agent:main:main", label: "Renamed" },
+        sessionScope: true,
+        sessionAbsent: true,
+      },
+    ] as const) {
+      expect(readSessionMethodAccess(scoped, request)).toMatchObject({
+        allowed: false,
+        cause: "session-not-owned",
+      });
+    }
+    // Absence never lends a session writer broad or administrative scope.
+    expect(
+      readSessionMethodAccess(scoped, { ...send, sessionScope: false, sessionAbsent: true }),
+    ).toMatchObject({ allowed: false, cause: "missing-scope", requiredScope: "operator.write" });
+    expect(
+      access(["operator.sessions.write"], {
+        method: "chat.send",
+        requiredScope: "operator.admin",
+        sessionAbsent: true,
+      }),
+    ).toMatchObject({ allowed: false, cause: "missing-scope", requiredScope: "operator.admin" });
   });
 
   it("keeps context-window changes separate from write-scoped effort access", () => {
@@ -243,4 +307,84 @@ describe("readSessionMethodAccess", () => {
       }),
     ).toMatchObject({ allowed: false, cause: "method-unavailable" });
   });
+});
+
+it("admits only exact chat.abort from invited send evidence, never session-wide cancellation", () => {
+  const session = { sharingRole: "member" as const, invitedAccess: "send" as const };
+  const request = {
+    method: "chat.abort",
+    requiredScope: "operator.write" as const,
+    params: { runId: "own-run" },
+    sessionScope: true,
+    session,
+  };
+  expect(access(["operator.sessions.read"], request).allowed).toBe(true);
+  for (const params of [undefined, {}, { runId: null }, { runId: "" }, { runId: "  " }]) {
+    expect(access(["operator.sessions.read"], { ...request, params }).allowed).toBe(false);
+  }
+  for (const method of ["sessions.abort", "sessions.fork", "sessions.reset"]) {
+    expect(access(["operator.sessions.read"], { ...request, method }).allowed).toBe(false);
+  }
+  for (const invitedAccess of [undefined, "read", "suggest"] as const) {
+    expect(
+      access(["operator.sessions.read"], {
+        ...request,
+        session: { ...session, invitedAccess },
+      }).allowed,
+    ).toBe(false);
+  }
+  expect(access(["operator.sessions.read"], { ...request, sessionScope: false }).allowed).toBe(
+    false,
+  );
+  expect(
+    access(["operator.sessions.read"], { ...request, requiredScope: "operator.admin" }).allowed,
+  ).toBe(false);
+  expect(access([], request).allowed).toBe(false);
+});
+
+it("admits only sending and tighter permissions from explicit invited send evidence", () => {
+  const session = {
+    sharingRole: "member" as const,
+    invitedAccess: "send" as const,
+    permissionMode: "guarded" as const,
+  };
+  const send = {
+    method: "chat.send",
+    requiredScope: "operator.write" as const,
+    sessionScope: true,
+    session,
+  };
+  expect(access(["operator.sessions.read"], send).allowed).toBe(true);
+  for (const invitedAccess of [undefined, "read", "suggest"] as const) {
+    expect(
+      access(["operator.sessions.read"], { ...send, session: { ...session, invitedAccess } })
+        .allowed,
+    ).toBe(false);
+  }
+  for (const permissionMode of ["read-only", "guarded", "workspace", "full", null] as const) {
+    expect(
+      access(["operator.sessions.read"], {
+        method: "sessions.patch",
+        params: { key: "session", permissionMode },
+        sessionScope: true,
+        session,
+      }).allowed,
+    ).toBe(permissionMode === "read-only" || permissionMode === "guarded");
+  }
+  expect(
+    access(["operator.sessions.read"], {
+      method: "sessions.patch",
+      params: { key: "session", permissionMode: "guarded" },
+      sessionScope: true,
+      session: { ...session, permissionMode: "read-only" },
+    }).allowed,
+  ).toBe(false);
+  expect(
+    access(["operator.sessions.read"], {
+      method: "sessions.patch",
+      params: { key: "session", permissionMode: "read-only", model: "other" },
+      sessionScope: true,
+      session,
+    }).allowed,
+  ).toBe(false);
 });

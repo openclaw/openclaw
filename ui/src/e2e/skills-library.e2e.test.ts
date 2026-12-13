@@ -109,6 +109,68 @@ async function expectSkillNameValidation(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps a long supporting-file path and its editor inside the phone dialog", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const path =
+        "references/release_engineering/regional_rollout/service_compatibility_verification_checklist.md";
+      await libraryGateway(page, {
+        "skills.library.read": {
+          ...own,
+          files: [{ path, encoding: "utf8", content: "Compare versions.", executable: false }],
+        },
+      });
+      await openSkillSettings(page);
+      await page.getByRole("button", { name: /release-notes Draft concise/u }).click();
+      await page.getByLabel("File", { exact: true }).selectOption(path);
+      const editor = page.getByLabel(path, { exact: true });
+      expect(await editor.inputValue()).toBe("Compare versions.");
+      const fits = await editor.evaluate((el) => {
+        const body = el.closest(".oc-dialog__body")!;
+        const field = el.closest("label")!;
+        const range = document.createRange();
+        range.selectNodeContents(field.querySelector("span")!);
+        return (
+          body.scrollWidth <= body.clientWidth + 1 &&
+          Array.from(range.getClientRects()).every(
+            (rect) => rect.right <= el.getBoundingClientRect().right + 1,
+          )
+        );
+      });
+      expect(fits).toBe(true);
+      await page.getByRole("button", { name: "Delete file", exact: true }).click();
+      const undo = page.getByRole("button", { name: "Undo", exact: true });
+      await undo.waitFor();
+      const body = page.locator(".skill-library-dialog .oc-dialog__body");
+      expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await page.getByLabel("New text file path", { exact: true }).fill(path);
+      await page.getByRole("button", { name: "Add file", exact: true }).click();
+      await undo.waitFor({ state: "detached" });
+      expect(await editor.inputValue()).toBe("");
+    });
+  });
+
+  it("closes an existing skill without a discard warning after its edit is reverted", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+      async ({ page }) => {
+        await libraryGateway(page, { "skills.library.read": own });
+        await openSkillSettings(page);
+        await page.getByRole("button", { name: /release-notes Draft concise/u }).click();
+        const editor = page.getByLabel("SKILL.md", { exact: true });
+        await expect.poll(() => editor.inputValue()).toBe(own.content);
+        await editor.fill(own.content + "\nTemporary edit");
+        await editor.fill(own.content);
+        await page.getByRole("button", { name: "Close", exact: true }).click();
+        const confirmation = page.getByText("Discard your unsaved skill changes?", { exact: true });
+        await expect
+          .poll(async () => !(await editor.isVisible()) || (await confirmation.isVisible()))
+          .toBe(true);
+        expect(await confirmation.count()).toBe(0);
+        expect(await editor.isVisible()).toBe(false);
+      },
+    );
+  });
+
   it("saves and edits an operator's complete bundle, preserving a stale draft on a narrow viewport", async () => {
     await suite.withPage({ viewport: { width: 375, height: 844 } }, async ({ page }) => {
       const gateway = await libraryGateway(page, { "skills.library.read": own });
@@ -272,7 +334,15 @@ suite.define(() => {
         // The saved receipt precedes refresh completion; press() does not wait for enabled controls.
         await expect.poll(() => deleteFile.isEnabled()).toBe(true);
         await deleteFile.press("Enter");
-        await answerConfirmModal(page, /^Remove references\/lilac\.txt from/u, "Remove");
+        const undo = page.getByRole("button", { name: "Undo", exact: true });
+        await undo.waitFor();
+        expect(await picker.inputValue()).toBe("SKILL.md");
+        expect(await picker.evaluate((el) => el === document.activeElement)).toBe(true);
+        await undo.press("Enter");
+        expect(await picker.inputValue()).toBe("references/lilac.txt");
+        expect(await support.inputValue()).toBe("Supporting instructions.\n");
+        expect(await page.getByRole("button", { name: "Save skill" }).isDisabled()).toBe(true);
+        await deleteFile.click();
         await picker.locator('option[value="references/lilac.txt"]').waitFor({ state: "detached" });
         expect(await picker.inputValue()).toBe("SKILL.md");
         expect(await skill.inputValue()).toBe(own.content);
@@ -286,6 +356,7 @@ suite.define(() => {
           content: own.content,
           files: [],
         });
+        await undo.waitFor({ state: "detached" });
       });
     },
   );
@@ -293,6 +364,7 @@ suite.define(() => {
   it("imports local support files privately and keeps shared entries read-only", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await libraryGateway(page, {
+        "skills.library.save": { ...published, entry: { ...published.entry, slug: "checklist" } },
         "skills.library.read": {
           cases: [
             { match: { skillId: shared.entry.skillId }, response: shared },
@@ -346,7 +418,7 @@ suite.define(() => {
           },
         ],
       });
-      await page.getByText(/Saved release-notes to personal library/u).waitFor();
+      await page.getByText(/Saved checklist to personal library/u).waitFor();
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await page.getByRole("radio", { name: "Team", exact: true }).click();
       await page.getByRole("button", { name: /release-notes Prepare the team's/u }).click();

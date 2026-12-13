@@ -143,6 +143,9 @@ The anchors from the single-page version still resolve here.
   "description": "OpenRouter provider plugin",
   "version": "1.0.0",
   "providers": ["openrouter"],
+  "providerNames": {
+    "openrouter": "OpenRouter"
+  },
   "modelSupport": {
     "modelPrefixes": ["router-"]
   },
@@ -250,6 +253,7 @@ credentials, approvals, or external-effect authorization. See
 | `configSchema`                       | Yes      | `object`                     | Inline JSON Schema for this plugin's config.                                                                                                                                                                                                                                                                                                                                                   |
 | `requiresPlugins`                    | No       | `string[]`                   | Plugin ids that must also be installed for this plugin to have an effect. Discovery keeps the plugin loadable but warns when any required plugin is missing.                                                                                                                                                                                                                                   |
 | `generationOverlap`                  | No       | `boolean`                    | Explicit author opt-in for independently owned plugin generations to overlap during replacement. Defaults to serialized replacement; see [Generation overlap](#generation-overlap).                                                                                                                                                                                                            |
+| `memoryBackends`                     | No       | `boolean`                    | Memory slot owner opt-in: while this plugin owns `plugins.slots.memory`, every other enabled memory plugin loads as a passive backend it can open. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).                                                                                                                                                            |
 | `enabledByDefault`                   | No       | `true`                       | Marks a bundled plugin as enabled by default. Omit it, or set any non-`true` value, to leave the plugin disabled by default.                                                                                                                                                                                                                                                                   |
 | `enabledByDefaultOnPlatforms`        | No       | `string[]`                   | Marks a bundled plugin as enabled by default only on the listed Node.js platforms, for example `["darwin"]`. Explicit config still wins.                                                                                                                                                                                                                                                       |
 | `legacyPluginIds`                    | No       | `string[]`                   | Legacy ids that normalize to this primary plugin id.                                                                                                                                                                                                                                                                                                                                           |
@@ -257,6 +261,7 @@ credentials, approvals, or external-effect authorization. See
 | `kind`                               | No       | `PluginKind \| PluginKind[]` | Declares one or more exclusive plugin kinds (`"memory"`, `"context-engine"`) used by [`plugins.slots.*`](/gateway/configuration-reference#plugins). A plugin that owns both slots declares both kinds in one array.                                                                                                                                                                            |
 | `channels`                           | No       | `string[]`                   | Channel ids owned by this plugin. Used for discovery and config validation.                                                                                                                                                                                                                                                                                                                    |
 | `providers`                          | No       | `string[]`                   | Provider ids owned by this plugin.                                                                                                                                                                                                                                                                                                                                                             |
+| `providerNames`                      | No       | `Record<string, string>`     | Display name per provider id this manifest declares, as a person would recognise it (`"openrouter": "OpenRouter"`). Error messages and model pickers show it instead of the id. Every bundled provider must have one; `models.providers.<id>.name` in config overrides it.                                                                                                                     |
 | `providerCatalogEntry`               | No       | `string`                     | Lightweight provider-catalog module path, relative to the plugin root, for manifest-scoped provider catalog metadata that can be loaded without activating the full plugin runtime.                                                                                                                                                                                                            |
 | `capabilityCatalogEntry`             | No       | `string`                     | Lightweight module of typed speech, realtime transcription, and realtime voice provider descriptors, relative to the plugin root. See [Capability catalogs](#capability-catalogs).                                                                                                                                                                                                             |
 | `modelSupport`                       | No       | `object`                     | Manifest-owned shorthand model-family metadata used to auto-load the plugin before runtime.                                                                                                                                                                                                                                                                                                    |
@@ -364,6 +369,13 @@ composer. It never sends automatically. Installation progress and failures stay 
 the plugin page, and existing chat drafts are preserved. A successful installation
 can open the draft even if credentials or configuration still need attention; prompt
 selection does not add a separate authentication-readiness gate.
+
+On supported macOS desktop releases, ClawHub can open the same flow with
+`openclaw://plugins/try?name=<package>&example=<digest>`. The digest is the lowercase
+hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
+position in the list. If the current catalog no longer contains that example,
+OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
+still open the plugin page without selecting an example.
 
 ## Catalog categories
 
@@ -543,6 +555,9 @@ See [Configuration reference](/gateway/configuration-reference#plugins) for the 
 - Only documented manifest fields are read by the manifest loader. Avoid custom top-level keys.
 - `channels`, `providers`, `cliBackends`, and `skills` can all be omitted when a plugin does not need them.
 - `providerCatalogEntry` must stay lightweight and should not import broad runtime code; use it for static provider catalog metadata or narrow discovery descriptors, not request-time execution.
+  A live `catalog.run` descriptor supplies runtime discovery for its own provider ID.
+  Full plugin registration still supplies any runtime or refreshable sibling providers
+  that the entry does not cover; a static-only descriptor does not replace live discovery.
 - Exclusive plugin kinds are selected through `plugins.slots.*`: `kind: "memory"` via `plugins.slots.memory` (default `memory-core`), `kind: "context-engine"` via `plugins.slots.contextEngine` (default `legacy`).
 - Declare exclusive plugin kind in this manifest. Bundled plugins use manifest kinds without loading their runtime during enablement. Runtime-entry `OpenClawPluginDefinition.kind` was deprecated on 2026-07-25 and remains only as a compatibility fallback for older external plugins; its removal gate is 2026-10-01. See the [compatibility policy](/plugins/sdk-migration/compatibility-policy#compatibility-policy).
 - Env-var metadata in `setup.providers[].envVars` is declarative only. Status, audit, cron delivery validation, and other read-only surfaces still apply plugin trust and effective activation policy before treating an env var as configured.

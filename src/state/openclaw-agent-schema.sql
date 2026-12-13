@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS session_nodes (
   archived_at INTEGER,
   last_read_at INTEGER,
   last_interaction_at INTEGER,
-  last_activity_at INTEGER
+  last_activity_at INTEGER,
+  archive_undo_marker TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS session_entry_snapshots (
@@ -293,6 +294,7 @@ CREATE TABLE IF NOT EXISTS session_members (
   identity_id TEXT NOT NULL,
   added_by TEXT NOT NULL,
   added_at INTEGER NOT NULL,
+  access TEXT CHECK (access IS NULL OR access IN ('read', 'suggest', 'send')),
   PRIMARY KEY (session_key, identity_id),
   FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE
 ) STRICT;
@@ -587,6 +589,37 @@ CREATE TABLE IF NOT EXISTS trajectory_runtime_events (
 CREATE INDEX IF NOT EXISTS idx_agent_trajectory_runtime_run
   ON trajectory_runtime_events(session_id, run_id, created_at, COALESCE(event_utf8_bytes, octet_length(event_json)));
 
+CREATE TABLE IF NOT EXISTS trajectory_archive_runs (
+  session_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  tail_seq INTEGER NOT NULL,
+  completed_at INTEGER,
+  ready_at INTEGER,
+  archive_cursor INTEGER,
+  PRIMARY KEY (session_id, run_id),
+  FOREIGN KEY (session_id, tail_seq) REFERENCES trajectory_runtime_events(session_id, seq) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_trajectory_archive_cursor
+  ON trajectory_archive_runs(archive_cursor) WHERE archive_cursor IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_trajectory_archive_ready
+  ON trajectory_archive_runs(ready_at, completed_at, session_id, run_id)
+  WHERE archive_cursor IS NULL AND ready_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_agent_trajectory_archive_tail
+  ON trajectory_archive_runs(session_id, tail_seq);
+
+CREATE TABLE IF NOT EXISTS trajectory_archive_state (
+  singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
+  acknowledged_through INTEGER NOT NULL DEFAULT 0,
+  registered_through INTEGER NOT NULL DEFAULT 0,
+  legacy_session_id TEXT,
+  legacy_seq INTEGER,
+  backfill_complete INTEGER NOT NULL DEFAULT 0 CHECK (backfill_complete IN (0, 1))
+) STRICT;
+-- END TRAJECTORY ARCHIVE
+
 CREATE TABLE IF NOT EXISTS acp_parent_stream_events (
   session_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
@@ -638,6 +671,13 @@ CREATE TABLE IF NOT EXISTS context_engine_turn_outbox (
 
 CREATE INDEX IF NOT EXISTS idx_agent_context_engine_turn_outbox_engine
   ON context_engine_turn_outbox(engine_id, created_at);
+
+CREATE TABLE IF NOT EXISTS agent_tool_usage (
+  tool_id TEXT PRIMARY KEY NOT NULL,
+  score REAL NOT NULL CHECK (score >= 0),
+  updated_at INTEGER NOT NULL
+) STRICT;
+-- END AGENT TOOL USAGE
 
 CREATE TABLE IF NOT EXISTS cache_entries (
   scope TEXT NOT NULL,
@@ -908,6 +948,8 @@ CREATE TABLE IF NOT EXISTS session_pending_inputs (
   state TEXT NOT NULL CHECK (state IN ('queued', 'interrupted', 'cancelled')),
   accepted_at INTEGER NOT NULL,
   consumed_event_id TEXT,
+  end_cause TEXT,
+  origin_source_json TEXT,
   UNIQUE (session_id, idempotency_key),
   FOREIGN KEY (session_key) REFERENCES session_nodes(session_key) ON DELETE CASCADE,
   FOREIGN KEY (session_id) REFERENCES session_windows(session_id) ON DELETE CASCADE

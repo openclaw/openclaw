@@ -335,10 +335,11 @@ export const zh_TW = {
       quickstartDashboard: "儀表板：{url}",
       quickstartForeground: "閘道正在前景執行。按 Ctrl+C 停止。",
       quickstartBackground: "如需日後讓閘道在背景持續執行，請執行：{command}",
-      quickstartReopen: "執行 openclaw 開啟 TUI，或執行 openclaw dashboard 重新開啟網頁儀表板。",
+      quickstartReopen:
+        "執行 {tuiCommand} 開啟 TUI，或執行 {dashboardCommand} 重新開啟網頁儀表板。",
       quickstartBrowserUnavailable: "瀏覽器交接未完成。閘道仍在執行；準備好後請開啟儀表板。",
       quickstartGatewayPending:
-        "閘道尚無法連線。請保持此終端機開啟，並執行 openclaw gateway status 檢查啟動狀態。",
+        "閘道尚無法連線。請保持此終端機開啟，並執行 {statusCommand} 檢查啟動狀態。",
       accessFullHint: "我會尋找這台機器上的 AI 應用程式與金鑰；由你選擇要測試的連線。",
       accessFullLabel: "完整存取 — 自動找出一切",
       accessGuardedHint: "尋找前我會先徵求你的同意，你也可以手動設定。",
@@ -386,6 +387,8 @@ export const zh_TW = {
       failureTimeout: "Completion 逾時。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失敗。",
+      savedSignInModel: "使用已儲存的 {provider} 登入驗證的模型 ID（不含供應商前綴）",
+      savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",
@@ -398,7 +401,7 @@ export const zh_TW = {
       nextSteps:
         "工作區：{workspace}\n新增頻道：`openclaw channels add`\n偏好聊天？執行 `openclaw setup`，然後說 `connect telegram`（或 `connect slack`）。\n開啟 dashboard：`openclaw dashboard`\n稍後聊天：`openclaw`",
       nextStepsWithoutAi:
-        "工作區：{workspace}\n稍後新增 AI：重新執行 `openclaw onboard`\n連接 AI 後新增頻道：`openclaw channels add`\n開啟 dashboard：`openclaw dashboard`",
+        "工作區：{workspace}\n稍後新增 AI：重新執行 `{onboardCommand}`\n連接 AI 後新增頻道：`{channelsCommand}`\n開啟 dashboard：`{dashboardCommand}`",
       nextStepsTitle: "下一步",
       noInferenceOptions:
         "尚無可用的推理選項。請先登入 Claude Code 或 Codex，或設定 API 金鑰供應商，然後重新執行引導。",
@@ -434,6 +437,8 @@ export const zh_TW = {
       flowQuickstart: "QuickStart（建議）",
       flowQuickstartHint: "建議的本機設定。之後可用 {command} 修改細節。",
       intro: "OpenClaw 設定",
+      databaseUpgradeRequired:
+        "代理程式資料需要更新。請停止閘道和所有執行中的代理程式，執行 {command}，然後重新啟動設定。",
       invalidConfigTitle: "設定無效",
       keepCurrent: "保留目前值",
       localGateway: "本機 Gateway",
@@ -478,6 +483,8 @@ export const zh_TW = {
       testAiProgress: "正在用真實 completion 測試 AI 存取…",
       testAiSuccess: "AI 存取正常，在 {seconds} 秒內回覆。",
       testAiTitle: "AI 存取測試",
+      utilityOnlyNote: "請為 agent 對話選擇供應商，或選擇暫時略過。",
+      utilityOnlyTitle: "選擇 agent 的模型",
       whatSetup: "你想設定什麼？",
       workspaceConflictConfirm: "要將現有 agent fleet 移動到要求的工作區嗎？",
       workspaceConflictNotice:
@@ -558,6 +565,8 @@ export const zh_TW = {
       commandOwnerUserId: "你的個人 {label} 使用者 ID（不是機器人、伺服器或頻道 ID）",
       commandOwnerInvalidId: "請輸入一個不含空格或萬用字元的使用者 ID。",
       commandOwnerConfirm: "這是我的帳號：允許 {owner} 管理此安裝？",
+      commandOwnerLinkProfile:
+        "同時將 {owner} 連結到你的個人檔案（{profile}），讓 OpenClaw 知道這個聊天帳號是你？",
       account: "{label} 帳號",
       configuredAction: "{label} 已設定。你想怎麼處理？",
       configuredDeleteUnsupported: "{label} 不支援刪除設定項。",
@@ -876,6 +885,11 @@ export const zh_TW = {
       keepCurrentAllowFrom: "保留目前 allowFrom",
       linkLater: "稍後執行 `{command}` 連接 WhatsApp。",
       linkNowPrompt: "現在連接 WhatsApp（QR）？",
+      linkedPhonePersonal: "我自己的號碼",
+      linkedPhonePersonalHint: "在「傳訊息給自己」中與 agent 聊天。只有你能聯絡到它。",
+      linkedPhonePrompt: "你要連接哪個 WhatsApp 號碼？",
+      linkedPhoneSeparate: "agent 專用的獨立號碼",
+      linkedPhoneSeparateHint: "用你的手機傳訊息給它。每個新聯絡人都需要你在 OpenClaw 中核准。",
       linkingTitle: "WhatsApp 連接",
       numberTitle: "WhatsApp 號碼",
       ownerNumberNote: "需要傳送者/擁有者號碼，以便 OpenClaw 將你加入允許清單。",
@@ -1096,6 +1110,8 @@ export const zh_TW = {
     channelsPrimer: {
       approveWith: "核准配對：{command}",
       docs: "文件：{link}",
+      credentialStorage:
+        "直接輸入受支援的憑證會將其儲存到共用密鑰庫。Gateway 執行時，從 CLI 執行此操作需要本機 Gateway 管理員權限。如果沒有該權限，請在頻道支援的情況下使用現有的密鑰參照，或先停止 Gateway 再輸入憑證。",
       inboundSafety: "入站 DM 安全預設使用配對：未知傳送者會先取得配對碼。",
       multiUserDm:
         '多使用者 DM 請隔離工作階段：{command}（多帳號頻道也可用 "per-account-channel-peer"）。',

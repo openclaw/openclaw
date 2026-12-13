@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildSessionEntry,
   statSessionEntrySync,
+  streamSessionEntry,
 } from "../../../packages/memory-host-sdk/src/host/session-files.js";
 import { readSessionResetRecallCutoff } from "../../../packages/memory-host-sdk/src/host/session-reset-recall-read.js";
 import type { SessionLeafControl } from "../../agents/sessions/session-manager-types.js";
@@ -130,7 +131,7 @@ describe("actor-owned transcript search", () => {
   it("preserves literal phrases, AND terms, final prefix, accents and result bounds through the search adapter", async () => {
     const { create, search } = await fixture();
     await create("complete", [
-      message("complete", "Per-session communication controls in Café UI"),
+      message("complete", "Per-session communication controls\nin Café UI"),
     ]);
     await create("earlier-prefix", [
       message("earlier-prefix", "Periodic sessions communication controls in UI"),
@@ -152,6 +153,11 @@ describe("actor-owned transcript search", () => {
       ).toEqual(ids);
     }
     await expect(search(" ")).rejects.toThrow("query must not be empty");
+    const interactive = await search("per-session caf", {
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(interactive.hits[0]?.matchLines).toEqual([0, 1]);
     await expect(search("a".repeat(4097))).rejects.toThrow("query must not exceed 4096");
     const bounded = await search("communication", { limit: 1 });
     expect(bounded.hits).toHaveLength(1);
@@ -268,7 +274,14 @@ describe("Memory export from the session actor", () => {
     message: { role: "user", content: text },
   });
 
-  async function fixture(target = scope) {
+  async function fixture(
+    target = scope,
+    events: unknown[] = [
+      message("old", "Previous discussion"),
+      { type: "reset", id: "reset", parentId: "old", firstKeptEntryId: "old" },
+      message("new", "Current discussion"),
+    ],
+  ) {
     const { sessionId: _sessionId, ...acquisition } = target;
     owners.push({ agentId: target.agentId, path: target.storePath });
     const initial = await acquireSessionActorStorage(acquisition, {
@@ -284,9 +297,7 @@ describe("Memory export from the session actor", () => {
       entry: { sessionId: target.sessionId, updatedAt: 1 },
       transcriptEvents: [
         { type: "session", id: target.sessionId, version: 3, cwd: "/synthetic" },
-        message("old", "Previous discussion"),
-        { type: "reset", id: "reset", parentId: "old", firstKeptEntryId: "old" },
-        message("new", "Current discussion"),
+        ...events,
       ],
     });
     return { actor };
@@ -408,5 +419,36 @@ describe("Memory export from the session actor", () => {
       ),
     ).rejects.toThrow("Memory disclosure was revoked");
     expect(disclosed).toEqual([{ role: "user", content: "Previous discussion" }]);
+  });
+
+  it("blocks the next export page when a page consumer revokes permission", async () => {
+    // Each message fills one 512 KiB export page.
+    const { actor } = await fixture(scope, [
+      message("first", `first ${"x".repeat(600_000)}`),
+      message("second", `second ${"y".repeat(600_000)}`),
+    ]);
+    let allowed = true;
+    const selectedAuthority: SessionActorAuthority = {
+      assertCurrent() {},
+      authorize() {
+        if (!allowed) {
+          throw new Error("Memory disclosure was revoked");
+        }
+      },
+    };
+    const pages: string[] = [];
+    await expect(
+      runWithSessionActorStorage(
+        { actor, authority: selectedAuthority, agentId: scope.agentId, path: scope.storePath },
+        () =>
+          streamSessionEntry(scope.sessionKey, scope, {
+            onPage(page) {
+              pages.push(page.lines[0]!.slice(0, 11));
+              allowed = false;
+            },
+          }),
+      ),
+    ).rejects.toThrow("Memory disclosure was revoked");
+    expect(pages).toEqual(["User: first"]);
   });
 });

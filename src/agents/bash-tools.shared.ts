@@ -2,7 +2,8 @@ import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion
 import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
-import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/workspace-mounts.js";
+import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/fs-bridge.types.js";
+import type { SandboxContext } from "./sandbox/types.js";
 
 const CHUNK_LIMIT = 8 * 1024;
 
@@ -21,6 +22,28 @@ export type BashSandboxConfig = {
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
 };
+
+/** Exec placement inside a provisioned session sandbox. */
+export function createBashSandboxConfig(
+  sandbox: SandboxContext,
+  readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[],
+): BashSandboxConfig {
+  const backend = sandbox.backend;
+  return {
+    containerName: sandbox.containerName,
+    workspaceDir: sandbox.workspaceDir,
+    containerWorkdir: sandbox.containerWorkdir,
+    workdirValidation: backend?.workdirValidation,
+    validateWorkdir: backend?.validateWorkdir?.bind(backend),
+    discardPreparedWorkdir: backend?.discardPreparedWorkdir?.bind(backend),
+    workdirRoots: backend?.workdirRoots,
+    readOnlyWorkspaceSkillMounts,
+    env: backend?.env ?? sandbox.docker.env,
+    prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
+    buildExecSpec: backend?.buildExecSpec.bind(backend),
+    finalizeExec: backend?.finalizeExec?.bind(backend),
+  };
+}
 
 export function buildSandboxEnv(params: {
   defaultPath: string;
@@ -82,8 +105,7 @@ export function chunkString(input: string) {
   return chunks;
 }
 
-/** Truncates long labels in the middle while preserving UTF-16 boundaries. */
-export function truncateMiddle(str: string, max: number) {
+function truncateMiddle(str: string, max: number) {
   if (str.length <= max) {
     return str;
   }
@@ -135,6 +157,12 @@ export function deriveSessionName(command: string): string | undefined {
   }
   const cleaned = truncateMiddle(stripQuotes(target), 48);
   return `${stripQuotes(verb)} ${cleaned}`;
+}
+
+export function formatProcessListLabel(command: string): string {
+  const oneLine = command.replace(/\s+/g, " ").trim();
+  const name = deriveSessionName(oneLine);
+  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

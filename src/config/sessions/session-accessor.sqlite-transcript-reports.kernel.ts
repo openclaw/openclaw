@@ -148,9 +148,9 @@ export function appendSelectedTranscriptReportInTransaction(
   report: SelectedTranscriptReport,
   projection?: { scheduleProjectionReconcile: false; onProjectionReconcileNeeded: () => void },
   preparedMessage?: PreparedTranscriptMessageAppend<AssistantMessage & { responseId: string }>,
-): void {
+) {
   if (report.kind === "assistant") {
-    appendTranscriptMessageInTransaction(
+    return appendTranscriptMessageInTransaction(
       database,
       resolved,
       {
@@ -160,8 +160,7 @@ export function appendSelectedTranscriptReportInTransaction(
       },
       preparedMessage,
       projection,
-    );
-    return;
+    )?.result;
   }
   ensureTranscriptHeader(database, resolved, undefined, projection);
   const event: unknown = JSON.parse(report.eventJson);
@@ -172,4 +171,5 @@ export function appendSelectedTranscriptReportInTransaction(
   if (!appended) {
     throw new Error("Session transcript report was not appended");
   }
+  return undefined;
 }

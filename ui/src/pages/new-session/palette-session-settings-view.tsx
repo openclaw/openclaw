@@ -7,6 +7,7 @@ import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { SwitchIndicator } from "../../components/solid/switch.tsx";
+import { keyboardHints } from "../../lib/keyboard-hints.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -17,7 +18,6 @@ import { repositoryIssueText } from "./submit-gates.ts";
 import { AgentSelect, RequiredSessionPlacement } from "./target-controls-view.tsx";
 
 type SettingsProjection = ReturnType<typeof resolvePaletteSessionSettings>;
-type FocusTarget = "back" | "search" | "workspace";
 
 function SettingsIcon() {
   return (
@@ -35,14 +35,9 @@ export function PaletteSessionSettingsView(properties: {
   registerClose: (close: () => void) => () => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  // Locking placement retires the places panel; unlocking does not reopen it.
-  const [places, setPlaces] = createSignal(
-    (previous = false) => !properties.options.draft.place.requiredPlacement && previous,
-  );
+  const [projectOpen, setProjectOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  const [searching, setSearching] = createSignal(false);
-  let focusTarget: FocusTarget | undefined;
-  const focusTargets: Partial<Record<FocusTarget, HTMLElement>> = {};
+  let searchInput: HTMLInputElement | undefined;
   const focusControls = new Set<HTMLElement>();
   const controlRef = () =>
     elementRef((element: HTMLElement) => {
@@ -51,20 +46,12 @@ export function PaletteSessionSettingsView(properties: {
     });
   let readAgentControls: (() => readonly HTMLElement[]) | undefined;
   let popover!: PopoverHandle;
+  let projectPopover!: PopoverHandle;
   const close = (preferences: SettingsOptions["preferences"]) => {
     preferences.retirePresentation();
     setOpen(false);
-    setPlaces(false);
+    setProjectOpen(false);
     setQuery("");
-    setSearching(false);
-    focusTarget = undefined;
-  };
-  const showPlaces = (value: boolean, pointer = false) => {
-    setPlaces(value);
-    setQuery("");
-    setSearching(false);
-    // Pointer entry focuses Back; keyboard entry goes straight to search.
-    focusTarget = value ? (pointer ? "back" : "search") : "workspace";
   };
   const view = createMemo(() => resolvePaletteSessionSettings(properties.options, query()));
   const selectMachine = (
@@ -86,7 +73,8 @@ export function PaletteSessionSettingsView(properties: {
       }
     }
     properties.options.onChange();
-    showPlaces(false);
+    projectPopover.hide();
+    projectPopover.overlay.trigger?.focus({ preventScroll: true });
   };
   onSettled(() => {
     const preferences = properties.options.preferences;
@@ -117,12 +105,9 @@ export function PaletteSessionSettingsView(properties: {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (places()) {
-        showPlaces(false);
-      } else {
-        close(properties.options.preferences);
-        popover.overlay.trigger?.focus({ preventScroll: true });
-      }
+      const handle = projectPopover.overlay.open ? projectPopover : popover;
+      handle.hide();
+      handle.overlay.trigger?.focus({ preventScroll: true });
       return;
     }
     if (
@@ -133,11 +118,12 @@ export function PaletteSessionSettingsView(properties: {
     }
     const panel = event.currentTarget;
     const controls = [...focusControls, ...(readAgentControls?.() ?? [])]
+      // Arrows walk the field and the choices; Tab still reaches the field's clear button.
       .filter(
         (control) =>
           panel.contains(control) &&
           !control.matches(":disabled") &&
-          !(searching() && control.matches(".header-search__toggle")),
+          !control.matches(".header-search__clear"),
       )
       .toSorted((left, right) =>
         left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
@@ -172,43 +158,24 @@ export function PaletteSessionSettingsView(properties: {
     );
     const cloudProfilesRead = createMemo(() => completion().promise?.then(() => null));
     onSettled(() => {
-      if (focusTarget) {
-        focusTargets[focusTarget]?.focus({ preventScroll: true });
+      if (keyboardHints.visible()) {
+        searchInput?.focus({ preventScroll: true });
       }
     });
-    const back = nativeListener("click", () => showPlaces(false));
     const connect = nativeListener("click", () => properties.options.onConnectMachine());
     return (
       <>
         <HeaderSearch
           class="palette-session-settings__heading"
           inputClass="palette-session-settings__search"
-          title={t("newSession.projects")}
           label={t("common.search")}
+          placeholder={t("newSession.searchProjects")}
           query={query()}
-          open={searching()}
           controlRef={controlRef}
-          toggleRef={(node) => {
-            focusTargets.search = node;
+          inputRef={(node) => {
+            searchInput = node;
           }}
-          onOpenChange={setSearching}
           onQueryChange={setQuery}
-          leading={
-            <button
-              type="button"
-              class="palette-session-settings__back"
-              aria-label={t("common.back")}
-              ref={[
-                controlRef(),
-                (node) => {
-                  back(node);
-                  focusTargets.back = node;
-                },
-              ]}
-            >
-              <Icon name="arrowLeft" />
-            </button>
-          }
         />
         <div class="palette-session-settings__choices">
           <For each={view().groups} keyed={(group) => group.machine.id}>
@@ -316,164 +283,103 @@ export function PaletteSessionSettingsView(properties: {
     );
   }
 
-  function SettingsSummary() {
-    onSettled(() => {
-      if (focusTarget === "workspace") {
-        focusTargets.workspace?.focus({ preventScroll: true });
-      }
-      return () => {
-        readAgentControls = undefined;
-      };
-    });
-    const place = () => properties.options.draft.place;
-    const workspace = nativeListener("click", (event) => showPlaces(true, event.detail > 0));
-    const worktree = nativeListener("click", () => {
-      place().selectWorktree(!place().worktree);
-      properties.options.onChange();
-    });
-    return (
-      <>
-        <div class="palette-session-settings__title">{t("commandPalette.newSessionSettings")}</div>
-        <div class="palette-session-settings__agent">
-          <AgentSelect
-            focusTargetsRef={(readTargets) => {
-              readAgentControls = readTargets;
-            }}
-            params={{
-              agents: place().agents(),
-              variant: "default",
-              agentId: place().agentId,
-              agentIdentity: properties.options.context?.agentIdentity,
-              disabled: view().locked,
-              onSelect: (id) => {
-                place().selectAgentId(id);
-                properties.options.onChange();
-              },
-              identityTargetsRef: properties.options.identityTargetsRef,
-              onIdentityTargetsChange: properties.options.onIdentityTargetsChange,
-            }}
-          />
-        </div>
-        {view().placementLocked ? (
-          <RequiredSessionPlacement
-            gateway={properties.options.draft.gateway}
-            retryRef={controlRef()}
-          />
-        ) : (
-          <>
-            <button
-              class="palette-session-settings__row palette-session-settings__workspace"
-              type="button"
-              disabled={view().locked}
-              ref={[
-                controlRef(),
-                (node) => {
-                  workspace(node);
-                  focusTargets.workspace = node;
-                },
-              ]}
-            >
-              <span class="palette-session-settings__icon">
-                <Icon name="folder" />
-              </span>
-              <span class="palette-session-settings__copy">
-                <span class="palette-session-settings__label">
-                  {place().hostedEnvironment
-                    ? t("newSession.hostedWorkspace")
-                    : view().projectState.label}
-                </span>
-                <span class="palette-session-settings__secondary">
-                  {view().machineLabel}
-                  {view().cloudSummary ? " · " + view().cloudSummary : ""}
-                </span>
-              </span>
-              <span class="palette-session-settings__chevron">
-                <Icon name="chevronRight" />
-              </span>
-            </button>
-            {place().checkoutVisible && !place().remoteRepository ? (
-              <button
-                class="palette-session-settings__row palette-session-settings__worktree"
-                type="button"
-                role="switch"
-                aria-checked={place().worktree ? "true" : "false"}
-                aria-label={t("newSession.checkoutWorktree")}
-                title={
-                  place().remotePlacement
-                    ? t("newSession.checkoutRemoteLocked")
-                    : !place().worktreeAvailable()
-                      ? (repositoryIssueText(place().repository) ??
-                        t("newSession.gitCheckUnavailable"))
-                      : undefined
-                }
-                disabled={view().locked || place().remotePlacement}
-                ref={[controlRef(), worktree]}
-              >
-                <span class="palette-session-settings__icon">
-                  <Icon name="gitBranch" />
-                </span>
-                <span>{t("newSession.checkoutWorktree")}</span>
-                <span class="palette-session-settings__switch">
-                  <SwitchIndicator checked={place().worktree} size="sm" />
-                </span>
-              </button>
-            ) : undefined}
-          </>
-        )}
-      </>
-    );
-  }
-
+  const place = () => properties.options.draft.place;
+  const worktree = nativeListener("click", () => {
+    place().selectWorktree(!place().worktree);
+    properties.options.onChange();
+  });
+  const projectLabel = () =>
+    view().placementLocked
+      ? view().machineLabel
+      : place().hostedEnvironment
+        ? t("newSession.hostedWorkspace")
+        : view().projectState.label;
+  const projectDescription = () =>
+    [
+      projectLabel(),
+      !view().placementLocked && view().machineLabel,
+      view().cloudSummary,
+      place().worktree && t("newSession.checkoutWorktree"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   return (
-    <Popover
-      triggerId={properties.id + "-settings-trigger"}
-      triggerClass="palette-session-settings__trigger"
-      triggerTitle={t("commandPalette.newSessionSettings")}
-      trigger={<SettingsIcon />}
-      ref={(handle) => {
-        popover = handle;
-      }}
-      id={properties.id + "-settings-popover"}
-      label={t("commandPalette.newSessionSettings")}
-      class="palette-session-settings"
-      placement="bottom-end"
-      open={open()}
-      onOpenChange={(value) => (value ? setOpen(true) : close(properties.options.preferences))}
-    >
-      <div class="palette-session-settings__content" ref={keydown}>
-        {places() ? <SettingsPlaces /> : <SettingsSummary />}
-        {!places() || latest(failed) ? (
+    <>
+      <Popover
+        triggerId={properties.id + "-settings-trigger"}
+        triggerClass="palette-session-settings__trigger"
+        triggerTitle={t("commandPalette.newSessionSettings")}
+        trigger={<SettingsIcon />}
+        ref={(handle) => {
+          popover = handle;
+        }}
+        id={properties.id + "-settings-popover"}
+        label={t("commandPalette.newSessionSettings")}
+        class="palette-session-settings"
+        placement="bottom-start"
+        open={open()}
+        onOpenChange={(value) => {
+          setOpen(value);
+          if (value) {
+            projectPopover.hide();
+          } else {
+            properties.options.preferences.retirePresentation();
+          }
+        }}
+      >
+        <div class="palette-session-settings__content" ref={keydown}>
+          <div class="palette-session-settings__title">
+            {t("commandPalette.newSessionSettings")}
+          </div>
+          <div class="palette-session-settings__agent">
+            <AgentSelect
+              focusTargetsRef={(readTargets) => {
+                readAgentControls = readTargets;
+              }}
+              params={{
+                agents: place().agents(),
+                variant: "default",
+                agentId: place().agentId,
+                agentIdentity: properties.options.context?.agentIdentity,
+                disabled: view().locked,
+                onSelect: (id) => {
+                  place().selectAgentId(id);
+                  properties.options.onChange();
+                },
+                identityTargetsRef: properties.options.identityTargetsRef,
+                onIdentityTargetsChange: properties.options.onIdentityTargetsChange,
+              }}
+            />
+          </div>
           <div class="palette-session-settings__footer" aria-busy={saving() ? "true" : "false"}>
-            {!places() ? (
-              <label
-                class="palette-session-settings__remember"
-                title={
-                  !properties.options.preferences.available
-                    ? t("commandPalette.rememberUnavailable")
-                    : undefined
+            <label
+              class="palette-session-settings__remember"
+              title={
+                !properties.options.preferences.available
+                  ? t("commandPalette.rememberUnavailable")
+                  : undefined
+              }
+            >
+              <Checkbox
+                ref={[controlRef()]}
+                checked={properties.options.preferences.remember}
+                disabled={view().locked || !properties.options.preferences.available}
+                onChange={(event) =>
+                  void save(() =>
+                    properties.options.preferences.setRemember(event.currentTarget.checked),
+                  )
                 }
-              >
-                <Checkbox
-                  ref={[controlRef()]}
-                  checked={properties.options.preferences.remember}
-                  disabled={view().locked || !properties.options.preferences.available}
-                  onChange={(event) =>
-                    void save(() =>
-                      properties.options.preferences.setRemember(event.currentTarget.checked),
-                    )
-                  }
+              />
+              <span>
+                <ShortcutText
+                  fallback={t("commandPalette.rememberSettingsNoShortcut")}
+                  text={t("commandPalette.rememberSettings", { shortcut: "{shortcut}" })}
+                  shortcut={() => (
+                    <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.commandPalette} inline />
+                  )}
                 />
-                <span>
-                  <ShortcutText
-                    fallback={t("commandPalette.rememberSettingsNoShortcut")}
-                    text={t("commandPalette.rememberSettings", { shortcut: "{shortcut}" })}
-                    shortcut={() => (
-                      <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.commandPalette} inline />
-                    )}
-                  />
-                </span>
-              </label>
-            ) : undefined}
+              </span>
+            </label>
             {latest(failed) ? (
               <div class="palette-session-settings__error" role="alert">
                 {t("commandPalette.settingsSaveFailed")}{" "}
@@ -483,8 +389,78 @@ export function PaletteSessionSettingsView(properties: {
               </div>
             ) : undefined}
           </div>
-        ) : undefined}
-      </div>
-    </Popover>
+        </div>
+      </Popover>
+      <Popover
+        triggerId={properties.id + "-project-trigger"}
+        triggerClass="palette-session-settings__workspace"
+        triggerTitle={projectDescription()}
+        triggerAriaLabel={t("sessionHovercard.projectLabel") + ": " + projectDescription()}
+        trigger={
+          <>
+            <Icon name={place().worktree ? "gitBranch" : "folder"} />
+            <span>{projectLabel()}</span>
+            <Icon name="chevronDown" />
+          </>
+        }
+        id={properties.id + "-project-popover"}
+        label={t("sessionHovercard.projectLabel")}
+        class="palette-session-settings palette-session-project"
+        placement="bottom-start"
+        disabled={view().locked}
+        ref={(handle) => {
+          projectPopover = handle;
+        }}
+        open={projectOpen()}
+        onOpenChange={(value) => {
+          setProjectOpen(value);
+          if (value) {
+            popover.hide();
+          } else {
+            setQuery("");
+          }
+        }}
+      >
+        <div class="palette-session-settings__content" ref={keydown}>
+          {view().placementLocked ? (
+            <RequiredSessionPlacement
+              gateway={properties.options.draft.gateway}
+              retryRef={controlRef()}
+            />
+          ) : (
+            <>
+              {projectOpen() ? <SettingsPlaces /> : undefined}
+              {place().checkoutVisible && !place().remoteRepository ? (
+                <button
+                  class="palette-session-settings__row palette-session-settings__worktree"
+                  type="button"
+                  role="switch"
+                  aria-checked={place().worktree ? "true" : "false"}
+                  aria-label={t("newSession.checkoutWorktree")}
+                  title={
+                    place().remotePlacement
+                      ? t("newSession.checkoutRemoteLocked")
+                      : !place().worktreeAvailable()
+                        ? (repositoryIssueText(place().repository) ??
+                          t("newSession.gitCheckUnavailable"))
+                        : undefined
+                  }
+                  disabled={view().locked || place().remotePlacement}
+                  ref={[controlRef(), worktree]}
+                >
+                  <span class="palette-session-settings__icon">
+                    <Icon name="gitBranch" />
+                  </span>
+                  <span>{t("newSession.checkoutWorktree")}</span>
+                  <span class="palette-session-settings__switch">
+                    <SwitchIndicator checked={place().worktree} size="sm" />
+                  </span>
+                </button>
+              ) : undefined}
+            </>
+          )}
+        </div>
+      </Popover>
+    </>
   );
 }

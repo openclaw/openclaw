@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { GatewayClient } from "../../../src/gateway/client.ts";
@@ -9,10 +10,12 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { disableWorkshopWhenIdle } from "./skill-workshop-plugin-enable.test-support.ts";
 
 const PLUGIN_ID = "skill-workshop";
 
@@ -106,14 +109,60 @@ suite.define(() => {
       async ({ page }) => {
         const sent: Array<{ id: string; method?: string }> = [];
         const responses = new Set<string>();
+        const refused = new Set<string>();
+        const enableWrites = () =>
+          sent.filter((frame) => frame.method === "plugins.setEnabled" && !refused.has(frame.id));
+        const observedMethods = new Set([
+          "plugins.setEnabled",
+          "plugins.uiDescriptors",
+          "skills.workshop.list",
+          "skills.workshop.changes",
+        ]);
         page.on("websocket", (socket) => {
-          socket.on("framesent", ({ payload }) => sent.push(JSON.parse(payload.toString())));
+          socket.on("framesent", ({ payload }) => {
+            const frame = JSON.parse(payload.toString()) as { id: string; method?: string };
+            sent.push(frame);
+            if (frame.method && observedMethods.has(frame.method)) {
+              recordControlUiE2eFailureFacts(page, { [frame.method]: "sent" });
+            }
+          });
           socket.on("framereceived", ({ payload }) => {
             const frame = JSON.parse(payload.toString()) as {
               type: string;
               id: string;
               ok?: boolean;
+              event?: string;
+              payload?: unknown;
+              error?: {
+                code?: string;
+                retryable?: boolean;
+                details?: { mutationAccepted?: boolean };
+              };
             };
+            if (frame.type === "event" && frame.event === "plugins.changed") {
+              recordControlUiE2eFailureFacts(page, { workshopRegistryChanged: true });
+            }
+            const method = sent.find(({ id }) => id === frame.id)?.method;
+            if (frame.type === "res" && method && observedMethods.has(method)) {
+              recordControlUiE2eFailureFacts(page, { [method]: frame.ok ? "ok" : "error" });
+              if (method === "plugins.uiDescriptors" && frame.ok && isRecord(frame.payload)) {
+                recordControlUiE2eFailureFacts(page, {
+                  workshopMethodAdvertised:
+                    Array.isArray(frame.payload.methods) &&
+                    frame.payload.methods.includes("skills.workshop.list"),
+                });
+              }
+            }
+            if (
+              frame.type === "res" &&
+              method === "plugins.setEnabled" &&
+              frame.ok === false &&
+              frame.error?.code === "UNAVAILABLE" &&
+              frame.error.retryable === true &&
+              frame.error.details?.mutationAccepted === false
+            ) {
+              refused.add(frame.id);
+            }
             if (frame.type === "res" && frame.ok) {
               responses.add(frame.id);
             }
@@ -133,17 +182,18 @@ suite.define(() => {
         await enable.waitFor();
         await expect.poll(() => page.getByText("Skill Workshop is off").count()).toBe(1);
         expect(workshopRequests()).toEqual([]);
-        // The Plugins hub still lists the Workshop tab, which leads here.
-        expect(await page.getByRole("tab", { name: "Skill workshop" }).count()).toBe(1);
 
         await enable.click();
         // The Gateway publishes the plugin and the open page loads it in place.
         await page.getByText("No learned skills yet").waitFor({ timeout: 60_000 });
         // Focus moves from the departed button to the panel, not the page body.
         await expect
-          .poll(() => page.evaluate(() => document.activeElement?.id))
-          .toBe("plugins-hub-panel");
-        expect(sent.filter((frame) => frame.method === "plugins.setEnabled")).toHaveLength(1);
+          .poll(() =>
+            page.evaluate(() =>
+              document.activeElement?.textContent?.includes("No learned skills yet"),
+            ),
+          )
+          .toBe(true);
         expect(workshopRequests().map((frame) => frame.method)).toContain("skills.workshop.list");
         expect(await pluginEnabled()).toBe(true);
         // The Gateway persisted the switch (and any allowlist entry) to the authored config.
@@ -156,14 +206,8 @@ suite.define(() => {
 
         // Publication precedes lifecycle cleanup; join the mutation before the next write.
         await expect
-          .poll(
-            () =>
-              sent
-                .filter((frame) => frame.method === "plugins.setEnabled")
-                .every((frame) => responses.has(frame.id)),
-            { timeout: 60_000 },
-          )
-          .toBe(true);
+          .poll(() => enableWrites().map((frame) => responses.has(frame.id)), { timeout: 60_000 })
+          .toEqual([true]);
 
         // The choice is durable: a fresh load serves the Workshop directly.
         await page.reload();
@@ -173,7 +217,7 @@ suite.define(() => {
         expect(await page.getByRole("button", { name: "Turn on Skill Workshop" }).count()).toBe(0);
 
         // Turned off elsewhere, the open page switches back to the off state.
-        await admin.request("plugins.setEnabled", { pluginId: PLUGIN_ID, enabled: false });
+        await disableWorkshopWhenIdle(admin);
         await page
           .getByRole("button", { name: "Turn on Skill Workshop" })
           .waitFor({ timeout: 60_000 });

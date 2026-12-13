@@ -11,6 +11,7 @@ import { createInitialChatRealtimeState } from "../chat-realtime.ts";
 import * as chatThreadBuild from "../chat-thread-build.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { setExpansionState } from "../chat-thread.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createChatViewFrame } from "../chat-view-frame.ts";
 import {
   createChatProps,
@@ -135,6 +136,36 @@ describe("transcript projection", () => {
   afterEach(() => {
     cleanupTranscripts();
     vi.useRealTimers();
+  });
+
+  it("adds, changes, and clears a yielded wait without showing the working claw", async () => {
+    const props = threadProps("background-wait", undefined, [
+      { role: "user", content: "Wait for the command.", timestamp: 1 },
+    ]);
+    const thread = drawThread(props);
+    const selected = {
+      key: props.sessionKey,
+      kind: "direct" as const,
+      hasActiveRun: false,
+    };
+    const refresh = async (
+      yieldWaitReasons?: NonNullable<typeof props.selectedSession>["yieldWaitReasons"],
+    ) => {
+      props.selectedSession = { ...selected, yieldWaitReasons };
+      thread.draw();
+      await thread.settle();
+    };
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    await refresh(["background-command"]);
+    expect(thread.container.textContent).toContain("Waiting for a background command");
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh(["message"]);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a message");
   });
 
   it("parks hidden live text without projecting rows and catches up on return", async () => {
@@ -430,7 +461,7 @@ describe("transcript projection", () => {
     expect(names()).toEqual([]);
   });
 
-  it("updates automatic reply attribution when only the session owner changes", () => {
+  it("updates automatic reply attribution when only the session owner changes", async () => {
     const own = personMessage("alex", "Alex", 1);
     const props = threadProps("projection-owner", "agent:main:main", [
       own,
@@ -445,6 +476,7 @@ describe("transcript projection", () => {
         owner: { actor: { type: "human", id, identity: { type: "profile", id } } },
       };
       view.draw();
+      await waitForSolid(() => expect(view.query(".chat-bubble")).not.toBeNull());
       expect(view.query(".chat-reply-attribution__name")?.textContent).toBe(
         id === "riley" ? "You" : undefined,
       );
@@ -470,7 +502,7 @@ describe("transcript projection", () => {
         type: "toolCall",
         id: toolCallId,
         name: "read",
-        arguments: {},
+        arguments: { path: `${id}.txt` },
       })),
       activity,
     };
@@ -491,15 +523,17 @@ describe("transcript projection", () => {
     view.draw();
     await view.settle();
     await vi.dynamicImportSettled();
-    await waitForSolid(() => expect(liveLabels()).toEqual(["Latest operation…"]));
+    await waitForSolid(() => expect(liveLabels()).toEqual(["Reading Latest operation.txt"]));
     props.messages = props.messages.map((message) =>
       message === latest ? { ...latest, runId: "peer" } : message,
     );
     view.draw();
-    expect(liveLabels()).toEqual(["Earlier operation…"]);
+    expect(liveLabels()).toEqual([]);
     props.runId = "peer";
     view.draw();
-    expect(liveLabels()).toEqual(["Latest operation…"]);
+    // A new run has its own initial presentation hold.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
     props.runActive = false;
     view.draw();
     expect(liveLabels()).toEqual([]);
@@ -530,7 +564,7 @@ describe("transcript projection", () => {
     expect(session.layout.rowMinimum(0)).toBe(700);
     const search = getTranscriptState(props.paneId).search;
     search.toggle();
-    search.setQuery("needle");
+    search.setQuery(compileTranscriptSearch("needle"));
     read.mockClear();
     project();
     expect(session.layout.rows[0]).toMatchObject({ key: row?.key, revision: row?.revision });
@@ -555,7 +589,7 @@ describe("transcript projection", () => {
     };
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("needle");
+    state.search.setQuery(compileTranscriptSearch("needle"));
     const transcript = createTestTranscript(props.paneId);
     const build = vi.spyOn(chatThreadBuild, "buildChatItems");
     const project = () => {
@@ -588,7 +622,11 @@ describe("transcript projection", () => {
   it("opens the visible forwarded disclosure when replying across search after a prepend", async () => {
     const forwarded = (id: string, content: string, timestamp: number) => ({
       role: "assistant",
-      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSummary: `Preview for ${id}`,
+      },
       senderSession: { sessionKey: "agent:other:main", agentId: "other", label: "Other" },
       content,
       timestamp,
@@ -604,7 +642,7 @@ describe("transcript projection", () => {
     props.messages = [forwarded("earlier", "Hidden original", 1), later, answer];
     view.draw();
     state.search.toggle();
-    state.search.setQuery("needle");
+    state.search.setQuery(compileTranscriptSearch("needle"));
     view.draw();
     expect(view.container.textContent).not.toContain("Hidden original");
 
@@ -612,10 +650,12 @@ describe("transcript projection", () => {
     await view.settle();
 
     expect(state.search.snapshot.open).toBe(false);
-    expect(view.container.querySelector<HTMLDetailsElement>(".chat-session-activity")?.open).toBe(
-      true,
+    const opened = view.container.querySelector(
+      ".chat-message-disclosure--description.is-expanded",
     );
-    expect(view.container.textContent).toContain("Hidden original");
+    expect(opened?.querySelector(".chat-message-disclosure__original")?.textContent).toContain(
+      "Hidden original",
+    );
   });
 });
 
@@ -648,7 +688,7 @@ describe("voice reconciliation", () => {
 
   it.each(["absent", "empty", "ID-less"] as const)(
     "skips the voice membership scan for %s captions",
-    (kind) => {
+    async (kind) => {
       const messages = [savedMessage("Saved message", "voice:saved")];
       const map = vi.spyOn(messages, "map");
       const props = threadProps(`voice-${kind}`, undefined, messages);
@@ -659,12 +699,15 @@ describe("voice reconciliation", () => {
             ? () => []
             : () => [{ id: "live", role: "user", text: "Still speaking", isStreaming: true }];
 
-      expect(voiceProjection(props)()).toEqual(kind === "ID-less" ? ["Still speaking"] : []);
+      const project = voiceProjection(props);
+      await waitForSolid(() =>
+        expect(project()).toEqual(kind === "ID-less" ? ["Still speaking"] : []),
+      );
       expect(membershipScans(map.mock.calls)).toEqual([]);
     },
   );
 
-  it("uses one raw-history scan, preserving pending captions and refreshing replaced history", () => {
+  it("uses one raw-history scan, preserving pending captions and refreshing replaced history", async () => {
     const messages = [
       savedMessage("Hidden saved words", "voice:saved"),
       savedMessage("Pending input", "pending:input"),
@@ -684,11 +727,11 @@ describe("voice reconciliation", () => {
     ];
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("unmatched search");
+    state.search.setQuery(compileTranscriptSearch("unmatched search"));
     const project = voiceProjection(props);
     const pendingCaptions = ["Live caption", "Pending input caption", "Pending send caption"];
 
-    expect(project()).toEqual(["Unsaved caption", ...pendingCaptions]);
+    await waitForSolid(() => expect(project()).toEqual(["Unsaved caption", ...pendingCaptions]));
     expect(membershipScans(map.mock.calls)).toHaveLength(1);
 
     props.messages = [savedMessage("New saved words", "voice:unsaved"), ...messages.slice(1)];

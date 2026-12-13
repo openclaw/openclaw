@@ -52,6 +52,7 @@ export type EmbeddedAttemptExecutionPhaseInput = {
   >;
   setup: Pick<
     EmbeddedAttemptSetup,
+    | "effectiveCwd"
     | "effectiveFsWorkspaceOnly"
     | "effectiveWorkspace"
     | "emitPrepStageSummary"
@@ -77,6 +78,7 @@ export type EmbeddedAttemptExecutionPhaseInput = {
       yieldMessage: string | null;
       yieldAcknowledgment?: string;
       yieldMessageWaitRegistered?: boolean;
+      yieldExecWakeArmed?: boolean;
     };
     setToolSearchCatalogExecutor: (
       executor: ReturnType<typeof prepareEmbeddedAttemptStream>["toolSearchCatalogExecutor"],

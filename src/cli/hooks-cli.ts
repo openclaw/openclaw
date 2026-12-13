@@ -30,6 +30,7 @@ import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plu
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
 import { displayPath } from "../utils.js";
 import { resolveOptionFromCommand } from "./cli-utils.js";
@@ -43,7 +44,11 @@ import { runNativeHookRelayCli, type NativeHookRelayCliOptions } from "./native-
 import { requestExitAfterOneShotOutput } from "./one-shot-exit.js";
 import type { RunPluginInstallCommandParams } from "./plugins-install-preflight.js";
 import type { RunPluginUpdateCommandParams } from "./plugins-update-command.js";
-import { formatCliRequirements, formatCliStatusTable } from "./skills-hooks-cli.format.js";
+import {
+  formatCliRequirements,
+  formatCliStatusTable,
+  formatInventoryListCommand,
+} from "./skills-hooks-cli.format.js";
 
 type HooksReportOptions = {
   agent?: string;
@@ -130,7 +135,7 @@ function formatHooksList(report: HookStatusReport, opts: HooksListOptions): stri
 
   if (hooks.length === 0) {
     return opts.eligible
-      ? `No eligible hooks found. Run \`${formatCliCommand("openclaw hooks list")}\` to see all hooks.`
+      ? `No eligible hooks found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see all hooks.`
       : "No hooks found.";
   }
 
@@ -164,7 +169,7 @@ function formatHookInfo(
       const failure = formatCliJsonFailure(`Hook "${hookName}" not found.`);
       return JSON.stringify({ ...failure, hook: hookName }, null, 2);
     }
-    return terminalText`Hook "${hookName}" not found. Run \`${formatCliCommand("openclaw hooks list")}\` to see available hooks.`;
+    return terminalText`Hook "${hookName}" not found. Run \`${formatInventoryListCommand("hooks", opts.agent)}\` to see available hooks.`;
   }
 
   if (opts.json) {
@@ -318,7 +323,8 @@ async function withHooksReport<T>(
 async function loadHooksReport<T>(
   agentId: string | undefined,
   consume: (report: HookStatusReport) => T,
-): Promise<T> {
+): Promise<T | undefined> {
+  const signal = getAsyncWorkSignal();
   const config = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const target = resolveHooksReportTarget(config, agentId);
   const { callGateway } = await import("../gateway/call.js");
@@ -327,12 +333,16 @@ async function loadHooksReport<T>(
     report = await callGateway<HookStatusReport>({
       config,
       method: "hooks.status",
+      signal,
       params: { agentId: target.agentId },
       timeoutMs: GATEWAY_HOOKS_STATUS_TIMEOUT_MS,
       clientName: GATEWAY_CLIENT_NAMES.CLI,
       mode: GATEWAY_CLIENT_MODES.CLI,
     });
   } catch (error) {
+    if (signal?.aborted) {
+      return undefined;
+    }
     if (
       !(await canFallbackToImplicitLocalGateway({
         config,
@@ -346,7 +356,7 @@ async function loadHooksReport<T>(
     // Only implicit local Gateways may use offline or older-Gateway discovery.
     return withHooksReport(config, target, consume);
   }
-  return consume(report);
+  return signal?.aborted ? undefined : consume(report);
 }
 
 function resolveHookSelection(
@@ -438,11 +448,13 @@ export function registerHooksCli(program: Command): void {
     (opts: HooksListOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const output = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => format(report, { ...opts, json }),
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const output = await loadHooksReport(agent, (report) =>
+          format(report, { ...opts, json, agent }),
         );
-        writeHooksOutput(output, json);
+        if (output !== undefined) {
+          writeHooksOutput(output, json);
+        }
       }, "root");
   const runHooksList = reportAction(formatHooksList);
 
@@ -463,16 +475,17 @@ export function registerHooksCli(program: Command): void {
     .action(async (name, opts: HooksReportOptions, command: Command) =>
       runOneShotHooksCliAction(async () => {
         const json = hasJsonOutput(opts);
-        const result = await loadHooksReport(
-          resolveOptionFromCommand<string>(command, "agent"),
-          (report) => {
-            const hook = resolveHookSelection(report, name);
-            return {
-              output: formatHookInfo(hook, name, { ...opts, json }),
-              exitCode: hook ? 0 : 1,
-            };
-          },
-        );
+        const agent = resolveOptionFromCommand<string>(command, "agent");
+        const result = await loadHooksReport(agent, (report) => {
+          const hook = resolveHookSelection(report, name);
+          return {
+            output: formatHookInfo(hook, name, { json, agent }),
+            exitCode: hook ? 0 : 1,
+          };
+        });
+        if (result === undefined) {
+          return undefined;
+        }
         writeHooksOutput(result.output, json);
         return result.exitCode;
       }, "root"),

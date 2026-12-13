@@ -35,7 +35,7 @@ const staleInput = () => ({
   acceptedAt: 5,
   message: { ...pending.message, timestamp: 5 },
 });
-function build(overrides: Partial<BuildChatItemsProps> = {}) {
+function build(overrides: Partial<BuildChatItemsProps>) {
   return buildChatItems(
     createProps({
       paneId: "live-final",
@@ -51,7 +51,7 @@ function build(overrides: Partial<BuildChatItemsProps> = {}) {
   );
 }
 const settled = { stream: null, runId: null, runWorking: false };
-function project(overrides: Partial<BuildChatItemsProps> = {}) {
+function project(overrides: Partial<BuildChatItemsProps>) {
   return coalesceAgentRunFrames(coalesceStreamRuns(build(overrides)));
 }
 function visibleRows(
@@ -199,7 +199,7 @@ describe("live terminal continuity with pending collaborators", () => {
         sendRunId: "New follow-up",
         sendSubmittedAtMs: 40,
       });
-      const disposition = "This agent update was cancelled before delivery.";
+      const disposition = "This agent update was canceled before delivery.";
       const originalRows = ["earlier", "active", "Earlier scheduled maintenance", disposition];
       const check = (overrides: Partial<BuildChatItemsProps>, expected = originalRows) =>
         expect(

@@ -297,9 +297,10 @@ an automatic approval request.
 
 The configured exec reviewer returns `ask` when no reviewer is configured, on
 provider failures or timeouts, for invalid responses, or for an `allow` response
-whose risk is not low or medium. Detected reviewer-directed prompt injection
-returns `deny` with high risk. Facade loading or reviewer construction errors
-may still reject the promise; an error is never permission to execute.
+whose risk is not low or medium. When the model detects a prompt-injection
+attempt aimed at the reviewer, it returns `deny` with high risk. Facade loading
+or reviewer construction errors can still reject the promise. A rejected promise
+leaves the request undecided. Never execute on error.
 
 ## Sandbox subprocess cleanup
 

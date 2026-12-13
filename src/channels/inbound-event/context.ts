@@ -271,7 +271,9 @@ export function finalizeChannelInboundContext<T extends Record<string, unknown>>
     const suppressSelfQuoteMedia = suppressSelfQuoteMediaOption ?? true;
     const finalizeQuote = (quoteMedia?: readonly InboundMediaFacts[] | null) => {
       if (!(selfQuote && suppressSelfQuoteMedia)) {
-        media.push(...(quoteMedia ?? []));
+        for (const fact of quoteMedia ?? []) {
+          media.push({ ...fact, source: "quote" });
+        }
       }
       const { media: _media, isSelf: _isSelf, ...stripped } = quote;
       const visibleQuote =
@@ -492,6 +494,7 @@ function buildChannelInboundEventContextValue(
     ChannelContext: params.channelContext,
     OriginatingChannel: params.channel,
     OriginatingTo: params.reply.originatingTo ?? params.reply.to,
+    ...(params.reply.deliveryTarget ? { ReplyDeliveryTo: params.reply.deliveryTarget } : {}),
     ThreadParentId: params.reply.threadParentId ?? params.conversation.parentId,
     // This builder is the post-admission boundary for channel events. Preserve
     // that fact so interceptors cannot bypass sender, route, or pairing gates.

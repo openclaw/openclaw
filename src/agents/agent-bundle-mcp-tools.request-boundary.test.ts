@@ -16,7 +16,7 @@ import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// Regression #76063: configured MCP tools must survive materialization, policy, and SDK splitting.
+// Configured MCP tools must survive materialization, policy, and SDK splitting.
 function makeConfiguredRuntime(
   params: {
     serverName?: string;
@@ -195,7 +195,7 @@ describe("configured MCP tools reach the request boundary (#76063)", () => {
         ]);
       } else {
         expect(result.content).toEqual([
-          { type: "text", text: JSON.stringify(publicResults[operation], null, 2) },
+          { type: "text", text: JSON.stringify(publicResults[operation]) },
         ]);
       }
       expect(consumeMcpCodeModeGuestResult(result)).toEqual(publicResults[operation]);

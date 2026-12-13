@@ -27,18 +27,6 @@ import type {
   EmbeddedRunAttemptInternalParams,
 } from "./run/internal-params.js";
 
-function timeoutAttempt(sessionIdUsed = "test-session") {
-  const assistant = makeAssistantMessageFixture();
-  assistant.usage = { ...assistant.usage, input: 180_000, totalTokens: 180_000 };
-  return makeAttemptResult({
-    sessionIdUsed,
-    terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true },
-    assistantTexts: [],
-    lastAssistant: assistant,
-    currentAttemptAssistant: assistant,
-  });
-}
-
 function completedAssistant(tokens?: number, withText = false) {
   const assistant = makeAssistantMessageFixture({
     stopReason: "stop",
@@ -54,7 +42,7 @@ function completedAssistant(tokens?: number, withText = false) {
 type AccountingEvent = "model" | "unknown" | "compaction";
 function mockAccountingAttempt(
   events: readonly AccountingEvent[],
-  options: { tokensAfter?: number; terminal?: "timeout" | Error } = {},
+  options: { tokensAfter?: number; terminal?: Error } = {},
 ) {
   mockedRunEmbeddedAttempt.mockImplementationOnce(async (input) => {
     const attempt = input as EmbeddedRunAttemptInternalParams;
@@ -100,16 +88,13 @@ function mockAccountingAttempt(
         }
       }
       await harness.subscription.waitForPendingEvents();
-      if (options.terminal instanceof Error) {
+      if (options.terminal) {
         throw options.terminal;
       }
       const compaction = {
         compactionCount: harness.subscription.getCompactionCount(),
         compactionTokensAfter: options.tokensAfter,
       };
-      if (options.terminal === "timeout") {
-        return { ...timeoutAttempt(attempt.sessionId), ...compaction };
-      }
       // Chronology cases deliberately retain the pre-compaction terminal assistant.
       return makeAttemptResult({
         sessionIdUsed: attempt.sessionId,
@@ -154,7 +139,9 @@ describe("recovery cancellation through the public run owner", () => {
   beforeEach(async () => {
     resetSharedRunIntegrationHarnessMocks();
     const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { model: { primary: "anthropic/test-model" } } },
+    });
     contextEngine.info.ownsCompaction = true;
     mockedGlobalHookRunner.hasHooks.mockImplementation(
       (name) => name === "before_compaction" || name === "after_compaction",
@@ -170,59 +157,17 @@ describe("recovery cancellation through the public run owner", () => {
     clearRuntimeConfigSnapshot();
   });
 
-  it("fences retired foreground budget observers across physical retries", async () => {
-    const firstBudget = {
-      contextWindow: 32_768,
-      reserveTokens: 8_192,
-      fixedTokens: 4_000,
-      pendingTokens: 100,
-    };
-    const retryBudget = { ...firstBudget, fixedTokens: 4_100, pendingTokens: 0 };
-    const observed =
-      vi.fn<NonNullable<EmbeddedRunAttemptInternalParams["onCompactionRequestBudget"]>>();
-    let retiredObserver: EmbeddedRunAttemptInternalParams["onCompactionRequestBudget"];
-    type BudgetObservedAttempt = Parameters<typeof mockedRunEmbeddedAttempt>[0] &
-      Pick<EmbeddedRunAttemptInternalParams, "onCompactionRequestBudget">;
-    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt: BudgetObservedAttempt) => {
-      retiredObserver = attempt.onCompactionRequestBudget;
-      retiredObserver?.(firstBudget);
-      return makeAttemptResult({ promptError: makeOverflowError(), assistantTexts: [] });
-    });
-    prepareCompaction("Prior work");
-    mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt: BudgetObservedAttempt) => {
-      attempt.onCompactionRequestBudget?.(retryBudget);
-      retiredObserver?.(firstBudget);
-      return makeAttemptResult({ assistantTexts: ["Done."] });
-    });
-
-    await runEmbeddedAgent({
-      ...detachedParams("openclaw-request-budget-retry-"),
-      provider: "anthropic",
-      model: "test-model",
-      onCompactionRequestBudget: observed,
-    });
-    retiredObserver?.(firstBudget);
-
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
-    expect(observed.mock.calls.map(([budget]) => budget)).toEqual([
-      undefined,
-      firstBudget,
-      undefined,
-      retryBudget,
-    ]);
-  });
-
   it.each([
-    { owner: "caller", kind: "overflow", committed: false },
-    { owner: "caller", kind: "timeout", committed: true },
-    { owner: "subscription", kind: "timeout", committed: false },
-    { owner: "subscription", kind: "overflow", committed: true },
-    { owner: "writer-replaced", kind: "timeout", committed: true },
-    { owner: "admission-replaced", kind: "timeout", committed: true },
-    { owner: "deleted", kind: "timeout", committed: true },
+    { owner: "caller", committed: false },
+    { owner: "caller", committed: true },
+    { owner: "subscription", committed: false },
+    { owner: "subscription", committed: true },
+    { owner: "writer-replaced", committed: true },
+    { owner: "admission-replaced", committed: true },
+    { owner: "deleted", committed: true },
   ] as const)(
-    "settles $kind cancellation without stale $owner writes (committed=$committed)",
-    async ({ owner, kind, committed }) => {
+    "settles overflow cancellation without stale $owner writes (committed=$committed)",
+    async ({ owner, committed }) => {
       const { prepareSystemAgentRunAdmission } = await import("../admitted-run-context.js");
       let replacement: ReturnType<typeof prepareSystemAgentRunAdmission> | undefined;
       const abort = new AbortController();
@@ -234,13 +179,11 @@ describe("recovery cancellation through the public run owner", () => {
       const runParams = session?.runParams ?? detachedParams("openclaw-recovery-cancel-");
       const target = session?.runParams.sessionTarget;
       mockedRunEmbeddedAttempt.mockResolvedValueOnce(
-        kind === "overflow"
-          ? makeAttemptResult({
-              promptError: makeOverflowError(),
-              sessionIdUsed: runParams.sessionId,
-              assistantTexts: [],
-            })
-          : timeoutAttempt(runParams.sessionId),
+        makeAttemptResult({
+          promptError: makeOverflowError(),
+          sessionIdUsed: runParams.sessionId,
+          assistantTexts: [],
+        }),
       );
       if (committed) {
         prepareCompaction("Committed before Stop");
@@ -317,40 +260,29 @@ describe("recovery cancellation through the public run owner", () => {
     },
   );
 
-  it.each(["returned", "thrown"] as const)(
-    "settles observed default counts once when the attempt is %s",
-    async (settlement) => {
-      session = await createSharedRunIntegrationSession();
-      const attemptError = new Error("attempt cleanup failed after completed compaction");
-      const onAgentEvent = vi.fn();
-      mockAccountingAttempt(["compaction"], {
-        tokensAfter: 80,
-        terminal: settlement === "thrown" ? attemptError : "timeout",
-      });
-      mockAccountingAttempt(["model"]);
-      prepareCompaction("Outer timeout recovery");
+  it("settles observed default counts once when the attempt throws", async () => {
+    session = await createSharedRunIntegrationSession();
+    const attemptError = new Error("attempt cleanup failed after completed compaction");
+    const onAgentEvent = vi.fn();
+    mockAccountingAttempt(["compaction"], { tokensAfter: 80, terminal: attemptError });
 
-      const run = runEmbeddedAgent({ ...session.runParams, onAgentEvent });
-      if (settlement === "returned") {
-        expect((await run).meta.agentMeta?.compactionCount).toBe(2);
-      } else {
-        await expect(run).rejects.toBe(attemptError);
-      }
+    await expect(runEmbeddedAgent({ ...session.runParams, onAgentEvent })).rejects.toBe(
+      attemptError,
+    );
 
-      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(settlement === "returned" ? 2 : 1);
-      expect(mockedCompactDirect).toHaveBeenCalledTimes(settlement === "returned" ? 1 : 0);
-      expect(readLatest(session.runParams.sessionTarget)).toMatchObject({
-        compactionCount: settlement === "returned" ? 2 : 1,
-        totalTokens: settlement === "returned" ? 120 : 80,
-      });
-      expect(onAgentEvent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          stream: "compaction",
-          data: expect.objectContaining({ phase: "end", completed: true }),
-        }),
-      );
-    },
-  );
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
+    expect(mockedCompactDirect).not.toHaveBeenCalled();
+    expect(readLatest(session.runParams.sessionTarget)).toMatchObject({
+      compactionCount: 1,
+      totalTokens: 80,
+    });
+    expect(onAgentEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "compaction",
+        data: expect.objectContaining({ phase: "end", completed: true }),
+      }),
+    );
+  });
 
   it.each([
     ["model-then-compaction", ["model", "compaction"], 40],
@@ -371,16 +303,22 @@ describe("recovery cancellation through the public run owner", () => {
       });
 
       expect(result.payloads).toEqual([{ text: "Done." }]);
-      expect(facts).toHaveBeenCalledExactlyOnceWith({
-        kind: "durable",
-        count: 1,
-        currentContextSnapshot: { tokens: currentContextTokens },
-        target: {
-          ...runParams.sessionTarget,
-          lifecycleRevision: undefined,
-          activeWriterRunId: runParams.runId,
-        },
-      });
+      const target = {
+        ...runParams.sessionTarget,
+        lifecycleRevision: undefined,
+        activeWriterRunId: runParams.runId,
+      };
+      expect(facts.mock.calls).toEqual([
+        [{ kind: "durable", count: 0, target }],
+        [
+          {
+            kind: "durable",
+            count: 1,
+            currentContextSnapshot: { tokens: currentContextTokens },
+            target,
+          },
+        ],
+      ]);
       expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
       expect(mockedCompactDirect).not.toHaveBeenCalled();
     },
@@ -517,7 +455,9 @@ describe("recovery cancellation through the public run owner", () => {
       await import("../sessions/session-manager.js");
     const state = await createOpenClawTestState({ label: "fresh-persistent-recovery" });
     const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { model: { primary: "anthropic/test-model" } } },
+    });
     let manager: Awaited<ReturnType<typeof PersistentSessionManager.openAsync>> | undefined;
     let firstKeptEntryId: string | undefined;
     const runParams = {
@@ -552,7 +492,11 @@ describe("recovery cancellation through the public run owner", () => {
           expect(sessionAccessor.loadSessionEntry(durableTarget)).toMatchObject({
             sessionId: runParams.sessionId,
           });
-          return { ...timeoutAttempt(), sessionIdUsed: runParams.sessionId };
+          return makeAttemptResult({
+            promptError: makeOverflowError(),
+            sessionIdUsed: runParams.sessionId,
+            assistantTexts: [],
+          });
         })
         .mockResolvedValueOnce(makeAttemptResult({ sessionIdUsed: runParams.sessionId }));
       mockedCompactDirect.mockImplementationOnce(async () => {

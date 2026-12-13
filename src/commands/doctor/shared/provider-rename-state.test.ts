@@ -24,6 +24,7 @@ import {
 import { createDoctorPrompter } from "../../doctor-prompter.js";
 import { createTestModelDefinition } from "../../test-runtime-config-helpers.js";
 import { maybeRepairCodexSessionRoutes } from "./codex-route-session-repair.js";
+import { migrateLegacyOpenAICodexProvider } from "./legacy-config-migrations.runtime.models.codex.js";
 import { maybeRepairProviderRenameCronJobs } from "./provider-rename-state.js";
 import {
   applyProviderRenames,
@@ -99,7 +100,7 @@ function repaired(before: SessionEntry | null | undefined, changes: Partial<Sess
 }
 
 describe("persisted provider rename", () => {
-  it.each([
+  const skippedPublication = [
     { name: "readonly config", env: { OPENCLAW_CONFIG_READONLY: "1" } },
     {
       name: "legacy update handoff",
@@ -108,7 +109,8 @@ describe("persisted provider rename", () => {
         OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "0",
       },
     },
-  ])("does not rename sessions when publication is skipped for $name", async ({ env }) => {
+  ];
+  it.each(skippedPublication)("does not rename sessions for $name", async ({ env }) => {
     await withOpenClawTestState({ label: "provider-rename-unpublished", env }, async (state) => {
       const { cfg: source, readSession, writeSession, context } = await fixture(state);
       const configBefore = await fs.readFile(state.configPath);
@@ -124,6 +126,62 @@ describe("persisted provider rename", () => {
       await runCodexSessionRouteHealth(ctx);
       expect(readSession("unpublished")).toEqual(before);
       expect(await fs.readFile(state.configPath)).toEqual(configBefore);
+    });
+  });
+
+  it.each([
+    ...skippedPublication.map(({ name, env }) => ({ name, env, expectedProvider: "codex" })),
+    { name: "published config", env: {}, expectedProvider: "openai" },
+  ])("keeps saved Codex routes aligned with $name", async ({ env, expectedProvider }) => {
+    await withOpenClawTestState({ label: "codex-provider-publication", env }, async (state) => {
+      const selectedModel = "example-provider/selected-model";
+      const defaultModel = "example-provider/default-model";
+      const { cfg, context, readConfig, readSession, writeSession } = await fixture(state, {
+        plugins: { enabled: false },
+        agents: { entries: { main: {} }, defaults: { model: `codex/${defaultModel}` } },
+        models: {
+          providers: {
+            codex: {
+              baseUrl: "https://models.example.invalid/v1",
+              api: "openai-responses",
+              models: [
+                createTestModelDefinition(defaultModel),
+                createTestModelDefinition(selectedModel),
+              ],
+            },
+          },
+        },
+      });
+      await writeSession("selected", {
+        ...selection("codex", selectedModel),
+        modelOverrideSource: "user",
+      });
+      await writeSession("legacy", selection("openai-codex", defaultModel));
+
+      const candidate = structuredClone(cfg);
+      migrateLegacyOpenAICodexProvider(candidate, []);
+      candidate.agents = { entries: { main: {} }, defaults: { model: `openai/${defaultModel}` } };
+      const ctx = context(
+        {
+          shouldWriteConfig: true,
+          providerRenames: [],
+          referenceSource: { authored: cfg, resolved: cfg, parsed: cfg },
+          confirmedConfigSource: {
+            path: state.configPath,
+            hash: hashConfigRaw(await fs.readFile(state.configPath, "utf8")),
+          },
+        },
+        candidate,
+      );
+      await runInitialConfigWriteHealth(ctx);
+      expect(Object.keys((await readConfig()).models.providers)).toEqual([expectedProvider]);
+      await runCodexSessionRouteHealth(ctx);
+
+      expect(readSession("selected")).toMatchObject({
+        ...selection(expectedProvider, selectedModel),
+        modelOverrideSource: "user",
+      });
+      expect(readSession("legacy")).toMatchObject(selection("openai", defaultModel));
     });
   });
 

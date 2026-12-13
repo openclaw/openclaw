@@ -12,6 +12,7 @@ export type ModelProvidersState = {
   keyEditorProvider: string | null;
   keyDraft: string;
   profileOrders: Record<string, string[]>;
+  profileNamePreviews: Record<string, string>;
   addProviderId: string;
   addProviderKey: string;
   /** Set when Save provider activated the agent's first model; the dialog offers Start chat. */
