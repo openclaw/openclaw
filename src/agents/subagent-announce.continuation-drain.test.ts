@@ -941,6 +941,7 @@ describe("subagent-announce continuation drain (F7)", () => {
         currentChainCount: 3,
         chainStartedAt: 1_700_000_000_000,
         accumulatedChainTokens: 12_500,
+        chainId: "chain-drain-child",
       },
     });
 

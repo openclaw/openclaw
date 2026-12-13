@@ -547,9 +547,11 @@ async function payClaimedCohorts(params: {
           `[continuation:fold-charge-unknown] session=${scope.sessionKey} cohorts=${list.map((cohort) => cohort.cohortId).join(",")} error=${formatErrorMessage(readError)}: kept for reconciliation`,
         );
         const committedEntryTokens = committedFrom(sampledEntry);
+        const alreadyReceipted = cohorts.filter((cohort) => isReceiptedOn(sampledEntry, cohort));
+        const stillUncharged = cohorts.filter((cohort) => !isReceiptedOn(sampledEntry, cohort));
         return {
-          charged: [],
-          uncharged: cohorts,
+          charged: alreadyReceipted,
+          uncharged: stillUncharged,
           skippedOwed: computeSkippedOwed(sampledEntry),
           addedTokens: 0,
           ...(committedEntryTokens !== undefined ? { committedEntryTokens } : {}),

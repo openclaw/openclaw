@@ -68,14 +68,15 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
       { sessionKey, storePath },
       (sessionEntry) => {
         // Fail closed when sessionId or chainId is missing on either side, mismatches current,
-        // or when the proposed chainId differs from the checked identity.
+        // or when the proposed chainId is missing or differs from the checked identity.
         if (
           !expectedSessionId ||
           sessionEntry.sessionId !== expectedSessionId ||
           !expectedChainId ||
           !sessionEntry.continuationChainId ||
           sessionEntry.continuationChainId !== expectedChainId ||
-          (nextState.chainId !== undefined && nextState.chainId !== expectedChainId)
+          !nextState.chainId ||
+          nextState.chainId !== expectedChainId
         ) {
           targetMismatch = true;
           return null;

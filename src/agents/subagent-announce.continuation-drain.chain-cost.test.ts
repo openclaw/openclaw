@@ -288,6 +288,8 @@ vi.mock("../config/sessions/targets.js", () => ({
 
 vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  loadSessionEntry: (scope: { sessionKey: string; storePath?: string }) =>
+    (loadSessionStoreMock(scope.storePath) as Record<string, unknown>)[scope.sessionKey],
   listSessionEntriesCore: (scope: { agentId?: string; storePath?: string }) =>
     listSessionEntriesMock(scope),
   updateSessionEntry: (
@@ -755,6 +757,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
+      continuationChainId: "chain-cost-fail",
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
       continuationChainTokens: 5_000,
@@ -822,7 +825,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     loadSessionStoreMock.mockImplementation(() => store as unknown as Record<string, unknown>);
     updateSessionEntryMock
       .mockImplementationOnce(updateSessionEntryInStore)
-      .mockResolvedValueOnce(null);
+      .mockRejectedValueOnce(new Error("transient child token persist failure"));
 
     await runSubagentAnnounceFlow({
       childSessionKey: "agent:main:subagent:cost-child-noop",

@@ -1,10 +1,11 @@
 import {
   annotateContinuationFoldCohort,
   listContinuationFoldCohorts,
+  releaseContinuationFoldPayment,
 } from "../auto-reply/continuation/custody/custody-store.js";
 import type { QueuedDelegateCutoff } from "../auto-reply/continuation/delegate-flow-store.js";
 import {
-  chargeContinuationChainFold,
+  CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT,
   type ContinuationChainChargeScope,
   continuationFoldEventCohortId,
   payContinuationFoldCohorts,
@@ -174,111 +175,188 @@ export async function prepareSubagentContinuationAccounting(params: {
             chainId: childEntry.continuationChainId,
           }
         : undefined;
+      let lookupFailed = false;
+      let existingCohort:
+        | Awaited<ReturnType<typeof listContinuationFoldCohorts>>[number]
+        | undefined;
       try {
         // 1. Witness lookup FIRST: errors are NEVER swallowed (unknown != no witness).
-        const existingCohort = (
+        existingCohort = (
           await listContinuationFoldCohorts({
             states: ["unpaid", "paying", "held", "paid"],
           })
         ).find((item) => item.cohortId === cohort.cohortId);
-
-        if (existingCohort?.state === "paid" || existingCohort?.state === "held") {
-          defaultRuntime.log(
-            `[subagent-chain-hop] Ignoring replayed child chain cost ${cohort.cohortId} for ${params.childSessionKey}: durable witness is ${existingCohort.state}`,
-          );
-        } else if (existingCohort?.state === "paying") {
-          defaultRuntime.log(
-            `[subagent-chain-hop] Child chain cost ${cohort.cohortId} for ${params.childSessionKey} is already in-flight (paying); not charging again`,
-          );
-        } else {
-          // 2. Durable INTENT FIRST (before any agent-DB charge) so a crash or replacement
-          //    between agent commit and settle can never lose the shared witness.
-          if (!existingCohort) {
-            await annotateContinuationFoldCohort({
-              ownerSessionKey: params.childSessionKey,
-              cohortId: cohort.cohortId,
-              amount: accumulatedChildTokens,
-              records: [],
-              ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
-              ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
-              now: Date.now(),
-            });
-          }
-          // 3. Charge with exact bound receipt; settle ONLY when receipt is present on matching target.
-          const chargeResult = await chargeContinuationChainFold(
-            childScope,
-            [cohort],
-            expectedTarget ? { expectedTarget } : undefined,
-          );
-          if (!chargeResult.entry) {
-            throw new Error(`child entry not found: ${params.childSessionKey}`);
-          }
-          await payContinuationFoldCohorts({
-            scope: childScope,
-            cohortIds: [cohort.cohortId],
-            ...(expectedTarget ? { expectedTarget } : {}),
+      } catch (lookupError) {
+        lookupFailed = true;
+        // Leave a DURABLE unresolved (`held`) obligation when custody accepts writes, and
+        // keep the deficit in the live child budget without charging the entry.
+        try {
+          const now = Date.now();
+          await annotateContinuationFoldCohort({
+            ownerSessionKey: params.childSessionKey,
+            cohortId: cohort.cohortId,
+            amount: accumulatedChildTokens,
+            records: [],
+            ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
+            ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
+            now,
           });
-          if (chargeResult.refusalReason === "receipt-window-full") {
-            childChainTokensToFold = accumulatedChildTokens;
-            childChainFold = {
-              cohortId: cohort.cohortId,
-              owed: () => accumulatedChildTokens,
-              charge: async () => {},
-            };
-            defaultRuntime.log(
-              `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey} (${chargeResult.refusalReason}); recorded durable held debt and counted in child budget`,
-            );
-          } else if (chargeResult.refusalReason) {
-            defaultRuntime.log(
-              `[subagent-chain-hop] Refused child chain cost ${cohort.cohortId} for ${params.childSessionKey} (${chargeResult.refusalReason}); held durably and not charging again`,
-            );
-          } else {
-            params.invalidateSessionEntry(params.childSessionKey);
-          }
+          await releaseContinuationFoldPayment({
+            cohortIds: [cohort.cohortId],
+            from: "unpaid",
+            to: "held",
+            payer: "witness-lookup-failed",
+            now,
+          });
+        } catch (holdError) {
+          defaultRuntime.log(
+            `[subagent-chain-hop] Failed to persist durable hold for ${cohort.cohortId}: ${String(holdError)}`,
+          );
         }
-      } catch (error) {
         childChainTokensToFold = accumulatedChildTokens;
-        let owed = accumulatedChildTokens;
         childChainFold = {
           cohortId: cohort.cohortId,
-          owed: () => owed,
-          charge: async () => {
-            if (owed === 0) {
-              return;
-            }
-            try {
-              const payment = await payContinuationFoldCohorts({
-                scope: childScope,
-                cohortIds: [cohort.cohortId],
-                ...(expectedTarget ? { expectedTarget } : {}),
-              });
-              if (payment.charged.some((charged) => charged.cohortId === cohort.cohortId)) {
-                owed = 0;
-              }
-            } catch (chargeError) {
-              defaultRuntime.log(
-                `[subagent-chain-hop] Chain cost ${cohort.cohortId} for ${params.childSessionKey} stays owed: ${String(chargeError)}`,
-              );
-            }
-          },
+          owed: () => accumulatedChildTokens,
+          charge: async () => {},
         };
-        let annotated: readonly string[] = [];
+        defaultRuntime.log(
+          `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey}: witness lookup failed (${String(lookupError)})`,
+        );
+      }
+
+      if (!lookupFailed) {
         try {
-          annotated = await annotateQueuedDelegatesChainTokensFold(
-            params.childSessionKey,
-            accumulatedChildTokens,
-            params.queueCutoff,
-            cohort.cohortId,
-            expectedTarget,
-          );
-        } catch (annotateError) {
+          if (existingCohort?.state === "paid" || existingCohort?.state === "held") {
+            defaultRuntime.log(
+              `[subagent-chain-hop] Ignoring replayed child chain cost ${cohort.cohortId} for ${params.childSessionKey}: durable witness is ${existingCohort.state}`,
+            );
+          } else if (existingCohort?.state === "paying") {
+            defaultRuntime.log(
+              `[subagent-chain-hop] Child chain cost ${cohort.cohortId} for ${params.childSessionKey} is already in-flight (paying); not charging again`,
+            );
+          } else if (
+            existingCohort?.state === "unpaid" &&
+            (existingCohort.amount !== accumulatedChildTokens ||
+              !expectedTarget?.sessionId ||
+              !expectedTarget.chainId ||
+              existingCohort.targetSessionId !== expectedTarget.sessionId ||
+              existingCohort.targetChainId !== expectedTarget.chainId)
+          ) {
+            // Direct replay against a replacement target or changed amount: HOLD the original
+            // durable intent atomically and NEVER charge the current occupant.
+            await releaseContinuationFoldPayment({
+              cohortIds: [cohort.cohortId],
+              from: "unpaid",
+              to: "held",
+              payer: "direct-replay-mismatch",
+              now: Date.now(),
+            });
+            defaultRuntime.log(
+              `[subagent-chain-hop] Held conflicting direct replay ${cohort.cohortId} for ${params.childSessionKey} (stored amount=${existingCohort.amount} vs ${accumulatedChildTokens}); not charging`,
+            );
+          } else {
+            // 2. Durable INTENT FIRST (before any agent-DB charge), then route through the single
+            //    two-DB payment owner (`claim → charge → settle/hold/release`).
+            if (!existingCohort) {
+              await annotateContinuationFoldCohort({
+                ownerSessionKey: params.childSessionKey,
+                cohortId: cohort.cohortId,
+                amount: accumulatedChildTokens,
+                records: [],
+                ...(expectedTarget?.sessionId ? { targetSessionId: expectedTarget.sessionId } : {}),
+                ...(expectedTarget?.chainId ? { targetChainId: expectedTarget.chainId } : {}),
+                now: Date.now(),
+              });
+            }
+            const payment = await payContinuationFoldCohorts({
+              scope: childScope,
+              cohortIds: [cohort.cohortId],
+              ...(expectedTarget ? { expectedTarget } : {}),
+            });
+            if (payment.charged.some((charged) => charged.cohortId === cohort.cohortId)) {
+              params.invalidateSessionEntry(params.childSessionKey);
+            } else {
+              const after = (
+                await listContinuationFoldCohorts({
+                  states: ["unpaid", "paying", "held", "paid"],
+                })
+              ).find((item) => item.cohortId === cohort.cohortId);
+              if (after?.state === "held") {
+                const latestEntry = await params.loadEntry(params.childSessionKey, {
+                  refresh: true,
+                });
+                const receiptCount =
+                  (latestEntry as { continuationChainFoldReceipts?: string[] } | undefined)
+                    ?.continuationChainFoldReceipts?.length ?? 0;
+                const sameTarget =
+                  Boolean(expectedTarget?.sessionId) &&
+                  Boolean(expectedTarget?.chainId) &&
+                  latestEntry?.sessionId === expectedTarget?.sessionId &&
+                  latestEntry?.continuationChainId === expectedTarget?.chainId;
+                if (sameTarget && receiptCount >= CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT) {
+                  childChainTokensToFold = accumulatedChildTokens;
+                  childChainFold = {
+                    cohortId: cohort.cohortId,
+                    owed: () => accumulatedChildTokens,
+                    charge: async () => {},
+                  };
+                  defaultRuntime.log(
+                    `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey} (receipt-window-full); recorded durable held debt and counted in child budget`,
+                  );
+                } else {
+                  defaultRuntime.log(
+                    `[subagent-chain-hop] Refused child chain cost ${cohort.cohortId} for ${params.childSessionKey}; held durably and not charging again`,
+                  );
+                }
+              } else {
+                throw new Error(`child chain cost write did not land: ${params.childSessionKey}`);
+              }
+            }
+          }
+        } catch (error) {
+          childChainTokensToFold = accumulatedChildTokens;
+          let owed = accumulatedChildTokens;
+          childChainFold = {
+            cohortId: cohort.cohortId,
+            owed: () => owed,
+            charge: async () => {
+              if (owed === 0) {
+                return;
+              }
+              try {
+                const payment = await payContinuationFoldCohorts({
+                  scope: childScope,
+                  cohortIds: [cohort.cohortId],
+                  ...(expectedTarget ? { expectedTarget } : {}),
+                });
+                if (payment.charged.some((charged) => charged.cohortId === cohort.cohortId)) {
+                  owed = 0;
+                }
+              } catch (chargeError) {
+                defaultRuntime.log(
+                  `[subagent-chain-hop] Chain cost ${cohort.cohortId} for ${params.childSessionKey} stays owed: ${String(chargeError)}`,
+                );
+              }
+            },
+          };
+          let annotated: readonly string[] = [];
+          try {
+            annotated = await annotateQueuedDelegatesChainTokensFold(
+              params.childSessionKey,
+              accumulatedChildTokens,
+              params.queueCutoff,
+              cohort.cohortId,
+              expectedTarget,
+            );
+          } catch (annotateError) {
+            defaultRuntime.log(
+              `[subagent-chain-hop] Failed to annotate queued delegates for ${params.childSessionKey}: ${String(annotateError)}`,
+            );
+          }
           defaultRuntime.log(
-            `[subagent-chain-hop] Failed to annotate queued delegates for ${params.childSessionKey}: ${String(annotateError)}`,
+            `[subagent-chain-hop] Failed to persist child chain cost for ${params.childSessionKey}; folding ${accumulatedChildTokens} into the live drain cost basis and annotating ${annotated.length} queued delegate(s) for restart recovery: ${String(error)}`,
           );
         }
-        defaultRuntime.log(
-          `[subagent-chain-hop] Failed to persist child chain cost for ${params.childSessionKey}; folding ${accumulatedChildTokens} into the live drain cost basis and annotating ${annotated.length} queued delegate(s) for restart recovery: ${String(error)}`,
-        );
       }
     }
   }

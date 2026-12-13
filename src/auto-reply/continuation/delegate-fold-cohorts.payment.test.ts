@@ -1582,6 +1582,11 @@ describe("fold payment across the state and agent databases", () => {
     });
     expect(entry(lookupKey)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(lookupKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    const { continuationFoldEventCohortId } = await import("./delegate-fold-payment.js");
+    expect(await cohortStates()).toContainEqual([
+      continuationFoldEventCohortId(lookupKey, "run-r4-lookup"),
+      "held",
+    ]);
 
     // 3. Witness annotation MUST precede direct charge: if witness write fails, agent entry is NOT charged.
     const witnessKey = "agent:main:subagent:fold-r4-witness-first";
@@ -1827,5 +1832,257 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(repKey)?.continuationChainTokens).toBe(200);
     expect(entry(repKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
     expect(await cohortStates()).toContainEqual([repCohort, "held"]);
+  });
+
+  // --- r5b4 Round 5 controls (Astra R4 exact-head HOLD items) ---
+
+  it("refuses direct completion replay against a replacement or changed amount when an unpaid intent already exists", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { annotateContinuationFoldCohort } = await import("./custody/custody-store.js");
+    const { continuationFoldEventCohortId } = await import("./delegate-fold-payment.js");
+    const requesterKey = "agent:main:main";
+    await seedChild(requesterKey);
+
+    // 1. Pre-charge crash image: unpaid intent bound to (S1, C1, 500), entry replaced with (S2, C2, 200).
+    //    Direct replay must HOLD the original intent and NEVER charge the replacement.
+    const repKey = "agent:main:subagent:fold-r5-direct-replay-unpaid-rep";
+    const repCohortId = continuationFoldEventCohortId(repKey, "run-r5-rep");
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: repKey,
+      cohortId: repCohortId,
+      amount: 500,
+      records: [],
+      targetSessionId: "session-r5-orig",
+      targetChainId: "chain-r5-orig",
+      now: Date.now(),
+    });
+    await upsertSessionEntryCore(
+      { ...chargeScope(repKey), agentId: "main" },
+      {
+        sessionId: "session-r5-replacement",
+        continuationChainId: "chain-r5-replacement",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+        continuationChainFoldReceipts: [],
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: repKey,
+      childRunId: "run-r5-rep",
+      requesterSessionKey: requesterKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(repKey)?.continuationChainTokens).toBe(200);
+    expect(entry(repKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(await cohortStates()).toContainEqual([repCohortId, "held"]);
+
+    // 2. Same target (S3, C3), durable unpaid intent for 500, direct replay reports changed usage 700 -> HOLD, 0 charge.
+    const amtKey = "agent:main:subagent:fold-r5-direct-replay-changed-amt";
+    const amtCohortId = continuationFoldEventCohortId(amtKey, "run-r5-amt");
+    await upsertSessionEntryCore(
+      { ...chargeScope(amtKey), agentId: "main" },
+      {
+        sessionId: "session-r5-amt",
+        continuationChainId: "chain-r5-amt",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 700,
+        outputTokens: 0,
+      },
+    );
+    await annotateContinuationFoldCohort({
+      ownerSessionKey: amtKey,
+      cohortId: amtCohortId,
+      amount: 500,
+      records: [],
+      targetSessionId: "session-r5-amt",
+      targetChainId: "chain-r5-amt",
+      now: Date.now(),
+    });
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: amtKey,
+      childRunId: "run-r5-amt",
+      requesterSessionKey: requesterKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(amtKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(amtKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(await cohortStates()).toContainEqual([amtCohortId, "held"]);
+  });
+
+  it("does not double-count an already-receipted cohort when both charge and reread throw", async () => {
+    const sessionKey = "agent:main:subagent:fold-r5-unknown-both-throw";
+    await seedChild(sessionKey);
+    await enqueuePendingDelegate(sessionKey, { task: "U2", originRunId: "run-u2" });
+    await annotateQueuedDelegatesChainTokensFold(
+      sessionKey,
+      500,
+      {},
+      "continuation-fold-r5-both-throw",
+    );
+    // Entry already carries +500 and exact bound receipt.
+    await chargeContinuationChainFold(chargeScope(sessionKey), [
+      { cohortId: "continuation-fold-r5-both-throw", amount: 500 },
+    ]);
+    // Both the retry charge AND its post-error reread throw (unknown-outcome branch).
+    sessionGates.onNextPersistFor = sessionKey;
+    sessionGates.onNextPersist = async () => {
+      sessionGates.failNextReadFor = sessionKey;
+    };
+    sessionGates.failNextCostWriteFor = sessionKey;
+
+    const result = await dispatchToolDelegates({
+      sessionKey,
+      chainState: {
+        currentChainCount: 1,
+        chainStartedAt: 1_700_000_000_000,
+        accumulatedChainTokens: BASE_TOKENS + 500,
+        chainId: `chain-${sessionKey}`,
+      },
+      ctx: { sessionKey },
+      maxChainLength: 10,
+      // True total is 1,500 <= 1,750; counting already-receipted cohort as uncharged would budget 2,000.
+      config: continuationConfig({ costCapTokens: BASE_TOKENS + 750 }),
+      applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: chargeScope(sessionKey),
+    });
+
+    expect(result).toMatchObject({ dispatched: 1, rejected: 0 });
+  });
+
+  it("refuses a missing proposed chainId on the secondary recovery chain-state writer", async () => {
+    const sessionKey = "agent:main:subagent:fold-r5-missing-proposed-chain";
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-r5-c2",
+        continuationChainId: "chain-r5-c2",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+      },
+    );
+    const row = await enqueuePendingDelegate(sessionKey, { task: "UnnamedPlan", originRunId: "r" });
+    const bound = expectDefined(await readCustodyRecordForTest(row.recordId), "row");
+    const { updateContinuationRecords } = await import("./custody/custody-store.js");
+    const stateObj = custodyStateForTest(bound);
+    await updateContinuationRecords(
+      [
+        {
+          recordId: bound.recordId,
+          ownerSessionKey: sessionKey,
+          expectedRevision: bound.revision,
+          patch: {
+            stateJson: JSON.stringify({
+              ...stateObj,
+              persistedChainState: {
+                currentChainCount: 99,
+                chainStartedAt: 1_700_000_000_000,
+                accumulatedChainTokens: 200,
+                // chainId deliberately omitted!
+              },
+              persistedChainStateKind: "terminal",
+            }),
+          },
+        },
+      ],
+      { now: Date.now() },
+    );
+
+    await restart();
+
+    // Recovery must refuse an unnamed proposed plan (must NOT mutate continuationChainCount to 99).
+    expect(entry(sessionKey)).toMatchObject({
+      sessionId: "session-r5-c2",
+      continuationChainId: "chain-r5-c2",
+      continuationChainCount: 0,
+      continuationChainTokens: 200,
+    });
+  });
+
+  it("reconciles an unknown-outcome paying intent to held without charging a replacement chain across restart and direct replay", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { continuationFoldEventCohortId } = await import("./delegate-fold-payment.js");
+    const requesterKey = "agent:main:main";
+    await seedChild(requesterKey);
+
+    const sessionKey = "agent:main:subagent:fold-r5-unknown-outcome-replacement";
+    const cohortId = continuationFoldEventCohortId(sessionKey, "run-r5-unknown");
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-r5-orig-u",
+        continuationChainId: "chain-r5-orig-u",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+      },
+    );
+    const row = await enqueuePendingDelegate(sessionKey, { task: "U", originRunId: "run-u" });
+    await annotateQueuedDelegatesChainTokensFold(
+      sessionKey,
+      500,
+      { queuedCreatedAtOrBefore: 0, queuedOriginRunIds: ["run-u"] },
+      cohortId,
+    );
+    // Dead payer recorded `paying` intent; original charge outcome is UNKNOWN.
+    await deadPayerIntent(sessionKey, [row.recordId]);
+
+    // Replacement chain is now present at the same sessionKey.
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-r5-new-u",
+        continuationChainId: "chain-r5-new-u",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+        continuationChainFoldReceipts: [],
+        inputTokens: 500,
+        outputTokens: 0,
+      },
+    );
+
+    // 1. Restart reconciles the ORIGINAL operation to durable `held`, never charging the replacement.
+    await restart();
+    expect(entry(sessionKey)).toMatchObject({
+      sessionId: "session-r5-new-u",
+      continuationChainId: "chain-r5-new-u",
+      continuationChainTokens: 200,
+    });
+    expect(entry(sessionKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(await cohortStates()).toContainEqual([cohortId, "held"]);
+
+    // 2. Direct completion replay after restart also sees durable `held` and never charges replacement.
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: sessionKey,
+      childRunId: "run-r5-unknown",
+      requesterSessionKey: requesterKey,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(200);
+    expect(entry(sessionKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(await cohortStates()).toContainEqual([cohortId, "held"]);
   });
 });
