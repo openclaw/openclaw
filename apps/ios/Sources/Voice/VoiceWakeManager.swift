@@ -344,6 +344,7 @@ final class VoiceWakeManager {
             self.schedulePauseCheck(transcript: transcript, recognitionGeneration: recognitionGeneration)
             return
         }
+        self.pauseCheckTask?.cancel()
         self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
     }
 
@@ -359,18 +360,16 @@ final class VoiceWakeManager {
                 triggers: self.activeTriggerWords)
             if let command, !command.isEmpty {
                 self.dispatch(command, recognitionGeneration: recognitionGeneration)
-                return
-            }
-            if command != nil {
+                await self.commandTask?.value
+            } else if command != nil {
                 try? await Task.sleep(nanoseconds: triggerOnlySilenceNs)
-                guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
             }
+            guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration) else { return }
             self.restartRecognition()
         }
     }
 
     private func dispatch(_ cmd: String, recognitionGeneration: UInt64) {
-        self.pauseCheckTask?.cancel()
         if self.lastDispatched?.generation == recognitionGeneration,
            self.lastDispatched?.command == cmd { return }
         self.lastDispatched = (recognitionGeneration, cmd)
@@ -394,10 +393,11 @@ final class VoiceWakeManager {
                     recognitionGeneration: recognitionGeneration)
                 else { return }
                 self.statusText = error.localizedDescription
+                return
             }
             guard self.isCurrentCommand(recognitionGeneration: recognitionGeneration)
             else { return }
-            self.restartRecognition()
+            self.scheduleStart()
         }
     }
 
