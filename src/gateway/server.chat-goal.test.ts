@@ -483,7 +483,7 @@ describe("Goal chat admission and continuation", () => {
     await expectNoDispatch();
   });
 
-  it("refuses a Goal start on a session that reset would replace", async () => {
+  it("keeps the new Goal through reply setup after idle expiry", async () => {
     const expiredAt = Date.now() - 120_000;
     const previousSessionConfig = testState.sessionConfig;
     testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 1 } };
@@ -500,15 +500,60 @@ describe("Goal chat admission and continuation", () => {
         },
       });
       await prepareGatewayReplyRuntimeForTest({ force: true });
-      const response = await rpc("chat.send", goalStart("Keep this Goal across the reset"));
-      expect(response.mock.calls[0]?.[0]).toBe(false);
-      expect(response.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST" });
-      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
-      await expectNoDispatch();
+      const objective = "Resume the investigation";
+      await rpc("chat.send", goalStart(objective));
+      await waitForDispatchEnd();
+      expect(loadSessionEntry(scope())).toMatchObject({ sessionId, goal: { objective } });
+      expect(runEmbeddedAgent.mock.calls[0]?.[0].prompt).toContain(objective);
     } finally {
       testState.sessionConfig = previousSessionConfig;
     }
   });
+
+  it("keeps the queued objective out of the current turn", async () => {
+    const objective = "Review the delivery";
+    await withHeldModel(async () => {
+      await rpc("chat.send", {
+        sessionKey,
+        message: "Read the checklist",
+        idempotencyKey: randomUUID(),
+      });
+      await waitForModelRun();
+      await rpc("chat.send", goalStart(objective));
+      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
+    });
+    expect(loadSessionEntry(scope())?.goal?.objective).toBe(objective);
+  });
+
+  it.each(["paused", "resumed"])(
+    "drops the superseded Resume note when a waiting goal is %s",
+    async (status) => {
+      await withHeldModel(async () => {
+        await rpc("chat.send", goalStart("Review the delivery"));
+        await waitForModelRun();
+        const target = { sessionKey, sessionId, goalId: loadSessionEntry(scope())?.goal?.id };
+        const update = (action: string, note?: string) =>
+          rpc("sessions.goal.update", {
+            ...target,
+            action,
+            operationId: randomUUID(),
+            issuedAtMs: Date.now(),
+            ...(note ? { note } : {}),
+          });
+        expect((await update("resume", "Check the receipt")).mock.calls[0]?.[0]).toBe(true);
+        await update("pause");
+        if (status === "resumed") {
+          await update("resume", "Check the delivery date");
+        }
+        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+      });
+      if (status === "paused") {
+        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+      } else {
+        expect(runEmbeddedAgent.mock.calls[1]?.[0].prompt).toContain("Check the delivery date");
+      }
+    },
+  );
 
   registerGoalChatOperationCollisionCases({
     scope,

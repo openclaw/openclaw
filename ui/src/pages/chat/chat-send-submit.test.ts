@@ -285,7 +285,22 @@ describe("structured Goal admission", () => {
     },
   );
 
-  it.each(["busy", "offline", "annotation"])(
+  it("queues an attachment-backed Goal behind the active turn", async () => {
+    const host = makeChatHost({
+      chatMessage: "Review the file",
+      chatAttachments: [createStagedAttachment("goal-file")],
+      chatRunId: "active-run",
+      requestHandlers: {},
+    });
+    await handleSendChat(host, undefined, { intent });
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+      text: "Review the file",
+      intent,
+      sendAttempts: 0,
+    });
+  });
+
+  it.each(["offline", "annotation"])(
     "preserves the complete draft when %s prevents Goal admission",
     async (reason) => {
       const attachment =
@@ -299,7 +314,6 @@ describe("structured Goal admission", () => {
         chatMessage: "Keep this objective",
         chatAttachments: [attachment],
         connected: reason !== "offline",
-        chatRunId: reason === "busy" ? "existing-run" : null,
         requestHandlers: {},
       });
       await handleSendChat(host, undefined, { intent });

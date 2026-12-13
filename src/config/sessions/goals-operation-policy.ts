@@ -42,19 +42,6 @@ export function applySessionGoalOperation(
       if (current?.id === operation.goalId) {
         return { goal: current, changed: false };
       }
-      const expected = operation.expectedCompletedGoal;
-      if (
-        expected &&
-        (!current ||
-          current.id !== expected.id ||
-          current.updatedAt !== expected.updatedAt ||
-          current.status !== "complete")
-      ) {
-        throw new SessionGoalOperationError(
-          "goal-rebound",
-          "The completed goal changed. Review it before starting a new objective.",
-        );
-      }
       return {
         goal: { ...buildCreatedSessionGoal(entry, operation, now), id: operation.goalId },
         changed: true,

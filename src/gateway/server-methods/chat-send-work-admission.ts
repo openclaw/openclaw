@@ -571,16 +571,9 @@ export function createChatSendWorkAdmission(params: {
   };
 }
 
-/** Rechecked inside the session writer barrier before exclusive input is admitted. */
-export function assertChatSendExclusiveAdmission(
-  request: NormalizedChatSendRequest,
-  session: PreparedChatSendSession,
-): void {
-  if (!request.goalContinuation && !request.providerReviewAcknowledgment) {
-    return;
-  }
+export function hasCompetingChatWork(session: PreparedChatSendSession): boolean {
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
-  if (
+  return (
     isCompetingSessionControllerWorkActive(
       storePath,
       [sessionKey, backingSessionId],
@@ -590,12 +583,15 @@ export function assertChatSendExclusiveAdmission(
       storeScope: storePath,
       agentId: session.agentId,
     })
-  ) {
-    throw new Error(
-      request.providerReviewAcknowledgment
-        ? "The session still has active work. Review its status before continuing."
-        : "goal-session-busy",
-    );
+  );
+}
+
+export function assertChatSendExclusiveAdmission(
+  request: NormalizedChatSendRequest,
+  session: PreparedChatSendSession,
+): void {
+  if (request.providerReviewAcknowledgment && hasCompetingChatWork(session)) {
+    throw new Error("The session still has active work. Review its status before continuing.");
   }
 }
 

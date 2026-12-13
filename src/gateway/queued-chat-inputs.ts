@@ -168,6 +168,7 @@ export async function continueSessionQueuedInputs(
         operatorRunAuthority: authority,
         scopes: [...authority.scopes],
       });
+      const intent = message["__openclaw"]?.chatSendIntent;
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
@@ -209,13 +210,15 @@ export async function continueSessionQueuedInputs(
                 timeoutMs: message["__openclaw"]?.chatSendRuntime?.timeoutMs,
                 replyToId: normalizeOptionalString(message["__openclaw"]?.replyToId),
                 message:
-                  extractTextFromChatContent(message.content, { joinWith: "\n" }) ||
-                  MEDIA_ONLY_USER_TEXT,
-                ...(message["__openclaw"]?.suppressCommandInterpretation === true
+                  extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: intent ? (text) => text : undefined,
+                  }) || MEDIA_ONLY_USER_TEXT,
+                ...(!intent && message["__openclaw"]?.suppressCommandInterpretation === true
                   ? { suppressCommandInterpretation: true }
                   : {}),
                 ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
-                queueMode: "followup",
+                ...(intent ? { intent } : { queueMode: "followup" }),
               },
               {
                 context,

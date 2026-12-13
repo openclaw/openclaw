@@ -311,31 +311,21 @@ it("rejects a plugin caller that does not own the session", () =>
     });
   }));
 
-it.each([
-  { case: "busy", reason: "goal-session-busy", ok: true },
-  { case: "refused", reason: "other", ok: false },
-])("keeps a resumed Goal active when its continuation is $case", ({ reason, ok }) =>
+it("reports a refused continuation without undoing the resume", () =>
   withGoalState(async () => {
     await seedSession();
     resumeChat.mockImplementation(async (options: GatewayRequestHandlerOptions) => {
-      options.respond(false, undefined, {
-        code: "UNAVAILABLE",
-        message: "session busy",
-        details: { reason },
-      });
+      options.respond(false, undefined, { code: "UNAVAILABLE", message: "Unavailable" });
     });
     const result = await invoke(operation("resume"));
-    expect(result.mock.calls[0]?.slice(0, 3)).toEqual(
-      ok
-        ? [true, expect.objectContaining({ status: "updated" }), undefined]
-        : [false, undefined, expect.objectContaining({ message: "session busy" })],
-    );
-    expect(result.mock.calls[0]?.[1] ?? {}).not.toHaveProperty("runId");
-    expect(resumeChat).toHaveBeenCalledOnce();
+    expect(result.mock.calls[0]?.slice(0, 3)).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({ message: "Unavailable" }),
+    ]);
     expect(readGoal()?.status).toBe("active");
     expect(await loadTranscriptEvents({ ...scope, sessionId })).toEqual([]);
-  }),
-);
+  }));
 
 it("replays a resumed Goal's run without reopening the Goal it completed", () =>
   withGoalState(async () => {

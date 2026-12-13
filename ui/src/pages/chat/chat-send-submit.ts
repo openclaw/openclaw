@@ -568,10 +568,6 @@ export async function handleSendChat(
       setChatError(host, t("mcpServers.sessionUnavailable"));
       return;
     }
-    if (intent && (isChatBusy(host) || hasDirectSessionRun(host))) {
-      setChatError(host, t("chat.goals.busy"));
-      return;
-    }
     // History may settle after the operator cancels or changes the row edit.
     const resumedEditCandidate = activeQueuedMessageEdit(host);
     if (
@@ -659,12 +655,8 @@ export async function handleSendChat(
         return;
       }
       queued = { ...queued, ...payload.update };
-      const hold = admissionHoldReason();
-      if (hold || (intent && (isChatBusy(host) || hasDirectSessionRun(host)))) {
+      if (admissionHoldReason()) {
         retireOutboxPayload(queued);
-        if (!hold) {
-          setChatError(host, t("chat.goals.busy"));
-        }
         return;
       }
       // Retain the picker captured before storage; delivery follows the latest picker tail.

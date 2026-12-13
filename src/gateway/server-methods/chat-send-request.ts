@@ -439,6 +439,7 @@ export function normalizeChatSendRequest(params: {
     supportsTaskSuggestions,
     p: {
       ...p,
+      ...(hasGoalOperation ? { queueMode: "followup" as const } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
     },

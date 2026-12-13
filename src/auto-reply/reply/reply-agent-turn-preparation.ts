@@ -24,6 +24,7 @@ import {
   releaseSessionControllerClaim,
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
@@ -291,6 +292,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
       let activeEntry =
         admissionEntry ??
         (initialEntry?.sessionId === operation.sessionId ? initialEntry : undefined);
+      const recorder = params.queued.userTurnTranscriptRecorder;
+      const resumeGoal = recorder && getUserTurnTranscriptAdmissionOwner(recorder)?.resumeGoal;
+      if (
+        resumeGoal &&
+        (activeEntry?.goal?.status !== "active" ||
+          activeEntry.goal.id !== resumeGoal.id ||
+          activeEntry.goal.updatedAt !== resumeGoal.updatedAt)
+      ) {
+        return { kind: "skipped", reason: "goal-inactive", operation } as const;
+      }
       const goalContinuation = params.queued.goalContinuation;
       const automaticSuccessor = Boolean(goalContinuation || params.queued.planFollowup);
       if (automaticSuccessor) {

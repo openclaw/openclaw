@@ -13,7 +13,6 @@ import {
   applySessionGoalOperation,
   deriveSessionGoalStartId,
 } from "../../config/sessions/goals-operation-policy.js";
-import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -59,8 +58,6 @@ import {
 } from "./chat-send-admission-errors.js";
 import { prepareChatSendInterruptAdmission } from "./chat-send-interrupt-admission.js";
 import {
-  isDirectChatSession,
-  isChatSessionResetFresh,
   isLocalChatInputAdmission,
   withChatPlacement,
   type PreparedChatPlacement,
@@ -84,6 +81,7 @@ import {
   assertChatSendExclusiveAdmission,
   assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
+  hasCompetingChatWork,
   consumeChatSendAdmissionRetry,
   observeChatSendWork,
   prepareChatSendAdmissionRetry,
@@ -311,7 +309,10 @@ export async function admitChatSend(
         const latestEntry = latestSession.entry;
         const latestSessionId = latestEntry?.sessionId;
         // A reset between preparation and write admission must leave the replacement untouched.
-        if (request.targetPrecondition?.matches(latestEntry) === false) {
+        if (
+          request.targetPrecondition?.matches(latestEntry) === false ||
+          (request.goalStart && requestedSessionId && requestedSessionId !== latestSessionId)
+        ) {
           throw new Error(SESSION_INCARNATION_CHANGED);
         }
         admittedSessionEntry = latestEntry;
@@ -355,7 +356,6 @@ export async function admitChatSend(
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
         replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
         if (request.goalStart && !latestEntry && !requestedSessionId) {
-          // A goal-mode first message creates the session row with its goal and input.
           const prepared = preparedGoalEntry!;
           const sessionId = prepared.entry.sessionId;
           const { goal } = applySessionGoalOperation(
@@ -364,7 +364,7 @@ export async function admitChatSend(
               action: "start",
               operationId: clientRunId,
               goalId: deriveSessionGoalStartId(sessionId, clientRunId),
-              objective: request.goalStart.objective,
+              ...request.goalStart,
             },
             Date.now(),
           );
@@ -388,32 +388,6 @@ export async function admitChatSend(
         }
         const placement = preparedPlacement?.facts.current();
         const acpMeta = acp?.meta ?? null;
-        if (
-          request.goalStart &&
-          latestEntry &&
-          !isDirectChatSession({
-            goal: true,
-            entry: latestEntry,
-            acpMeta,
-            sessionKey: latestSession.canonicalKey,
-            requestedSessionId,
-          })
-        ) {
-          throw new SessionGoalOperationError(
-            "invalid",
-            "Goals start only in a direct chat session. Send this as a normal message instead.",
-          );
-        }
-        if (
-          request.goalStart &&
-          latestEntry &&
-          !isChatSessionResetFresh(params, latestSession, latestEntry)
-        ) {
-          throw new SessionGoalOperationError(
-            "invalid",
-            "This session has reset. Send a message to start the new session, then start the goal.",
-          );
-        }
         const localInput = isLocalChatInputAdmission(
           params,
           latestSession,
@@ -424,6 +398,7 @@ export async function admitChatSend(
         const idleForInput =
           (localInput || params.sessionCreate === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
+          (!request.goalStart || !hasCompetingChatWork(session)) &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
@@ -431,12 +406,6 @@ export async function admitChatSend(
           }) === undefined;
         localInputAdmission = localInput && idleForInput;
         commitInitialInput = params.sessionCreate === true && idleForInput;
-        if (initialSessionEntry && !localInputAdmission) {
-          throw new SessionGoalOperationError(
-            "invalid",
-            "This session cannot start with a goal. Send a first message, then start the goal.",
-          );
-        }
       }).catch((error: unknown) => {
         if (isSessionTranscriptProjectionUnavailableError(error)) {
           // Cancellation still owns the outcome when worker preparation cannot finish.
@@ -699,7 +668,7 @@ export async function admitChatSend(
         };
       },
       onSessionPrepared,
-      initialSessionEntry,
+      initialSessionEntry: localInputAdmission ? initialSessionEntry : undefined,
       admittedSessionEntry,
       chatSendTraceAttributes,
       assertInitialSkillSelection,

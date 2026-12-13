@@ -301,6 +301,7 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.widgetPrompt;
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
+        delete metadata.chatSendIntent;
         delete metadata.modelSelection;
         const visibleHumanInput =
           !params.client?.internal?.syntheticClient &&
@@ -338,6 +339,9 @@ export function createGatewayChatUserTurnController(params: {
               ? { suppressCommandInterpretation: true }
               : {}),
             ...(request.widgetPrompt ? { widgetPrompt: true } : {}),
+            ...(request.p.intent && !admission.localInputAdmission
+              ? { chatSendIntent: request.p.intent }
+              : {}),
             ...(request.p.deliver !== undefined || request.explicitOrigin
               ? {
                   chatSendDelivery: {
@@ -494,7 +498,10 @@ export function createGatewayChatUserTurnController(params: {
               : {}),
           }
         : session.entry?.sessionId
-          ? { expectedExistingSessionId: session.entry.sessionId }
+          ? {
+              expectedExistingSessionId: session.entry.sessionId,
+              pinExpectedExistingSession: Boolean(request.goalStart || request.goalContinuation),
+            }
           : {}),
     }),
     setInputPromise: (input) => {

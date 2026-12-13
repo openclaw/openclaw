@@ -72,14 +72,6 @@ export function respondChatSendAdmissionError(
     });
   }
   const reason = error instanceof Error ? error.message : undefined;
-  if (reason === "goal-session-busy") {
-    return respondError(
-      respond,
-      ErrorCodes.UNAVAILABLE,
-      "This session still has active or queued work. Wait for it to finish, then retry the Goal.",
-      { retryable: true, details: { reason: "goal-session-busy" } },
-    );
-  }
   if (reason === SESSION_INCARNATION_CHANGED) {
     respond(false, undefined, chatSendIncarnationChangedError());
     return;

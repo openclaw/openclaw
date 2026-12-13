@@ -7,7 +7,7 @@ import {
   splitCommandAction,
 } from "../../../../src/auto-reply/reply/commands-slash-parse.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
-import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
+import type { SessionGoal } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
@@ -31,10 +31,8 @@ import {
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
-import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { chatSendHoldReason } from "./chat-send-support.ts";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 
@@ -229,34 +227,6 @@ export function currentChatGoalSession(host: ChatHost) {
   );
 }
 
-export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | undefined): boolean {
-  if (isChatBusy(host)) {
-    return true;
-  }
-  if (row?.goal?.status !== "active") {
-    return hasDirectSessionRun(host);
-  }
-
-  const pending = getChatPendingInputs(host);
-  // A stored "running" status can outlive the run; require an explicit live idle observation.
-  return Boolean(
-    !host.connected ||
-    !host.currentSessionId ||
-    row.sessionId !== host.currentSessionId ||
-    row.hasActiveRun !== false ||
-    row.activeRunIds?.length !== 0 ||
-    row.status === "queued" ||
-    row.hasActiveSubagentRun ||
-    row.backgroundProcessCount ||
-    row.swarm?.otherActiveGroups ||
-    row.swarm?.groups.some((group) => group.queued || group.running) ||
-    host.chatQueue.length ||
-    pending?.queuedCount ||
-    pending?.queuedInputs.length ||
-    host.gatewayWorkPaused,
-  );
-}
-
 /** New goals, including successors to completed goals, use ordinary send/admission. */
 export async function replaceExistingChatGoal(
   host: ChatHost,
@@ -363,9 +333,6 @@ export async function mutateChatGoal(
       if (hold) {
         return rejectGoalOperation(host, hold);
       }
-    }
-    if (chatGoalResumeBusy(host, row)) {
-      return rejectGoalOperation(host, t("chat.goals.busy"));
     }
   }
   const identity = {

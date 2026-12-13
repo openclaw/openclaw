@@ -8,6 +8,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
   listSessionPendingInputs,
+  loadSessionEntry,
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -45,6 +46,7 @@ import {
   useBrowserFollowupFixture,
 } from "./server-methods/chat-send-pending-inputs.test-support.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
+import { createSessionGoalFixture } from "./session-goal.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -126,6 +128,41 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it.each(["current", "changed"])(
+  "recovers a queued goal only for the %s completion",
+  async (state) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    const goal = createSessionGoalFixture("previous", "First objective", { status: "complete" });
+    await patchSessionEntryCore(fixture.scope, () => ({ goal }));
+    fixture.params.intent = {
+      kind: "session-goal-start",
+      version: 1,
+      issuedAtMs: Date.now(),
+      expectedCompletedGoal: { id: goal.id, updatedAt: goal.updatedAt },
+    };
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    if (state === "changed") {
+      await patchSessionEntryCore(fixture.scope, () => ({
+        goal: { ...goal, updatedAt: goal.updatedAt + 1 },
+      }));
+    }
+    dispatchInboundMessageMock.mockImplementation(async (input) => {
+      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      return {};
+    });
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await fixture.finishDispatch();
+    if (state === "changed") {
+      expect(JSON.stringify(fixture.readTranscript())).not.toContain(fixture.params.message);
+      expect(loadSessionEntry(fixture.scope)?.goal?.id).toBe(goal.id);
+    } else {
+      expect(loadSessionEntry(fixture.scope)?.goal?.objective).toBe(fixture.params.message);
+    }
+  },
+);
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");

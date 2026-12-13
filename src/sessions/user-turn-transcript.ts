@@ -290,7 +290,16 @@ export function createUserTurnTranscriptRecorder(
       "logicalTurnId" in receipt ? receipt : { ...receipt, logicalTurnId, role: "user" };
     admissionReceipt = admission;
     admittedMessage = persistedMessage;
-    const run = async () => audioKeyFailures.afterAdmission(admissionHandler?.(admission));
+    const run = async () => {
+      if (
+        admissionOwner.onApprovedInput &&
+        !blocked &&
+        isOriginalVisibleUserInput(persistedMessage)
+      ) {
+        await admissionOwner.onApprovedInput({ anchor: admission, message: persistedMessage });
+      }
+      return audioKeyFailures.afterAdmission(admissionHandler?.(admission));
+    };
     // Runtime writes must queue behind the transcript writer instead of reentering it.
     admissionWrite = detached ? runInDetachedAsyncContext(run) : run();
     // The turn owner awaits this write; an early rejection must not be unobserved.

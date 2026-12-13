@@ -69,11 +69,14 @@ export async function handleProviderReviewContinuationChat(
   }
 }
 
-/** An explicit Resume starts one hidden continuation turn on an idle session. */
 export async function handleSessionGoalContinuationChat(
-  options: GatewayRequestHandlerOptions,
+  options: GatewayRequestHandlerOptions & {
+    goalContinuation: NonNullable<ChatSendInternalOptions["goalContinuation"]>;
+  },
 ): Promise<void> {
-  await handleChatSendWithOptions(options, undefined, undefined, { goalContinuation: true });
+  await handleChatSendWithOptions(options, undefined, undefined, {
+    goalContinuation: options.goalContinuation,
+  });
 }
 
 /** Dispatches Gateway-authored system input without widening the public chat-send contract. */

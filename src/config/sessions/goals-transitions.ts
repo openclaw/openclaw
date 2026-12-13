@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { SessionGoalOperationError } from "./goals-operations.types.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
 
@@ -64,20 +65,41 @@ export function accountSessionGoalUsage(
   return next;
 }
 
+export function assertGoalStartTarget(
+  current: SessionGoal | undefined,
+  expected?: Pick<SessionGoal, "id" | "updatedAt">,
+): void {
+  if (
+    expected &&
+    (!current ||
+      current.id !== expected.id ||
+      current.updatedAt !== expected.updatedAt ||
+      current.status !== "complete")
+  ) {
+    throw new SessionGoalOperationError(
+      "goal-rebound",
+      "The completed goal changed. Review it before starting a new objective.",
+    );
+  }
+  if (current && current.status !== "complete") {
+    throw new SessionGoalTransitionError("goal already exists");
+  }
+}
+
 export function buildCreatedSessionGoal(
   entry: SessionEntry,
-  options: { objective: string; tokenBudget?: number },
+  options: {
+    objective: string;
+    tokenBudget?: number;
+    expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
+  },
   now: number,
 ): SessionGoal {
   const objective = options.objective;
   if (!objective.trim()) {
     throw new SessionGoalTransitionError("objective required");
   }
-  // A completed objective no longer blocks the next explicitly requested goal.
-  // Creating a goal must not implicitly discard an unfinished goal or its budget.
-  if (entry.goal && entry.goal.status !== "complete") {
-    throw new SessionGoalTransitionError("goal already exists");
-  }
+  assertGoalStartTarget(entry.goal, options.expectedCompletedGoal);
   const tokenBudget = normalizeTokenBudget(options.tokenBudget);
   const tokenStart = resolveEntryFreshTotalTokens(entry);
   return {

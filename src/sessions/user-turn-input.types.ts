@@ -2,6 +2,7 @@ import type { HumanMention } from "@openclaw/gateway-protocol";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatAppContextAttachment } from "../../packages/gateway-protocol/src/chat-app-context.js";
+import type { ChatSendIntent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { MessageClientSource } from "../chat/message-client-source.js";
 import type { TranscriptSenderIdentity } from "../chat/sender-identity.js";
@@ -49,6 +50,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
       originatingAccountId?: string;
       originatingThreadId?: string;
     };
+    chatSendIntent?: ChatSendIntent;
     chatSendRuntime?: {
       thinking?: string;
       fastMode?: FastMode;
