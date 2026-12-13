@@ -350,6 +350,87 @@ describe("secrets apply", () => {
     },
   );
 
+  it.each(["env-only", "legacy-ref", "canonical-ref"])(
+    "preserves the retired Google image credential through Doctor (%s)",
+    async (mode) => {
+      const target = {
+        ...selectedKey("models.providers.google.apiKey", "models.providers.apiKey"),
+        providerId: "google",
+      };
+      const otherRef = { ...target.ref, id: "OTHER_GOOGLE_KEY" };
+      const google = { baseUrl: "https://generativelanguage.googleapis.com/v1beta", models: [] };
+      await writeConfig({ models: { providers: { google: { ...google, apiKey: target.ref } } } });
+      const backup = fixture.configPath + ".bak.1";
+      await writeJsonFile(backup, {
+        skills: {
+          entries: {
+            "nano-banana-pro": {
+              env: { GEMINI_API_KEY: "synthetic-old-google" },
+              apiKey: mode === "legacy-ref" ? otherRef : undefined,
+            },
+          },
+        },
+        models:
+          mode === "canonical-ref"
+            ? { providers: { google: { ...google, apiKey: otherRef } } }
+            : undefined,
+      });
+
+      await apply(targetPlan(target));
+
+      const raw = await readJsonFile(backup);
+      expect(await readText(backup)).not.toContain("synthetic-old-google");
+      const restored = migrateLegacyConfigForTest(raw).config ?? raw;
+      expect(restored).toHaveProperty(
+        target.path,
+        mode === "canonical-ref" ? otherRef : target.ref,
+      );
+    },
+  );
+
+  it("refuses to copy literal exec-provider environment values into older backups", async () => {
+    await writeOpenAiExecResolverConfig(fixture, path.join(fixture.rootDir, "resolver.log"));
+    const config = await readJsonFile(fixture.configPath);
+    const provider = {
+      source: "exec" as const,
+      command: path.join(fixture.rootDir, "resolver.sh"),
+      jsonOnly: true,
+      env: { RESOLVER_TOKEN: "synthetic-resolver-credential" },
+    };
+    await writeConfig({ ...config, secrets: { providers: { execmain: provider } } });
+    const backups = Array.from(
+      { length: 5 },
+      (_, index) => fixture.configPath + ".bak" + (index ? "." + index : ""),
+    );
+    for (const backup of backups) {
+      await writeJsonFile(backup, providerConfig("synthetic-old-openai"));
+    }
+    const files = [fixture.configPath, ...backups];
+    const before = await contents(files);
+    for (const write of [false, true]) {
+      await expect(apply(createOpenAiExecProviderPlan(), write, true)).rejects.toThrow(
+        "contains literal environment values",
+      );
+      expect(await contents(files)).toEqual(before);
+    }
+
+    await writeConfig({
+      ...config,
+      secrets: {
+        providers: {
+          execmain: { ...provider, env: undefined, passEnv: ["RESOLVER_TOKEN"] },
+        },
+      },
+    });
+    await apply(createOpenAiExecProviderPlan(), true, true);
+    for (const backup of backups) {
+      expect(await readJsonFile(backup)).toHaveProperty("secrets.providers.execmain.passEnv", [
+        "RESOLVER_TOKEN",
+      ]);
+      expect(await readText(backup)).not.toContain("synthetic-resolver-credential");
+    }
+  });
+
   it.each([false, true])(
     "refuses to replace a provider used by another recovery setting (included: %s)",
     async (included) => {

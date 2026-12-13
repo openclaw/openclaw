@@ -133,6 +133,7 @@ export function parseSecretsConfigBackup(
   const original = parseSecretsConfigBackupSource(params);
   const targets: (DiscoveredConfigSecretTarget & {
     sourcePath: string[];
+    restorePath?: string[];
     dropIfShadowed?: boolean;
   })[] = [];
   const liveConfig = params.snapshot.config;
@@ -156,7 +157,12 @@ export function parseSecretsConfigBackup(
       targets.push({ ...target, sourcePath: target.pathSegments });
     }
   }
-  function alias(source: string[], target: string[], precedence: "current" | "legacy" = "current") {
+  function alias(
+    source: string[],
+    target: string[],
+    precedence: "current" | "legacy" = "current",
+    restorePath?: string[],
+  ) {
     const value = getPath(original, source);
     if (value === undefined) {
       return;
@@ -169,6 +175,7 @@ export function parseSecretsConfigBackup(
           ...found,
           dropIfShadowed: precedence === "current",
           sourcePath: [...source, ...found.pathSegments.slice(target.length)],
+          restorePath,
         });
       }
     }
@@ -224,6 +231,8 @@ export function parseSecretsConfigBackup(
     alias(
       ["skills", "entries", "nano-banana-pro", ...field],
       ["models", "providers", "google", "apiKey"],
+      "current",
+      ["skills", "entries", "nano-banana-pro", "apiKey"],
     );
   }
   for (const { source, target } of [
@@ -277,7 +286,13 @@ function scrubSecretsConfigBackupSource(
         changed = deletePathStrict(config, target.sourcePath) || changed;
         continue;
       }
-      changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
+      if (target.restorePath) {
+        changed = deletePathStrict(config, target.sourcePath) || changed;
+        setPathCreateStrict(config, target.restorePath, ref);
+        changed = true;
+      } else {
+        changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
+      }
       const root = params.source.prefix.length === 0;
       const authored = params.snapshot.authoredConfig;
       restored ??= root
@@ -297,6 +312,15 @@ function scrubSecretsConfigBackupSource(
         continue;
       }
       if (root && provider?.source === ref.source && existing === undefined) {
+        if (
+          provider.source === "exec" &&
+          "env" in provider &&
+          Object.values(provider.env ?? {}).some((value) => value.length > 0)
+        ) {
+          throw new ConfigBackupInspectionError(
+            `Cannot copy recovery provider "${ref.provider}" into ${params.backupPath} because it contains literal environment values. Use passEnv or reconcile the backup's provider settings before applying this plan.`,
+          );
+        }
         setPathCreateStrict(config, ["secrets", "providers", ref.provider], provider);
         continue;
       }
