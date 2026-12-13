@@ -996,8 +996,11 @@ function* createMessageToolSteps(
           return;
         }
         const properties = { ...fields };
-        if (boundSend) properties.run = messageRunOption;
-        else delete properties.run;
+        if (boundSend) {
+          properties.run = messageRunOption;
+        } else {
+          delete properties.run;
+        }
         const preparedSchema = { ...schema, properties };
         prepared.parameters = preparedSchema;
       }

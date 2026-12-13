@@ -67,8 +67,12 @@ async function executeSessionsSendWithDeadline(
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const controller = new AbortController();
   const signals = [controller.signal];
-  if (opts?.signal) signals.push(opts.signal);
-  if (callSignal) signals.push(callSignal);
+  if (opts?.signal) {
+    signals.push(opts.signal);
+  }
+  if (callSignal) {
+    signals.push(callSignal);
+  }
   const signal = AbortSignal.any(signals);
   const boundedOptions: SessionsSendToolOptions = {
     ...opts,
