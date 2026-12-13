@@ -82,15 +82,12 @@ export function needsContinuationElectionCheck(
     SubagentRunRecord,
     "continuationElectionPending" | "continuationBracketPresence" | "cleanupCompletedAt"
   >,
-  continuationEnabled = false,
+  _continuationEnabled = false,
 ): boolean {
   if (entry.continuationElectionPending === true) {
     return true;
   }
-  if (entry.continuationBracketPresence === "present" && entry.cleanupCompletedAt === undefined) {
-    return true;
-  }
-  return continuationEnabled && entry.cleanupCompletedAt === undefined;
+  return entry.cleanupCompletedAt === undefined;
 }
 
 function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {
