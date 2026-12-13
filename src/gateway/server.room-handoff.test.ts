@@ -330,6 +330,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       reason: "admission_refused",
       nextStep: expect.stringContaining("visible"),
     });
+    expect(await invoke(stoppedText, "stopped")).toEqual(stopped);
     const rejected = {
       post: "rejected",
       turn: "not_started",
@@ -350,6 +351,20 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     expect(await invoke(lostText, "lost")).toMatchObject(lost);
     expect(await invoke(lostText, "lost")).toMatchObject(lost);
     expect(lostAttempts).toBe(1);
+    context.dedupe.clear();
+    expect(await invoke()).toMatchObject({
+      post: "confirmed",
+      turn: "accepted",
+      final: "unknown",
+      reason: "final_unconfirmed",
+      nextStep: expect.stringContaining("do not resend"),
+    });
+    expect(await invoke(stoppedText, "stopped")).toMatchObject({
+      post: "confirmed",
+      turn: "unknown",
+      final: "unknown",
+    });
+
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
     expect(writes).toHaveLength(3);
   } finally {

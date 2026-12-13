@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConversationDeliveryRecord } from "../../config/sessions/conversation-delivery-store.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-pending-input-source.js";
 import { isAcceptedAgentDedupePayload } from "../../gateway/agent-turn/agent-dedupe.js";
+import { cacheGatewayDedupeResult } from "../../gateway/server-methods/inflight.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 
@@ -25,6 +26,30 @@ export const rejectedPostNextStep =
   "The room refused the post. No turn started. Ask the operator to check that the bot can post there.";
 export const uncertainPostNextStep =
   "Inspect the destination or observe the same request ID, target and text. Do not create a new ID to force a resend.";
+
+export function refusedRoomInput(requestId: string): RoomHandoffReceipt {
+  return {
+    requestId,
+    post: "confirmed",
+    turn: "not_started",
+    final: "not_started",
+    reason: "admission_refused",
+    nextStep:
+      "The request is visible, but the destination refused the turn. Check the room before taking further action.",
+  };
+}
+
+function refusalKey(runId: string) {
+  return "room-handoff-refusal:" + runId;
+}
+
+export function rememberRoomInputRefusal(context: GatewayRequestContext, runId: string) {
+  cacheGatewayDedupeResult({
+    context,
+    dedupeKey: refusalKey(runId),
+    result: { ok: true, payload: "admission_refused" },
+  });
+}
 
 function recordedPost(record: ConversationDeliveryRecord): RoomHandoffReceipt["post"] {
   switch (record.status) {
@@ -79,6 +104,9 @@ export async function observeRoomHandoff(params: {
       ...(post === "unknown" ? { nextStep: uncertainPostNextStep } : {}),
     };
   }
+  if (params.context.dedupe.get(refusalKey(params.runId))?.payload === "admission_refused") {
+    return refusedRoomInput(params.requestId);
+  }
   const input = await readSessionSubmittedInput(
     params.scope,
     buildRunUserTurnIdempotencyKey(params.runId),
@@ -100,5 +128,16 @@ export async function observeRoomHandoff(params: {
     !input.completion
       ? "pending"
       : finalDeliveryFact(payload);
-  return { ...base, turn: "accepted", final };
+  return {
+    ...base,
+    turn: "accepted",
+    final,
+    ...(final === "unknown"
+      ? {
+          reason: "final_unconfirmed",
+          nextStep:
+            "Inspect the destination. Final delivery evidence may have expired; do not resend the request.",
+        }
+      : {}),
+  };
 }

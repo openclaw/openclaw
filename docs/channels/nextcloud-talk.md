@@ -261,6 +261,13 @@ repeat the same ID, text, and target from the same sending session. Do not
 change IDs to force a resend. A lost acknowledgment can remain unknown, even
 when the server has restarted; check the destination before taking manual action.
 
+The post receipt and accepted input can outlive the Gateway's replay cache.
+A definite refusal after posting and the final delivery status are available
+only while the matching Gateway result remains cached. Settled entries normally
+expire after about five minutes and can be evicted sooner under load or lost
+on restart. After that, observation can return `unknown` even for a previously
+confirmed result. Check the destination instead of sending the request again.
+
 ## Quoted replies
 
 On Talk 21 and later, text-reply webhooks can include the quoted message's text
