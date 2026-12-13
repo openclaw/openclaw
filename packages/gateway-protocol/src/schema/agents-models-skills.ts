@@ -175,7 +175,6 @@ export const ModelsProbeTargetResultSchema = closedObject({
   error: Type.Optional(Type.String()),
 });
 
-/** Provider-level live probe rollup plus per-credential results. */
 export const ModelsProbeResultSchema = closedObject({
   provider: NonEmptyString,
   status: AuthProbeStatusSchema,

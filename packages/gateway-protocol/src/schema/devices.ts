@@ -39,7 +39,6 @@ export const DeviceTokenRotateResultSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    // Keep one concrete object for generated clients while the wire schema
     allOf: [
       Type.Union([
         Type.Object({ token: NonEmptyString, tokenDelivery: Type.Literal("in-band") }),

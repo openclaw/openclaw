@@ -10,7 +10,6 @@ const PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH = 512;
 
 type SingleTypeSchema = TSchema & { type: string; enum?: readonly (string | null)[] };
 
-// A JSON Schema type array preserves concrete generated client types while
 function nullableMetadata<T extends SingleTypeSchema>(schema: T) {
   return Type.Unsafe<Static<T> | null>({
     ...schema,

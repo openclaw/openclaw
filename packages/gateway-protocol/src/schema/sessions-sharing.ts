@@ -154,7 +154,6 @@ const SessionSharingEventChangeFields = {
   ts: Type.Integer({ minimum: 0 }),
 };
 
-/** Original sharing event contract. Older generated clients require `actor`. */
 export const SessionSharingEventSchema = closedObject({
   ...SessionSharingEventTargetFields,
   actor: SessionSharingIdentitySchema,

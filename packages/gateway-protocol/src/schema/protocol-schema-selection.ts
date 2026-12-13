@@ -26,7 +26,6 @@ const schemaSources: typeof schemaModules & typeof skillLibrary = {
 };
 type SchemaExportName = Extract<keyof typeof schemaSources, `${string}Schema`>;
 
-// Exported helpers stay outside the generated protocol. Placement and migration
 const EXCLUDED_SCHEMA_EXPORTS = [
   "AgentOwnershipSchema",
   "ApprovalChannelReviewerSchema",
