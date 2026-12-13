@@ -239,6 +239,35 @@ it("keeps exact legacy copy ahead of overlapping aliases through a compact refre
   }
 });
 
+it("hashes only relevant compact rows once for a narrow public reader catalog", () => {
+  const source = values.prepareControlUiCatalogSource(
+    strings({ "publicReader.copy": "Copy", "publicReader.copyLink": "Copy" }),
+  );
+  const compact = values.parseControlUiTranslationMemory(
+    sync.serializeControlUiTranslationMemory([
+      entry("common.unrelated", "Other UI", "Autre"),
+      entry("common.copy", " Copy ", "Copier", {
+        segment_ids: ["publicReader.copy", "publicReader.copyLink"],
+      }),
+    ]),
+  );
+  const uncached: string[] = [];
+  const catalog = values.materializePreparedControlUiLocaleCatalog(
+    {
+      ...source,
+      hashText(text) {
+        if (text !== "Copy") {
+          uncached.push(text);
+        }
+        return source.hashText(text);
+      },
+    },
+    compact,
+  );
+  expect(catalog).toEqual({ publicReader: { copy: "Copier", copyLink: "Copier" } });
+  expect(uncached).toEqual([" Copy "]);
+});
+
 it("rejects incomplete compact memories instead of hiding a broken translation", () => {
   const header = '{"source_path":"fr.ts","src_lang":"en","tgt_lang":"fr"}';
   const row = '["title","Open","Ouvrir","2026-01-01"]';

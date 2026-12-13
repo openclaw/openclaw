@@ -74,7 +74,7 @@ export function indexControlUiTranslationSegments(
 ) {
   const bySegment = new Map<string, TranslationMemoryRow>();
   for (const row of memory.values()) {
-    const textHash = row.text_hash ?? hashText(row.text);
+    let textHash = row.text_hash;
     for (const key of [row.segment_id, ...(row.segment_ids ?? [])]) {
       // Legacy files can also have an exact record for an alias. Both the
       // catalog and the refresh must prefer that record in either file order.
@@ -82,7 +82,13 @@ export function indexControlUiTranslationSegments(
         continue;
       }
       const current = sourceFlat.get(key);
-      if (current !== undefined && hashText(current) === textHash) {
+      if (current === undefined) {
+        continue;
+      }
+      // The public reader requests a small subset of the UI. Only hash a
+      // compact row when one of its keys matches, then reuse it for aliases.
+      textHash ??= hashText(row.text);
+      if (hashText(current) === textHash) {
         bySegment.set(key, row);
       }
     }
