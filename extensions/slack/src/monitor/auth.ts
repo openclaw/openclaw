@@ -245,8 +245,6 @@ export async function resolveSlackCommandIngress(params: {
   });
   const channelUsersConfigured =
     !isDirectMessage && !isGroupDm && normalizeStringEntriesLower(params.channelUsers).length > 0;
-  // MPIM ingress is group-shaped, but its sender policy is DM-owned. Callers
-  // pass configured allowFrom without pairing-store approvals for this path.
   const groupAllowFrom = isGroupDm ? ownerAllowFrom : channelUsersConfigured ? channelUsers : [];
   return await createSlackIngressResolver(params.ctx).message({
     subject: createSlackIngressSubject({
@@ -305,7 +303,6 @@ export async function authorizeSlackSystemEventSender(params: {
     return { allowed: false, reason: "sender-mismatch" };
   }
 
-  // Interactive events require an expected sender to cross-verify the actor.
   if (params.interactiveEvent && !expectedSenderId) {
     return { allowed: false, reason: "missing-expected-sender" };
   }
@@ -337,9 +334,6 @@ export async function authorizeSlackSystemEventSender(params: {
       };
     }
 
-    // Slack ID prefixes are not a type contract: C- and G-prefixed IDs can be
-    // MPIMs. Without an event, cached, or API type the group policy cannot be
-    // chosen, so reject instead of applying the open channel policy.
     if (inferSlackChannelType(channelId) !== "im" && !parseSlackChannelType(resolvedTypeSource)) {
       return {
         allowed: false,

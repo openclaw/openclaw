@@ -1,23 +1,3 @@
-/**
- * Replay a synthetic session.entry.read capture from sqlite-reply-census-preload.mjs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-entry-projection-measure.ts \
- *   --reply-file <capture.bin> [--iterations 2000] [--resident-entries 10000] \
- *   [--list-reply-file <actual-projected-worker-reply.bin>] \
- *   [--state-database <stopped-synthetic-gateway-agent.sqlite>]
- * Or use --synthetic instead of --reply-file to prepare both replies through the
- * real entry read worker using one ~30 KiB skills/report fixture (no Gateway boot).
- * Prefer an actual projected reply when available; its complete result must match
- * the full reply with snapshots omitted. Otherwise its wire encoding is reconstructed.
- * Compares full replies with the existing list projection. Five alternating AB/BA
- * timing pairs exclude preparation and forced GC; allocation sampling is separate.
- * Retention measures independently decoded entries from this sample, not the live
- * cache or a claim that every Team session contains the sampled snapshots. SQL,
- * producer encoding, IPC, and application work are outside the measured boundary.
- * Field sizes encode one-field objects independently, so they are not additive.
- * The real replica budgets payloads to 128 entries/8 MiB (one oversized entry
- * excepted), and interns skills. Handles can retain empty cells after eviction.
- * Optional offline census reads stored fields and reports only counts and sizes.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

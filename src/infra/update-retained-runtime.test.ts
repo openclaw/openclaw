@@ -58,7 +58,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Return what the updater logged at warning level. */
 async function retentionWarnings(base: string, run: () => Promise<void>) {
   const log = path.join(base, "retention-warnings.log");
   const previous = loggingState.overrideSettings;
@@ -72,7 +71,6 @@ async function retentionWarnings(base: string, run: () => Promise<void>) {
   }
 }
 
-/** A failed retention stops the update and leaves the running generation on its sources. */
 async function expectRetentionRefused(
   moduleUrl: string,
   options: Parameters<RetainUpdateRuntime>[0],
@@ -334,7 +332,6 @@ async function fixture(
     await symlink(dependency, path.join(root, "node_modules/fixture"), linkType);
   }
   if (layout === "git" || layout === "git-modules") {
-    // Pulling a workspace retirement can leave ignored modules and a pnpm hoist link.
     const retired = path.join(root, "extensions/retired");
     const hoisted = path.join(root, "node_modules/.pnpm/node_modules");
     await mkdir(path.join(retired, "node_modules"), { recursive: true });
@@ -359,7 +356,6 @@ it.each([
   async (kind, explicitLink) => {
     const root = await fixture(tempDirs.make("retained-recovery-boundary-"), "npm");
     const anchor = resolvePackageActivationAnchor(path.join(root, "node_modules/openclaw"));
-    // The owner classifies recovery names by prefix, not by their suffix.
     const recoveryRoot =
       kind === "file" ? `${anchor}.sqlite` : resolvePackageActivationControl(anchor);
     const recoveryFile =
@@ -382,7 +378,6 @@ it.each([
     }
     const moduleUrl = moduleUrlFor(root);
     if (explicitLink) {
-      // Retention refuses to depend on recovery state, which stops the update.
       await expectRetentionRefused(
         moduleUrl.href,
         retainOptions(root),
@@ -403,8 +398,6 @@ it.each([
       });
     }
     expect(await readFile(recoveryFile, "utf8")).toBe("preserved recovery evidence");
-    // Old sealed helpers hash these fields: hard-linking identical bytes still
-    // invalidates their recovery fingerprint, even after the link is removed.
     expect(await fs.lstat(recoveryFile, { bigint: true })).toMatchObject({
       dev: before.dev,
       ino: before.ino,
@@ -492,7 +485,6 @@ it("stops the update when the retention worker fails", async () => {
   const { base, root, moduleUrl } = await runtimeFixture("retained-worker-failure-");
   const worker = path.join(root, "dist/infra/update-candidate-state.worker.js");
   await mkdir(path.dirname(worker));
-  // Odin's workers died on an output cap and on a source that grew during the copy.
   await writeFile(
     worker,
     `process.stderr.write("fixture retention worker crashed\\n");\nprocess.exit(3);\n`,
@@ -517,7 +509,6 @@ it("stops the update when the retention worker's process cleanup is uncertain", 
     new CommandProcessCleanupError(),
   );
   const env = { ...process.env, HOME: base, OPENCLAW_STATE_DIR: path.join(base, "state") };
-  // A fallback would resolve undefined; unsettled subprocess custody must reach the caller.
   await expect(
     withRetainedUpdateRuntime(moduleUrl, (retain) => retain({ ...retainOptions(root), env })),
   ).rejects.toSatisfy(hasCommandProcessCleanupError);
@@ -755,13 +746,11 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
     const root = npm
       ? path.join(globalRoot, "openclaw")
       : path.join(globalRoot, ".pnpm/openclaw@1/node_modules/openclaw");
-    // `npm link` leaves only a global link to a package checkout elsewhere.
     const dependency =
       layout === "npm-linked"
         ? path.join(base, "linked/fixture")
         : path.join(globalRoot, npm ? "fixture" : ".pnpm/node_modules/fixture");
     const ambientModules = path.join(base, "node_modules");
-    // Another globally installed tool shares the install's module directory.
     const globalSibling = path.join(globalRoot, "unrelated-global");
     await mkdir(globalRoot, { recursive: true });
     await writeFiles(root, {
@@ -790,8 +779,6 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
     await withRetainedUpdateRuntime(moduleUrl.href, async (retain) => {
       await retain({
         ...retainOptions(globalRoot),
-        // Without an install target the enclosing module directory is the only
-        // known owner of hoisted dependencies.
         ...(layout === "npm-unresolved"
           ? {}
           : {
@@ -818,7 +805,6 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
       await rm(path.join(base, "linked"), { recursive: true, force: true });
       expect((await import(retainedUrl.href)).value).toBe("hoisted survived");
       if (layout === "npm-linked" || layout === "npm-unresolved") {
-        // These owners resolve their peers from their own locations, as Node does.
         return;
       }
       await expectMissing(stat(path.join(retainedAmbient, "ambient-peer")));
@@ -827,7 +813,6 @@ it.each(["npm", "npm-linked", "npm-unresolved", "pnpm11"] as const)(
   },
 );
 
-// Native recovery has no retained helper without private storage, so the update stops before activation.
 it("refuses unsafe fallback storage without changing the installed runtime", async () => {
   const base = tempDirs.make("retained-owner-refusal-");
   const owner = path.join(base, "manager-project");
@@ -939,8 +924,6 @@ it.each(["alias", "ancestor", "npm", "pnpm10", "pnpm11", "bun", "bun-no-env", "t
 it("retains and reclaims the runtime when the install is spelled unlike its native realpath", async ({
   skip,
 }) => {
-  // Windows 8.3 names (C:\Users\RUNNER~1) and case-insensitive volumes give one
-  // directory several spellings; native realpath returns only the on-disk one.
   const base = await fs.realpath(tempDirs.make("openclaw-retained-spelling-"));
   const root = await fixture(path.join(base, "Profile"), "npm");
   const aliasRoot = path.join(base, "profile", path.relative(path.join(base, "Profile"), root));

@@ -69,8 +69,6 @@ it.each([390, 1440].flatMap((width) => [false, true].map((reduced) => ({ width, 
     const initialOffset = contentOffset();
     const heightAnimations = new Map<Element, Animation>();
     const rowOffsets: number[][] = [];
-    // Capture at the style-mutation checkpoint, before timers or the click RPC can resume.
-    // Finishing here forces the slow-observer case: live getAnimations() has already expired.
     const observer = new MutationObserver(() => {
       for (const animation of dialog.getAnimations({ subtree: true })) {
         const effect = animation.effect;

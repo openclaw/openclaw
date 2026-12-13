@@ -1,6 +1,5 @@
 import { listNodes, resolveNodeIdFromList } from "./tools/nodes-utils.js";
 
-/** Prepares current node facts for tool discovery without caching connection state. */
 export async function loadNodeExecAvailability(signal?: AbortSignal) {
   const nodes = await listNodes({}, signal).catch(() => {
     signal?.throwIfAborted();
@@ -8,7 +7,6 @@ export async function loadNodeExecAvailability(signal?: AbortSignal) {
   });
   signal?.throwIfAborted();
   return {
-    // Only matching and execution facts invalidate a cached tool catalog.
     cacheKey: JSON.stringify(
       nodes
         .toSorted((a, b) => a.nodeId.localeCompare(b.nodeId))
@@ -23,8 +21,6 @@ export async function loadNodeExecAvailability(signal?: AbortSignal) {
     ),
     isAvailable: (node?: string): boolean => {
       try {
-        // Bind against the full inventory: an offline or ambiguous name must not
-        // redirect execution to another eligible device with the same name.
         const nodeId = node?.trim() ? resolveNodeIdFromList(nodes, node) : undefined;
         return nodes.some(
           (entry) =>

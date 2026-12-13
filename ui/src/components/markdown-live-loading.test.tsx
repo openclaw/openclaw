@@ -108,7 +108,6 @@ it("renders current safe Markdown and retains its DOM while the live runtime loa
     expect(view.container.querySelector(".live-message")?.textContent).toContain("More");
   });
   expectRetainedParagraphs();
-  // Completed content must leave the mutable tail after the lazy runtime arrives.
   expect(parsed.filter((value) => value.includes("First paragraph"))).toEqual([]);
   setStreaming(false);
   await waitForSolid(() => {

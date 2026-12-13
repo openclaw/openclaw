@@ -1,10 +1,3 @@
-// Settings → Profile → Identity: this profile's OpenClaw ID link (OCF-510). Shown while the
-// OpenClaw ID Labs switch is on; Link runs only on a connection with a verified personal
-// sign-in. Anyone holding a device code can approve it, so the Gateway links a first account
-// only when its verified email is this sign-in's own email; otherwise an owner invites the
-// account to this profile and approves it in People. Owner devices of a linked account then
-// arrive as this person.
-// Linking grants nothing; owner authority still comes from each device's certificate.
 import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import {
   GatewayRequestError,
@@ -23,8 +16,6 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 registerEnglishCatalog(registerProfileEnglish);
 
 type Link = { email: string | null; owner: boolean };
-// The row keeps its place from first paint while Labs is on: it loads, then offers linking,
-// says where linking works, or reports a failed load with a retry.
 type RowState =
   | { kind: "loading" }
   | { kind: "off" }

@@ -45,7 +45,6 @@ export const gmailGogCheck: HealthCheck = {
     if (ctx.dryRun) {
       return { changes: [] };
     }
-    // The OpenClaw updater's internal Doctor consent does not include third-party packages.
     if (
       isTruthyEnvValue(ctx.env?.OPENCLAW_UPDATE_IN_PROGRESS) ||
       isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)

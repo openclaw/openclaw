@@ -203,7 +203,6 @@ it.each([
   { title: "long.md", mimeType: "text/plain", kind: "long" },
   { title: "notes.md", mimeType: "text/plain", kind: "inert" },
 ])("renders $kind Markdown attachment $title ($mimeType)", async ({ title, mimeType, kind }) => {
-  // Cross the message parse limit without creating thousands of paragraph elements.
   const text =
     kind === "long"
       ? `# Long document\n\n${"Paragraph of notes. ".repeat(2_100)}\n\n## Last section\n`
@@ -408,7 +407,6 @@ it.each<RejectedAttachment>([
     const fetchMock = vi.fn<typeof fetch>();
     const cancel = vi.fn();
     if (failure === "streamed") {
-      // An excerpt would render this prefix, not reject it as binary.
       const text = new TextEncoder().encode("a".repeat(limit + 1));
       fetchMock.mockResolvedValue(new Response(makeStallingStream([text], cancel)));
     } else if (failure === "bytes") {

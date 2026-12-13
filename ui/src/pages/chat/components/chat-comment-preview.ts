@@ -1,6 +1,5 @@
 export type CommentPreview = { text: string; comment: string };
 
-/** Rendered selection length disambiguates headings without assuming DOM offsets include line breaks. */
 export function parseCommentAttachment(value: string): CommentPreview | null {
   const footer =
     /\n\nSource session: [^\n]+\n(?:Source message: [^\n]+\n)?(?:Source entry: [^\n]+\n)?(?:Selected text UTF-16 length: (\d+)\n)?DOM text UTF-16 range: \[(\d+), (\d+)\)$/.exec(
@@ -12,7 +11,6 @@ export function parseCommentAttachment(value: string): CommentPreview | null {
   }
   const start = Number(footer[2]);
   const end = Number(footer[3]);
-  // Previously sent files only recorded the DOM span; keep their validated boundary.
   const length = footer[1] === undefined ? end - start : Number(footer[1]);
   if (
     !Number.isSafeInteger(start) ||

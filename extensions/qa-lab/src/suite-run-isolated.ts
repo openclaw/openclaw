@@ -79,7 +79,6 @@ export async function runQaFlowSuiteIsolated(
       return;
     }
     artifactWriteQueue = artifactWriteQueue.then(async () => {
-      // Only this write is best effort; prior queue rejection must reach cleanup.
       try {
         const partialFinishedAt = new Date();
         const { report, reportPath } = await writeQaSuiteArtifacts({
@@ -102,8 +101,6 @@ export async function runQaFlowSuiteIsolated(
         );
       }
     });
-    // Observe callback rejection while workers drain; keep the rejected queue
-    // for cleanup aggregation rather than turning it into a successful write.
     void artifactWriteQueue.catch(() => {});
   };
 
@@ -114,8 +111,6 @@ export async function runQaFlowSuiteIsolated(
   let transportArtifacts: QaRunnerTransportArtifacts | undefined;
   try {
     if (params?.channelDriver === "live") {
-      // The parent only renders aggregate artifacts. Release its live credentials
-      // before child workers acquire the same exclusive transport lease.
       await transportFactoryResult.cleanupWithoutGateway();
       parentTransportCleaned = true;
     }
@@ -135,7 +130,6 @@ export async function runQaFlowSuiteIsolated(
         progress.markRunning([index]);
         const anchor = recording.invocation.anchors[index]!;
         const scenarioOutputDir = path.join(outputDir, "scenarios", anchor.id);
-        // Dispatch exists before child launch, including failures before its first result.
         const dispatchId = recording.invocation.begin(index, null, { diagnostic: true });
         let dispatchCompleted = false;
         let recordingStarted = false;
@@ -221,8 +215,6 @@ export async function runQaFlowSuiteIsolated(
           if (!childSelectedId || scenarioResult.evidenceOccurrenceId !== childSelectedId) {
             throw new Error("isolated result does not match its child's selected observation");
           }
-          // The dispatch has no assertion claims. The child's actual result
-          // stays selected; a later parent failure gets a separate observation.
           recordingStarted = true;
           await recording.record(index, dispatchId, scenarioResult, {
             importedEntries: [],
@@ -231,8 +223,6 @@ export async function runQaFlowSuiteIsolated(
           dispatchCompleted = true;
           return completeScenario(scenarioResult);
         } catch (error) {
-          // A failed evidence write is not a child failure and must not retry
-          // the same exclusive artifact name or mask its original error.
           if (recordingStarted && !dispatchCompleted) {
             throw error;
           }
@@ -276,7 +266,6 @@ export async function runQaFlowSuiteIsolated(
     throw error;
   } finally {
     const cleanupSteps = [
-      // Workers have settled, so this queue cannot grow during teardown.
       { phase: "partial artifacts", run: () => artifactWriteQueue },
       ...(!parentTransportCleaned
         ? [{ phase: "parent transport", run: () => transportFactoryResult.cleanupWithoutGateway() }]

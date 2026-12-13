@@ -1,7 +1,6 @@
 import { isTestFileTarget } from "./changed-path-facts.mjs";
 
 const DATABASE_ENGINE_TARGET = "src/infra/database-engine";
-// These directory and non-suffix suites also require the PostgreSQL runner.
 const additionalPostgresConformanceTargets = [
   "extensions/clickclack/src/discussions/service-open.agent-storage.test.ts",
   "extensions/workboard",
@@ -18,7 +17,6 @@ const additionalPostgresConformanceTargets = [
   "src/plugin-state/plugin-state-worker.test.ts",
 ] as const;
 
-/** Filesystem discovery owns suffix suites; explicit targets cover the remaining contracts. */
 export function resolvePostgresConformanceTargets(testFiles: readonly string[]): string[] {
   const targets = additionalPostgresConformanceTargets.flatMap((target) =>
     target === DATABASE_ENGINE_TARGET
@@ -37,7 +35,6 @@ export function resolvePostgresConformanceTargets(testFiles: readonly string[]):
   ];
 }
 
-/** Changed paths include deleted tests, so ownership must not depend on existence. */
 export function isPostgresConformanceTestTarget(file: string): boolean {
   return (
     isTestFileTarget(file) &&
@@ -60,7 +57,6 @@ type PostgresConformanceTimings = {
   files: Record<string, { group: string; seconds: number }>;
 };
 
-/** Measured metadata prices work; the runner's target inventory still selects it. */
 export function createPostgresConformanceEstimator(
   timings: PostgresConformanceTimings,
   sizeOf: (file: string) => number,
@@ -72,7 +68,6 @@ export function createPostgresConformanceEstimator(
       seconds: timing.seconds,
       size: sizeOf(file),
     }))
-    // Cold Vitest orders files by size, not by measured duration.
     .toSorted((a, b) => b.size - a.size || a.file.localeCompare(b.file));
   return (targets: readonly string[]) => {
     if (targets.length === 0) {
@@ -86,7 +81,6 @@ export function createPostgresConformanceEstimator(
         continue;
       }
       owners.forEach((target) => known.add(target));
-      // The CLI process project disables Vitest file parallelism.
       const workerCount = group === "cli-process" ? 1 : timings.workers;
       const workers =
         groups.get(group) ?? Array.from({ length: workerCount }, () => ({ seconds: 0 }));
@@ -97,7 +91,6 @@ export function createPostgresConformanceEstimator(
     const preparation = targets.some((target) => timings.runtimeTargets.includes(target))
       ? timings.preparationSeconds.runtime
       : timings.preparationSeconds.base;
-    // Configuration processes run sequentially; only files inside each share workers.
     return (
       preparation +
       [...groups].reduce(
@@ -112,7 +105,6 @@ export function createPostgresConformanceEstimator(
   };
 }
 
-/** Minimize the tail, breaking ties by total work so shared setup stays shared. */
 export function assignPostgresConformanceShards(
   targets: readonly string[],
   count: number,
