@@ -135,10 +135,13 @@ async function requestAgentFile(
     advanceWriteRevision();
   }
   const revision = state.agentFileWriteRevisions.get(name);
-  const isCurrent = () =>
-    isConnected() && (saving || state.agentFileWriteRevisions.get(name) === revision);
-  const { version, workspace } = state.agentFileEditors[name] ?? {};
+  const editor = state.agentFileEditors[name];
+  const { version, workspace } = editor ?? {};
   const resolution = operation.kind === "read" ? operation.resolution : undefined;
+  const isCurrent = () =>
+    isConnected() &&
+    (saving || state.agentFileWriteRevisions.get(name) === revision) &&
+    (resolution !== "draft" || state.agentFileEditors[name] === editor);
   const completion = Promise.withResolvers<AgentFileOutcome>();
   state.agentFileOutcome = completion.promise;
   if (!saving) {

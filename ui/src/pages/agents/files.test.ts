@@ -447,6 +447,32 @@ describe("agent file requests", () => {
     expect(state.agentFileSaving).toBe(false);
   });
 
+  it("keeps edits and the original save target when typing during conflict Reload", async () => {
+    const reload = createDeferred<AgentsFilesGetResult>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("original", loadedHash))
+      .mockRejectedValueOnce(conflict())
+      .mockReturnValueOnce(reload.promise)
+      .mockRejectedValueOnce(conflict());
+    const { state, actions, editor } = createFixture(request);
+    const resolved = vi.fn();
+    await actions.onSelectFile("AGENTS.md");
+    actions.onFileDraftChange("AGENTS.md", operatorDraft);
+    await actions.onFileSave("AGENTS.md");
+
+    const pending = actions.onFileReload("AGENTS.md", resolved);
+    actions.onFileDraftChange("AGENTS.md", "Hello");
+    reload.resolve({ ...fileResult(appended, currentHash), workspace: "other" });
+    await pending;
+
+    expect(editor()?.draft).toBe("Hello");
+    expect(state.agentFileConflict).toBe("AGENTS.md");
+    expect(resolved).not.toHaveBeenCalled();
+    await actions.onFileSave("AGENTS.md");
+    expect(request.mock.calls[3]).toEqual(setCall("Hello"));
+  });
+
   it.each([
     ["retry", false],
     ["refresh before save", false],
