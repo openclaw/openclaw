@@ -46,7 +46,7 @@ import {
 } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
 import "./app-sidebar.tsx";
-import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
+import { setSessionsGrouping, setSessionsShowCron } from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
 const localPagination = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
@@ -758,6 +758,80 @@ describe("sidebar session feedback", () => {
     return { ...page, parent, worker, child, describeWorker };
   }
 
+  it("keeps an already visible chat while its worker lookup retries", async () => {
+    const { sidebar, first, list, harness, child, describeWorker } = await mountWorkerPage();
+    const visible = () => sidebar.visibleSessionRowsInOrder().map((row) => row.key);
+    const prefix = [...first.sessions, child];
+    harness.publishList({ result: { ...sessionsResult(prefix), hasMore: true, nextOffset: 2 } });
+    expect(visible()).toContain(child.key);
+    const failed = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "Busy",
+      retryable: true,
+      retryAfterMs: 7_000,
+    });
+    describeWorker.mockRejectedValue(failed);
+    list.mockResolvedValue({
+      ...sessionsResult([...prefix, { key: "agent:main:older", kind: "direct" }]),
+      hasMore: false,
+      nextOffset: null,
+    });
+    vi.useFakeTimers();
+    await sidebar.sessionData.loadMoreSidebarSessions();
+    const during = visible();
+    await vi.advanceTimersByTimeAsync(7_001);
+    expect(describeWorker).toHaveBeenCalledTimes(2);
+    expect(during).toContain(child.key);
+    expect(visible()).toContain(child.key);
+  });
+
+  it("paces a page of distinct missing worker parents", async () => {
+    const hold = createDeferred();
+    const second = createDeferred();
+    const describeWorker = vi.fn(() => second.promise).mockReturnValueOnce(hold.promise);
+    const client = createTestGatewayClient((method) =>
+      method === "sessions.describe" ? describeWorker() : {},
+    );
+    const { sidebar, list } = await mountPagedSidebar("agent:main:project", client);
+    const children = Array.from({ length: 200 }, (_, i) => ({
+      key: `agent:main:dashboard:notes-${i}`,
+      kind: "direct" as const,
+      spawnedBy: `agent:main:subagent:review-${i}`,
+    }));
+    list.mockResolvedValue({ ...sessionsResult(children), hasMore: false, nextOffset: null });
+    try {
+      await sidebar.sessionData.loadMoreSidebarSessions();
+      await settleLitElement(sidebar);
+      await sidebar.sessionData.context.connectionBootstrap.run({}, () => Promise.resolve());
+      expect(describeWorker).toHaveBeenCalledOnce();
+      hold.resolve();
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledTimes(2));
+    } finally {
+      sidebar.sessionData.resetSessionList();
+      hold.resolve();
+      second.resolve();
+    }
+  });
+
+  it("only skips hidden cron rows when paging", async () => {
+    const { sidebar, list, first } = await mountPagedSidebar("agent:main:project");
+    const job = { key: "agent:main:cron:weekly", kind: "direct" as const };
+    const older = { key: "agent:main:older", kind: "direct" as const };
+    list.mockImplementation(async (query) => ({
+      ...sessionsResult([...first.sessions, ...(query?.excludeCron ? [] : [job]), older]),
+      hasMore: false,
+      nextOffset: null,
+    }));
+    await sidebar.loadMoreSidebarSessions();
+    expect(list).toHaveBeenCalledOnce();
+    expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true);
+    expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(older.key);
+    setSessionsShowCron(sidebar.sessionOrganizer, true);
+    await vi.waitFor(() =>
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).toContain(job.key),
+    );
+  });
+
   it("skips a duplicate page but stops at a new chat waiting for its worker", async () => {
     const { sidebar, first, list, child, describeWorker } = await mountWorkerPage();
     const lookup = createDeferred();
@@ -887,12 +961,8 @@ describe("sidebar session feedback", () => {
   it.each([false, true, "append"] as const)(
     "nests an older conversation through a worker omitted from the sidebar page (retry=%s)",
     async (retry) => {
-      const parent = "agent:main:project";
-      const worker = "agent:main:subagent:review";
-      const child = "agent:main:dashboard:notes";
-      const describeWorker = vi
-        .fn()
-        .mockResolvedValue({ session: { key: worker, kind: "direct", spawnedBy: parent } });
+      const { parent, child, describeWorker, sidebar, first, button, list } =
+        await mountWorkerPage();
       if (retry) {
         describeWorker.mockRejectedValueOnce(
           new GatewayRequestError({
@@ -903,18 +973,8 @@ describe("sidebar session feedback", () => {
           }),
         );
       }
-      const client = createTestGatewayClient((method, params) =>
-        method === "sessions.describe" && asOptionalRecord(params)?.key === worker
-          ? describeWorker()
-          : {},
-      );
-      const { sidebar, first, button, list } = await mountPagedSidebar(parent, client);
       list.mockResolvedValue({
-        ...sessionsResult([
-          ...first.sessions,
-          { key: child, kind: "direct", spawnedBy: worker },
-          { key: "agent:main:older", kind: "direct" },
-        ]),
+        ...sessionsResult([...first.sessions, child, { key: "agent:main:older", kind: "direct" }]),
         hasMore: retry === "append",
         nextOffset: retry === "append" ? 3 : null,
       });
@@ -933,15 +993,15 @@ describe("sidebar session feedback", () => {
         await vi.advanceTimersByTimeAsync(5_999);
         expect(describeWorker).toHaveBeenCalledOnce();
         expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
-        expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
+        expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
         await vi.advanceTimersByTimeAsync(1);
       }
       await vi.waitFor(() =>
         expect(
           sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key),
-        ).toContain(child),
+        ).toContain(child.key),
       );
-      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child);
+      expect(sidebar.visibleSessionRowsInOrder().map((row) => row.key)).not.toContain(child.key);
       expect(list).toHaveBeenCalledTimes(retry === "append" ? 2 : 1);
     },
   );

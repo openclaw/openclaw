@@ -78,6 +78,7 @@ suite.define(() => {
           source: "sidebar",
           excludeDock: true,
           excludeSubagentKeys: true,
+          excludeCron: true,
           agentId: "research",
           archivedFilter: "archived",
           limit: pageSize,

@@ -87,6 +87,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionsResult: SessionsListResult | null = null;
   sidebarContinuation?: SidebarContinuation;
 
+  get sessionsShowCron(): boolean {
+    return this.inputs.sessionsShowCron;
+  }
+
   async loadMoreSidebarSessions(): Promise<boolean | undefined> {
     const sessions = this.context.sessions;
     const connection = sessions.captureConnectionScope();
@@ -315,6 +319,13 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.updateSessions(this.context.sessions);
       this.requestSessionDataUpdate();
       void this.scheduleSidebarSessions();
+    }
+    if (
+      this.sidebarContinuation &&
+      this.sidebarContinuation.scope.excludeCron === this.sessionsShowCron
+    ) {
+      this.retireSidebarContinuation();
+      void loadSidebarPagination.peek()?.pageSidebarSessions(this, "rebind");
     }
     const chipUnread =
       this.inputs.sidebarAgentsMode === "chip" &&
@@ -669,7 +680,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.retireFilteredSessions();
     this.sessionListScopeKey = scopeKey;
     if (!hasSidebarListFilter(this.inputs)) {
-      void loadSidebarPagination.peek()?.pageSidebarSessions(this, true);
+      void loadSidebarPagination.peek()?.pageSidebarSessions(this, "restore");
       return query;
     }
     this.unsubscribeFilteredSessions = subscribeFilteredSidebarSessions(

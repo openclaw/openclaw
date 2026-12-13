@@ -30,6 +30,7 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   const initialQuery = query();
   const mode = host.sidebarAgentsMode;
   const grouping = host.effectiveSessionsGrouping();
+  const showCron = host.sessionsShowCron;
   const initial = host.getSessionNavigationState();
   let rows = host.selectedAgentSessionRows(initial);
   const previousKeys = new Set(rows.map((row) => row.key));
@@ -43,6 +44,7 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
       host.sessionData.context.sessions !== sessions ||
       host.sidebarAgentsMode !== mode ||
       host.effectiveSessionsGrouping() !== grouping ||
+      host.sessionsShowCron !== showCron ||
       !sessions.isConnectionScopeCurrent(scope) ||
       query() !== initialQuery
     ) {
@@ -98,22 +100,32 @@ async function appendDisplayedRoster(owner: SessionDataOwner) {
   );
 }
 
-export function pageSidebarSessions(owner: SessionDataOwner, restore = false) {
+export function pageSidebarSessions(
+  owner: SessionDataOwner,
+  intent: "append" | "restore" | "rebind" = "append",
+) {
   const { gateway } = owner.context;
   if (!supportsWorkerKeyFilter(gateway.snapshot)) {
-    return restore ? undefined : appendDisplayedRoster(owner);
+    return intent === "append" ? appendDisplayedRoster(owner) : undefined;
   }
-  const entry = owner.sidebarContinuation ?? openSidebarContinuation(owner, restore);
-  return restore ? undefined : entry?.loadMore();
+  const entry = owner.sidebarContinuation ?? openSidebarContinuation(owner, intent === "restore");
+  if (intent === "append") {
+    return entry?.loadMore();
+  }
+  if (entry) {
+    void owner.context.sessions.refreshList({ ...entry.scope, force: true });
+  }
+  return undefined;
 }
 
 function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
-  const { sessions, gateway } = owner.context;
+  const { sessions, gateway, connectionBootstrap } = owner.context;
   const query = owner.sessionListQuery(owner.expandedAgentId());
   const canonical = isPrimarySessionListQuery(query);
   const scope = {
     ...prepareSessionRefreshOptions(query, gateway.snapshot),
     excludeSubagentKeys: true,
+    excludeCron: !owner.sessionsShowCron,
   };
   let snapshot = sessions.listSnapshot(scope);
   if (restore && snapshot.readSucceeded === undefined) {
@@ -121,10 +133,12 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   }
   const projection = new SidebarProjectionMemo<SessionsListResult | null>();
   let lineageRevision = 0;
+  let queue = Promise.resolve();
   type WorkerLookup = {
     controller: AbortController;
     current(): boolean;
     row?: GatewaySessionRow | null;
+    refresh?: () => void;
   };
   const workers = new Map<string, WorkerLookup>();
   const mainKeys = new Set<string>();
@@ -185,12 +199,13 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       for (const lookup of workers.values()) {
         lookup.controller.abort();
       }
+      connectionBootstrap.cancelQueued(entry);
       workers.clear();
       observation?.dispose();
       observation = undefined;
     },
   };
-  const resolve = async (key: string) => {
+  function trackWorker(key: string) {
     const connection = sessions.captureConnectionScope();
     if (!connection) {
       return;
@@ -199,40 +214,52 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     const { signal } = controller;
     const current = () => !signal.aborted && sessions.isConnectionScopeCurrent(connection);
     const lookup: WorkerLookup = { controller, current };
-    workers.set(key, lookup);
-    for (let attempt = 0; current(); attempt++) {
+    let attempt = 0;
+    const read = async () => {
+      if (!current()) {
+        return;
+      }
       let worker;
       try {
         worker = (await sessions.describe({ key }, { client: connection.client })).session;
       } catch (error) {
-        if (isRetryableGatewayReadError(error, "sessions.describe")) {
-          await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal).catch(
+        if (current() && isRetryableGatewayReadError(error, "sessions.describe")) {
+          void sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt++), signal).then(
+            enqueue,
             () => undefined,
           );
-          continue;
+          return;
         }
       }
       if (current()) {
+        attempt = 0;
         lookup.row = worker?.key === key && !worker.archived ? worker : null;
+        lookup.refresh = enqueue;
         lineageRevision += 1;
         entry.publish();
       }
-      return;
+    };
+    function enqueue() {
+      lookup.refresh = undefined;
+      queue = queue.then(() =>
+        current() ? connectionBootstrap.run(entry, read, { background: true }) : undefined,
+      );
     }
-  };
+    workers.set(key, lookup);
+    enqueue();
+  }
   function projectWorkers(base: GatewaySessionRow[], held: GatewaySessionRow[]) {
     const needed = new Set<string>();
     pendingLineage.clear();
-    let knownRows: Map<string, GatewaySessionRow> | undefined;
+    const baseRows = new Map(base.map((row) => [row.key, row]));
     for (const row of held) {
-      let key = resolveSidebarSessionParentKey(row, mainKeys);
+      let key = resolveSidebarSessionParentKey(baseRows.get(row.key) ?? row, mainKeys);
       for (
         let depth = 0;
         key && isSubagentSessionKey(key) && depth < MAX_SESSION_LINEAGE_DEPTH;
         depth++
       ) {
-        knownRows ??= new Map([...held, ...base].map((candidate) => [candidate.key, candidate]));
-        const known = knownRows.get(key);
+        const known = baseRows.get(key);
         if (known) {
           key = resolveSidebarSessionParentKey(known, mainKeys);
           continue;
@@ -241,12 +268,14 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         const lookup = workers.get(key);
         if (!lookup?.current()) {
           lookup?.controller.abort();
-          void resolve(key);
+          trackWorker(key);
         } else if (lookup.row !== undefined) {
           key = resolveSidebarSessionParentKey(lookup.row ?? undefined, mainKeys);
           continue;
         }
-        pendingLineage.add(row.key);
+        if (!baseRows.has(row.key)) {
+          pendingLineage.add(row.key);
+        }
         break;
       }
     }
@@ -272,10 +301,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     snapshot = next;
     entry.error = next.error;
     if (next.pagination?.prefixSampledAt !== undefined && next.pagination !== previous.pagination) {
-      for (const [key, lookup] of workers) {
-        if (lookup.row !== undefined) {
-          workers.delete(key);
-        }
+      for (const lookup of workers.values()) {
+        lookup.refresh?.();
       }
     }
     entry.publish();
@@ -283,9 +310,6 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   if (owner.sidebarContinuation !== entry) {
     observation.dispose();
     return undefined;
-  }
-  if (restore) {
-    void sessions.refreshList({ ...scope, force: true });
   }
   return entry;
 }

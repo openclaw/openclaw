@@ -84,7 +84,11 @@ export function createSessionPrimaryWindows(
         entry.retainSnapshot &&
         entry.scope.source === "sidebar" &&
         entry.query.excludeSubagentKeys &&
-        isPrimarySessionListQuery({ ...entry.scope, excludeSubagentKeys: false })
+        isPrimarySessionListQuery({
+          ...entry.scope,
+          excludeSubagentKeys: false,
+          excludeCron: false,
+        })
       ) {
         entry.readGeneration += 1;
         entry.readRevision = 0;
