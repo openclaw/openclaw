@@ -203,7 +203,10 @@ function createResponsesTransportExecutor(config: {
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           if (persistent && isCompactedDeadlineWaived(context)) {
             persistent.requireCompletedReplyForWaiver(
-              readCompletedReplyRequirements(request.input) ?? [],
+              readCompletedReplyRequirements(request.input) ?? {
+                boundaryUserOrdinal: -1,
+                requirements: [],
+              },
             );
           }
           let params = request;

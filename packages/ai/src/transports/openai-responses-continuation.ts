@@ -15,6 +15,7 @@ import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.
 import {
   canonicalResponsesInputFingerprint,
   isTimingItem,
+  type CompactionWaiverSpec,
   type CompletedReplyRequirement,
 } from "./openai-responses-input-replay.js";
 import {
@@ -738,7 +739,12 @@ type AdmittedWaivedActivation = {
   updateFingerprint: string;
   replyKind: "assistant" | "function_call";
   replyId?: string;
+  turnKindCount: number;
   usersAfterUpdate: number;
+};
+
+type HookPayloadBinding = {
+  otherUserRefs: WeakSet<object>;
 };
 
 function findSurvivingCompletedReply(
@@ -769,18 +775,43 @@ export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
   #transitionPrevUserIndex = -1;
-  #waiverRequirements?: readonly CompletedReplyRequirement[];
+  #transitionUserOrdinal = -1;
+  #waiverSpec?: CompactionWaiverSpec;
   #admittedWaivedActivation?: AdmittedWaivedActivation;
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
 
-  requireCompletedReplyForWaiver(requirements: readonly CompletedReplyRequirement[]) {
-    this.#waiverRequirements = requirements;
+  requireCompletedReplyForWaiver(spec: CompactionWaiverSpec) {
+    this.#waiverSpec = spec;
   }
 
-  validateFinalPayload(payload: unknown) {
-    if (!this.#waiverRequirements) {
+  bindHookPayload(payload: unknown): HookPayloadBinding | undefined {
+    const admitted = this.#admittedWaivedActivation;
+    if (!this.#waiverSpec || !admitted || !isRecord(payload)) {
+      return undefined;
+    }
+    if (!Array.isArray(payload.input)) {
+      return undefined;
+    }
+    const input = payload.input;
+    const updateIndex = input.findLastIndex(
+      (item) =>
+        isRecord(item) &&
+        item.type === "configuration_update" &&
+        canonicalResponsesInputFingerprint(item) === admitted.updateFingerprint,
+    );
+    const otherUserRefs = new WeakSet<object>();
+    for (const [index, item] of input.entries()) {
+      if (index !== updateIndex + 1 && isRecord(item) && item.role === "user") {
+        otherUserRefs.add(item);
+      }
+    }
+    return { otherUserRefs };
+  }
+
+  validateFinalPayload(payload: unknown, binding?: HookPayloadBinding) {
+    if (!this.#waiverSpec) {
       return;
     }
     if (!isRecord(payload)) {
@@ -816,6 +847,7 @@ export class PersistentResponsesTurn {
     if (
       !isRecord(nextItem) ||
       nextItem.role !== "user" ||
+      binding?.otherUserRefs.has(nextItem) ||
       usersAfterUpdate !== admitted.usersAfterUpdate
     ) {
       throw new Error(
@@ -826,20 +858,25 @@ export class PersistentResponsesTurn {
       .slice(0, updateIndex)
       .findLastIndex((item) => isRecord(item) && item.role === "user");
     const turnSlice = input.slice(prevUserIndex + 1, updateIndex);
-    const hasAdmittedReply = turnSlice.some((item) => {
+    let matchingKindCount = 0;
+    let hasMatchingId = admitted.replyId === undefined;
+    for (const item of turnSlice) {
       if (!isRecord(item)) {
-        return false;
+        continue;
       }
       const matchesKind =
         admitted.replyKind === "assistant"
           ? "role" in item && item.role === "assistant"
           : item.type === "function_call";
       if (!matchesKind) {
-        return false;
+        continue;
       }
-      return admitted.replyId === undefined || item.id === admitted.replyId;
-    });
-    if (!hasAdmittedReply) {
+      matchingKindCount += 1;
+      if (admitted.replyId !== undefined && item.id === admitted.replyId) {
+        hasMatchingId = true;
+      }
+    }
+    if (matchingKindCount < admitted.turnKindCount || !hasMatchingId) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
@@ -851,6 +888,7 @@ export class PersistentResponsesTurn {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
     if (!request.previous_response_id && this.#transitionIndex === undefined) {
       let lastUserIndex = -1;
+      let userOrdinal = 0;
       let timed = false;
       let replied = false;
       for (const [index, item] of input.entries()) {
@@ -858,7 +896,9 @@ export class PersistentResponsesTurn {
           if (replied && !timed) {
             this.#transitionIndex = index;
             this.#transitionPrevUserIndex = lastUserIndex;
+            this.#transitionUserOrdinal = userOrdinal;
           }
+          userOrdinal += 1;
           lastUserIndex = index;
           timed = false;
           replied = false;
@@ -871,7 +911,7 @@ export class PersistentResponsesTurn {
     }
     if (this.#transitionIndex === undefined) {
       if (!request.previous_response_id) {
-        if (this.#waiverRequirements) {
+        if (this.#waiverSpec) {
           throw new Error(
             "Persistent lost the response chain. Check completed tool actions before starting another turn.",
           );
@@ -894,21 +934,35 @@ export class PersistentResponsesTurn {
     };
     const start = this.#transitionIndex;
     const tail = input.slice(start);
-    if (this.#waiverRequirements) {
+    if (this.#waiverSpec) {
+      if (this.#transitionUserOrdinal !== this.#waiverSpec.boundaryUserOrdinal) {
+        throw new Error(
+          "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+        );
+      }
       const turnSlice = input.slice(this.#transitionPrevUserIndex + 1, start);
-      const admittedReply = findSurvivingCompletedReply(turnSlice, this.#waiverRequirements);
+      const admittedReply = findSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements);
       if (!admittedReply) {
         throw new Error(
           "Persistent lost the response chain. Check completed tool actions before starting another turn.",
         );
       }
+      const replyKind =
+        "role" in admittedReply && admittedReply.role === "assistant"
+          ? ("assistant" as const)
+          : ("function_call" as const);
+      const turnKindCount = turnSlice.filter(
+        (item) =>
+          isRecord(item) &&
+          (replyKind === "assistant"
+            ? "role" in item && item.role === "assistant"
+            : item.type === "function_call"),
+      ).length;
       this.#admittedWaivedActivation = {
         updateFingerprint: canonicalResponsesInputFingerprint(update),
-        replyKind:
-          "role" in admittedReply && admittedReply.role === "assistant"
-            ? "assistant"
-            : "function_call",
+        replyKind,
         replyId: typeof admittedReply.id === "string" ? admittedReply.id : undefined,
+        turnKindCount,
         usersAfterUpdate: tail.filter((item) => "role" in item && item.role === "user").length,
       };
     }

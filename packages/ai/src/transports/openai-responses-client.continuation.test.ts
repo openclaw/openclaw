@@ -582,6 +582,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "completed fixed-effort reply",
     "completed fixed-effort reply with runtime-context carrier",
     "completed fixed-effort reply with JSON round-trip onPayload",
+    "earlier thinking-only length turn dropped during normalization",
+    "earlier turn identical length reply intact with no hook",
     "subsequent timed Persistent turn with identical reply text",
     "transformPayload redacts text in completed fixed-effort reply",
     "in-place transformPayload redaction preserves unstored tool continuation",
@@ -596,6 +598,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "transformPayload moves configuration_update after the new user message",
     "transformPayload drops clock tool from configuration_update",
     "transformPayload strips completed reply leaving earlier retained tool call",
+    "transformPayload strips completed reply leaving same-turn truncated reply",
+    "nonterminal endTurn false reply",
     "thinking-only reply",
     "partial length reply",
     "aborted reply",
@@ -701,6 +705,19 @@ describe("native OpenAI Responses SSE continuation", () => {
         userMessage("switch to persistent", 3),
       );
     } else {
+      if (scenario === "earlier thinking-only length turn dropped during normalization") {
+        messages.push(userMessage("earlier thinking-only turn", 2.1), {
+          role: "assistant",
+          responseId: "resp_thinking_length",
+          provider: requestModel.provider,
+          api: requestModel.api,
+          model: requestModel.id,
+          stopReason: "length",
+          timestamp: 2.15,
+          usage,
+          content: [{ type: "thinking", thinking: "dropped reasoning" }],
+        });
+      }
       if (
         scenario ===
         "onPayload strips second turn completed reply leaving earlier turn completed reply"
@@ -722,7 +739,8 @@ describe("native OpenAI Responses SSE continuation", () => {
         scenario ===
           "onPayload strips completed reply after timed stop reply and truncated reply" ||
         scenario ===
-          "onPayload strips later stop reply with identical content to earlier length reply"
+          "onPayload strips later stop reply with identical content to earlier length reply" ||
+        scenario === "earlier turn identical length reply intact with no hook"
       ) {
         messages.push(userMessage("truncated fixed effort", 2.5), {
           role: "assistant",
@@ -738,7 +756,8 @@ describe("native OpenAI Responses SSE continuation", () => {
               type: "text",
               text:
                 scenario ===
-                "onPayload strips later stop reply with identical content to earlier length reply"
+                  "onPayload strips later stop reply with identical content to earlier length reply" ||
+                scenario === "earlier turn identical length reply intact with no hook"
                   ? "Fixed reply."
                   : "Truncated reply.",
             },
@@ -750,6 +769,8 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "completed fixed-effort reply" ||
           scenario === "completed fixed-effort reply with runtime-context carrier" ||
           scenario === "completed fixed-effort reply with JSON round-trip onPayload" ||
+          scenario === "earlier thinking-only length turn dropped during normalization" ||
+          scenario === "earlier turn identical length reply intact with no hook" ||
           scenario === "subsequent timed Persistent turn with identical reply text" ||
           scenario === "transformPayload redacts text in completed fixed-effort reply" ||
           scenario === "in-place transformPayload redaction preserves unstored tool continuation" ||
@@ -768,6 +789,9 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "transformPayload drops clock tool from configuration_update" ||
           scenario ===
             "transformPayload strips completed reply leaving earlier retained tool call" ||
+          scenario ===
+            "transformPayload strips completed reply leaving same-turn truncated reply" ||
+          scenario === "nonterminal endTurn false reply" ||
           scenario === "thinking-only reply"
             ? ("stop" as const)
             : scenario === "partial length reply"
@@ -795,7 +819,8 @@ describe("native OpenAI Responses SSE continuation", () => {
         messages.push(userMessage("answer at fixed effort", 3));
         if (
           scenario ===
-          "onPayload strips second turn completed reply leaving earlier turn completed reply"
+            "onPayload strips second turn completed reply leaving earlier turn completed reply" ||
+          scenario === "transformPayload strips completed reply leaving same-turn truncated reply"
         ) {
           messages.push({
             role: "assistant",
@@ -839,6 +864,7 @@ describe("native OpenAI Responses SSE continuation", () => {
           api: requestModel.api,
           model: requestModel.id,
           stopReason,
+          ...(scenario === "nonterminal endTurn false reply" ? { endTurn: false } : {}),
           timestamp: 4,
           usage,
           content,
@@ -998,7 +1024,9 @@ describe("native OpenAI Responses SSE continuation", () => {
                 },
               }
             : scenario ===
-                "transformPayload strips completed reply leaving earlier retained tool call"
+                  "transformPayload strips completed reply leaving earlier retained tool call" ||
+                scenario ===
+                  "transformPayload strips completed reply leaving same-turn truncated reply"
               ? {
                   transformPayload: (payload: unknown) => {
                     if (!payload || typeof payload !== "object" || !("input" in payload)) {
@@ -1113,7 +1141,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       stripsFixedReply ||
       scenario === "transformPayload moves configuration_update after the new user message" ||
       scenario === "transformPayload drops clock tool from configuration_update" ||
-      scenario === "transformPayload strips completed reply leaving earlier retained tool call"
+      scenario === "transformPayload strips completed reply leaving earlier retained tool call" ||
+      scenario === "transformPayload strips completed reply leaving same-turn truncated reply"
     ) {
       const answer = await send();
       expect(answer.stopReason).toBe("error");
@@ -1157,6 +1186,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       scenario !== "completed fixed-effort reply" &&
       scenario !== "completed fixed-effort reply with runtime-context carrier" &&
       scenario !== "completed fixed-effort reply with JSON round-trip onPayload" &&
+      scenario !== "earlier thinking-only length turn dropped during normalization" &&
+      scenario !== "earlier turn identical length reply intact with no hook" &&
       scenario !== "subsequent timed Persistent turn with identical reply text" &&
       scenario !== "transformPayload redacts text in completed fixed-effort reply" &&
       scenario !== "ordinary uncompacted switch after length reply"

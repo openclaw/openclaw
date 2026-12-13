@@ -40,7 +40,7 @@ import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoi
 import {
   createResponsesInputReplay,
   createWaivedReplyTracker,
-  getCompactedDeadlineWaiverBoundary,
+  getCompactedDeadlineWaiverBoundaryOrdinal,
 } from "./openai-responses-input-replay.js";
 import {
   readOpenAIResponsesItemRecoveryAnchor,
@@ -592,12 +592,11 @@ function convertResponsesMessagesWithStyle(
     instructionRole,
     model.input.includes("image"),
   ]);
-  const waivedBoundary = getCompactedDeadlineWaiverBoundary(context);
+  const waivedBoundaryOrdinal = getCompactedDeadlineWaiverBoundaryOrdinal(context);
   const waivedTracker =
-    waivedBoundary !== undefined
-      ? createWaivedReplyTracker(replayContext, waivedBoundary)
+    waivedBoundaryOrdinal !== undefined
+      ? createWaivedReplyTracker(replayContext, waivedBoundaryOrdinal)
       : undefined;
-  let sourceIndex = 0;
   for (const msg of replayMessages) {
     if (
       msg.role === "assistant" &&
@@ -640,16 +639,15 @@ function convertResponsesMessagesWithStyle(
     }
     if (msg.role === "assistant") {
       if (waivedTracker) {
-        waivedTracker.record(output, msg, sourceIndex);
+        waivedTracker.record(output, msg);
       }
       appendAssistant(messages, output, msg);
     } else {
       if (waivedTracker && msg.role === "user" && !isRuntimeContextMessage(msg)) {
-        waivedTracker.onUserMessage(sourceIndex);
+        waivedTracker.onUserMessage();
       }
       messages.push(...output);
     }
-    sourceIndex += 1;
     if (output.length > 0 || !providerStyle) {
       msgIndex += 1;
     }

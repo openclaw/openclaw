@@ -462,6 +462,10 @@ export function wrapStreamFnWithProviderPromptState(params: {
         params.transformPayload && params.persistent && !summary
           ? structuredClone(payload)
           : payload;
+      const hookBinding =
+        params.persistent && !summary
+          ? state.persistentReasoning?.bindHookPayload(hookPayload)
+          : undefined;
       const finalPayload = params.transformPayload
         ? await params.transformPayload(hookPayload, model, context, options)
         : payload;
@@ -469,7 +473,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
       const wirePayload = finalizePayload ? finalizePayload(finalPayload) : finalPayload;
       options?.signal?.throwIfAborted();
       if (params.persistent && !summary) {
-        state.persistentReasoning?.validateFinalPayload(wirePayload);
+        state.persistentReasoning?.validateFinalPayload(wirePayload, hookBinding);
       }
       const encoded = await recordProviderPrompt({
         state,

@@ -113,33 +113,36 @@ export type CompletedReplyRequirement = {
   minCount: number;
 };
 
-const compactedDeadlineWaivedBoundary = new WeakMap<Context, number>();
-const completedReplyRequirementsByInput = new WeakMap<ResponseInput, CompletedReplyRequirement[]>();
+export type CompactionWaiverSpec = {
+  boundaryUserOrdinal: number;
+  requirements: CompletedReplyRequirement[];
+};
 
-export function getCompactedDeadlineWaiverBoundary(context: Context): number | undefined {
-  return compactedDeadlineWaivedBoundary.get(context);
+const compactedDeadlineWaivedBoundaryOrdinal = new WeakMap<Context, number>();
+const completedReplyRequirementsByInput = new WeakMap<ResponseInput, CompactionWaiverSpec>();
+
+export function getCompactedDeadlineWaiverBoundaryOrdinal(context: Context): number | undefined {
+  return compactedDeadlineWaivedBoundaryOrdinal.get(context);
 }
 
 export function isCompactedDeadlineWaived(context: Context): boolean {
-  return compactedDeadlineWaivedBoundary.has(context);
+  return compactedDeadlineWaivedBoundaryOrdinal.has(context);
 }
 
-export function createWaivedReplyTracker(route: ProviderReplayContext, waivedBoundary: number) {
+export function createWaivedReplyTracker(
+  route: ProviderReplayContext,
+  boundaryUserOrdinal: number,
+) {
   const ineligibleReplyCounts = new Map<string, number>();
-  let eligibleReplyFingerprints = new Set<string>();
-  let enteredTimedContinuation = false;
+  const eligibleReplyFingerprints = new Set<string>();
+  const targetTurnOrdinal = boundaryUserOrdinal - 1;
+  let currentUserOrdinal = -1;
   return {
-    onUserMessage(sourceIndex: number) {
-      if (sourceIndex < waivedBoundary) {
-        eligibleReplyFingerprints = new Set<string>();
-      }
+    onUserMessage() {
+      currentUserOrdinal += 1;
     },
-    record(
-      output: readonly ResponseInput[number][],
-      message: AssistantHistoryMessage,
-      sourceIndex: number,
-    ) {
-      if (enteredTimedContinuation) {
+    record(output: readonly ResponseInput[number][], message: AssistantHistoryMessage) {
+      if (currentUserOrdinal !== targetTurnOrdinal) {
         return;
       }
       const timing = readResponsesInputReplayState(message)?.timing;
@@ -148,12 +151,7 @@ export function createWaivedReplyTracker(route: ProviderReplayContext, waivedBou
           (entry) => isRecord(entry) && isTimingItem(entry.item),
         ),
       );
-      if (sourceIndex >= waivedBoundary && hasTiming) {
-        enteredTimedContinuation = true;
-        return;
-      }
-      const isEligibleCompletedReply =
-        sourceIndex < waivedBoundary && message.stopReason === "stop" && !hasTiming;
+      const isEligibleCompletedReply = isCompletedFixedReply(message) && !hasTiming;
       for (const item of output) {
         if (("role" in item && item.role === "assistant") || item.type === "function_call") {
           const canonical = canonicalResponsesInputFingerprint(item);
@@ -167,21 +165,19 @@ export function createWaivedReplyTracker(route: ProviderReplayContext, waivedBou
     },
     finalize(input: ResponseInput) {
       if (eligibleReplyFingerprints.size > 0) {
-        completedReplyRequirementsByInput.set(
-          input,
-          Array.from(eligibleReplyFingerprints, (fp) => ({
+        completedReplyRequirementsByInput.set(input, {
+          boundaryUserOrdinal,
+          requirements: Array.from(eligibleReplyFingerprints, (fp) => ({
             fingerprint: fp,
             minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,
           })),
-        );
+        });
       }
     },
   };
 }
 
-export function readCompletedReplyRequirements(
-  input: unknown,
-): readonly CompletedReplyRequirement[] | undefined {
+export function readCompletedReplyRequirements(input: unknown): CompactionWaiverSpec | undefined {
   return Array.isArray(input)
     ? completedReplyRequirementsByInput.get(input as ResponseInput)
     : undefined;
@@ -211,11 +207,23 @@ function emitsResponsesReplyItem(message: AssistantHistoryMessage): boolean {
   return message.content.some((block) => block.type === "text" || block.type === "toolCall");
 }
 
+function isCompletedFixedReply(message: AssistantHistoryMessage): boolean {
+  if (message.stopReason !== "stop") {
+    return false;
+  }
+  if ("endTurn" in message && message.endTurn === false) {
+    return false;
+  }
+  return emitsResponsesReplyItem(message);
+}
+
 function activePersistentRunStart(
   messages: Context["messages"],
   route: ProviderReplayContext,
-): number {
+): { start: number; boundaryUserOrdinal: number } {
   let start = 0;
+  let boundaryUserOrdinal = -1;
+  let userOrdinal = 0;
   let timed = false;
   let completedFixedReply = false;
   for (const [index, message] of messages.entries()) {
@@ -225,7 +233,9 @@ function activePersistentRunStart(
     if (message.role === "user") {
       if (completedFixedReply && !timed) {
         start = index;
+        boundaryUserOrdinal = userOrdinal;
       }
+      userOrdinal += 1;
       timed = false;
       completedFixedReply = false;
     } else if (message.role === "assistant") {
@@ -234,13 +244,13 @@ function activePersistentRunStart(
         timed = true;
         completedFixedReply = false;
       } else {
-        completedFixedReply = message.stopReason === "stop" && emitsResponsesReplyItem(message);
+        completedFixedReply = isCompletedFixedReply(message);
       }
     } else if (message.role === "toolResult") {
       completedFixedReply = false;
     }
   }
-  return start;
+  return { start, boundaryUserOrdinal };
 }
 
 function hasUnrecoverableCompactedReminder(
@@ -296,16 +306,17 @@ export function restoreCompactedResponsesDeadline(
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
 ): Context {
   const route = buildProviderReplayContext(model, { sessionId });
-  const start = activePersistentRunStart(context.messages, route);
+  const { start, boundaryUserOrdinal } = activePersistentRunStart(context.messages, route);
   const waivedPrior =
     start > 0 &&
+    boundaryUserOrdinal > 0 &&
     hasUnrecoverableCompactedReminder(context.messages.slice(0, start), model, route, readHistory);
   const markWaived = (next: Context): Context => {
     if (!waivedPrior) {
       return next;
     }
     const marked = next === context ? { ...context } : next;
-    compactedDeadlineWaivedBoundary.set(marked, start);
+    compactedDeadlineWaivedBoundaryOrdinal.set(marked, boundaryUserOrdinal);
     return marked;
   };
   const firstIndex = context.messages.findIndex(
