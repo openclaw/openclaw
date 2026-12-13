@@ -131,6 +131,7 @@ export async function beginCronPreparationEffect(params: {
   const initialSessionEntry = cronSession.initialSessionEntry;
   // Metadata and workspace custody follows the same controller as native execution.
   return await beginSessionEffect({
+    producer: "cron-session",
     agentId: params.agentId,
     target: captureSessionTarget({
       storeScope: cronSession.storePath,
