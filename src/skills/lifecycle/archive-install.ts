@@ -92,17 +92,17 @@ async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly st
       "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
     );
   }
-  let marker = rootMarkers.find((name) => files.includes(name)) ?? singular[0];
+  let marker = rootMarkers.find((name) => files.includes(name));
   if (!marker) {
-    const plural = files.find((name) => name.toLowerCase() === "skills.md");
-    if (!plural) {
+    const alias = singular[0] ?? files.find((name) => name.toLowerCase() === "skills.md");
+    if (!alias) {
       return undefined;
     }
-    const entry = await fs.lstat(path.join(rootDir, "skills.md")).catch(ignoreMissingPath);
+    const entry = await fs.lstat(path.join(rootDir, alias.toLowerCase())).catch(ignoreMissingPath);
     if (!entry?.isFile()) {
       return undefined;
     }
-    marker = plural;
+    marker = alias;
   }
   if (marker === "SKILL.md") {
     return {};

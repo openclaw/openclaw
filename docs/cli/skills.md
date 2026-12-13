@@ -159,11 +159,11 @@ Gateway.
 
 Git and local directory installs expect `SKILL.md` at the source root. ClawHub
 registry archives use `SKILL.md`, `skill.md`, `skills.md`, and `SKILL.MD` as root
-markers. On case-sensitive filesystems, a flat archive with only an unlisted
-spelling such as `Skill.md` is refused before root selection.
+markers. Other spellings such as `Skill.md` or `SKILLS.md` are accepted only
+when the extraction filesystem resolves a supported name to that file.
+This also applies to pinned GitHub skill directories.
 
-After selecting a root, including a pinned GitHub skill directory, ClawHub
-installs the instructions as `SKILL.md`. A lone singular variant is renamed.
+ClawHub installs the instructions as `SKILL.md`. A lone singular variant is renamed.
 A separate `skills.md` stays in place. If the root contains both `skills.md`
 and `SKILL.MD`, a case-sensitive drive gets a canonical copy of `skills.md`
 and keeps both originals. A case-insensitive drive keeps using the instructions
