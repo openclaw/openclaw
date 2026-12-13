@@ -14,7 +14,6 @@ import {
   WORKBOARD_NOTIFICATION_KINDS,
   WORKBOARD_OPERATOR_ASK_KINDS,
   WORKBOARD_PROOF_STATUSES,
-  WORKBOARD_REVIEW_REQUEST_STATUSES,
   WORKBOARD_REVIEW_RESOLUTIONS,
   WORKBOARD_REVIEW_VERDICT_VALUES,
   WORKBOARD_STATUSES,
@@ -24,7 +23,6 @@ import {
   type WorkboardInteraction,
   type WorkboardMetadata,
   type WorkboardReviewAnnotation,
-  type WorkboardReviewRequest,
   type WorkboardReviewSession,
 } from "./types.ts";
 
@@ -429,30 +427,6 @@ const reviewSchema = z
   .optional()
   .catch(undefined);
 
-/**
- * A review request: the pointer to a document a human must review. Tolerant like its
- * neighbours - the store refuses an unsafe link, the board only has to keep rendering a
- * foreign payload - so an unknown status or a malformed record drops that entry while
- * every other entry and every other card field stays. An unsafe link is kept as data;
- * the row refuses to render it as a link.
- */
-const reviewRequestSchema: z.ZodType<WorkboardReviewRequest> = sparseObject({
-  id: trimmedRequiredStringSchema,
-  documentId: trimmedRequiredStringSchema,
-  label: trimmedRequiredStringSchema,
-  reason: optionalStringSchema,
-  link: trimmedRequiredStringSchema,
-  status: z.enum(WORKBOARD_REVIEW_REQUEST_STATUSES),
-  createdAt: z
-    .number()
-    .finite()
-    .refine((value) => value !== 0),
-  updatedAt: optionalNumberSchema,
-  requestedBy: optionalStringSchema,
-  completedAt: optionalNumberSchema,
-});
-const reviewRequestsSchema = reviewEntries<WorkboardReviewRequest>(reviewRequestSchema);
-
 const workboardMetadataSchema = z
   .object({
     attempts: tolerantArray(attemptSchema),
@@ -472,7 +446,6 @@ const workboardMetadataSchema = z
     stale: staleSchema,
     interaction: interactionSchema,
     review: reviewSchema,
-    reviewRequests: reviewRequestsSchema,
     lifecycleStatusSourceUpdatedAt: z
       .number()
       .finite()

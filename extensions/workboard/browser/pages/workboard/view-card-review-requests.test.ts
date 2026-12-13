@@ -96,10 +96,13 @@ describe("CardReviewRequests", () => {
     ).toBeNull();
   });
 
-  it("keeps an unsafe stored link as data and renders no link for it", () => {
-    const container = mount(request({ link: "javascript:alert(1)" }));
-    const row = expectDefined(rows(container)[0], "unsafe row");
-    expect(row.querySelector("strong")?.textContent).toBe("Privacy package");
-    expect(row.querySelector("a")).toBeNull();
-  });
+  it.each(["javascript:alert(1)", "/\t/evil.example", "//evil.example"])(
+    "keeps an unsafe stored link (%s) as data and renders no link for it",
+    (link) => {
+      const container = mount(request({ link }));
+      const row = expectDefined(rows(container)[0], "unsafe row");
+      expect(row.querySelector("strong")?.textContent).toBe("Privacy package");
+      expect(row.querySelector("a")).toBeNull();
+    },
+  );
 });

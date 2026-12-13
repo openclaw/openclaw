@@ -10,6 +10,7 @@ import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.te
 import { MAX_CARD_METADATA_BYTES } from "./store-constants.js";
 import {
   MAX_WORKBOARD_REVIEW_REQUESTS,
+  normalizeWorkboardReviewRequests,
   resolveWorkboardReviewRequest,
   resolveWorkboardReviewRequests,
   upsertWorkboardReviewRequest,
@@ -220,6 +221,21 @@ describe("Workboard review-request resolution", () => {
       ).reviewRequestsWritten,
     ).toBe(true);
   });
+
+  test("refuses an oversized raw list before malformed rows are dropped", () => {
+    // Longer than the cap, but every row would drop as malformed: the bound reads the
+    // raw input, so the list is refused rather than accepted because nothing survived.
+    const raw = Array.from({ length: MAX_WORKBOARD_REVIEW_REQUESTS + 1 }, () => "not-a-request");
+    expect(() => normalizeWorkboardReviewRequests(raw)).toThrow(/at most 20 entries/);
+  });
+
+  test("refuses a link whose control characters hide a protocol-relative URL", () => {
+    // "/\t/evil.example" starts with a single slash, but a URL parser strips the tab and
+    // reads it as "//evil.example" - another origin. The rule refuses it up front.
+    expect(() =>
+      normalizeWorkboardReviewRequests([{ ...request(), link: "/\t/evil.example" }]),
+    ).toThrow(/link must be a site-relative path or an http\(s\) URL/);
+  });
 });
 
 describe("Workboard review-request upsert", () => {
@@ -287,6 +303,23 @@ describe("Workboard review-request upsert", () => {
     );
     expect(() => upsertWorkboardReviewRequest(full, { documentId: "doc-overflow" }, NOW)).toThrow(
       /at most 20 entries/,
+    );
+  });
+
+  test("refuses an explicit id that already belongs to another document", () => {
+    const stored = [request({ id: "shared", documentId: "doc-a" })];
+    expect(() =>
+      upsertWorkboardReviewRequest(stored, { id: "shared", documentId: "doc-b" }, NOW),
+    ).toThrow(/already belongs to document "doc-a"/);
+  });
+
+  test("keys a call without an id by the document, never by a matching entry id", () => {
+    // "shared" is another entry id but not a stored document id: the call must not
+    // retarget that row (with its old link and status). It names a new entry instead,
+    // which collides on the id and is refused by name.
+    const stored = [request({ id: "shared", documentId: "doc-a" })];
+    expect(() => upsertWorkboardReviewRequest(stored, { documentId: "shared" }, NOW + 1)).toThrow(
+      /must name each entry once/,
     );
   });
 });

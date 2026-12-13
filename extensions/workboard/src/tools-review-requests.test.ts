@@ -64,6 +64,8 @@ describe("workboard_review_request", () => {
     const after = await store.get(card.id);
     expect(after?.updatedAt).toBe(before?.updatedAt);
     expect(after?.metadata?.reviewRequests).toEqual(before?.metadata?.reviewRequests);
+    // A replay is not a write: the card appends no event for it either.
+    expect(after?.events).toEqual(before?.events);
   });
 
   it("updates label, reason, and link in place while keeping identity and status", async () => {

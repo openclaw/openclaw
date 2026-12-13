@@ -123,6 +123,13 @@ export function normalizeWorkboardReviewRequests(value: unknown): WorkboardRevie
   if (!Array.isArray(value)) {
     throw new Error("review requests must be a list.");
   }
+  // The bound reads the raw input, before malformed rows are dropped: a list longer than
+  // the cap is refused as a whole rather than accepted because enough rows were dropped.
+  if (value.length > MAX_WORKBOARD_REVIEW_REQUESTS) {
+    throw new Error(
+      `review requests exceed their bound: at most ${MAX_WORKBOARD_REVIEW_REQUESTS} entries (got ${value.length}).`,
+    );
+  }
   const requests: WorkboardReviewRequest[] = [];
   for (const entry of value) {
     const request = normalizeEntry(entry);
@@ -140,11 +147,6 @@ export function normalizeWorkboardReviewRequests(value: unknown): WorkboardRevie
       );
     }
     requests.push(request);
-  }
-  if (requests.length > MAX_WORKBOARD_REVIEW_REQUESTS) {
-    throw new Error(
-      `review requests exceed their bound: at most ${MAX_WORKBOARD_REVIEW_REQUESTS} entries (got ${requests.length}).`,
-    );
   }
   const bytes = Buffer.byteLength(JSON.stringify(requests), "utf8");
   if (bytes > MAX_WORKBOARD_REVIEW_REQUEST_BYTES) {
@@ -266,11 +268,20 @@ export function upsertWorkboardReviewRequest(
   if (!documentId) {
     throw new Error("review request documentId is required.");
   }
-  const explicitId = strictText(input.id, MAX_REVIEW_REQUEST_ID, "id") ?? documentId;
+  const providedId = strictText(input.id, MAX_REVIEW_REQUEST_ID, "id");
+  const explicitId = providedId ?? documentId;
   const list = [...(entries ?? [])];
-  const existing =
-    list.find((entry) => entry.id === explicitId) ??
-    list.find((entry) => entry.documentId === documentId);
+  // The lookup follows the caller: an explicit entry id is the key it named, and a call
+  // without one is keyed by the document - never the other way round, so a document id
+  // that happens to equal another entry id cannot retarget that entry.
+  const existing = providedId
+    ? list.find((entry) => entry.id === providedId)
+    : list.find((entry) => entry.documentId === documentId);
+  if (existing && existing.documentId !== documentId) {
+    throw new Error(
+      `review request id ${JSON.stringify(providedId)} already belongs to document ${JSON.stringify(existing.documentId)}.`,
+    );
+  }
   const label =
     strictText(input.label, MAX_REVIEW_REQUEST_LABEL, "label") ?? existing?.label ?? documentId;
   const reason = strictText(input.reason, MAX_REVIEW_REQUEST_REASON, "reason") ?? existing?.reason;
@@ -306,6 +317,8 @@ export function upsertWorkboardReviewRequest(
     throw new Error(`review request already exists for document: ${documentId}`);
   }
   const { updatedAt: _storedUpdatedAt, ...current } = existing;
+  // The stored id is kept: an entry created under an explicit id keeps it when a later
+  // call is keyed by the document alone.
   const next = definedFields({ ...current, documentId, label, reason, link, requestedBy });
   if (isDeepStrictEqual(next, current)) {
     return { entries: list, entry: existing, changed: false };
@@ -367,8 +380,11 @@ export function resolveWorkboardReviewRequest(
   const nextStatus = status ?? existing.status;
   const completedAt =
     nextStatus === "done" ? (existing.status === "done" ? existing.completedAt : now) : undefined;
+  // completedAt belongs to the done state: reopening drops it rather than carrying a
+  // stale completion time into an open entry.
+  const { completedAt: _previousCompletedAt, ...reopenable } = existing;
   const candidate: WorkboardReviewRequest = {
-    ...existing,
+    ...reopenable,
     status: nextStatus,
     ...(completedAt === undefined ? {} : { completedAt }),
   };
