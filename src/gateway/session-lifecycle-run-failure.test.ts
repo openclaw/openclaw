@@ -144,16 +144,25 @@ describe("durable pre-reply run failure", () => {
       setRuntimeConfigSnapshot({});
       await seed();
       const original = "Choose another model.";
+      const cause = { provider: "openai", failoverReason: "rate_limit" };
       await persistGatewaySessionLifecycleEvent({
         ...target,
         event: {
           ...event,
-          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
+          data: {
+            ...event.data,
+            errorNotice: original,
+            desktopErrorNotice: original,
+            errorObservation: cause,
+          },
         },
       });
       const [before] = await reports();
       assert(isRecord(before));
-      expect(before).toMatchObject({ content: original, details: { runId, error } });
+      expect(before).toMatchObject({
+        content: original,
+        details: { runId, error, cause, presentation: { title: expect.any(String) } },
+      });
       const notice = "Please try this request again later.";
       const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
       assert(input);
@@ -162,9 +171,19 @@ describe("durable pre-reply run failure", () => {
         expect.objectContaining({
           id: before.id,
           content: notice,
-          details: { runId, error, summaryAsTitle: true },
+          details: { runId, error, cause, summaryAsTitle: true, presentation: { title: notice } },
         }),
       ]);
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "rewritten failure" }),
+      );
+      expect(visible.at(-1)?.openclawRunError).toEqual({
+        runId,
+        summary: notice,
+        summaryAsTitle: true,
+        cause,
+        presentation: { title: notice },
+      });
       expect(loadSessionEntry(target)).toMatchObject({
         lastRunId: runId,
         lastRunError: notice,

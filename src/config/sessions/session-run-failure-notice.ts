@@ -44,7 +44,7 @@ export async function amendSessionFailureNotice(
           events.with(index, {
             ...saved,
             content: notice,
-            details: { ...details, summaryAsTitle: true },
+            details: { ...details, summaryAsTitle: true, presentation: { title: notice } },
           }),
         );
         return transcript.generation && saved.id;
