@@ -4012,7 +4012,13 @@ function runtime() {
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
-  const root = service?.layout?.packageRootReal;
+  let root = service?.layout?.packageRootReal;
+  const entry = service?.layout?.entrypoint;
+  if (!root && method === "git" && state === "stopped" && entry?.endsWith("/git-install/openclaw-launcher.mjs")) {
+    const prefix = require("node:path").dirname(entry);
+    const slot = prefix + "/openclaw";
+    root = fs.realpathSync(fs.existsSync(slot) ? slot : prefix + "/lib/node_modules/openclaw");
+  }
   if (root === installRoot) return state;
   if (method !== "git" || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
