@@ -465,6 +465,7 @@ describe("voice transcript events", () => {
     };
     const personal = await reservePersonalVoiceTranscript({
       cfg: {},
+      nodeId: "phone-pending",
       payload,
       text: payload.text,
       sessionKey: payload.sessionKey,

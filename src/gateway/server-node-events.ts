@@ -140,6 +140,7 @@ function shouldDropDuplicateVoiceTranscript(params: VoiceTranscriptReceipt): boo
 
 export async function reservePersonalVoiceTranscript(params: {
   cfg: OpenClawConfig;
+  nodeId: string;
   payload: Record<string, unknown>;
   text: string;
   sessionKey: string;
@@ -151,7 +152,8 @@ export async function reservePersonalVoiceTranscript(params: {
   });
   const fingerprint = resolveVoiceTranscriptFingerprint(params.payload, params.text);
   const now = Date.now();
-  const previous = personalVoiceReservations.get(canonicalKey);
+  const reservationKey = JSON.stringify([params.nodeId, canonicalKey]);
+  const previous = personalVoiceReservations.get(reservationKey);
   if (
     previous &&
     previous.fingerprint === fingerprint &&
@@ -164,13 +166,13 @@ export async function reservePersonalVoiceTranscript(params: {
     ts: now,
     idempotencyKey: `personal-node-voice:${randomUUID()}`,
   };
-  personalVoiceReservations.set(canonicalKey, reserved);
+  personalVoiceReservations.set(reservationKey, reserved);
   pruneMapToMaxSize(personalVoiceReservations, MAX_RECENT_VOICE_TRANSCRIPTS);
   return {
     idempotencyKey: reserved.idempotencyKey,
     release: () => {
-      if (personalVoiceReservations.get(canonicalKey) === reserved) {
-        personalVoiceReservations.delete(canonicalKey);
+      if (personalVoiceReservations.get(reservationKey) === reserved) {
+        personalVoiceReservations.delete(reservationKey);
       }
     },
   };

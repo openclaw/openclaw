@@ -64,14 +64,14 @@ export class NodeEventHarness {
   active = () => this.nodeRegistry.getActiveNode();
 }
 
-export function personalNode() {
+export function personalNode(nodeId = "phone-1") {
   const harness = new NodeEventHarness();
-  const node = harness.register("node-conn", "phone-1", "openclaw-ios", "iOS");
+  const node = harness.register("node-conn", nodeId, "openclaw-ios", "iOS");
   Object.assign(node.connect.device!, { publicKey: "phone-key" });
   node.internal = { ...node.internal, personalNodeOwnerProfileId: "phone-owner" };
   const operator = {
     connId: "operator-conn",
-    connect: { role: "operator", scopes: [], device: { id: "phone-1", publicKey: "phone-key" } },
+    connect: { role: "operator", scopes: [], device: { id: nodeId, publicKey: "phone-key" } },
   } as unknown as GatewayClient;
   Object.assign(harness.context, {
     getRuntimeConfig: () => ({}),

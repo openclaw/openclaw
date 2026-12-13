@@ -135,6 +135,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
                 await import("../server-node-events.js")
               ).reservePersonalVoiceTranscript({
                 cfg: context.getRuntimeConfig(),
+                nodeId,
                 payload,
                 text: payload.text,
                 sessionKey: payload.sessionKey,

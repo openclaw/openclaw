@@ -108,6 +108,7 @@ it("reserves one chat.send idempotency key for overlapping personal node voice d
   const { reservePersonalVoiceTranscript } = await import("../server-node-events.js");
   const delivery = {
     cfg: {},
+    nodeId: "phone-1",
     payload: { eventId: "e-4" },
     text: "close the blinds",
     sessionKey: "agent:main:overlap",
@@ -148,4 +149,15 @@ it("releases a refused personal node voice delivery so a retry is sent fresh", a
     expect.objectContaining({ reason: "accepted" }),
     undefined,
   );
+});
+
+it("keeps the same voice transcript from two personal nodes as separate deliveries", async () => {
+  forwarded.length = 0;
+  const transcript = { text: "yes", sessionKey: "agent:main:shared-chat" };
+  await personalNode("phone-1").send("voice.transcript", transcript, "phone-1-yes");
+  await personalNode("phone-2").send("voice.transcript", transcript, "phone-2-yes");
+  const [first, second] = voiceKeys();
+  expect(first).toEqual(expect.stringMatching(/^personal-node-voice:/));
+  expect(second).toEqual(expect.stringMatching(/^personal-node-voice:/));
+  expect(second).not.toBe(first);
 });
