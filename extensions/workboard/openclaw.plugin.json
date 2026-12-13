@@ -127,7 +127,9 @@
       "workboard_move",
       "workboard_set_parallelism",
       "workboard_set_dispatch_mode",
-      "workboard_update"
+      "workboard_update",
+      "workboard_review_request",
+      "workboard_review_request_resolve"
     ]
   },
   "commandAliases": [
@@ -251,6 +253,12 @@
       "optional": true
     },
     "workboard_update": {
+      "optional": true
+    },
+    "workboard_review_request": {
+      "optional": true
+    },
+    "workboard_review_request_resolve": {
       "optional": true
     }
   },

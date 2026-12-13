@@ -15,6 +15,7 @@ import {
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
   WORKBOARD_DIAGNOSTIC_ACTION_KINDS,
+  WORKBOARD_REVIEW_REQUEST_STATUSES,
   WORKBOARD_TEMPLATE_IDS,
   type WorkboardEvent,
   type WorkboardExecution,
@@ -31,6 +32,7 @@ import {
   type WorkboardClassification,
   type WorkboardClassificationColor,
   type WorkboardPriority,
+  type WorkboardReviewRequest,
   type WorkboardStatus,
 } from "./types.ts";
 
@@ -270,6 +272,37 @@ const staleSchema = z
   .optional()
   .catch(undefined);
 
+// A review request: the pointer to a document a human must review. Tolerant like its
+// neighbours: an entry the schema rejects whole drops, while every other entry and every
+// other metadata field stays. An unsafe link is kept as data; the row decides whether to
+// render it as a link.
+const reviewRequestSchema = sparseObject({
+  id: trimmedRequiredStringSchema,
+  documentId: trimmedRequiredStringSchema,
+  label: trimmedRequiredStringSchema,
+  reason: optionalStringSchema,
+  link: trimmedRequiredStringSchema,
+  status: z.enum(WORKBOARD_REVIEW_REQUEST_STATUSES),
+  createdAt: z
+    .number()
+    .finite()
+    .refine((value) => value !== 0),
+  updatedAt: optionalNumberSchema,
+  requestedBy: optionalStringSchema,
+  completedAt: optionalNumberSchema,
+});
+const reviewRequestsSchema = z
+  .array(z.unknown())
+  .transform((items) => {
+    const kept = items.flatMap((item) => {
+      const parsed = reviewRequestSchema.safeParse(item);
+      return parsed.success ? [parsed.data as WorkboardReviewRequest] : [];
+    });
+    return kept.length ? kept : undefined;
+  })
+  .optional()
+  .catch(undefined);
+
 const workboardMetadataSchema = z
   .object({
     attempts: tolerantArray(attemptSchema),
@@ -287,6 +320,7 @@ const workboardMetadataSchema = z
     templateId: z.enum(WORKBOARD_TEMPLATE_IDS).optional().catch(undefined),
     archivedAt: optionalNumberSchema,
     stale: staleSchema,
+    reviewRequests: reviewRequestsSchema,
     lifecycleStatusSourceUpdatedAt: z
       .number()
       .finite()

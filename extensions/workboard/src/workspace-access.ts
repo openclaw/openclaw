@@ -73,6 +73,8 @@ export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_set_parallelism",
   "workboard_set_dispatch_mode",
   "workboard_update",
+  "workboard_review_request",
+  "workboard_review_request_resolve",
 ] as const;
 
 const WORKBOARD_TOOL_NAMES = [

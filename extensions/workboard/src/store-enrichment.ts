@@ -5,6 +5,7 @@ import type {
   WorkboardMetadata,
   WorkboardNotification,
   WorkboardProof,
+  WorkboardReviewRequest,
 } from "@openclaw/workboard-contract";
 import type { PersistedWorkboardAttachment } from "./persistence-types.js";
 import { assertCanMutateClaimedCard, cardRunId, cardSessionKey } from "./store-card-helpers.js";
@@ -21,6 +22,9 @@ import type {
   WorkboardMutationScope,
   WorkboardProofInput,
   WorkboardProtocolViolationInput,
+  WorkboardReviewRequestMutationResult,
+  WorkboardReviewRequestResolveInput,
+  WorkboardReviewRequestUpsertInput,
   WorkboardWorkerLogInput,
 } from "./store-inputs.js";
 import {
@@ -32,6 +36,10 @@ import {
   normalizeProofInput,
   workerLogEntry,
 } from "./store-normalizers.js";
+import {
+  resolveWorkboardReviewRequest,
+  upsertWorkboardReviewRequest,
+} from "./store-review-requests.js";
 import { appendCardNotification, finishRun } from "./store-status-write.js";
 
 export class WorkboardEnrichmentStore extends WorkboardCoreStore {
@@ -243,6 +251,71 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
         },
         { actor: scope ?? null },
       );
+    });
+  }
+
+  /**
+   * Upsert one review request through the card's own field family, keyed by the document
+   * id (or the explicit entry id). An identical replay skips the write entirely: no
+   * `updatedAt` bump and no event. The entry keeps its own open/done status here, and the
+   * card's own status is never touched.
+   */
+  async upsertReviewRequest(
+    id: string,
+    input: WorkboardReviewRequestUpsertInput,
+    scope?: WorkboardMutationScope,
+  ): Promise<WorkboardReviewRequestMutationResult> {
+    const now = Date.now();
+    return await this.enqueueMutation(async () => {
+      let changed = false;
+      let entry: WorkboardReviewRequest | undefined;
+      const card = await this.updateMetadataDirect(id, (existing) => {
+        assertCanMutateClaimedCard(existing, scope);
+        const upserted = upsertWorkboardReviewRequest(
+          existing.metadata?.reviewRequests,
+          input,
+          now,
+        );
+        changed = upserted.changed;
+        entry = upserted.entry;
+        if (!upserted.changed) {
+          return undefined;
+        }
+        return { ...existing.metadata, reviewRequests: upserted.entries };
+      });
+      return { card, changed, ...(entry ? { entry } : {}) };
+    });
+  }
+
+  /**
+   * Resolve one review request by entry id or document id: `status` moves its own
+   * open/done lifecycle (`done` stamps `completedAt`, `open` clears it), `remove: true`
+   * drops it. An identical replay skips the write. The card's status is never touched.
+   */
+  async resolveReviewRequest(
+    id: string,
+    input: WorkboardReviewRequestResolveInput,
+    scope?: WorkboardMutationScope,
+  ): Promise<WorkboardReviewRequestMutationResult> {
+    const now = Date.now();
+    return await this.enqueueMutation(async () => {
+      let changed = false;
+      let entry: WorkboardReviewRequest | undefined;
+      const card = await this.updateMetadataDirect(id, (existing) => {
+        assertCanMutateClaimedCard(existing, scope);
+        const resolved = resolveWorkboardReviewRequest(
+          existing.metadata?.reviewRequests,
+          input,
+          now,
+        );
+        changed = resolved.changed;
+        entry = resolved.entry;
+        if (!resolved.changed) {
+          return undefined;
+        }
+        return { ...existing.metadata, reviewRequests: resolved.entries };
+      });
+      return { card, changed, ...(entry ? { entry } : {}) };
     });
   }
 }

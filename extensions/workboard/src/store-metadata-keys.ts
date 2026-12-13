@@ -18,6 +18,7 @@ const SUPPORTED_METADATA_KEYS: Record<keyof WorkboardMetadata, true> = {
   stale: true,
   interaction: true,
   review: true,
+  reviewRequests: true,
   templateId: true,
   workerLogs: true,
   workerProtocol: true,

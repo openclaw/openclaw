@@ -120,6 +120,8 @@ export function settleManualStatusTransition(params: {
    * appended notification stays guarded for a review-bearing write (R27/A9).
    */
   reviewWritten?: boolean;
+  /** Same carry for a write that introduces review-request data. */
+  reviewRequestsWritten?: boolean;
 }): { execution: WorkboardExecution | undefined; metadata: WorkboardMetadata } {
   const { existing, status, now } = params;
   // Status patches often spread existing metadata. Only a newly supplied
@@ -223,6 +225,7 @@ export function settleManualStatusTransition(params: {
         preserveProofId: params.preserveProofId,
         preserveNotificationId: notifications.at(-1)?.id,
         reviewWritten: params.reviewWritten,
+        reviewRequestsWritten: params.reviewRequestsWritten,
       },
     ),
   };

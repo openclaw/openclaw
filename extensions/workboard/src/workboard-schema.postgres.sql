@@ -185,6 +185,7 @@ CREATE TABLE "workboard_cards" (
   "failure_count" bigint,
   "interaction_json" text COLLATE "C",
   "review_json" text COLLATE "C",
+  "review_requests_json" text COLLATE "C",
   PRIMARY KEY ("id")
 );
 

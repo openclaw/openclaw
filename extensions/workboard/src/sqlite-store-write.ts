@@ -161,6 +161,7 @@ export function insertCard(
     stale_json: () => jsonValue(metadata?.stale),
     interaction_json: () => jsonValue(metadata?.interaction),
     review_json: () => jsonValue(metadata?.review),
+    review_requests_json: () => jsonValue(metadata?.reviewRequests),
     lifecycle_status_source_updated_at: () => bindNull(metadata?.lifecycleStatusSourceUpdatedAt),
     failure_count: () => bindNull(metadata?.failureCount),
   })();

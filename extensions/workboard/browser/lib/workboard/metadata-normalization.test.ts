@@ -272,3 +272,36 @@ describe("Workboard review metadata boundary", () => {
     expect(normalizeMetadata({})).toBeUndefined();
   });
 });
+
+describe("Workboard review-request metadata boundary", () => {
+  const request = {
+    id: "doc-1",
+    documentId: "doc-1",
+    label: "Privacy package",
+    reason: "Check the retention clause",
+    link: "/plugins/docreview?documentId=doc-1",
+    status: "open",
+    createdAt: 1_700_000_000_000,
+  };
+
+  it("keeps whole review-request entries and drops the ones the board cannot render", () => {
+    expect(
+      normalizeMetadata({
+        reviewRequests: [
+          request,
+          // An unknown status is not a request the board can show; the entry drops.
+          { ...request, id: "doc-2", documentId: "doc-2", status: "pending" },
+          // A missing link leaves nothing to open; the entry drops.
+          { ...request, id: "doc-3", documentId: "doc-3", link: "" },
+          "doc-4",
+        ],
+      }),
+    ).toEqual({ reviewRequests: [request] });
+  });
+
+  it("keeps an unsafe stored link as data; the row decides whether to render it", () => {
+    expect(
+      normalizeMetadata({ reviewRequests: [{ ...request, link: "javascript:alert(1)" }] }),
+    ).toEqual({ reviewRequests: [{ ...request, link: "javascript:alert(1)" }] });
+  });
+});

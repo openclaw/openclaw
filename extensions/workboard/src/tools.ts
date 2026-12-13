@@ -302,6 +302,44 @@ const toolSchemas = {
     ),
     token: claimTokenField("Claim token for claimed cards."),
   }),
+  review_request: strictObject({
+    cardId: cardIdField(),
+    documentId: Type.String({
+      description: "OpenReview document id the request points at; the upsert key.",
+    }),
+    label: Type.Optional(
+      Type.String({ description: "Document name shown on the card. Defaults to the document id." }),
+    ),
+    reason: Type.Optional(Type.String({ description: "Short reason the human review is needed." })),
+    link: Type.Optional(
+      Type.String({
+        description:
+          "Deep link into the review editor: a site-relative path or an http(s) URL. Defaults to /plugins/docreview?documentId=<documentId>.",
+      }),
+    ),
+    requestedBy: Type.Optional(Type.String({ description: "Who asked for the review." })),
+    id: Type.Optional(
+      Type.String({ description: "Stable entry id; defaults to the document id." }),
+    ),
+    token: ScopedClaimTokenField,
+  }),
+  review_request_resolve: strictObject({
+    cardId: cardIdField(),
+    id: Type.Optional(Type.String({ description: "Review-request entry id." })),
+    documentId: Type.Optional(
+      Type.String({ description: "OpenReview document id, when the entry id is unknown." }),
+    ),
+    status: Type.Optional(
+      Type.Union([Type.Literal("open"), Type.Literal("done")], {
+        description:
+          "New status for the entry; done records the completion time, open clears it. The card's own status never changes.",
+      }),
+    ),
+    remove: Type.Optional(
+      Type.Boolean({ description: "Remove the entry instead of setting a status." }),
+    ),
+    token: ScopedClaimTokenField,
+  }),
 };
 
 export function createWorkboardTools(params: {
@@ -315,8 +353,13 @@ export function createWorkboardTools(params: {
   const callerAgentId = contextAgent(params.context);
   const voiceBoard = readVoiceBoardBinding(params.context);
   const interaction = cardBoundInteraction(params.context, voiceBoard);
-  const { readCardId, readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
-    createWorkboardCardMutations(store, ownerId, runId, voiceBoard, callerAgentId, interaction);
+  const {
+    readCardId,
+    readScopedCardToolParams,
+    readReviewRequestToolParams,
+    scopedCardMutation,
+    claimedCardMutation,
+  } = createWorkboardCardMutations(store, ownerId, runId, voiceBoard, callerAgentId, interaction);
   const tools: AnyAgentTool[] = [
     {
       name: "workboard_list",
@@ -660,6 +703,38 @@ export function createWorkboardTools(params: {
         return jsonResult({
           card: redactClaimToken(updated),
           ...(await classificationResult(store, updated, reported.change)),
+        });
+      },
+    },
+    {
+      name: "workboard_review_request",
+      label: "Workboard Review Request",
+      description:
+        "Record a document a human must review on a Workboard card, keyed by the document id: repeating the call updates the same entry (label, reason, link) instead of duplicating it, an identical repeat changes nothing, and an update never resets the entry's open/done status. The card's own status never changes. Use the link from docreview_ingest; it must be a site-relative path or an http(s) URL.",
+      parameters: toolSchemas.review_request,
+      execute: async (_toolCallId, rawParams) => {
+        const { record, id, scope } = await readReviewRequestToolParams(rawParams);
+        const result = await store.upsertReviewRequest(id, record, scope);
+        return jsonResult({
+          card: redactClaimToken(result.card),
+          ...(result.entry ? { entry: result.entry } : {}),
+          changed: result.changed,
+        });
+      },
+    },
+    {
+      name: "workboard_review_request_resolve",
+      label: "Workboard Review Request Resolve",
+      description:
+        "Mark a Workboard card's review-request entry open or done, or remove it, by entry id or document id. Resolving a request never moves the card's own status.",
+      parameters: toolSchemas.review_request_resolve,
+      execute: async (_toolCallId, rawParams) => {
+        const { record, id, scope } = await readReviewRequestToolParams(rawParams);
+        const result = await store.resolveReviewRequest(id, record, scope);
+        return jsonResult({
+          card: redactClaimToken(result.card),
+          ...(result.entry ? { entry: result.entry } : {}),
+          changed: result.changed,
         });
       },
     },

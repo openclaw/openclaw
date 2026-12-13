@@ -68,6 +68,7 @@ import {
   trimMetadataToBudget,
 } from "./store-normalizers.js";
 import { readCards } from "./store-read.js";
+import { reviewRequestsWrittenInPatch } from "./store-review-requests.js";
 import { reviewWrittenInPatch } from "./store-review.js";
 import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./store-status-write.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
@@ -430,8 +431,12 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       syncExecutionAttemptMetadata(metadata, execution, now),
       // Same non-terminality as in `updateCard`: this trim runs after the guarded
       // `normalizeMetadata` and adds the attempt data, so a create carrying a review must
-      // carry the flag here too or it would shed a comment for the review (R27/A9).
-      { reviewWritten: reviewWrittenInPatch(input.metadata) },
+      // carry the flag here too or it would shed a comment for the review (R27/A9). The
+      // review-request family is guarded the same way.
+      {
+        reviewWritten: reviewWrittenInPatch(input.metadata),
+        reviewRequestsWritten: reviewRequestsWrittenInPatch(input.metadata),
+      },
     );
     const boardId = syncedMetadata.automation?.boardId ?? "default";
     const position = Number.isFinite(normalizedPosition)
@@ -623,6 +628,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const metadataWriteOptions = {
       ...options,
       reviewWritten: reviewWrittenInPatch(effectivePatch.metadata, existing.metadata?.review),
+      reviewRequestsWritten: reviewRequestsWrittenInPatch(
+        effectivePatch.metadata,
+        existing.metadata?.reviewRequests,
+      ),
     };
     // A card-bound turn records which session is editing the card. Reference data
     // only (like the voice board binding): `startedAt` keeps the first turn of an
@@ -659,6 +668,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         // The settle appends a notification and runs its own trim; without the flag that
         // trim is unguarded and would shed a comment for the review in the same write.
         reviewWritten: metadataWriteOptions.reviewWritten,
+        reviewRequestsWritten: metadataWriteOptions.reviewRequestsWritten,
       }));
     }
     const automationPatch: Record<string, unknown> = {};

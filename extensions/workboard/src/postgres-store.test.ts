@@ -14,8 +14,8 @@ import { createWorkboardDatabase } from "./sqlite-store-schema.js";
 import { workboardEngineSchema } from "./store-engine-schema.js";
 import { workboardTestDatabaseInput } from "./test/database-config.js";
 import { openPostgresFixture } from "./test/postgres-fixture.js";
-import { SCHEMA_VERSION } from "./workboard-schema.js";
 import { WORKBOARD_POSTGRES_MIGRATIONS } from "./workboard-postgres-migrations.js";
+import { SCHEMA_VERSION } from "./workboard-schema.js";
 
 const postgresInput = workboardTestDatabaseInput();
 const postgresUrl = postgresInput?.connection;
@@ -346,7 +346,7 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
           `SELECT version::integer FROM ${quoteIdentifier(schema)}.openclaw_schema_meta WHERE store = 'workboard'`,
         )
       ).rows,
-    ).toEqual([{ version: 7 }]);
+    ).toEqual([{ version: SCHEMA_VERSION + 1 }]);
   });
 
   // Migrates a genuine version-5 store (no review column) to the current version.
@@ -382,12 +382,13 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     try {
       // The added column is last, which is where ALTER TABLE ADD COLUMN puts it.
       const columns = await observer.query<{ column_name: string; ordinal_position: number }>(
-        `SELECT column_name, ordinal_position FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workboard_cards' AND column_name IN ('interaction_json', 'review_json') ORDER BY ordinal_position`,
+        `SELECT column_name, ordinal_position FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workboard_cards' AND column_name IN ('interaction_json', 'review_json', 'review_requests_json') ORDER BY ordinal_position`,
         [schema],
       );
       expect(columns.rows).toEqual([
         { column_name: "interaction_json", ordinal_position: 34 },
         { column_name: "review_json", ordinal_position: 35 },
+        { column_name: "review_requests_json", ordinal_position: 36 },
       ]);
       expect(
         (
@@ -395,7 +396,7 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
             `SELECT version::integer AS version FROM ${quoteIdentifier(schema)}.openclaw_schema_meta WHERE store = 'workboard'`,
           )
         ).rows,
-      ).toEqual([{ version: 6 }]);
+      ).toEqual([{ version: SCHEMA_VERSION }]);
     } finally {
       await migrated.close();
     }
@@ -439,13 +440,14 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     try {
       // The migrated catalog matches the generated DDL, which the column position decides.
       const columns = await observer.query<{ column_name: string; ordinal_position: number }>(
-        `SELECT column_name, ordinal_position FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workboard_cards' AND column_name IN ('failure_count', 'interaction_json', 'review_json') ORDER BY ordinal_position`,
+        `SELECT column_name, ordinal_position FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workboard_cards' AND column_name IN ('failure_count', 'interaction_json', 'review_json', 'review_requests_json') ORDER BY ordinal_position`,
         [schema],
       );
       expect(columns.rows).toEqual([
         { column_name: "failure_count", ordinal_position: 33 },
         { column_name: "interaction_json", ordinal_position: 34 },
         { column_name: "review_json", ordinal_position: 35 },
+        { column_name: "review_requests_json", ordinal_position: 36 },
       ]);
       expect(
         (
@@ -464,7 +466,7 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
             `SELECT version::integer AS version FROM ${quoteIdentifier(schema)}.openclaw_schema_meta WHERE store = 'workboard'`,
           )
         ).rows,
-      ).toEqual([{ version: 6 }]);
+      ).toEqual([{ version: SCHEMA_VERSION }]);
     } finally {
       await migrated.close();
     }
