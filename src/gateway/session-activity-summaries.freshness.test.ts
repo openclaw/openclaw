@@ -6,8 +6,10 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.entry.js";
 import { readSessionTranscriptWatermark } from "../config/sessions/session-accessor.sqlite-transcript-watermark.js";
+import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { appendTranscriptEvent } from "../config/sessions/session-accessor.transcript.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import { transcriptMessage } from "../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -79,6 +81,33 @@ afterEach(async () => {
   await service.dispose();
   await testState.cleanup();
   vi.restoreAllMocks();
+});
+
+const append = (entries: ReturnType<typeof transcriptMessage>[]) =>
+  persistSessionTranscriptTurn(scope, { messages: entries, touchSessionEntry: false });
+
+it("counts a delivered answer once and refreshes only for different delivery text", async () => {
+  await messages(5);
+  const deliver = async (id: string, parent: string, content = "Outcome 3") => {
+    await append([
+      transcriptMessage(id, parent, {
+        role: "assistant",
+        provider: "openclaw",
+        model: "delivery-mirror",
+        openclawDeliveryMirror: { kind: "channel-final", sourceAssistantMessageId: "message-3" },
+        content,
+      }),
+    ]);
+    await ensure();
+  };
+  await deliver("copy", "message-4");
+  await deliver("again", "copy");
+  await deliver("changed", "again", "Sent by courier.");
+  const notes = [0, 1, 2, 3, 4].map((i) => `${i % 2 ? "assistant" : "user"}: Outcome ${i}`);
+  expect(complete.mock.calls.map(([request]) => JSON.parse(request.prompt).messages)).toEqual([
+    notes,
+    ["assistant: Sent by courier."],
+  ]);
 });
 
 it("keeps committed recap progress across stale requests and summarizes new activity once", async () => {

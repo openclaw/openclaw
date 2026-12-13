@@ -1,10 +1,24 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import { isAssistantTextContentBlockType } from "../shared/chat-message-content.js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
+import {
+  projectChatDisplayMessage,
+  projectChatDisplayMessages,
+  type ChatDisplayProjectionOptions,
+} from "./chat-display-projection.core.js";
+import { extractProjectedText } from "./chat-display-projection.helpers.js";
+import { readChatHistoryMessageSeq } from "./session-history-tail.js";
+import { projectTranscriptEntryMessage } from "./session-transcript-entry-message.js";
+import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
+type Row = { event: unknown; seq: number };
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
@@ -13,11 +27,13 @@ export function selectActivitySummaryBatch(params: {
   snapshot: Batch["snapshot"];
   watermark: Batch["watermark"];
   isOnActivePath: (entryId: string) => boolean;
+  subagentCoordination?: SubagentCoordinationDisplayResolver;
+  messageById: (id: string) => Row | undefined;
   readPage: (
     start: number,
     count: number,
     includeEarlier?: boolean,
-  ) => Batch["page"] & { hasOversizedMessages?: boolean };
+  ) => { events: Row[]; scannedMessages: number; hasOversizedMessages?: boolean };
 }): Batch {
   const { snapshot, watermark } = params;
   let previous = params.previous;
@@ -40,12 +56,57 @@ export function selectActivitySummaryBatch(params: {
     batchSize = Math.max(1, Math.floor(batchSize / 2));
     page = params.readPage(covered, batchSize);
   }
+  const notes: string[] = [];
+  const display: ChatDisplayProjectionOptions = {
+    includeCommentaryFallbacks: true,
+    subagentCoordination: params.subagentCoordination,
+    resolveCronJobName: () => undefined,
+    maxChars: ACTIVITY_SUMMARY_MAX_BYTES,
+  };
+  const project = ({ event, seq }: Row) => {
+    const message = projectTranscriptEntryMessage(event, seq);
+    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+      const mirror = asOptionalRecord(asOptionalRecord(message)?.openclawDeliveryMirror);
+      const id = mirror?.sourceAssistantMessageId ?? asOptionalRecord(event)?.parentId;
+      const source = typeof id === "string" ? params.messageById(id) : undefined;
+      if (source && source.seq < seq) {
+        const original = projectTranscriptEntryMessage(source.event, source.seq);
+        return projectChatDisplayMessages([original, message], display).find(
+          (entry) => readChatHistoryMessageSeq(entry) === seq,
+        );
+      }
+    }
+    return projectChatDisplayMessage(message, display);
+  };
+  for (const row of page.events) {
+    const message = project(row);
+    if (message?.role !== "user" && message?.role !== "assistant") {
+      continue;
+    }
+    const content = message.content ?? message.text;
+    const cleaned = extractProjectedText(
+      Array.isArray(content)
+        ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
+        : content,
+    )
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (!cleaned) {
+      continue;
+    }
+    const excerpt =
+      cleaned.length <= 800
+        ? cleaned
+        : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
+    notes.push(`${message.role}: ${excerpt}`);
+  }
   return {
     previous,
     snapshot,
     watermark,
     covered,
-    page,
+    page: { ...page, events: page.events.map(({ event }) => ({ event })) },
+    notes,
     omitted: earlierOmission === true || page.hasOversizedMessages === true,
   };
 }
