@@ -291,6 +291,7 @@ it("runs a script copy only with the cloner’s authority across another operato
         await toggle(false);
         await expect(force()).resolves.toMatchObject({ ran: false, reason: "disabled" });
       }
+      await toggle(true);
       config = {
         ...config,
         gateway: {
@@ -299,8 +300,11 @@ it("runs a script copy only with the cloner’s authority across another operato
         },
       };
       setRuntimeConfigSnapshot(config);
-      await toggle(true);
-      // The source is still live here. A different owner cannot take over the cloner's code.
+      const beforeRevokedResume = await cron.readJob(id);
+      await expect(toggle(true)).rejects.toMatchObject({
+        details: { code: "automation-edit-sign-in" },
+      });
+      expect(await cron.readJob(id)).toEqual(beforeRevokedResume);
       await expect(
         rpc(manager, "cron.update", {
           id,

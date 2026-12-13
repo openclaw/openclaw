@@ -44,7 +44,10 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
-import { retainCronControlSource } from "../cron-operator-source.js";
+import {
+  assertCronOperatorSourceCanResume,
+  retainCronControlSource,
+} from "../cron-operator-source.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -762,6 +765,14 @@ export const cronHandlers: GatewayRequestHandlers = {
                 defaultAgentId: context.cron.getDefaultAgentId(),
                 job: nextJob,
               });
+              if (definitionPatch.enabled === true && sealed && keepExecutionSource) {
+                await assertCronOperatorSourceCanResume({
+                  job: lockedJob,
+                  context,
+                  signal,
+                  sourceGuard: updateOptions.commitGuard,
+                });
+              }
               if (updateOptions) {
                 updateOptions.execPolicy = execPolicy;
                 // Approval resumes in the resolver's async context. Keep the

@@ -32,8 +32,7 @@ import {
 } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Re-admit a job's captured parent-conversation source, never a session owner or ambient scheduler. */
-export async function restoreCronOperatorSource(params: {
+type CronOperatorSourceRestoreParams = {
   job: CronStoredJob;
   /** Condition/script runners supply the same current Gateway owner explicitly. */
   context?: GatewayRequestContext;
@@ -44,7 +43,37 @@ export async function restoreCronOperatorSource(params: {
   executionHost?: "gateway";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   sourceGuard?: () => void;
-}) {
+};
+
+/** Re-admit a job's captured parent-conversation source, never a session owner or ambient scheduler. */
+export async function restoreCronOperatorSource(params: CronOperatorSourceRestoreParams) {
+  return restoreCronOperatorSourceForOperation(params, "run");
+}
+
+export async function assertCronOperatorSourceCanResume(
+  params: Pick<CronOperatorSourceRestoreParams, "job" | "context" | "signal" | "sourceGuard">,
+) {
+  try {
+    const operator = await restoreCronOperatorSourceForOperation(
+      { ...params, deliveryAttemptFence: null },
+      "resume",
+    );
+    if (!operator) {
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    }
+    operator.release();
+  } catch (error) {
+    if (error instanceof CronOperatorSourceError) {
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
+    }
+    throw error;
+  }
+}
+
+async function restoreCronOperatorSourceForOperation(
+  params: CronOperatorSourceRestoreParams,
+  operation: "run" | "resume",
+) {
   if (!params.job.operatorSource) {
     if (params.job.requiresOperatorSource) {
       throw new CronOperatorSourceError(
@@ -81,8 +110,7 @@ export async function restoreCronOperatorSource(params: {
       const current: CronStoredJob | undefined = context.cron.getJob(params.job.id);
       if (
         current?.requiresOperatorSource &&
-        (!current.enabled ||
-          current.state.autoDisabled ||
+        ((operation === "run" && (!current.enabled || current.state.autoDisabled)) ||
           !isCronScriptClonerSource(current, source))
       ) {
         throw new Error(
@@ -239,8 +267,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     );
     return {
       ...params.capture,
+      sourceConversation:
+        params.capture.sourceConversation?.sessionKey === params.job.sourceConversation?.sessionKey
+          ? params.capture.sourceConversation
+          : params.job.sourceConversation,
       operatorSource: decodeGatewayOperatorRecoverySource({
-        ...fresh,
+        ...previous.source,
         snapshot: {
           ...fresh.snapshot,
           ...(participationCeiling ? { version: 2, participationCeiling } : {}),
