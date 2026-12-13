@@ -16,6 +16,7 @@ import {
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
+import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
 import type { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
@@ -138,12 +139,19 @@ export function reconcileSessionActivityRead(
   };
 }
 
+export function activityRowIdentity(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
+  const agentId = parseAgentSessionKey(row.key)?.agentId ?? row.agentId?.trim();
+  return JSON.stringify([agentId ? normalizeAgentId(agentId) : null, row.key]);
+}
+
 export function withActiveSessions(
   history: SessionsListResult,
   active: SessionsListResult,
 ): SessionsListResult {
-  const held = new Set(history.sessions.map((row) => row.key));
-  const missing = active.sessions.filter((row) => row.hasActiveRun === true && !held.has(row.key));
+  const held = new Set(history.sessions.map(activityRowIdentity));
+  const missing = active.sessions.filter(
+    (row) => row.hasActiveRun === true && !held.has(activityRowIdentity(row)),
+  );
   return missing.length
     ? { ...history, sessions: [...missing, ...history.sessions].toSorted(compareSessionActivity) }
     : history;

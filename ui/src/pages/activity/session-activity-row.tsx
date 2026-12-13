@@ -42,7 +42,7 @@ import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
 import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
-import { sessionActivityOwner } from "./session-activity.ts";
+import { activityRowIdentity, sessionActivityOwner } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 registerEnglishCatalog(registerSessionOrganizationEnglish);
@@ -201,7 +201,7 @@ export function SessionLinkView(props: {
   });
   return (
     <div
-      ref={[props.elementRef?.(props.row.key)]}
+      ref={[props.elementRef?.(activityRowIdentity(props.row))]}
       class={[
         "activity-feed__session-row",
         {

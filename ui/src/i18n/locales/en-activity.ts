@@ -273,6 +273,7 @@ const enActivity = {
     yesterday: "Yesterday",
     unknownDate: "Unknown date",
     noSessions: "No sessions match these filters.",
+    runningLimit: "Showing {shown} of {total} running sessions.",
     automationGroup: "{count} automation sessions",
     automation: "Automation",
     inspectRun: "Inspect run",

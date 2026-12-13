@@ -6,13 +6,15 @@ import { createSessionActivity } from "./session-activity-owner.ts";
 export function routeRunningReads(
   client: GatewayBrowserClient,
   request: (...args: Parameters<GatewayBrowserClient["request"]>) => Promise<unknown>,
-  running: GatewaySessionRow[] = [],
+  running: GatewaySessionRow[] | (() => Promise<unknown>) = [],
 ) {
   Object.defineProperty(client, "request", {
     configurable: true,
     value: (...args: Parameters<GatewayBrowserClient["request"]>) =>
       (args[1] as { activeOnly?: boolean } | undefined)?.activeOnly === true
-        ? Promise.resolve(sessionActivityListing(running))
+        ? typeof running === "function"
+          ? running()
+          : Promise.resolve(sessionActivityListing(running))
         : request(...args),
   });
 }

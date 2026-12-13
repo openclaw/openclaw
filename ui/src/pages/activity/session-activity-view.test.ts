@@ -105,12 +105,41 @@ describe("session activity semantics", () => {
       filters,
       result: undefined,
       error: message,
+      denied: true,
     });
     expect(text('[role="alert"]')).toBe(message);
     expect(find("[data-activity-identity]")).toBeNull();
     expect(find(".activity-pulse")).toBeNull();
     expect(find("[data-activity-session]")).toBeNull();
     expect(container.textContent).not.toContain("No sessions");
+  });
+
+  it("keeps the admitted profile and its search when a filtered read fails", () => {
+    const filters = { personId: "online", query: "", time: "30d" as const };
+    show({ filters, rows: [row("agent:main:timeline", { id: "online" }, 100)] });
+    expect(find('[data-activity-identity="online"]')).not.toBeNull();
+    show({ filters: { ...filters, query: "release" }, result: undefined, error: "Gateway busy" });
+    expect(find('[data-activity-identity="online"]')).not.toBeNull();
+    expect(find(".activity-profile .sessions-search__input")).not.toBeNull();
+    expect(text('[role="alert"]')).toBe("Gateway busy");
+    show({ filters: { ...filters, personId: "other" }, result: undefined, error: "Gateway busy" });
+    expect(find('[data-activity-identity="online"]')).toBeNull();
+  });
+
+  it("lists agent-owned global sessions separately and notes a truncated running list", () => {
+    const filters = { personId: null, query: "", time: "7d" as const };
+    const running = (agentId: string) =>
+      row("global", { id: "owner" }, Date.now(), {
+        agentId,
+        sessionId: `global-${agentId}`,
+        hasActiveRun: true,
+        label: `Global ${agentId}`,
+      });
+    show({ filters, rows: [running("main"), running("work")], runningLimit: { total: 101 } });
+    expect(all('[data-activity-session="global"]')).toHaveLength(2);
+    expect(text(".activity-feed__day .activity-feed__footer")).toBe(
+      "Showing 2 of 101 running sessions.",
+    );
   });
 
   it("shows the list footer when matching sessions exceed the visible rows", () => {

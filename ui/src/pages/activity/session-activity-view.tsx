@@ -27,6 +27,7 @@ import { PeriodMenu, PersonProfileHeader, PersonUsageBlock, personHue } from "./
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
 import {
+  activityRowIdentity,
   defaultTimeFilter,
   projectSessionActivity,
   type SessionActivityFilters,
@@ -44,6 +45,8 @@ export type SessionActivityViewProps = {
   read?: { promise: Promise<void> };
   loading: boolean;
   retrying: boolean;
+  denied?: boolean;
+  runningLimit?: { total: number };
   error?: string;
   onRetry: () => void;
   onAutomationDayToggle: (dayKey: string) => void;
@@ -67,7 +70,7 @@ function DaySessions(props: {
     grouped() ? props.day.sessions.filter((row) => row.hasAutomation !== true) : props.day.sessions,
   );
   const motion = createKeyedListMotion({
-    ids: () => regular().map((row) => row.key),
+    ids: () => regular().map(activityRowIdentity),
     scope: () => props.scope,
     active: () => true,
     ready: () => Boolean(props.view.result),
@@ -75,7 +78,7 @@ function DaySessions(props: {
   return (
     <div class="activity-feed__sessions" ref={motion.shell}>
       <div ref={motion.content}>
-        <For each={regular()} keyed={(row) => row.key}>
+        <For each={regular()} keyed={activityRowIdentity}>
           {(row) => (
             <SessionLinkView
               row={row()}
@@ -108,7 +111,7 @@ function DaySessions(props: {
               </span>
             </button>
             {props.view.expandedAutomationDays.has(props.day.key) ? (
-              <For each={automation()} keyed={(row) => row.key}>
+              <For each={automation()} keyed={activityRowIdentity}>
                 {(row) => (
                   <SessionLinkView
                     row={row()}
@@ -210,13 +213,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     ) {
       return { scope: query, days: groups() };
     }
-    const rows = new Map(current.sessions.map((row) => [row.key, row]));
+    const rows = new Map(current.sessions.map((row) => [activityRowIdentity(row), row]));
     return {
       scope: query,
       days: previous.days
         .map((day) => ({
           ...day,
-          sessions: day.sessions.flatMap((row) => rows.get(row.key) ?? []),
+          sessions: day.sessions.flatMap((row) => rows.get(activityRowIdentity(row)) ?? []),
         }))
         .filter((day) => day.sessions.length > 0),
     };
@@ -234,7 +237,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   );
   const identity = createMemo<PresenceViewer | null>((previous) => {
     const personId = props.filters.personId;
-    if (!personId || (props.error && !props.result)) {
+    if (!personId || props.denied) {
       return null;
     }
     const known =
@@ -319,6 +322,16 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
                 {t(day().key === "running" ? "activityFeed.running" : "activityFeed.recent")}
               </h3>
               <DaySessions view={props} scope={scope()} day={day()} viewing={viewing()} />
+              <Show when={day().key === "running" && props.runningLimit}>
+                {(limit) => (
+                  <p class="activity-feed__footer" role="status">
+                    {t("activityFeed.runningLimit", {
+                      shown: String(day().sessions.length),
+                      total: String(limit().total),
+                    })}
+                  </p>
+                )}
+              </Show>
             </section>
           )}
         </For>
