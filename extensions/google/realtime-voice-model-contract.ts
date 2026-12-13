@@ -78,6 +78,10 @@ export function endsTurnOnAudioStreamEnd(model: string): boolean {
   return !isGemini38LiveModel(model) && !isGoogleLiveTranslateModel(model);
 }
 
+export function supportsSpeechLanguageCode(model: string): boolean {
+  return isGemini31LiveModel(model);
+}
+
 export function supportsAsyncFunctionCalling(model: string): boolean {
   return !isGemini31LiveModel(model) && !isGoogleLiveTranslateModel(model);
 }
