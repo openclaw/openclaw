@@ -1176,7 +1176,7 @@ it("bounds restored attachments together without a host-bounded seed", async () 
   expect(
     Buffer.byteLength(first.turn.text) + first.turn.attachments.length * IMAGE_BLOCK_TOKENS * 4,
   ).toBeLessThanOrEqual(4_000 * 4);
-  expect(first.turn.text).toContain("FILE_CONTENT_2");
+  expect(first.turn.text).toMatch(/FILE_CONTENT_1[\s\S]*FILE_CONTENT_2/);
   expect(first.turn.text).toContain("Earlier attachment contents omitted");
   expect(first.turn.attachments).toEqual([{ data: "image-2", mediaType: "image/png" }]);
 });
