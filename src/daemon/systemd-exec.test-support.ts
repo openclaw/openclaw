@@ -10,9 +10,25 @@ export function createSystemdExecFixture(
   run: (
     ...args: Parameters<typeof import("./exec-file.js").execFileUtf8>
   ) => Promise<ExecResult | undefined>,
-  version: { useScenarioResponse: boolean },
+  version: { useScenarioResponse: boolean; useLegacyStateResponse?: boolean },
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
+    if (
+      command === "systemctl" &&
+      !version.useLegacyStateResponse &&
+      args.slice(-7).join("\0") ===
+        [
+          "list-units",
+          "--all",
+          "--plain",
+          "--no-legend",
+          "--no-pager",
+          "--full",
+          "clawdbot-gateway.service",
+        ].join("\0")
+    ) {
+      return nativeExit();
+    }
     if (args.includes("Version")) {
       expect(command).toBe("busctl");
       expect(args).toEqual([

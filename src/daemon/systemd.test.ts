@@ -24,7 +24,10 @@ import {
 
 type ExecFileMock = typeof import("./exec-file.js").execFileUtf8;
 const execFileMock = vi.hoisted(() => vi.fn<ExecFileMock>());
-const versionFixture = vi.hoisted(() => ({ useScenarioResponse: false }));
+const versionFixture = vi.hoisted(() => ({
+  useScenarioResponse: false,
+  useLegacyStateResponse: false,
+}));
 const existsSync = vi.hoisted(() => vi.fn<typeof import("node:fs").existsSync>(() => false));
 const systemOwnership = vi.hoisted(() =>
   vi.fn<(unitName: string, timeoutMs?: number) => Promise<void>>(async () => {}),
@@ -364,12 +367,6 @@ let testFixtureId = 0;
 beforeEach(() => {
   vi.restoreAllMocks();
   execFileMock.mockReset();
-  vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockImplementation(
-    async (env, options) =>
-      env.OPENCLAW_SYSTEMD_UNIT === "clawdbot-gateway.service" && options?.requireLoaded
-        ? null
-        : readSystemdServiceExecStartNative(env, options),
-  );
   vi.spyOn(fs, "access").mockImplementation(async (pathname, mode) => {
     if (/^\/(?:etc|usr\/lib|lib)\/systemd\/system\//.test(pathLikeToString(pathname))) {
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
@@ -381,6 +378,7 @@ beforeEach(() => {
   vi.stubEnv("XDG_RUNTIME_DIR", runtime);
   vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", `unix:path=${runtime}/bus`);
   versionFixture.useScenarioResponse = false;
+  versionFixture.useLegacyStateResponse = false;
   existsSync.mockReset();
   existsSync.mockReturnValue(false);
   systemOwnership.mockReset().mockResolvedValue();
@@ -1979,36 +1977,40 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
-  it.each(["absent", "foreign", "gateway"])(
-    "checks the exact legacy manager entry without disk files: %s",
+  it.each(["absent", "quiescent", "not-found-active", "pending-job", "unavailable"])(
+    "checks exact fileless legacy runtime without loading it: %s",
     async (kind) => {
       const env = { HOME: tempDirs.make("openclaw-manager-only-legacy-") };
-      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
-      const inspect = vi
-        .spyOn(systemdServiceFiles, "readSystemdServiceExecStart")
-        .mockResolvedValue(
-          kind === "absent"
-            ? null
-            : {
-                programArguments:
-                  kind === "gateway"
-                    ? ["/usr/bin/clawdbot", "gateway"]
-                    : ["/usr/bin/sleep", "infinity"],
-                sourcePath: unitPath,
-              },
+      versionFixture.useLegacyStateResponse = true;
+      const inspect = vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart");
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (kind === "unavailable") {
+          return failure("Failed to connect to bus");
+        }
+        if (args.includes("list-units")) {
+          return nativeExit(
+            kind === "absent" ? "" : "clawdbot-gateway.service not-found inactive dead fixture\n",
+          );
+        }
+        return nativeExit(
+          kind === "not-found-active"
+            ? "LoadState=not-found\nActiveState=active\nMainPID=123\nJob=\n"
+            : `LoadState=not-found\nActiveState=inactive\nMainPID=0\nJob=${kind === "pending-job" ? "7" : ""}\n`,
         );
+      });
 
       const removal = uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
-      if (kind === "gateway") {
-        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
-      } else {
+      if (kind === "absent" || kind === "quiescent") {
         await expect(removal).resolves.toEqual([]);
+      } else {
+        await expect(removal).rejects.toThrow("retry uninstall before deleting Gateway data");
       }
-      expect(inspect).toHaveBeenCalledWith(
-        { ...env, OPENCLAW_SYSTEMD_UNIT: "clawdbot-gateway.service" },
-        expect.objectContaining({ requireEffective: true, requireLoaded: true }),
-      );
-      expect(execFileMock).not.toHaveBeenCalled();
+      expect(inspect).not.toHaveBeenCalled();
+      expect(
+        execFileMock.mock.calls.some(
+          ([, args]) => args.includes("disable") || args.includes("stop"),
+        ),
+      ).toBe(false);
     },
   );
 

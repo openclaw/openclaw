@@ -190,6 +190,51 @@ function legacySystemdOwnershipError(unitName: string): Error {
   );
 }
 
+async function readLegacySystemdUnitState(env: GatewayServiceEnv, unitName: string) {
+  const loaded = await execSystemctlUser(
+    env,
+    ["show", "--property=LoadState,ActiveState,MainPID,Job", unitName],
+    5000,
+  );
+  if (loaded.termination !== "exit" || loaded.code !== 0) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  return parseKeyValueOutput(loaded.stdout, "=");
+}
+
+function isLegacySystemdRuntimeQuiescent(state: Record<string, string>): boolean {
+  return (
+    (state.activestate === "inactive" || state.activestate === "failed") &&
+    state.mainpid === "0" &&
+    (state.job === "" || state.job === "0")
+  );
+}
+
+async function assertLegacySystemdRuntimeQuiescent(
+  env: GatewayServiceEnv,
+  unitName: string,
+): Promise<void> {
+  const listed = await execSystemctlUser(
+    env,
+    ["list-units", "--all", "--plain", "--no-legend", "--no-pager", "--full", unitName],
+    5000,
+  );
+  const rows = listed.stdout.trim().split(/\r?\n/).filter(Boolean);
+  if (listed.termination !== "exit" || listed.code !== 0) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+  if (rows.length === 0) {
+    return;
+  }
+  if (
+    rows.length !== 1 ||
+    rows[0]!.trimStart().split(/\s+/, 1)[0] !== unitName ||
+    !isLegacySystemdRuntimeQuiescent(await readLegacySystemdUnitState(env, unitName))
+  ) {
+    throw legacySystemdOwnershipError(unitName);
+  }
+}
+
 export async function uninstallLegacySystemdUnits({
   env,
   stdout,
@@ -207,19 +252,16 @@ export async function uninstallLegacySystemdUnits({
   let removedAny = false;
   for (const unit of units) {
     const unitName = `${unit.name}.service`;
-    if (unit.backupOnly && unit.owned) {
-      const loaded = await execSystemctlUser(
-        env,
-        ["show", "--property=LoadState,ActiveState,MainPID,Job", unitName],
-        5000,
-      );
-      const state = parseKeyValueOutput(loaded.stdout, "=");
+    if (unit.backupOnly && !unit.owned) {
+      await assertLegacySystemdRuntimeQuiescent(env, unitName);
+      continue;
+    }
+    if (unit.backupOnly) {
+      const state = await readLegacySystemdUnitState(env, unitName);
       if (
-        loaded.code !== 0 ||
         state.loadstate !== "not-found" ||
         state.activestate !== "inactive" ||
-        state.mainpid !== "0" ||
-        (state.job !== "" && state.job !== "0")
+        !isLegacySystemdRuntimeQuiescent(state)
       ) {
         throw legacySystemdOwnershipError(unitName);
       }
@@ -233,7 +275,6 @@ export async function uninstallLegacySystemdUnits({
       { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
       {
         requireEffective: true,
-        ...(!unit.present ? { requireLoaded: true } : {}),
         systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
       },
     );
@@ -244,6 +285,9 @@ export async function uninstallLegacySystemdUnits({
     if (!unit.owned) {
       if (effectiveOwned || command?.reloadPending) {
         throw legacySystemdOwnershipError(unitName);
+      }
+      if (!command) {
+        await assertLegacySystemdRuntimeQuiescent(env, unitName);
       }
       continue;
     }
