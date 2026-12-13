@@ -98,19 +98,26 @@ function expectNoLoggedToken(token: string) {
 
 const browserUrl =
   "http://127.0.0.1:18789/#bootstrapToken=browser-bootstrap&bootstrapProfile=owner&gatewayUrl=ws%3A%2F%2F127.0.0.1%3A18789";
-const notReady = {
+const stopped = {
   service: {
     label: "synthetic service",
     loaded: false,
     loadState: { status: "not-loaded" },
     loadedText: "loaded",
     notLoadedText: "not loaded",
+  },
+  port: { port: 18789, status: "free", listeners: [], hints: [] },
+  rpc: { ok: false },
+  extraServices: [],
+} satisfies DaemonStatus;
+const notReady = {
+  ...stopped,
+  service: {
+    ...stopped.service,
     command: { programArguments: ["openclaw", "gateway", "run"] },
     runtime: { status: "stopped" },
   },
-  port: { port: 18789, status: "free", listeners: [], hints: [] },
   rpc: { ok: false, error: "connect ECONNREFUSED 127.0.0.1:18789" },
-  extraServices: [],
 } satisfies DaemonStatus;
 const ready = { ...notReady, rpc: { ok: true } };
 
@@ -451,7 +458,6 @@ describe("dashboardCommand --json", () => {
   const fakeToken = ["te", "st"].join("");
   const fakePassword = ["te", "st-password"].join("");
   const gatewayPasswordJsonKey = ["gateway", "Password"].join("");
-  const stopped = { ...notReady, service: { ...notReady.service, command: undefined } };
   const jsonRuntime = { ...runtime, writeJson: vi.fn(), writeStdout: vi.fn() };
 
   const success = {
