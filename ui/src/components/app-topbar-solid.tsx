@@ -25,16 +25,13 @@ type Props = {
   environment: ControlUiEnvironment | null;
   onToggleDrawer: ((trigger: HTMLElement) => void) | undefined;
   onOpenPalette: (() => void) | undefined;
-  /** Phone pages: title in the header, joined action pill, and the shared reconnect notice. */
   floating: boolean;
   navigationLocked?: boolean;
-  /** A settings subpage: the menu button goes up a level instead. */
   onBack: (() => void) | undefined;
   pageTitle: string;
   registerPageActions: ((slot: HTMLElement) => () => void) | undefined;
 };
 
-/** Narrow-viewport header; the desktop sidebar owns navigation. */
 defineSolidBridge<Props>(
   "openclaw-app-topbar",
   (props, host) => {
@@ -49,7 +46,6 @@ defineSolidBridge<Props>(
           "topbar",
           {
             "topbar--floating": props.floating,
-            // Nothing in the drawer or action pill works before the first connection.
             "topbar--navigation-locked": props.floating && props.navigationLocked,
           },
         ]}
@@ -160,7 +156,7 @@ defineSolidBridge<Props>(
             </openclaw-tooltip>
           </div>
         </div>
-        {/* Chat's notice: it floats over the page below the header, and the title stays. */}
+        {}
         <Show when={floatingNotice()}>
           {(status) => (
             <MobileHeaderNotice

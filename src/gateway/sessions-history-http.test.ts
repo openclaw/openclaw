@@ -350,7 +350,6 @@ describe("session history HTTP endpoints", () => {
     const storePath = await createSessionStoreFile();
     await withGatewayHarness(
       async (harness) => {
-        // Exercise the HTTP reader against a malformed hot write after admission.
         const databasePath = expectDefined(
           resolveSqliteTargetFromSessionStorePath(storePath, {
             agentId: AGENT_ID,

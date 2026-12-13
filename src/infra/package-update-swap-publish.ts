@@ -12,7 +12,6 @@ import type { createNpmPackageRootLinkLifecycle } from "./package-update-npm-roo
 import type { createPublicationOwner } from "./package-update-publication-owner.js";
 import { exchangePaths, supportsPathExchange, type PathExchangeResult } from "./path-exchange.js";
 
-/** Whether one atomic exchange can publish this stage: only a directory can take the backup name. */
 export async function canExchangeStagedPackageRoot(stagedRoot: string): Promise<boolean> {
   return (
     supportsPathExchange() &&
@@ -23,15 +22,6 @@ export async function canExchangeStagedPackageRoot(stagedRoot: string): Promise<
   );
 }
 
-/**
- * Publishes a staged package directory with one atomic exchange, so the package
- * path names a complete package at every instant. The candidate first takes the
- * backup name beside the package path; the exchange then leaves both names as
- * the backup and activation moves would, and nothing has to follow it.
- * `unavailable` means the candidate is staged again and the live package is
- * untouched. An updater killed, or refused, before the exchange leaves the
- * candidate under the backup name beside the serving old package.
- */
 async function exchangeStagedPackageRoot(params: {
   stagedRoot: string;
   liveRoot: string;
@@ -45,13 +35,11 @@ async function exchangeStagedPackageRoot(params: {
   try {
     await fs.rename(params.stagedRoot, params.backupRoot);
   } catch (error) {
-    // A stage on another filesystem cannot take the backup name; it has not moved.
     return { status: "unavailable", reason: formatErrorMessage(error) };
   }
   try {
     assertCaller();
   } catch (error) {
-    // Lost ownership stops here without compensation, as it does everywhere else.
     params.warn(
       `The unpublished package was left at ${params.backupRoot}; ${params.liveRoot} is unchanged.`,
     );
@@ -82,12 +70,6 @@ const describePublication = (exchange: PathExchangeResult) =>
     ? `published by an atomic exchange (${exchange.route})`
     : `published by two moves (atomic exchange unavailable: ${exchange.reason})`;
 
-/**
- * Publishes through the publication journal and reports how. Where the journal
- * can exchange, local overrides are captured from the old package at its path
- * before the journal publishes, because an exchange never leaves it at a backup
- * location first; the journal then decides between the exchange and its two moves.
- */
 export async function publishJournaledPackageRoot(params: {
   activation: Pick<
     ReturnType<typeof createPublicationOwner>,
@@ -99,11 +81,9 @@ export async function publishJournaledPackageRoot(params: {
   replayLocalOverrides:
     | ((roots: { backupRoot: string; packageRoot: string }) => Promise<void>)
     | undefined;
-  /** The previous package is retained in the journal's custody. */
   onDisplaced: (previous: PackageIntegrityFingerprint) => void;
 }): Promise<string | null> {
   const { activation } = params;
-  // The same question the journal asks before it tries the exchange.
   const captureFirst = supportsPathExchange();
   const replay = async (previousRoot: string) => {
     activation.assertCurrent();
@@ -129,15 +109,6 @@ export async function publishJournaledPackageRoot(params: {
   return exchange ? describePublication(exchange) : null;
 }
 
-/**
- * Replaces a package root without a publication journal and reports how. With
- * `exchange`, local overrides replay while the old package still serves and one
- * atomic exchange publishes. Otherwise, or when that exchange is unavailable,
- * the old root moves to its backup and the staged one moves into place, which
- * leaves the package path missing between the two moves. The callbacks record
- * each fact at the instant it becomes true, so a throw leaves the caller's
- * rollback state matching the disk.
- */
 export async function publishStagedPackageRoot(params: {
   stagedRoot: string;
   liveRoot: string;
@@ -149,12 +120,9 @@ export async function publishStagedPackageRoot(params: {
   assertCaller: () => void;
   warnings: string[];
   replayLocalOverrides: (() => Promise<void>) | undefined;
-  /** The old root is retained at `backupRoot`. */
   onBackedUp: () => void;
-  /** From here a failure owes restoration of the package root. */
   onRollbackOwed: () => void;
   onPublished: () => void;
-  /** The package path may hold nothing this update can vouch for. */
   onUnpublished: (uncertain: boolean) => void;
 }): Promise<string | null> {
   const { stagedRoot, liveRoot, backupRoot, assertCaller, warnings } = params;
@@ -185,7 +153,6 @@ export async function publishStagedPackageRoot(params: {
         assertCaller,
         warn: (message) => warnings.push(message),
         onPublished: () => {
-          // A published copy owns compensation even if source cleanup is refused.
           params.onBackedUp();
           params.onRollbackOwed();
           assertCaller();

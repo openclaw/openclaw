@@ -93,7 +93,6 @@ export async function resolvePreparedCodexCommandAuthority(
     currentSession?.release();
   };
   try {
-    // Direct checks stay synchronous; entry writes retain the authority's prepared predicates.
     const assertHostCurrent =
       currentSession?.authority.assertLegacyCurrent ?? composeSessionEntryCommitGuards([]);
     resolvedTarget =

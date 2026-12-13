@@ -7,7 +7,6 @@ import {
   normalizeBrowserScreenshot,
 } from "./screenshot.js";
 
-/** Stages a bounded screenshot copy in the sandbox-authorized outbound store. */
 export async function stageBrowserScreenshotForSharing(
   filePath: string,
   maxDimensionPx?: number,

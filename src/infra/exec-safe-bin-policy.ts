@@ -6,12 +6,9 @@ export type SafeBinProfile = {
   minPositional?: number;
   maxPositional?: number;
   allowedValueFlags?: ReadonlySet<string>;
-  // GNU optional-argument long flags: accept only an attached `=value`,
-  // never consume the next argv token.
   allowedOptionalValueFlags?: ReadonlySet<string>;
   allowedBooleanFlags?: ReadonlySet<string>;
   deniedFlags?: ReadonlySet<string>;
-  // Precomputed long-option metadata for GNU abbreviation resolution.
   knownLongFlags?: readonly string[];
   knownLongFlagsSet?: ReadonlySet<string>;
   longFlagPrefixMap?: ReadonlyMap<string, string | null>;
@@ -139,9 +136,6 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
     ],
   },
   grep: {
-    // Keep grep stdin-only: pattern must come from -e/--regexp.
-    // Allowing one positional is ambiguous because -e consumes the pattern and
-    // frees the positional slot for a filename.
     maxPositional: 0,
     allowedValueFlags: [
       "--regexp",
@@ -207,8 +201,6 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
       "-t",
       "-S",
     ],
-    // --compress-program can invoke an external executable and breaks stdin-only guarantees.
-    // --random-source/--temporary-directory/-T are filesystem-dependent and not stdin-only.
     deniedFlags: [
       "--compress-program",
       "--files0-from",
@@ -251,7 +243,6 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
       "-n",
       "-c",
     ],
-    // Follow/retry modes are unbounded and do not belong in auto-approved safe-bin use.
     deniedFlags: ["--follow", "--retry", "-F", "-f"],
   },
   tr: {
@@ -373,7 +364,6 @@ function isPathLikeToken(value: string): boolean {
 }
 
 function isSafeLiteralToken(value: string): boolean {
-  // Safe bins are stdin-only; execution-time expansion is hardened separately.
   return (
     !/[*?[\]]/.test(value) &&
     !/\$(?:[A-Za-z0-9_@*?!$#-]|\{|\(|\[)/.test(value) &&
@@ -448,8 +438,6 @@ export function validateSafeBinArgv(
       if (allowedValueFlags.has(flag)) {
         nextIndex = consumeValue(i, token.inlineValue);
       } else if (allowedOptionalValueFlags.has(flag)) {
-        // Optional-argument flags bind a value only when attached (`--flag=value`);
-        // a separate next token stays an operand and must not be consumed.
         if (token.inlineValue !== undefined && !isSafeLiteralToken(token.inlineValue)) {
           return false;
         }

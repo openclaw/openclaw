@@ -18,7 +18,6 @@ import type {
   PreparedModelCatalogInventory,
 } from "./prepared-model-runtime.types.js";
 
-/** Composes retained discovery with current configured metadata and runtime capabilities. */
 export function createPreparedModelCatalogProjection(params: {
   agentFacts: PreparedModelRuntimeAgentFacts;
   normalizeProvider: (provider: string) => string;
@@ -38,9 +37,6 @@ export function createPreparedModelCatalogProjection(params: {
     const { catalog, discoveryOrigins = [], providers: acquiredProviders } = inventory;
     let sourceCatalog = catalog;
     if (acquiredProviders) {
-      // Retained siblings cannot hide captured rows before this provider is acquired.
-      // Successful empty discovery still owns its chat inventory. Typed-only rows come
-      // from the manifest, never from chat discovery, so acquisition cannot replace them.
       const unacquired = (entries: typeof catalog.entries) =>
         entries.filter(
           (entry) =>
@@ -67,7 +63,6 @@ export function createPreparedModelCatalogProjection(params: {
       configured,
       params.agentFacts.runtimeCapabilityModels,
     );
-    // Retain source-owned rows before projecting native IDs onto their public provider.
     const nativeCatalog = projectClaudeCliNativeCatalog(
       sourceCatalog,
       !(getPreparedModelFullCatalogAuth(catalog)?.credentials ?? params.agentFacts.credentials)
@@ -85,7 +80,6 @@ export function createPreparedModelCatalogProjection(params: {
       new Set(discoveryOrigins.map(({ provider }) => params.normalizeProvider(provider))),
     );
     projected.acceptedDiscoveryOrigins = discoveryOrigins;
-    // Native discovery cannot replace the authentication facts of an API provider.
     const apiProviders = new Set(
       projected.providerOutcomes?.map(({ provider }) => params.normalizeProvider(provider)),
     );
@@ -95,7 +89,6 @@ export function createPreparedModelCatalogProjection(params: {
     if (nativeOutcomes.length) {
       projected.providerOutcomes = [...(projected.providerOutcomes ?? []), ...nativeOutcomes];
     }
-    // Server evidence survives config reload; advisory results belong to this config projection.
     projected.providerOutcomes = projected.providerOutcomes?.map((outcome) => {
       const listing = outcome.status === "ready" ? outcome.modelIdCatalog : undefined;
       if (!listing) {
@@ -135,7 +128,6 @@ export function createPreparedModelCatalogProjection(params: {
     });
     return projected;
   };
-  // Materialization and final identity deduplication resolve provider policies too.
   return (...args: Parameters<typeof project>) =>
     withPluginRuntimeGenerationScope(
       {

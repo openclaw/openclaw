@@ -211,7 +211,6 @@ describe.skipIf(!connection)("PostgreSQL logbook operations", () => {
     const changedNames = ["idx_logbook_cards_keyframe", "idx_logbook_frames_batch"];
     try {
       const before = await indexes();
-      // Genuine v2 has native NOT NULL keys but still gives these nullable keys NULLS FIRST.
       expect(before.find((index) => index.name === "idx_logbook_frames_captured_at")?.options).toBe(
         "0",
       );

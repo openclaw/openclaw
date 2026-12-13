@@ -1,6 +1,5 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
-// Example quoted in the description: a quiet check, one model turn only on a change.
 const TRIGGER_EXAMPLE = `{action:"add",job:{name:"Site watch",schedule:{kind:"every",everyMs:300000},trigger:{script:"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"},payload:{kind:"agentTurn",message:"Tell the user the site check result below."}}}`;
 
 export function buildCronToolDescription(params: {
@@ -10,7 +9,6 @@ export function buildCronToolDescription(params: {
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
   allowCommandJobs?: boolean;
-  /** A Gateway or owner-agent default destination routes announce jobs that name no route. */
   defaultDestinationConfigured?: boolean;
 }): string {
   if (params.selfRemoveOnly) {

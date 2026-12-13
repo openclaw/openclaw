@@ -72,13 +72,10 @@ export function collectWhatsAppStatusIssues(
         addIssue("auth", "Not linked (no WhatsApp Web session).", relink);
       }
 
-      // Preserve the explicit logged-out diagnosis; unstable and unlinked
-      // states can still have a separate runtime problem worth reporting.
       if (healthState === "logged-out") {
         return;
       }
 
-      // Unlinked accounts default to stopped before a socket has ever run.
       if (
         !linked &&
         healthState === "stopped" &&

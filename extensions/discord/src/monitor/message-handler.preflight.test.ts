@@ -391,7 +391,6 @@ describe("preflightDiscordMessage", () => {
     const preflight = expectPreflightResult(result);
     expect(preflight.isDirectMessage).toBe(true);
     expect(preflight.preflightAudioTranscript).toBe("hello openclaw from dm audio");
-    // CDN URLs can expire while queued; preflight must already own the local media.
     expect(saveRemoteMediaMock).toHaveBeenCalledTimes(1);
     expect(preflight.preparedMedia).toEqual([
       {
@@ -1205,7 +1204,6 @@ describe("preflightDiscordMessage", () => {
       expect(result).toBeNull();
       const entries = guildHistories.get(channelId);
       expect(entries).toHaveLength(1);
-      // Image attachments consume the media cap before the trailing sticker.
       expect(entries[0]).toMatchObject({ sender: "Alice", messageId: "history" });
       if (kind !== "image") {
         expect(entries[0].body).toBe(body);

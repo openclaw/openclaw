@@ -62,8 +62,6 @@ export function resolveXaiSpeechResponseFormat(
   target: SpeechSynthesisTarget | undefined,
   configuredFormat?: XaiSpeechResponseFormat,
 ): XaiSpeechResponseFormat {
-  // Voice-note consumers may transcode without raw codec/rate metadata.
-  // Keep streamed output and buffered fallback self-describing.
   return target === "voice-note" ? "mp3" : (configuredFormat ?? "mp3");
 }
 
@@ -189,7 +187,6 @@ export function createXaiSpeechProviderMetadata(
         ...(speed === undefined ? {} : { speed }),
       };
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ providerConfig, cfg }) =>
       Boolean(resolveDirectXaiAudioApiKey(readXaiSpeechProviderConfig(providerConfig).apiKey)) ||
       context.isProviderAuthProfileConfigured({ provider: "xai", cfg }),

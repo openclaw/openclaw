@@ -1,4 +1,3 @@
-// Memory Core tests cover provider-owned non-batch index concurrency.
 import { expect, it } from "vitest";
 import { MemoryManagerEmbeddingOps } from "./manager-embedding-ops.js";
 
