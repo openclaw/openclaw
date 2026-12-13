@@ -644,6 +644,59 @@ describePosix("hosted fork retention transport", () => {
     },
   );
 
+  it("hands off confirmed fork retention when the next maintainer cannot see ruleset bypass actors", () => {
+    const { f, fork, assertNoDeletion } = forkFixture({ delete_branch_on_merge: true });
+    f.bindWorkflow();
+    const { operator } = f.state();
+    const successor = {
+      operator: "another-operator",
+      retentionRulesetPolicies: [{ ...enforced, bypass_actors: undefined }],
+    };
+    configureMerge(f, { ...successor, retentionProtected: true });
+    expect(expectExit(f.retain(), 1).output).toContain(
+      "ruleset enforcement or bypass authority uncertain",
+    );
+    expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+
+    configureMerge(f, { operator, retentionRulesetPolicies: [enforced], comment: "lost" });
+    expectExit(f.retain(), 1);
+    const receipt = f.git(["rev-parse", outcomeRef]);
+    const { retention } = f.record();
+    expect(f.record()).toMatchObject({
+      version: 2,
+      phase: "commenting",
+      landed: f.git(["--git-dir=" + f.remote, "rev-parse", "main"]),
+      retention: {
+        remote: {
+          ref: sourceRef,
+          head: f.head,
+          protection: { kind: "ruleset", ruleset: enforced.id },
+        },
+      },
+    });
+    expect(f.state()).toMatchObject({ pr: { state: "MERGED" }, mutations: 1, posts: 1 });
+
+    configureMerge(f, successor);
+    const remote = "--git-dir=" + fork;
+    f.git([remote, "update-ref", sourceRef, f.base, f.head]);
+    expect(expectExit(f.complete(receipt), 1).output).toContain(
+      "retention repository or branch changed",
+    );
+    expect(f.git(["rev-parse", outcomeRef])).toBe(receipt);
+    assertNoDeletion(f.base);
+
+    f.git([remote, "update-ref", sourceRef, f.head, f.base]);
+    expectExit(f.complete(receipt));
+    expect(f.record().phase).toBe("retained");
+    expect(f.record().retention).toEqual(retention);
+    expect(f.git(["-C", f.worktree, "rev-parse", "HEAD"])).toBe(f.head);
+    expect(f.git(["rev-parse", "pr-123", "pr-123-prep"])).toBe(`${f.head}\n${f.head}`);
+    expect(f.git(["rev-parse", bindingRef])).toBe(retention.binding.oid);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+    assertNoDeletion();
+  });
+
   it.each([
     {
       proof: "a later enforced deletion ruleset",

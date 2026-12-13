@@ -1804,7 +1804,10 @@ merge_retention_complete() {
   local pr="$1" phase expected head body mode=retention-select MERGE_COMPLETION_COMMENT_URL
   phase=$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .phase) || return 1
   expected=$(jq -ce 'select(.phase | IN("merged","commenting","commented","retained")) | .retention' <<< "$MERGE_OUTCOME_RECORD") || return 1
-  if jq -e '.remote.protection.kind == "fork-writer-no-push"' <<< "$expected" >/dev/null; then
+  if jq -e --argjson entry "$MERGE_ENTRY_OBSERVATION" '
+    .remote.protection.kind == "fork-writer-no-push" or
+    (.remote.protection.kind == "ruleset" and $entry.isCrossRepository == true)
+  ' <<< "$expected" >/dev/null; then
     mode=retained-fork
     expected=$(jq -c 'del(.remote.protection)' <<< "$expected") || return 1
   fi
