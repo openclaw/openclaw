@@ -17,10 +17,12 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { markCanonicalSessionValidationPending } from "../../config/sessions/session-canonical-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recordAgentProvenance } from "../../state/agent-provenance.js";
 import {
   listOpenClawRegisteredAgentDatabases,
+  openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -405,6 +407,36 @@ test("sessions.resolve short IDs retain archived child-owner selection", async (
         spawnedBy,
       },
       { ok: true, key: expectedKey, agentId: "main" },
+    );
+  }
+});
+
+test("sessions.resolve reports repair for a quarantined selector instead of missing", async () => {
+  const healthy = "agent:main:resolve-healthy";
+  const broken = "agent:main:resolve-broken";
+  await seedEntry(healthy, { label: "healthy-label" });
+  await seedEntry(broken, { sessionId: "resolve-broken-session", label: "selector-label" });
+  const database = openOpenClawAgentDatabase({
+    agentId: "main",
+    env: { OPENCLAW_STATE_DIR: requireStateDir() },
+  });
+  markCanonicalSessionValidationPending(database, [broken]);
+  database.db
+    .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
+    .run(broken);
+
+  await expectRead(
+    "sessions.resolve",
+    { key: healthy, agentId: "main" },
+    { ok: true, key: healthy, agentId: "main" },
+  );
+  for (const selector of [{ label: "selector-label" }, { sessionId: "resolve-broken-session" }]) {
+    const response = await directSessionReq("sessions.resolve", {
+      ...selector,
+      agentId: "main",
+    }).catch((error: unknown) => ({ threw: String(error) }));
+    expect(JSON.stringify(response)).toContain(
+      "invalid persisted session row requires repair for agent:main:resolve-broken",
     );
   }
 });
