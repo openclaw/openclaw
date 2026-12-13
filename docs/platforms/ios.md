@@ -805,10 +805,10 @@ Direct watchOS node commands:
 
 ## Agent finished alerts
 
-In **Settings**, allow **Notifications**, then turn on **Agent finished**. It is off by default. If your Gateway does not support completion alerts, Settings shows an update notice and keeps your previous choice.
+In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent finished**. It is off by default. If your Gateway does not support completion alerts, Settings shows an update notice and keeps your previous choice.
 After the iPhone registers with the Gateway, a reply to a chat you start on that iPhone can alert you while you are away. The Gateway skips the alert if that device is already showing the chat or no longer has access. Approval alerts are separate.
 
-The alert contains generic text and the identifiers needed to find the conversation, not the prompt, response, or chat name. Tap it to open the chat if it is still available on the connected Gateway. The app does not switch Gateways. If the Gateway has not confirmed a change, tap **Retry** next to **Agent finished**. Turning off Notifications in device settings also revokes completion alerts without registering the iPhone again. If disconnected, reconnect to finish that change. The app keeps your choice for when you turn Notifications back on. After a Gateway restart, reconnect the app to register again.
+The alert contains generic text and the identifiers needed to find the conversation, not the prompt, response, or chat name. Tap it to open the chat if it is still available on the connected Gateway. The app does not switch Gateways. If the Gateway has not confirmed a change, tap **Retry** next to **Agent finished**. Turning off **Allow Notifications** also revokes completion alerts without registering the iPhone again. If disconnected, reconnect to finish that change. The app keeps your choice for when you turn Notifications back on. After a Gateway restart, reconnect the app to register again.
 
 ## Relay-backed push for official builds
 

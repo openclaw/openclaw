@@ -107,12 +107,12 @@ struct NativeNotificationSettingsRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
         } else {
-            VStack(alignment: .listRowSeparatorLeading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
                 Toggle(isOn: self.$agentFinished) {
                     self.completionLabel(unsupported: false)
                 }
                 .tint(OpenClawBrand.switchOn)
-                .disabled(!self.servingEnabled || (!self.agentFinished && !self.canEnableCompletion))
+                .disabled(self.actionTask != nil || !self.servingEnabled || (!self.agentFinished && !self.isOn))
                 .accessibilityIdentifier("NativeSettings.AgentFinished")
                 .onChange(of: self.agentFinished) { _, _ in self.retryCompletion() }
                 if self.appModel.completionConfirmationPending || self.isRetryingCompletion {
@@ -121,7 +121,7 @@ struct NativeNotificationSettingsRow: View {
                             Button("Retry") { self.retryCompletion() }
                                 .font(SettingsType.label)
                                 .buttonStyle(.borderless)
-                                .disabled(self.isRetryingCompletion)
+                                .disabled(self.isRetryingCompletion || self.actionTask != nil)
                                 .accessibilityIdentifier("NativeSettings.AgentFinished.Retry")
                         }
                         Group {
@@ -135,7 +135,6 @@ struct NativeNotificationSettingsRow: View {
                         .font(SettingsType.description)
                         .foregroundStyle(SettingsInk.secondary)
                     }
-                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
                 }
             }
         }
@@ -150,25 +149,14 @@ struct NativeNotificationSettingsRow: View {
     }
 
     private func completionLabel(unsupported: Bool) -> some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Agent finished")
-                    .font(SettingsType.label)
-                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-                if unsupported {
-                    Text("Update your Gateway to get these alerts.")
-                        .font(SettingsType.description)
-                        .foregroundStyle(SettingsInk.secondary)
-                }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Agent finished").font(SettingsType.label)
+            if unsupported {
+                Text("Update your Gateway to get these alerts.")
+                    .font(SettingsType.description)
+                    .foregroundStyle(SettingsInk.secondary)
             }
-        } icon: {
-            NativeSettingsRowIcon(systemName: "checkmark.bubble")
         }
-    }
-
-    private var canEnableCompletion: Bool {
-        guard let authorization, self.enrollmentEnabled else { return false }
-        return SettingsNotificationStatus(authorization).allowsNotifications
     }
 
     private var toggle: some View {
@@ -274,9 +262,8 @@ struct NativeNotificationSettingsRow: View {
                 self.actionTask = nil
                 self.pendingValue = nil
             }
-            _ = await IOSDeviceSettingsActions.setNotificationsEnabled(
-                false,
-                confirmDisclosure: { false },
+            await IOSDeviceSettingsActions.deactivateNotifications(
+                appModel: self.appModel,
                 isCurrent: { !Task.isCancelled && self.isVisible })
             await self.refreshAuthorization()
         }
