@@ -38,6 +38,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
   resultDetails,
+  resultText,
   testing,
 } from "./code-mode.test-support.js";
 import { buildEmbeddedExtensionFactories } from "./embedded-agent-runner/extensions.js";
@@ -535,6 +536,45 @@ describe("Code Mode agent-loop error recovery", () => {
       status: "completed",
       value: { exitCode: 127, length: 40_000, message: "Command not found" },
     });
+  });
+
+  it("reports yielded shell sessions the cell left running after a wait", async ({
+    onTestFinished,
+  }) => {
+    const { state, shell } = await nativeExecFixture("uncollected-yield", onTestFinished);
+    const release = join(state.workspaceDir, "release-uncollected");
+    const command = nodeCommand(`const fs = require("node:fs");
+      const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); } };
+      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+    onTestFinished(() => writeFile(release, "finish"));
+    const harness = createCatalogCodeModeHarness([shell], { modelContextWindowTokens: 4096 });
+    const started = resultDetails(
+      await harness.execute(
+        `const ids = []; for (let i = 0; i < 12; i++) { const r = await exec({ command: ${JSON.stringify(command)}, yieldMs: 10 }); text((r.aggregated || "").slice(0, 100)); ids.push(r.sessionId); } await yield_control(); return ids.length;`,
+      ),
+    );
+    expect(started.status).toBe("waiting");
+    const resumed = await harness.tools[1]!.execute("resume", { runId: started.runId });
+    expect(resultDetails(resumed)).toMatchObject({ status: "completed", value: 12 });
+    const text = resultText(resumed);
+    expect(text).toContain("12 shell session(s) it started are still running");
+    expect(text).toContain("and 9 more (process list shows all)");
+    const named = /still running: (\S+), (\S+), (\S+), and/.exec(text)?.slice(1) ?? [];
+    expect(named).toHaveLength(3);
+    for (const sessionId of named) {
+      expect(getSession(sessionId)?.exited).toBe(false);
+    }
+  });
+
+  it("omits shell sessions that finished before the cell completed", async ({ onTestFinished }) => {
+    const { scopeKey, shell } = await nativeExecFixture("collected-yield", onTestFinished);
+    const command = nodeCommand(`setTimeout(() => process.stdout.write("late"), 200)`);
+    const harness = createCatalogCodeModeHarness([shell, createProcessTool({ scopeKey })]);
+    const details = await harness.complete(
+      `const r = await exec({ command: ${JSON.stringify(command)}, yieldMs: 10 }); let polled = { status: "running" }; for (let i = 0; i < 50 && polled.status === "running"; i++) polled = await process({ action: "poll", sessionId: r.sessionId, timeout: 100 }); return [r.status, polled.status];`,
+    );
+    expect(details).toMatchObject({ status: "completed", value: ["running", "completed"] });
+    expect(details).not.toHaveProperty("warnings");
   });
 
   it("renders a returned exec value and its retained reference as shell text", async ({

@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { codeModeGcAttribution, logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { readToolTurnHandoff, runWithToolTurnHandoffContext } from "./agent-tools.abort.js";
+import { getSession } from "./bash-process-registry.js";
 import {
   codeModeReplayIdForToolCall,
   isCodeModeSwarmAvailable,
@@ -392,6 +393,21 @@ async function resumeCodeModeExecution(
   }
 }
 
+const RUNNING_SHELL_SESSIONS_NAMED = 3;
+
+function runningShellSessionWarning(bridgeDispatch: CodeModeBridgeDispatchState) {
+  const running = [...(bridgeDispatch.yieldedShellSessionIds ?? [])].filter(
+    (sessionId) => getSession(sessionId)?.exited === false,
+  );
+  if (running.length === 0) {
+    return undefined;
+  }
+  const named = running.slice(0, RUNNING_SHELL_SESSIONS_NAMED).join(", ");
+  const more = running.length - RUNNING_SHELL_SESSIONS_NAMED;
+  const rest = more > 0 ? `, and ${more} more (process list shows all)` : "";
+  return `The cell completed, but ${running.length} shell session(s) it started are still running: ${named}${rest}. Their commands may still be producing effects; collect them with process poll/log by sessionId instead of rerunning them.`;
+}
+
 async function settleCodeModeResult(params: CodeModeSettlementContext) {
   let result = params.result;
   const pending = params.pending ?? [];
@@ -550,6 +566,9 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
     result.status === "completed"
       ? await commitCodeModeSessionStore(params.owner.sessionStore)
       : undefined;
+  const shellWarning =
+    result.status === "completed" ? runningShellSessionWarning(params.bridgeDispatch) : undefined;
+  const warnings = [storeWarning, shellWarning].filter((warning) => warning !== undefined);
   const channels = {
     ...(result.status === "completed" ? { value: result.value } : {}),
     ...(result.status === "failed" ? { error: result.error } : {}),
@@ -563,7 +582,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
           bridgeDispatchStarted: params.bridgeDispatch.started,
         }
       : { status: result.status }),
-    ...(storeWarning ? { warnings: [storeWarning] } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
   const delivered = output.takeResult(metadata, channels, networkContent, (source) => {
