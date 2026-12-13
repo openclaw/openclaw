@@ -329,6 +329,58 @@ it("retains a newer non-Bot roster when a later grant query returns an older Bot
   expect(fatal).toEqual([]);
 });
 
+function memberChange(type: "member_removed" | "member_joined", offset: number) {
+  fixture.broadcast(
+    fixture.signRelay({
+      kind: 40099,
+      created_at: skipped.createdAt + offset,
+      content: JSON.stringify({ type, target: fixture.senderPublicKey }),
+      tags: [["h", fixture.roomId]],
+    }),
+  );
+}
+
+async function restoreToReconciliation(bus: Awaited<ReturnType<typeof startBus>>) {
+  const history = fixture.pauseNextRoomHistory();
+  await restoreDirectoryRoom(bus, fixture.roomId);
+  await history.started;
+  const snapshot = fixture.pauseNextMembershipQuery();
+  history.release();
+  await snapshot.started;
+  return snapshot;
+}
+
+it.each(["before", "after"] as const)(
+  "honors a removal first seen in history when the sender rejoins %s restoration",
+  async (rejoin) => {
+    const { roomId, senderPublicKey } = fixture;
+    const bus = await startBus();
+    publishArchive(roomId);
+    await bus.refreshDirectory();
+    fixture.sendMessage("retained before removal", skipped.createdAt + 1);
+    memberChange("member_removed", 2);
+    if (rejoin === "before") {
+      memberChange("member_joined", 3);
+    }
+
+    const snapshot = await restoreToReconciliation(bus);
+    snapshot.release();
+    await bus.refreshDirectory();
+    expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+
+    if (rejoin === "after") {
+      memberChange("member_joined", 3);
+    }
+    publishBotRole(roomId, "bot", skipped.createdAt + 3);
+    await vi.waitFor(() => expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(true), {
+      timeout: 6000,
+    });
+    fixture.sendMessage("after confirmed rejoin", skipped.createdAt + 4);
+    await vi.waitFor(() => expect(messages).toEqual(["after confirmed rejoin"]));
+    expect(fatal).toEqual([]);
+  },
+);
+
 it.each(["before history", "during reconciliation", "after reconciliation"] as const)(
   "keeps a pending removal denied across archive until a confirmed rejoin %s",
   async (phase) => {
@@ -336,15 +388,6 @@ it.each(["before history", "during reconciliation", "after reconciliation"] as c
     const healthy = randomUUID();
     publishBotRole(healthy, "bot", skipped.createdAt);
     const bus = await startBus({ channelIds: [healthy, roomId] });
-    const memberChange = (type: "member_removed" | "member_joined", offset: number) =>
-      fixture.broadcast(
-        fixture.signRelay({
-          kind: 40099,
-          created_at: skipped.createdAt + offset,
-          content: JSON.stringify({ type, target: senderPublicKey }),
-          tags: [["h", roomId]],
-        }),
-      );
     const rejoin = () => {
       memberChange("member_joined", 3);
       publishBotRole(roomId, "bot", skipped.createdAt + 3);
@@ -361,12 +404,7 @@ it.each(["before history", "during reconciliation", "after reconciliation"] as c
       rejoin();
       await restoreDirectoryRoom(bus, roomId);
     } else {
-      const history = fixture.pauseNextRoomHistory();
-      await restoreDirectoryRoom(bus, roomId);
-      await history.started;
-      const snapshot = fixture.pauseNextMembershipQuery();
-      history.release();
-      await snapshot.started;
+      const snapshot = await restoreToReconciliation(bus);
       if (phase === "after reconciliation") {
         snapshot.release();
         await bus.refreshDirectory();

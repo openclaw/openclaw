@@ -264,10 +264,14 @@ export async function createBuzzRoomMembershipTracker(params: {
       return undefined;
     }
     const pending = pendingMemberships.get(channelId) ?? new Map<string, ExpectedMembership>();
+    const present = change.type === "member_joined";
     if (restoring?.historical) {
-      // History can arrive newest first. Only supersede a change still awaiting confirmation.
       const previous = pending.get(change.targetPublicKey);
-      if (!previous || event.created_at <= previous.createdAt) {
+      if (
+        previous &&
+        (event.created_at < previous.createdAt ||
+          (event.created_at === previous.createdAt && present))
+      ) {
         return undefined;
       }
     }
@@ -276,10 +280,9 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     // System events invalidate membership; the relay-signed roster decides the
     // final state. Removals deny immediately, while joins wait for confirmation.
-    const present = change.type === "member_joined";
     pending.set(change.targetPublicKey, { present, createdAt: event.created_at });
     pendingMemberships.set(channelId, pending);
-    if (!present) {
+    if (!present || restoring?.historical) {
       const denied = deniedMembers.get(channelId) ?? new Set<string>();
       denied.add(change.targetPublicKey);
       deniedMembers.set(channelId, denied);
@@ -307,10 +310,10 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const { restoring } = room;
     if (restoring && isBuzzInboundMessageKind(event.kind)) {
+      const pending = pendingMemberships.get(room.channelId)?.get(event.pubkey);
       if (
         deniedMembers.get(room.channelId)?.has(event.pubkey) &&
-        (!restoring.historical ||
-          !pendingMemberships.get(room.channelId)?.get(event.pubkey)?.present)
+        (!restoring.historical || !pending?.present || event.created_at < pending.createdAt)
       ) {
         // A later rejoin must not admit this message through the recovery query.
         rememberEvent(event.id);
