@@ -402,6 +402,32 @@ it("reports a partial chat media delivery for a media-only reply when a later ow
     },
   ));
 
+it("reports a partial chat media delivery when the same image is sent twice and the second ownership write fails", () =>
+  withOpenClawTestState({ label: "talk-consult-media-record-partial-duplicate" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
+    managedRecords.fail = async (params, attach) => {
+      const blocks = params.blocks ?? [];
+      const first = blocks.findIndex((block) => block.type === "image");
+      expect(await attach({ ...params, blocks: blocks.slice(0, first + 1) })).toBe(true);
+      throw new Error("managed media record write failed");
+    };
+
+    const { chatMediaDelivery, displayContent, managedImages } = await runMediaOnlyTalkConsult(
+      state,
+      [{ path: imagePath }, { path: imagePath }],
+    );
+
+    expect(managedImages).toHaveLength(1);
+    const blocks = Array.isArray(displayContent) ? displayContent : [];
+    expect(blocks.map((block) => asOptionalRecord(block)?.type)).toEqual([
+      "image",
+      "attachment_error",
+    ]);
+    expect(chatMediaDelivery).toBe("partial");
+  }));
+
 it("reports a partial chat media delivery when one current-input image cannot be prepared", () =>
   withOpenClawTestState({ label: "talk-consult-media-prepare-partial" }, async (state) => {
     const storedPath = path.join(state.workspaceDir, "chart.png");

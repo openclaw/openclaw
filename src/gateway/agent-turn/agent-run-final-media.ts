@@ -12,7 +12,6 @@ import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-par
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
-import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -191,29 +190,41 @@ export async function finalizeAgentRunMedia(
         }
         return;
       }
-      const { persistedAssistantContent: content, mediaBySource } =
-        await prepareWebchatReplyMediaForDisplay({
-          scope: prepared,
-          storePath: scope.storePath,
-          inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
-          abortSignal: params.abortSignal,
-          includeSensitiveMedia: false,
-          includeSensitiveDisplay: false,
-        });
+      const {
+        persistedAssistantContent: content,
+        mediaBySource,
+        mediaByInput,
+      } = await prepareWebchatReplyMediaForDisplay({
+        scope: prepared,
+        storePath: scope.storePath,
+        inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
+        abortSignal: params.abortSignal,
+        includeSensitiveMedia: false,
+        includeSensitiveDisplay: false,
+      });
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");
       }
-      const currentInputMedia = uncommitted
-        .filter(answersCurrentInput)
-        .flatMap((entry) => entry.parts.mediaUrls);
       const reportCurrentInputDelivery = (withheld?: ReadonlySet<AssistantDisplayContentBlock>) => {
-        const delivered = currentInputMedia.filter((url) =>
-          mediaBySource
-            ?.get(normalizeMediaReferenceForComparison(url))
-            ?.some((block) => isManagedMediaBlock(block) && !withheld?.has(block)),
-        ).length;
-        if (committedMedia || delivered > 0) {
-          reportDelivery(delivered === currentInputMedia.length ? "complete" : "partial");
+        const currentInputMedia = uncommitted.flatMap((entry, index) => {
+          if (!answersCurrentInput(entry) || entry.parts.mediaUrls.length === 0) {
+            return [];
+          }
+          const blocks = mediaByInput[index] ?? [];
+          const delivered = blocks.filter(
+            (block) => isManagedMediaBlock(block) && !withheld?.has(block),
+          ).length;
+          return [
+            {
+              delivered,
+              complete: delivered === blocks.length && delivered >= entry.parts.mediaUrls.length,
+            },
+          ];
+        });
+        if (committedMedia || currentInputMedia.some(({ delivered }) => delivered > 0)) {
+          reportDelivery(
+            currentInputMedia.every(({ complete }) => complete) ? "complete" : "partial",
+          );
         }
       };
       let retained = false;
