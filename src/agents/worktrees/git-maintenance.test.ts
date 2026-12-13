@@ -13,6 +13,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../sandbox/shared.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
@@ -265,6 +266,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             workspaceAccess: "rw" as const,
             workspaceRoot: retainedRoot,
             docker: { binds: [`${retainedRoot}:/source:rw`] },
+            ssh: { workspaceRoot: "relative/inactive" },
           },
         },
         fresh: {
@@ -308,6 +310,7 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             backend: "ssh",
             workspaceAccess: "rw" as const,
             docker: { binds: [`${remoteRoot}:/source:rw`] },
+            ssh: { workspaceRoot: "relative/remote" },
           },
         },
       },
@@ -352,6 +355,9 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
     await Promise.all(Object.entries(repos).map(async ([name, repo]) => [name, await packs(repo)])),
   );
 
+  expect(() => resolveSandboxConfigForAgent(config, "remote")).toThrow(
+    "Sandbox SSH workspaceRoot must be an absolute POSIX path",
+  );
   const automatic = new WorktreeGcProgress();
   await createWorktreeGitMaintenance(env, () => config)({ automatic: true, progress: automatic });
 

@@ -28,7 +28,7 @@ async function sandboxHostLayouts(
 }> {
   const [
     { listAgentIds, resolveAgentWorkspaceDir },
-    { isLocalSandboxWorkspaceBackend, resolveSandboxConfigForAgent },
+    { isLocalSandboxWorkspaceBackend, resolveSandboxWorkspaceMountConfigForAgent },
     { resolveSandboxFsMount },
     { isSandboxRuntimeWorkspaceSlug, resolveSandboxWorkspaceLayoutPaths },
     { resolveSandboxMountSelection, resolveSandboxTmpfsMounts, resolveWorkspaceSkillMountTargets },
@@ -40,10 +40,12 @@ async function sandboxHostLayouts(
     import("../sandbox/workspace-mounts.js"),
   ]);
   const layouts: SandboxHostLayout[] = [];
-  const agentIds = listAgentIds(cfg);
+  const agents = listAgentIds(cfg).map((agentId) => ({
+    agentId,
+    sandbox: resolveSandboxWorkspaceMountConfigForAgent(cfg, agentId),
+  }));
   const agentScopedWorkspaceOwners = new Map<string, string>();
-  for (const agentId of agentIds) {
-    const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
+  for (const { agentId, sandbox } of agents) {
     if (sandbox.scope !== "agent") {
       continue;
     }
@@ -56,8 +58,7 @@ async function sandboxHostLayouts(
     });
     agentScopedWorkspaceOwners.set(sandboxWorkspaceDir, agentId);
   }
-  for (const agentId of agentIds) {
-    const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
+  for (const { agentId, sandbox } of agents) {
     if (sandbox.mode === "off" || !isLocalSandboxWorkspaceBackend(sandbox.backend)) {
       continue;
     }

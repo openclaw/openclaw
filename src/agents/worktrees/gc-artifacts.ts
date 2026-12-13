@@ -127,6 +127,12 @@ export async function collectRetiredWorktreeArtifacts({
     orphanFailures.clear();
   }
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
+  const retiringRepositories = new Set(expired.map((record) => record.repoRoot));
+  for (const record of records) {
+    if (!expired.includes(record)) {
+      retiringRepositories.delete(record.repoRoot);
+    }
+  }
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
     try {
@@ -136,6 +142,7 @@ export async function collectRetiredWorktreeArtifacts({
       if (
         automatic &&
         getConfig &&
+        !retiringRepositories.has(repoRoot) &&
         (await isSandboxWritableWorktreeSource({ repoRoot }, getConfig(), env))
       ) {
         continue;

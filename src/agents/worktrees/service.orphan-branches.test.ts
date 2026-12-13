@@ -115,8 +115,10 @@ describe("managed orphan branch cleanup", () => {
     ]);
   });
 
-  it("skips automatic branch inventory but retires expired snapshots in a source a sandbox can write", async () => {
-    await materialize("attached");
+  const expiredSnapshotWithStrayBranch = async (retainAttached: boolean) => {
+    if (retainAttached) {
+      await materialize("attached");
+    }
     const recoveryRefs = () => git(repo, "for-each-ref", "--format=%(refname)", "refs/openclaw/");
     const baseline = await recoveryRefs();
     const expired = await materialize("expired");
@@ -144,6 +146,12 @@ describe("managed orphan branch cleanup", () => {
         ([cwd, args]) =>
           path.resolve(cwd) === path.resolve(repo) && args.includes("refs/heads/openclaw/"),
       );
+    return { recoveryRefs, baseline, writable, inventoried };
+  };
+
+  it("skips automatic branch inventory but retires expired snapshots in a source a sandbox can write", async () => {
+    const { recoveryRefs, baseline, writable, inventoried } =
+      await expiredSnapshotWithStrayBranch(true);
 
     expect((await writable.gc({ automatic: true })).snapshotsPruned).toBe(1);
     expect(await recoveryRefs()).toBe(baseline);
@@ -151,6 +159,16 @@ describe("managed orphan branch cleanup", () => {
     expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("openclaw/orphan");
 
     await writable.gc();
+    expect(inventoried()).toBe(true);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
+  });
+
+  it("cleans stray branches before retiring the last expired record of a source a sandbox can write", async () => {
+    const { recoveryRefs, baseline, writable, inventoried } =
+      await expiredSnapshotWithStrayBranch(false);
+
+    expect((await writable.gc({ automatic: true })).snapshotsPruned).toBe(1);
+    expect(await recoveryRefs()).toBe(baseline);
     expect(inventoried()).toBe(true);
     expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
   });
