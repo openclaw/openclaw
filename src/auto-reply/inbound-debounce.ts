@@ -45,7 +45,6 @@ type InboundDebounceAdmissionLifecycleInput = {
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
-  updateMetadata?: (metadata: unknown) => Promise<boolean>;
   onAdoptionFinalizing?: () => void;
   onFailed?: (error: unknown) => void | Promise<void>;
   onAbandoned?: () => void | Promise<void>;
@@ -59,7 +58,6 @@ type InboundDebounceAdmissionLifecycle = {
   onDeferred: () => boolean | void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
-  updateMetadata?: (metadata: unknown) => Promise<boolean>;
   onAdoptionFinalizing: () => void;
   onFailed?: (error: unknown) => Promise<void>;
   onAbandoned: () => Promise<void>;
@@ -96,7 +94,6 @@ function createInboundDebounceFlush(params: {
     },
     onDeferredHeartbeat: () => source?.onDeferredHeartbeat?.(),
     deferredHeartbeatIntervalMs: source?.deferredHeartbeatIntervalMs,
-    updateMetadata: source?.updateMetadata,
     onAdoptionFinalizing: () => source?.onAdoptionFinalizing?.(),
     onFailed: source?.onFailed
       ? async (error) => {

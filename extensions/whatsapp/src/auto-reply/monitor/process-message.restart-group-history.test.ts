@@ -3,14 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
 import {
   buildNotifyMessageUpsert,
-  DEFAULT_ACCOUNT_ID,
   installWebMonitorInboxUnitTestHooks,
   mockLoadConfig,
   startInboxMonitor,
@@ -53,302 +54,13 @@ type Dispatch = NonNullable<
 >;
 type Monitor = Awaited<ReturnType<typeof startMonitor>>;
 type Recovered = { body: string; history?: string[] };
-type DurablePendingRecord = Awaited<ReturnType<WhatsAppDurableInboundQueue["listPending"]>>[number];
-type DurableClaimRecord = Awaited<ReturnType<WhatsAppDurableInboundQueue["listClaims"]>>[number];
-type DurableFailedRecord = Awaited<
-  ReturnType<NonNullable<WhatsAppDurableInboundQueue["listFailed"]>>
->[number];
 
-type StoredRow =
-  | ({ status: "pending" } & DurablePendingRecord)
-  | ({ status: "claimed" } & DurableClaimRecord)
-  | { status: "completed"; id: string; completedAt: number; metadata?: unknown }
-  | ({ status: "failed" } & DurableFailedRecord);
-
-function createTestDurableInboundQueue(
-  accountId = DEFAULT_ACCOUNT_ID,
-): WhatsAppDurableInboundQueue {
-  const scope = {
+function createTestDurableInboundQueue(): WhatsAppDurableInboundQueue {
+  return createChannelIngressQueueForTests({
     channelId: "whatsapp",
-    accountId,
-    queueName: JSON.stringify(["whatsapp", accountId]),
-  };
-  const rows = new Map<string, StoredRow>();
-  const toPending = ({
-    status: _status,
-    ...row
-  }: Extract<StoredRow, { status: "pending" }>): DurablePendingRecord => structuredClone(row);
-  const toClaim = ({
-    status: _status,
-    ...row
-  }: Extract<StoredRow, { status: "claimed" }>): DurableClaimRecord => structuredClone(row);
-  const compareRows = (
-    left: { id: string; receivedAt: number },
-    right: { id: string; receivedAt: number },
-    orderBy?: "received" | "id",
-  ) =>
-    (orderBy === "id" ? 0 : left.receivedAt - right.receivedAt) || left.id.localeCompare(right.id);
-  const normalizeLimit = (limit?: number | "all") =>
-    limit === "all" ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.floor(limit ?? 100));
-  const isOwnedClaim = (
-    row: StoredRow | undefined,
-    claim: { id: string; claim: { token: string } },
-  ): row is Extract<StoredRow, { status: "claimed" }> =>
-    row?.status === "claimed" && row.claim.token === claim.claim.token;
-  const matchesTarget = (
-    row: StoredRow | undefined,
-    idOrClaim: string | { id: string; claim: { token: string } },
-  ): row is Extract<StoredRow, { status: "pending" | "claimed" }> =>
-    typeof idOrClaim === "string" ? row?.status === "pending" : isOwnedClaim(row, idOrClaim);
-
-  const queue: WhatsAppDurableInboundQueue = {
-    async enqueue(id, payload, options) {
-      const now = Date.now();
-      const existing = rows.get(id);
-      if (existing) {
-        if (existing.status === "completed") {
-          return {
-            kind: "completed",
-            duplicate: true,
-            record: structuredClone({
-              ...scope,
-              id,
-              completedAt: existing.completedAt,
-              ...(existing.metadata === undefined ? {} : { metadata: existing.metadata }),
-            }),
-          };
-        }
-        if (existing.status === "failed") {
-          return {
-            kind: "failed",
-            duplicate: true,
-            record: {
-              ...scope,
-              id,
-              failedAt: existing.failedAt,
-              reason: existing.reason,
-              ...(existing.message === undefined ? {} : { message: existing.message }),
-            },
-          };
-        }
-        return existing.status === "claimed"
-          ? { kind: "claimed", duplicate: true, record: toClaim(existing) }
-          : { kind: "pending", duplicate: true, record: toPending(existing) };
-      }
-      const record: DurablePendingRecord = structuredClone({
-        ...scope,
-        id,
-        payload,
-        ...(options?.metadata === undefined ? {} : { metadata: options.metadata }),
-        receivedAt: options?.receivedAt ?? now,
-        updatedAt: now,
-        ...(options?.laneKey === undefined ? {} : { laneKey: options.laneKey }),
-        attempts: 0,
-      });
-      rows.set(id, { status: "pending", ...record });
-      return { kind: "accepted", duplicate: false, record: structuredClone(record) };
-    },
-    async listPending(options) {
-      return [...rows.values()]
-        .filter((row): row is Extract<StoredRow, { status: "pending" }> => row.status === "pending")
-        .toSorted((left, right) => compareRows(left, right, options?.orderBy))
-        .slice(0, normalizeLimit(options?.limit))
-        .map(toPending);
-    },
-    async listClaims() {
-      return [...rows.values()]
-        .filter((row): row is Extract<StoredRow, { status: "claimed" }> => row.status === "claimed")
-        .toSorted(
-          (left, right) =>
-            left.claim.claimedAt - right.claim.claimedAt ||
-            left.receivedAt - right.receivedAt ||
-            left.id.localeCompare(right.id),
-        )
-        .map(toClaim);
-    },
-    async listFailed(options) {
-      return [...rows.values()]
-        .filter((row): row is Extract<StoredRow, { status: "failed" }> => row.status === "failed")
-        .toSorted(
-          (left, right) => left.failedAt - right.failedAt || left.id.localeCompare(right.id),
-        )
-        .slice(0, normalizeLimit(options?.limit))
-        .map(({ status: _status, ...row }) => structuredClone(row));
-    },
-    async claim(id, options) {
-      const row = rows.get(id);
-      if (row?.status !== "pending") {
-        return null;
-      }
-      const claimedAt = Date.now();
-      const { status: _status, ...base } = row;
-      const claimed: DurableClaimRecord = {
-        ...base,
-        ...(options?.laneKey ? { laneKey: options.laneKey } : {}),
-        updatedAt: claimedAt,
-        claim: {
-          token: randomUUID(),
-          ownerId: options?.ownerId?.trim() || `${process.pid}`,
-          claimedAt,
-        },
-      };
-      rows.set(id, { status: "claimed", ...claimed });
-      return structuredClone(claimed);
-    },
-    async claimNext(options) {
-      if (options?.staleMs !== undefined) {
-        await queue.recoverStaleClaims({ staleMs: options.staleMs });
-      }
-      const allowedIds = options?.candidateIds ? new Set(options.candidateIds) : undefined;
-      const blocked = new Set<string>(options?.blockedLaneKeys ?? []);
-      for (const row of rows.values()) {
-        if (row.status === "claimed" && (!allowedIds || allowedIds.has(row.id))) {
-          const lane = row.laneKey ?? options?.deriveLaneKey?.(toClaim(row));
-          if (lane) {
-            blocked.add(lane);
-          }
-        }
-      }
-      const pending = await queue.listPending({
-        limit: options?.scanLimit ?? "all",
-        orderBy: options?.orderBy,
-      });
-      for (const row of pending) {
-        if (allowedIds && !allowedIds.has(row.id)) {
-          continue;
-        }
-        const lane = row.laneKey ?? options?.deriveLaneKey?.(row);
-        if (!lane || !blocked.has(lane)) {
-          return await queue.claim(row.id, { ownerId: options?.ownerId, laneKey: lane });
-        }
-      }
-      return null;
-    },
-    async refreshClaim(claim, options) {
-      const row = rows.get(claim.id);
-      if (!isOwnedClaim(row, claim)) {
-        return false;
-      }
-      const refreshedAt = options?.refreshedAt ?? Date.now();
-      row.claim = { ...row.claim, claimedAt: refreshedAt };
-      row.updatedAt = refreshedAt;
-      return true;
-    },
-    async updateMetadata(claim, options) {
-      const row = rows.get(claim.id);
-      if (!isOwnedClaim(row, claim)) {
-        return false;
-      }
-      if (options.metadata === undefined) {
-        delete row.metadata;
-      } else {
-        row.metadata = structuredClone(options.metadata);
-      }
-      row.updatedAt = options.updatedAt ?? Date.now();
-      return true;
-    },
-    async complete(idOrClaim, options) {
-      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
-      const row = rows.get(id);
-      if (!matchesTarget(row, idOrClaim) && !(typeof idOrClaim === "string" && !row)) {
-        return false;
-      }
-      rows.set(id, {
-        status: "completed",
-        id,
-        completedAt: options?.completedAt ?? Date.now(),
-        ...(options?.metadata === undefined ? {} : { metadata: structuredClone(options.metadata) }),
-      });
-      return true;
-    },
-    async release(idOrClaim, options) {
-      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
-      const row = rows.get(id);
-      if (!matchesTarget(row, idOrClaim)) {
-        return false;
-      }
-      const releasedAt = options?.releasedAt ?? Date.now();
-      const {
-        status: _status,
-        claim: _claim,
-        ...base
-      } = row.status === "claimed" ? row : { ...row, claim: undefined };
-      rows.set(id, {
-        status: "pending",
-        ...base,
-        ...(options?.recordAttempt === false
-          ? {}
-          : { attempts: base.attempts + 1, lastAttemptAt: releasedAt }),
-        ...(options?.lastError === undefined ? {} : { lastError: options.lastError }),
-        updatedAt: releasedAt,
-      });
-      return true;
-    },
-    async fail(idOrClaim, options) {
-      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
-      const row = rows.get(id);
-      if (!matchesTarget(row, idOrClaim)) {
-        return false;
-      }
-      const failedAt = options.failedAt ?? Date.now();
-      const {
-        status: _status,
-        claim: _claim,
-        lastError: _lastError,
-        ...base
-      } = row.status === "claimed" ? row : { ...row, claim: undefined };
-      rows.set(id, {
-        status: "failed",
-        ...base,
-        ...(options.clearMetadata ? { metadata: undefined } : {}),
-        failedAt,
-        reason: options.reason,
-        ...(options.message === undefined ? {} : { message: options.message }),
-        updatedAt: failedAt,
-      });
-      return true;
-    },
-    async delete(idOrClaim) {
-      const id = typeof idOrClaim === "string" ? idOrClaim : idOrClaim.id;
-      const row = rows.get(id);
-      const ok =
-        typeof idOrClaim !== "string" && "claim" in idOrClaim
-          ? isOwnedClaim(row, idOrClaim)
-          : row?.status === "pending";
-      return ok ? rows.delete(id) : false;
-    },
-    async recoverStaleClaims(options) {
-      const current = options?.now ?? Date.now();
-      const cutoff = current - Math.max(0, Math.floor(options?.staleMs ?? 0));
-      const candidates = [...rows.values()].filter(
-        (row): row is Extract<StoredRow, { status: "claimed" }> =>
-          row.status === "claimed" && row.claim.claimedAt <= cutoff,
-      );
-      let recovered = 0;
-      for (const candidate of candidates) {
-        const snapshotToken = candidate.claim.token;
-        if (options?.shouldRecover && !(await options.shouldRecover(toClaim(candidate)))) {
-          continue;
-        }
-        const live = rows.get(candidate.id);
-        if (
-          live?.status !== "claimed" ||
-          live.claim.token !== snapshotToken ||
-          live.claim.claimedAt > cutoff
-        ) {
-          continue;
-        }
-        const { status: _status, claim: _claim, ...base } = live;
-        rows.set(candidate.id, { status: "pending", ...base, updatedAt: current });
-        recovered += 1;
-      }
-      return recovered;
-    },
-    async prune() {
-      return 0;
-    },
-  };
-  return queue;
+    accountId: randomUUID(),
+    stateDir: tempStateDir!,
+  });
 }
 
 let connectionCount = 0;
@@ -503,12 +215,6 @@ async function restartAndRecover(
   } = {},
 ) {
   const pending = await queue.listPending({ limit: "all" });
-  for (const row of pending) {
-    const claimed = await queue.claim(row.id);
-    if (claimed) {
-      await queue.release(claimed, { recordAttempt: false });
-    }
-  }
   const recovered: Recovered[] = [];
   const monitor = await startMonitor(
     cfg,
@@ -696,9 +402,31 @@ describe("WhatsApp queued followup group context across restart", () => {
       await first.listener.close();
     }
 
+    const clear = queue.updateMetadata!.bind(queue);
+    let rejectClear = true;
+    queue.updateMetadata = async (claim, options) => {
+      if (!options.metadata && rejectClear) {
+        rejectClear = false;
+        throw new Error("transient checkpoint clear failure");
+      }
+      return clear(claim, options);
+    };
+    const regrouped: Array<string[] | undefined> = [];
+    const second = await startMonitor(cfg, queue, deferTurns(regrouped), { debounceMs: 60 });
+    try {
+      await vi.waitFor(
+        () => expect(regrouped).toEqual([["Delivery: Thursday", "Gate code: 4821"]]),
+        { timeout: 5_000 },
+      );
+      await waitForInboundWorkDrained();
+    } finally {
+      await second.listener.close();
+    }
+    expect(rejectClear).toBe(false);
     const { pending, recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 60 });
-
     expect(pending).toHaveLength(2);
+    expect(pending[0]?.metadata?.admittedGroupHistory).toHaveLength(2);
+    expect(pending[1]?.metadata).toBeUndefined();
     expect(recovered.map((entry) => entry.history)).toEqual([
       ["Delivery: Thursday", "Gate code: 4821"],
     ]);
@@ -718,7 +446,7 @@ describe("WhatsApp queued followup group context across restart", () => {
         timeout: 5_000,
       });
       if (questionCount === 2) {
-        sendQuestion(first, "msg-replay-sibling", "@123 Where is delivery?", 1_700_000_046);
+        sendQuestion(first, "msg-replay-sibling", "@123 Where is delivery?", 1_700_000_044);
         await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(2), {
           timeout: 5_000,
         });
@@ -726,7 +454,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       sendQuietEdit(first, "msg-replay-note", SENDER_JID);
       await waitForInboundWorkDrained();
       expect(seen).toEqual([["Delivery: Friday"]]);
-      expect(await queue.listClaims()).toHaveLength(questionCount + 1);
+      expect(await queue.listClaims()).toHaveLength(questionCount);
       sendQuietEdit(first, "msg-replay-note", SENDER_JID, "Saturday");
       await waitForInboundWorkDrained();
     } finally {
@@ -734,20 +462,22 @@ describe("WhatsApp queued followup group context across restart", () => {
     }
 
     const pending = await queue.listPending({ limit: "all" });
-    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.[0]?.body)).toEqual(
-      Array.from({ length: questionCount + 1 }, () => "Delivery: Saturday"),
-    );
+    expect(pending).toHaveLength(questionCount);
+    expect(pending[0]?.metadata?.admittedGroupHistory?.map((row) => row.body)).toEqual([
+      "Delivery: Saturday",
+    ]);
+    expect(pending.slice(1).every((row) => row.metadata === undefined)).toBe(true);
     return { cfg, queue, firstQuestion: pending[0]! };
   }
 
-  it("keeps the latest correction when an earlier quiet edit replays with the question", async () => {
+  it("settles the buffered correction once the deferred question saves it", async () => {
     const { cfg, queue } = await deferQuestionsWithTwoEdits();
     const { recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 500 });
     expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
   });
 
-  it("keeps the latest correction when the old edit replays separately after another deferral", async () => {
+  it("keeps the latest correction through a second deferral without the original edit", async () => {
     const { cfg, queue } = await deferQuestionsWithTwoEdits();
     const seen: Array<string[] | undefined> = [];
     const second = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 0 });
@@ -765,7 +495,7 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
   });
 
-  it("keeps Saturday when only the second question defers with the old quiet edit", async () => {
+  it("keeps one corrected copy on the first receipt despite reversed message timestamps", async () => {
     const { cfg, queue, firstQuestion } = await deferQuestionsWithTwoEdits(2);
     const firstSaved = Promise.withResolvers<void>();
     const seen: Array<string[] | undefined> = [];
@@ -1023,9 +753,10 @@ describe("WhatsApp queued followup group context across restart", () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
     const update = queue.updateMetadata!.bind(queue);
-    const rejectOnce = new Set(["save", "clear"]);
+    let rejectSave = true;
     queue.updateMetadata = async (claim, options) => {
-      if (rejectOnce.delete(options.metadata ? "save" : "clear")) {
+      if (rejectSave && options.metadata) {
+        rejectSave = false;
         throw new Error("transient checkpoint write failure");
       }
       return update(claim, options);
@@ -1059,7 +790,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       await second.listener.close();
     }
 
-    expect(rejectOnce.size).toBe(0);
+    expect(rejectSave).toBe(false);
     expect(replayed).toEqual([["Delivery: Thursday"], undefined]);
     const { recovered } = await restartAndRecover(cfg, queue, 1);
     expect(recovered[0]?.body).toContain("@123 Second question?");
@@ -1069,7 +800,7 @@ describe("WhatsApp queued followup group context across restart", () => {
   it("checkpoints carried history transferred via onCarried across restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
-    const carriedEntries: unknown[] = [];
+    const carriedEntries: HistoryEntry[] = [];
     let deferredCount = 0;
     let triggerCarry: (() => void | Promise<unknown>) | undefined;
     const first = await startMonitor(cfg, queue, async ({ ctx, replyOptions }) => {
@@ -1080,12 +811,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       });
       const pendingHistory = replyOptions?.pendingGroupHistory;
       if (deferredCount === 0) {
-        for (const entry of ctx.InboundHistory ?? []) {
-          const source = pendingHistory?.entries?.get(entry);
-          if (source) {
-            carriedEntries.push(source);
-          }
-        }
+        carriedEntries.push(...(ctx.InboundHistory ?? []));
       } else {
         triggerCarry = () => pendingHistory?.onCarried?.(carriedEntries);
       }
@@ -1181,7 +907,7 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it("preserves independent checkpoint identities when replay regroups across batches", async () => {
+  it("keeps each batch history on its first receipt when replay regroups across batches", async () => {
     const cfg = makeGroupConfig();
     const queueA = createTestDurableInboundQueue();
     const seenA: Array<string[] | undefined> = [];
@@ -1212,6 +938,8 @@ describe("WhatsApp queued followup group context across restart", () => {
     const [rowA1, rowA2] = await queueA.listPending({ limit: "all" });
     const [rowB1, rowB2] = await queueB.listPending({ limit: "all" });
     expect(rowA1 && rowA2 && rowB1 && rowB2).toBeTruthy();
+    expect(rowA2?.metadata).toBeUndefined();
+    expect(rowB2?.metadata).toBeUndefined();
 
     const sharedHistories = new Map();
     const stage1Queue = createTestDurableInboundQueue();
@@ -1300,7 +1028,7 @@ describe("WhatsApp queued followup group context across restart", () => {
   it("clears recovery-only group history metadata when a deferred turn is dropped on overflow", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
-    const carriedEntries: unknown[] = [];
+    const carriedEntries: HistoryEntry[] = [];
     let deferredCount = 0;
     let triggerCarry: (() => Promise<unknown> | void) | undefined;
     let dropFirst: (() => Promise<void> | void) | undefined;
@@ -1312,12 +1040,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       });
       const pendingHistory = replyOptions?.pendingGroupHistory;
       if (deferredCount === 0) {
-        for (const entry of ctx.InboundHistory ?? []) {
-          const source = pendingHistory?.entries?.get(entry);
-          if (source) {
-            carriedEntries.push(source);
-          }
-        }
+        carriedEntries.push(...(ctx.InboundHistory ?? []));
         dropFirst = () => lifecycle?.onDropped?.("queue-cap-old");
       } else {
         triggerCarry = () => pendingHistory?.onCarried?.(carriedEntries);

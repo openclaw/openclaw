@@ -68,9 +68,9 @@ export function carryPendingGroupHistory(
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
     if (target.onCarried) {
-      const carriedEntries = target.carried
-        .map((row) => row.entry)
-        .filter((entry) => entry !== undefined);
+      const carriedEntries = target.carried.flatMap(({ editable }) =>
+        editable ? [editable.entry] : [],
+      );
       if (carriedEntries.length > 0) {
         const result = target.onCarried(carriedEntries);
         if (result && typeof result.then === "function") {

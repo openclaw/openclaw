@@ -56,7 +56,7 @@ import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
 import {
   editGroupHistory,
-  restoreGroupHistoryCheckpoints,
+  restoreGroupHistory,
   snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
@@ -250,6 +250,8 @@ export function createWebOnMessageHandler(params: {
     if (conversationKind === "group" && !groupAccess) {
       return;
     }
+    const ingressLifecycle = resolveWhatsAppIngressLifecycle(msg);
+    const admittedGroupHistory = ingressLifecycle?.admittedGroupHistory;
     let edit: ReturnType<typeof editGroupHistory>;
     if (editId) {
       edit = editGroupHistory(
@@ -259,7 +261,7 @@ export function createWebOnMessageHandler(params: {
         getSenderIdentity(msg, account.authDir),
         editId,
         groupText(msg.payload),
-        msg.wasMentioned === false ? msg.admittedGroupHistoryCheckpoints : undefined,
+        msg.wasMentioned === false ? admittedGroupHistory : undefined,
       );
       if (!edit) {
         return;
@@ -271,11 +273,26 @@ export function createWebOnMessageHandler(params: {
       });
       if (msg.wasMentioned === false) {
         if (refreshed?.every(Boolean)) {
-          await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+          await ingressLifecycle?.onAdopted();
         }
         return;
       }
     }
+    const restoreAdmittedHistory = () => {
+      if (
+        conversationKind === "group" &&
+        !msg.event.isEdit &&
+        admission.ingress.admission === "dispatch" &&
+        admittedGroupHistory?.length
+      ) {
+        restoreGroupHistory(
+          params.groupHistories,
+          groupHistoryKey,
+          admittedGroupHistory,
+          params.groupHistoryLimit,
+        );
+      }
+    };
     const snapshotHistory = () =>
       snapshotGroupHistory(
         params.groupHistories,
@@ -398,6 +415,7 @@ export function createWebOnMessageHandler(params: {
         if (msg.event.isEdit) {
           return { shouldProcess: false } as const;
         }
+        restoreAdmittedHistory();
         const senderIdentity = groupSender;
         const sender =
           senderIdentity.name && senderIdentity.e164
@@ -608,24 +626,10 @@ export function createWebOnMessageHandler(params: {
       await transcribeAudioOnce();
     }
 
-    const checkpoints = msg.admittedGroupHistoryCheckpoints;
     const isGroupConversation = conversationKind === "group";
-    if (
-      isGroupConversation &&
-      !editHistory &&
-      admission.ingress.admission === "dispatch" &&
-      checkpoints?.length
-    ) {
-      restoreGroupHistoryCheckpoints(
-        params.groupHistories,
-        groupHistoryKey,
-        account.authDir,
-        checkpoints,
-        params.groupHistoryLimit,
-      );
-    }
+    restoreAdmittedHistory();
     using snapshot =
-      isGroupConversation && !editHistory && (broadcastGroup || checkpoints?.length)
+      isGroupConversation && !editHistory && (broadcastGroup || admittedGroupHistory?.length)
         ? snapshotHistory()
         : undefined;
 

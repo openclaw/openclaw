@@ -34,16 +34,16 @@ type WhatsAppDurableInboundPayload = {
 
 export type WhatsAppDurableInboundMetadata = {
   admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
-  admittedGroupHistoryCheckpointId?: string;
 };
 
 export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "message"> & {
   message: WAMessage;
-  admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
-  admittedGroupHistoryCheckpointId?: string;
 };
 
-export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
+export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> &
+  WhatsAppDurableInboundMetadata & {
+    saveGroupHistory?: (rows: WhatsAppGroupHistoryEntry[]) => Promise<boolean>;
+  };
 
 type WhatsAppIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
@@ -108,6 +108,7 @@ export function createWhatsAppIngressMonitor(params: {
   onActivityChange?: (active: boolean) => void;
   pollIntervalMs: number;
 }) {
+  const updateMetadata = params.queue.updateMetadata?.bind(params.queue);
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
@@ -146,15 +147,21 @@ export function createWhatsAppIngressMonitor(params: {
     },
     // WhatsApp can retain adoption for its debounce/reply lane. Require an explicit
     // outcome so a retained callback cannot fall through to the monitor's terminal default.
-    deliver: (admission, lifecycle, claim) =>
-      params.dispatch(
-        {
-          ...admission,
-          admittedGroupHistory: claim.metadata?.admittedGroupHistory,
-          admittedGroupHistoryCheckpointId: claim.metadata?.admittedGroupHistoryCheckpointId,
-        },
-        lifecycle,
-      ),
+    deliver: (admission, lifecycle, { id, claim, metadata }) =>
+      params.dispatch(admission, {
+        ...lifecycle,
+        admittedGroupHistory: metadata?.admittedGroupHistory,
+        saveGroupHistory: updateMetadata
+          ? async (rows) =>
+              !lifecycle.abortSignal.aborted &&
+              updateMetadata(
+                { id, claim },
+                {
+                  metadata: rows.length ? { admittedGroupHistory: rows } : undefined,
+                },
+              )
+          : undefined,
+      }),
     pollIntervalMs: params.pollIntervalMs,
     retention: {
       completedTtlMs: 7 * 24 * 60 * 60 * 1_000,

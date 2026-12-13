@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { AckReactionHandle } from "openclaw/plugin-sdk/channel-feedback";
 import {
   type buildChannelInboundEventContext,
@@ -378,20 +377,19 @@ export async function processMessage(params: {
   let checkpointClosed = false;
   let unregisterCheckpoint: (() => void) | undefined;
   let carriedGroupHistory: GroupHistoryEntry[] = [];
-  const hasRestoredCheckpoints =
-    params.groupHistory !== null && Boolean(params.msg.admittedGroupHistoryCheckpoints?.length);
+  const hasRestoredHistory =
+    params.groupHistory !== null && Boolean(ingressLifecycle?.admittedGroupHistory?.length);
   const closeCheckpointRegistration = () => {
     checkpointClosed = true;
     unregisterCheckpoint?.();
     unregisterCheckpoint = undefined;
   };
-  const checkpointId = randomUUID();
   const checkpointRows = () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
   const registerCheckpoint = () => {
     if (
       turnDeferred &&
       !checkpointClosed &&
-      ingressLifecycle?.updateMetadata &&
+      ingressLifecycle?.saveGroupHistory &&
       (visibleGroupHistory?.length || carriedGroupHistory.length)
     ) {
       unregisterCheckpoint ??= registerGroupHistoryCheckpoint(
@@ -405,31 +403,27 @@ export async function processMessage(params: {
   };
   const writeCheckpoint = async () => {
     if (
-      !ingressLifecycle?.updateMetadata ||
+      !ingressLifecycle?.saveGroupHistory ||
       checkpointClosed ||
       ingressLifecycle.abortSignal.aborted
     ) {
       return false;
     }
     const admittedGroupHistory = checkpointRows();
-    if (!admittedGroupHistory.length && !hasRestoredCheckpoints) {
+    if (!admittedGroupHistory.length && !hasRestoredHistory) {
       return false;
     }
-    // A split sibling can defer again after another already used the saved rows.
-    const metadata = admittedGroupHistory.length
-      ? { admittedGroupHistory, admittedGroupHistoryCheckpointId: checkpointId }
-      : undefined;
     registerCheckpoint();
     let updated: boolean;
     try {
-      updated = await ingressLifecycle.updateMetadata(metadata);
+      updated = await ingressLifecycle.saveGroupHistory(admittedGroupHistory);
     } catch (error) {
       // Deferral has already handed off the claim. Retry this idempotent mutation
       // once while live. A false result means lost ownership and is never retried.
       if (checkpointClosed || ingressLifecycle.abortSignal.aborted) {
         throw error;
       }
-      updated = await ingressLifecycle.updateMetadata(metadata);
+      updated = await ingressLifecycle.saveGroupHistory(admittedGroupHistory);
     }
     if (!updated) {
       closeCheckpointRegistration();
@@ -616,6 +610,10 @@ export async function processMessage(params: {
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
                       registerCheckpoint,
+                      (entries) => {
+                        carriedGroupHistory = entries;
+                        return turnDeferred ? checkpointGroupHistory() : undefined;
+                      },
                     ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
@@ -623,13 +621,6 @@ export async function processMessage(params: {
                       null,
                       historyVisibility,
                     ),
-                    onCarried: (entries) => {
-                      carriedGroupHistory = entries as GroupHistoryEntry[];
-                      if (turnDeferred) {
-                        return checkpointGroupHistory();
-                      }
-                      return undefined;
-                    },
                   },
                 }
               : {}),

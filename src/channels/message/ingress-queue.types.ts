@@ -207,7 +207,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   ): Promise<boolean>;
   updateMetadata?(
     claim: ChannelIngressQueueClaimRef,
-    options: { metadata?: TMetadata; updatedAt?: number },
+    options: { metadata: TMetadata | undefined },
   ): Promise<boolean>;
   complete(
     idOrClaim: string | ChannelIngressQueueClaimRef,

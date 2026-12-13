@@ -303,59 +303,6 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
   }
 });
 
-it("notifies surviving followup via onCarried when an older queued run is evicted under cap", () => {
-  const key = "agent:main:whatsapp:group:carried-on-eviction";
-  const owner = Symbol("test-carry-owner");
-  const carried: unknown[][] = [];
-  const firstEntry = { sender: "Alice", body: "Delivery: Thursday" };
-  const firstSource = { sender: "Alice", body: "Delivery: Thursday", id: "m1" };
-  const makeQueuedRun = (prompt: string, entries: (typeof firstEntry)[]) => {
-    const senders = new WeakMap(entries.map((entry) => [entry, ["alice"] as const]));
-    const sourceEntries = new WeakMap<object, unknown>(
-      entries.map((entry) => [entry, firstSource]),
-    );
-    const { text, pendingGroupHistory } = buildInboundUserContext(
-      { ChatType: "group", InboundHistory: entries },
-      undefined,
-      undefined,
-      {
-        owner,
-        key: "group-1",
-        limit: 5,
-        rowCount: entries.length,
-        senders,
-        entries: sourceEntries,
-        includesSender: () => true,
-        onCarried: (rows) => {
-          carried.push([...rows]);
-        },
-      },
-    );
-    const run = createRun({ prompt });
-    run.currentInboundContext = { text };
-    bindQueuedGroupHistory(run, pendingGroupHistory);
-    return run;
-  };
-  clearFollowupQueue(key, "reset");
-  try {
-    enqueueFollowupRun(key, makeQueuedRun("Question A?", [firstEntry]), {
-      mode: "followup",
-      cap: 1,
-      dropPolicy: "old",
-      debounceMs: 0,
-    });
-    enqueueFollowupRun(key, makeQueuedRun("Question B?", []), {
-      mode: "followup",
-      cap: 1,
-      dropPolicy: "old",
-      debounceMs: 0,
-    });
-    expect(carried).toEqual([[firstSource]]);
-  } finally {
-    clearFollowupQueue(key, "reset");
-  }
-});
-
 it.each([
   ["resolves", false],
   ["rejects", true],
@@ -365,8 +312,8 @@ it.each([
     const key = `agent:main:whatsapp:group:carried-settle-${shouldReject}`;
     const owner = Symbol("test-carry-settle-owner");
     const firstEntry = { sender: "Alice", body: "Delivery: Thursday" };
-    const firstSource = { sender: "Alice", body: "Delivery: Thursday", id: "m1" };
     const checkpoint = createDeferredCore();
+    const onCarried = vi.fn(() => checkpoint.promise);
     const onDropped = vi.fn();
     const makeQueuedRun = (
       prompt: string,
@@ -375,9 +322,6 @@ it.each([
       withAsyncCarry = false,
     ) => {
       const senders = new WeakMap(entries.map((entry) => [entry, ["alice"] as const]));
-      const sourceEntries = new WeakMap<object, unknown>(
-        entries.map((entry) => [entry, firstSource]),
-      );
       const { text, pendingGroupHistory } = buildInboundUserContext(
         { ChatType: "group", InboundHistory: entries },
         undefined,
@@ -388,9 +332,9 @@ it.each([
           limit: 5,
           rowCount: entries.length,
           senders,
-          entries: sourceEntries,
+          retainQueuedRows: () => (entry) => entry.body,
           includesSender: () => true,
-          ...(withAsyncCarry ? { onCarried: () => checkpoint.promise } : {}),
+          ...(withAsyncCarry ? { onCarried } : {}),
         },
       );
       const run = createRun({ prompt });
@@ -415,6 +359,7 @@ it.each([
         dropPolicy: "old",
         debounceMs: 0,
       });
+      expect(onCarried).toHaveBeenCalledExactlyOnceWith([firstEntry]);
       expect(onDropped).not.toHaveBeenCalled();
       if (shouldReject) {
         checkpoint.reject(new Error("sqlite busy"));

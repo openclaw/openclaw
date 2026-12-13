@@ -626,7 +626,6 @@ export function buildInboundUserContext(
           line,
           ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
           senderIds: pending.senders.get(entry)!,
-          ...(pending.entries ? { entry: pending.entries.get(entry) } : {}),
         });
       }
       return line ? [line] : [];

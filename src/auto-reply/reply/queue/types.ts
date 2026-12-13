@@ -46,7 +46,6 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   line: string;
   senderIds: readonly string[];
-  entry?: unknown;
   editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
 };
 export type QueuedGroupHistory = Pick<

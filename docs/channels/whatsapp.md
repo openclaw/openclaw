@@ -410,6 +410,7 @@ A liveness check sent to your own number can therefore become agent input with `
     If someone shares a contact card, mention the assistant and ask for the name and phone numbers, or quote the card in your question. In pending history, the name and numbers appear as untrusted JSON beside the contact placeholder on the same line. The same sender visibility rules apply as for other messages.
 
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
+    When a group question waits in the follow-up queue, WhatsApp saves the history already visible to that question with the pending message. This copy can include text, contact details, and media references. After a restart, current sender visibility and history limits still apply. WhatsApp clears the copy when the reply starts or the question permanently fails. Let queued questions finish before downgrading to a version that cannot read or clear this history.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
     If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.

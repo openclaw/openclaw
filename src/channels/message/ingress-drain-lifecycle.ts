@@ -23,7 +23,6 @@ export type ChannelIngressDispatchLifecycle = {
   /** Pre-adoption liveness while waiting for reply-lane admission or preflight compaction. */
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;
-  updateMetadata?: (metadata: unknown) => Promise<boolean>;
   /**
    * Durable adoption finalization is in progress (e.g. settlement hold while
    * committing dedupe). Clears the pre-adoption stall watchdog so a timeout
@@ -48,7 +47,7 @@ export type ChannelIngressDispatchLifecycle = {
 export function bindIngressLifecycleToReplyOptions(lifecycle: ChannelIngressDispatchLifecycle): {
   turnAdoptionLifecycle: Omit<
     ChannelIngressDispatchLifecycle,
-    "onAdoptionFinalizing" | "onFailed" | "onCancelled" | "readLaneBacklog" | "updateMetadata"
+    "onAdoptionFinalizing" | "onFailed" | "onCancelled" | "readLaneBacklog"
   > & { admission: "exclusive" };
 } {
   return {

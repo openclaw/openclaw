@@ -3,16 +3,8 @@ import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingre
 import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
-import {
-  attachWhatsAppIngressLifecycle,
-  resolveWhatsAppIngressLifecycle,
-} from "./ingress-lifecycle.js";
-import {
-  groupText,
-  type AdmittedWebInboundCallbackMessage,
-  type WhatsAppAdmittedGroupHistoryCheckpoint,
-  type WhatsAppGroupHistoryEntry,
-} from "./types.js";
+import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
+import { groupText, type AdmittedWebInboundCallbackMessage } from "./types.js";
 
 export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   debounceKey?: string;
@@ -59,32 +51,52 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
 
-  const deliverMessage = (
-    msg: WhatsAppQueuedInboundMessage,
-    replayCheckpoints?: WhatsAppAdmittedGroupHistoryCheckpoint[],
-  ) => {
-    if (!isHistoryOnlyEdit(msg) || !msg.event.id) {
-      return options.onMessage(msg);
+  const batchHistoryWriter = (
+    entries: WhatsAppQueuedInboundMessage[],
+  ): WhatsAppIngressLifecycle["saveGroupHistory"] => {
+    const owner = entries.find((entry) => !entry.event.isEdit) ?? entries[0];
+    const save = owner?.turnAdoptionLifecycle?.saveGroupHistory;
+    if (!save || entries.length === 1) {
+      return save;
     }
-    const targetId = msg.event.id;
-    const alreadySaved = msg.admittedGroupHistoryCheckpoints?.some(({ entries }) =>
-      entries.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === targetId)),
-    );
-    if (alreadySaved) {
-      return resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+    const previous = entries.flatMap((entry) => {
+      const clear = entry.turnAdoptionLifecycle?.saveGroupHistory;
+      return entry !== owner && entry.turnAdoptionLifecycle?.admittedGroupHistory?.length && clear
+        ? [clear]
+        : [];
+    });
+    const edits = entries.flatMap((entry) => {
+      const adopt = entry.turnAdoptionLifecycle?.onAdopted;
+      return isHistoryOnlyEdit(entry) && entry.event.id && adopt
+        ? [{ id: entry.event.id, adopt }]
+        : [];
+    });
+    if (!previous.length && !edits.length) {
+      return save;
     }
-    return options.onMessage(
-      replayCheckpoints?.length
-        ? { ...msg, admittedGroupHistoryCheckpoints: replayCheckpoints }
-        : msg,
-    );
+    return async (rows) => {
+      if (!(await save(rows))) {
+        return false;
+      }
+      for (const clear of previous) {
+        await clear([]);
+      }
+      previous.length = 0;
+      for (const { id, adopt } of edits) {
+        if (rows.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === id))) {
+          await adopt();
+        }
+      }
+      edits.length = 0;
+      return true;
+    };
   };
 
-  const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
+  const applyBufferedEdits = async (
+    entries: WhatsAppQueuedInboundMessage[],
+    admittedGroupHistory: WhatsAppIngressLifecycle["admittedGroupHistory"],
+  ) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
-    const replayCheckpoints = entries.flatMap((entry) =>
-      entry.event.isEdit ? [] : (entry.admittedGroupHistoryCheckpoints ?? []),
-    );
     for (const entry of entries) {
       if (!entry.event.isEdit) {
         messages.push(entry);
@@ -107,10 +119,13 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           participant: entry.platform.senderJid,
         });
       } else {
-        if (isHistoryOnlyEdit(entry)) {
-          attachWhatsAppIngressLifecycle(entry, entry.turnAdoptionLifecycle);
+        if (isHistoryOnlyEdit(entry) && entry.turnAdoptionLifecycle) {
+          attachWhatsAppIngressLifecycle(entry, {
+            ...entry.turnAdoptionLifecycle,
+            admittedGroupHistory,
+          });
         }
-        await deliverMessage(entry, replayCheckpoints);
+        await options.onMessage(entry);
       }
     }
     return messages;
@@ -149,9 +164,12 @@ export function createWhatsAppInboundMessageDebouncer(options: {
         lifecycle,
         dispatch: async (admissionLifecycle) => {
           try {
+            const admittedGroupHistory = deliveries.flatMap(
+              (entry) => entry.turnAdoptionLifecycle?.admittedGroupHistory ?? [],
+            );
             const orderedEntries =
               deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
-                ? await applyBufferedEdits(deliveries)
+                ? await applyBufferedEdits(deliveries, admittedGroupHistory)
                 : deliveries;
             const last = orderedEntries.at(-1);
             if (!last) {
@@ -180,40 +198,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                         context.type === "external_ad_reply",
                     ) ?? [],
                 );
-              const checkpointsById = new Map<string, WhatsAppGroupHistoryEntry[]>();
-              const admittedGroupHistoryCheckpoints: WhatsAppAdmittedGroupHistoryCheckpoint[] = [];
-              for (const entry of orderedEntries) {
-                for (const checkpoint of entry.admittedGroupHistoryCheckpoints ?? []) {
-                  if (!checkpoint.entries.length) {
-                    continue;
-                  }
-                  if (checkpoint.id) {
-                    const existing = checkpointsById.get(checkpoint.id);
-                    if (existing) {
-                      const merged = [
-                        ...new Map(
-                          [...existing, ...checkpoint.entries].map((row, index) => [
-                            row.id ?? index,
-                            row,
-                          ]),
-                        ).values(),
-                      ];
-                      existing.splice(0, existing.length, ...merged);
-                      continue;
-                    }
-                    const copy = [...checkpoint.entries];
-                    checkpointsById.set(checkpoint.id, copy);
-                    admittedGroupHistoryCheckpoints.push({ id: checkpoint.id, entries: copy });
-                  } else {
-                    admittedGroupHistoryCheckpoints.push({ entries: [...checkpoint.entries] });
-                  }
-                }
-              }
               message = {
                 ...last,
-                ...(admittedGroupHistoryCheckpoints.length > 0
-                  ? { admittedGroupHistoryCheckpoints }
-                  : {}),
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,
@@ -257,7 +243,13 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 event: { ...last.event, isBatched: true },
               };
             }
-            await deliverMessage(attachWhatsAppIngressLifecycle(message, admissionLifecycle));
+            await options.onMessage(
+              attachWhatsAppIngressLifecycle(message, {
+                ...admissionLifecycle,
+                admittedGroupHistory,
+                saveGroupHistory: batchHistoryWriter(entries),
+              }),
+            );
             await settle();
             await Promise.all(deliveries.map((entry) => options.markRead(entry.readReceipt)));
           } catch (error) {
