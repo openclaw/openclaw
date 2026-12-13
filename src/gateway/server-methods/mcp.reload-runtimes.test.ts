@@ -20,10 +20,10 @@ function handlerOptions(cfg: Record<string, unknown> = {}) {
 }
 
 describe("mcp.reloadRuntimes", () => {
-  it("reloads runtimes and revalidates the caller authority", async () => {
+  it("acknowledges the runtime reload from the published hybrid config without claiming disk edits were applied", async () => {
     const reloadSpy = vi.spyOn(managerApi, "reloadSessionMcpRuntimes").mockResolvedValue(undefined);
-    const { options, hasCurrentClientAuthority } = handlerOptions();
-    const respond = options.respond;
+    const cfg = { gateway: { reload: { mode: "hybrid" } } };
+    const { options, respond, hasCurrentClientAuthority } = handlerOptions(cfg);
     const handler = expectDefined(
       mcpAppHandlers["mcp.reloadRuntimes"],
       "expected the mcp.reloadRuntimes handler",
@@ -33,25 +33,9 @@ describe("mcp.reloadRuntimes", () => {
 
     expect(hasCurrentClientAuthority).toHaveBeenCalled();
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    expect(reloadSpy.mock.calls[0]?.[0]).toMatchObject({ reloadPlugins: false });
-    expect(respond).toHaveBeenCalledWith(true, { ok: true, reloaded: true, configApplied: true });
+    expect(reloadSpy.mock.calls[0]?.[0]).toEqual({ cfg, reloadPlugins: false });
+    expect(respond).toHaveBeenCalledWith(true, { ok: true, reloaded: true });
     reloadSpy.mockRestore();
-  });
-
-  it("reports unapplied config instead of claiming the caller's edits are live", async () => {
-    vi.spyOn(managerApi, "reloadSessionMcpRuntimes").mockResolvedValue(undefined);
-    const { options, respond } = handlerOptions({
-      gateway: { reload: { mode: "off" } },
-    });
-    const handler = expectDefined(
-      mcpAppHandlers["mcp.reloadRuntimes"],
-      "expected the mcp.reloadRuntimes handler",
-    );
-
-    await handler(options);
-
-    expect(respond).toHaveBeenCalledWith(true, { ok: true, reloaded: true, configApplied: false });
-    vi.restoreAllMocks();
   });
 
   it("reports reload failures instead of acknowledging them", async () => {
