@@ -46,7 +46,7 @@ struct ChatSubagentWaitRow: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
