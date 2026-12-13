@@ -16,6 +16,31 @@ import { comparisonPlanCells } from "../../scripts/perf/inline-command-opt-in-an
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
 
 describe("inline command benchmark facts", () => {
+  it("withholds private paths and values from loader failures", async () => {
+    const dir = useAutoCleanupTempDirTracker(onTestFinished).make("inline-loader-");
+    const filename = path.join(dir, "private-filename-secret.json");
+    for (const content of [
+      undefined,
+      '{"private-malformed-json":',
+      JSON.stringify({
+        provenance: { source: "private-provenance-value", sessionKey: "private-session" },
+        messages: [],
+      }),
+    ]) {
+      if (content !== undefined) {
+        await writeFile(filename, content);
+      }
+      const error = await readRecoveryTranscript(filename).then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      expect(error).toBeInstanceOf(Error);
+      assert(error instanceof Error);
+      expect(error.message).toBe("Private recovery transcript could not be loaded");
+      expect(error.cause).toBeUndefined();
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain("private-");
+    }
+  });
   it("exports only shareable provenance and suppresses private-input captures", async () => {
     const dir = useAutoCleanupTempDirTracker(onTestFinished).make("inline-provenance-");
     const filename = path.join(dir, "input.json");

@@ -49,6 +49,93 @@ export function installInlineCommandRenderCounters() {
     previewDomMutationRecords: 0,
   };
   const rows = new Map();
+  const markerVisible = (output, marker) => {
+    if (
+      !output.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+      output.closest("[inert]")
+    ) {
+      return false;
+    }
+    const text = output.textContent ?? "";
+    const viewport = window.visualViewport;
+    const clips = [
+      {
+        left: viewport?.offsetLeft ?? 0,
+        top: viewport?.offsetTop ?? 0,
+        right: (viewport?.offsetLeft ?? 0) + (viewport?.width ?? innerWidth),
+        bottom: (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight),
+      },
+    ];
+    for (let parent = output; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (style.clip !== "auto" || style.clipPath !== "none") {
+        return false;
+      }
+      if (parent === document.documentElement || parent === document.scrollingElement) {
+        continue;
+      }
+      const paint = /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(style.contain);
+      if (!paint && style.overflowX === "visible" && style.overflowY === "visible") {
+        continue;
+      }
+      const bounds = parent.getBoundingClientRect();
+      clips.push({
+        left: paint || style.overflowX !== "visible" ? bounds.left + parent.clientLeft : -Infinity,
+        right:
+          paint || style.overflowX !== "visible"
+            ? bounds.left + parent.clientLeft + parent.clientWidth
+            : Infinity,
+        top: paint || style.overflowY !== "visible" ? bounds.top + parent.clientTop : -Infinity,
+        bottom:
+          paint || style.overflowY !== "visible"
+            ? bounds.top + parent.clientTop + parent.clientHeight
+            : Infinity,
+      });
+    }
+    for (
+      let index = text.indexOf(marker);
+      index >= 0;
+      index = text.indexOf(marker, index + marker.length)
+    ) {
+      const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let offset = 0;
+      let started = false;
+      let ended = false;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const length = node.textContent?.length ?? 0;
+        if (!started && index >= offset && index < offset + length) {
+          range.setStart(node, index - offset);
+          started = true;
+        }
+        if (started && index + marker.length <= offset + length) {
+          range.setEnd(node, index + marker.length - offset);
+          ended = true;
+          break;
+        }
+        offset += length;
+      }
+      if (!ended) {
+        continue;
+      }
+      const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+      if (
+        rects.length &&
+        rects.every((rect) =>
+          clips.every(
+            (clip) =>
+              rect.left >= clip.left - 0.5 &&
+              rect.right <= clip.right + 0.5 &&
+              rect.top >= clip.top - 0.5 &&
+              rect.bottom <= clip.bottom + 0.5,
+          ),
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   const record = (records) => {
     for (const mutation of records) {
       counts.paneDomMutationRecords++;
@@ -131,10 +218,8 @@ export function installInlineCommandRenderCounters() {
         [...owner.element.querySelectorAll("openclaw-chat-tool-card")].some(
           (card) =>
             card.querySelector('.chat-tool-row--running[aria-expanded="true"]') &&
-            [...card.querySelectorAll(".chat-tool-term__out code")].some(
-              (output) =>
-                output.textContent.includes(marker) &&
-                output.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+            [...card.querySelectorAll(".chat-tool-term__out code")].some((output) =>
+              markerVisible(output, marker),
             ),
         );
       recovery.element = owner.element;

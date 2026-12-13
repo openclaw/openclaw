@@ -6,6 +6,14 @@ import { pathToFileURL } from "node:url";
 import { verifyInlineCommandSource } from "./inline-command-build-verification.mjs";
 
 export async function readRecoveryTranscript(filename) {
+  try {
+    return await readRecoveryTranscriptInput(filename);
+  } catch {
+    throw new Error("Private recovery transcript could not be loaded");
+  }
+}
+
+async function readRecoveryTranscriptInput(filename) {
   const bytes = await readFile(filename);
   const input = JSON.parse(bytes);
   assert.equal(input.provenance?.source, "sessions_history");

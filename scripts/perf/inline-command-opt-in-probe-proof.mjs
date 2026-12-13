@@ -9,22 +9,27 @@ import { build } from "vite";
 import { WebSocketServer } from "ws";
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.ts";
 import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales.ts";
+import { controlUiSolidPlugin } from "../../ui/config/control-ui-solid.ts";
 import { createControlUiE2eArtifactDir } from "../../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import { resolvePlaywrightChromiumExecutablePath } from "../../ui/src/test-helpers/playwright-chromium.ts";
-import { resolveTsconfigPathAliasesForVite } from "../../ui/vite.config.ts";
+import controlUiViteConfig from "../../ui/vite.config.ts";
 import { historyRecoveryMeasurement } from "./inline-command-history-recovery.mjs";
 import { installInlineCommandOptInProbe } from "./inline-command-opt-in-probe.mjs";
 import { installInlineCommandRenderCounters } from "./inline-command-render-counters.mjs";
 
 const artifacts = createControlUiE2eArtifactDir("inline-consumer-observation");
 const fixtureId = "virtual:inline-command-production-socket-fixture";
+const uiConfig = controlUiViteConfig({ command: "build" });
 // The production socket reaches lazy locale adapters. Use their canonical build
 // owner rather than replacing or externalizing those transitive dependencies.
 const fixture = await build({
   configFile: false,
+  root: path.resolve("ui"),
   publicDir: false,
-  resolve: { alias: resolveTsconfigPathAliasesForVite() },
+  resolve: uiConfig.resolve,
+  define: uiConfig.define,
   plugins: [
+    ...controlUiSolidPlugin(),
     controlUiLocaleModulesPlugin(),
     {
       name: "inline-command-production-socket-fixture",
@@ -33,7 +38,14 @@ const fixture = await build({
       },
       load(id) {
         if (id === `\0${fixtureId}`) {
-          return `import { createBrowserGatewaySocket } from ${JSON.stringify(path.resolve("ui/src/api/gateway-browser-socket.ts"))}; window.createFixtureGatewaySocket = createBrowserGatewaySocket;`;
+          return `import { createBrowserGatewaySocket } from ${JSON.stringify(path.resolve("ui/src/api/gateway-browser-socket.ts"))};
+import { render } from "@solidjs/web";
+import { createComponent } from "solid-js";
+import { ChatToolCard } from ${JSON.stringify(path.resolve("ui/src/pages/chat/components/chat-tool-cards.solid.tsx"))};
+import ${JSON.stringify(path.resolve("ui/src/styles.css"))};
+import ${JSON.stringify(path.resolve("ui/src/styles/chat.ts"))};
+window.createFixtureGatewaySocket = createBrowserGatewaySocket;
+window.mountRecoveryCard = (container, outputText) => render(() => createComponent(ChatToolCard, { card: { id: "recovery-output", name: "exec", live: true, args: { command: "printf recovery" }, outputText }, options: { messageKey: "recovery-output", runActive: true, expanded: true, onToggleExpanded() {} } }), container);`;
         }
         return undefined;
       },
@@ -49,6 +61,10 @@ const fixture = await build({
 assert(Array.isArray(fixture) && fixture.length === 1);
 const fixtureScript = fixture[0].output.find((output) => output.type === "chunk" && output.isEntry);
 assert(fixtureScript, "production socket fixture emits an entry script");
+const fixtureStyles = fixture[0].output
+  .filter((output) => output.type === "asset" && output.fileName.endsWith(".css"))
+  .map((output) => String(output.source))
+  .join("\n");
 const reservation = await reserveTestPortListener({
   offsets: [0],
   createListener: () =>
@@ -609,6 +625,130 @@ try {
     );
   } finally {
     await recoveryContext.close();
+  }
+  const geometryContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  try {
+    const page = await geometryContext.newPage();
+    await page.goto(`http://127.0.0.1:${reservation.claim.port}`);
+    await page.addScriptTag({ content: fixtureScript.code });
+    if (fixtureStyles) {
+      await page.addStyleTag({ content: fixtureStyles });
+    }
+    await page.evaluate(installInlineCommandRenderCounters);
+    await page.evaluate(() => {
+      const marker = `inline-recovery-cold-${"3".repeat(32)}:`;
+      document.documentElement.style.cssText = "height:auto;overflow:auto";
+      document.body.style.cssText = "display:block;height:auto;overflow:auto;margin:0";
+      const spacer = document.body.appendChild(document.createElement("div"));
+      spacer.style.height = `${innerHeight + 200}px`;
+      const clipper = document.body.appendChild(document.createElement("div"));
+      clipper.style.cssText = "width:640px;overflow:auto";
+      const host = clipper.appendChild(document.createElement("openclaw-chat-pane"));
+      host.style.cssText = "display:block;width:1200px";
+      window.recoveryGeometryFixture = {
+        marker,
+        spacer,
+        clipper,
+        host,
+        dispose: window.mountRecoveryCard(host, `${"Earlier stdout line.\n".repeat(80)}${marker}`),
+      };
+    });
+    await page.waitForFunction(() => {
+      const current = window.recoveryGeometryFixture;
+      return (
+        current.host.querySelector('.chat-tool-row--running[aria-expanded="true"]') &&
+        current.host
+          .querySelector(".chat-tool-term__out code")
+          ?.textContent.includes(current.marker)
+      );
+    });
+    results.recoveryGeometry = await page.evaluate(async () => {
+      const { marker, host, spacer, clipper, dispose } = window.recoveryGeometryFixture;
+      const terminal = host.querySelector(".chat-tool-term__out");
+      let settled = true;
+      const listeners = new Set();
+      const owner = {
+        element: host,
+        state: { sessionKey: "recovery-geometry" },
+        render() {},
+        awaitDomCommit: () => Promise.resolve(true),
+        transcript: {
+          get isPositionSettled() {
+            return settled;
+          },
+          subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+      };
+      new WeakMap().set(host, owner);
+      const probe = window.inlineCommandRenderCounters;
+      const frame = () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        });
+      probe.beginRecovery("recovery-geometry", marker);
+      settled = false;
+      for (const listener of listeners) {
+        listener();
+      }
+      probe.releaseRecovery(
+        {
+          method: "chat.history",
+          marker,
+          ok: true,
+          hasFinalMarker: true,
+          receivedAt: performance.now(),
+        },
+        () => {
+          settled = true;
+          for (const listener of listeners) {
+            listener();
+          }
+        },
+      );
+      clipper.scrollLeft = clipper.scrollWidth;
+      window.scrollTo(0, clipper.offsetTop);
+      await frame();
+      const verticalClipped = probe.recovery().visibleAt;
+      terminal.scrollTop = terminal.scrollHeight;
+      await frame();
+      const horizontalClipped = probe.recovery().visibleAt;
+      window.scrollTo(0, 0);
+      clipper.scrollLeft = 0;
+      await frame();
+      const offscreen = probe.recovery().visibleAt;
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      await frame();
+      const receipt = probe.finishRecovery();
+      const geometry = {
+        scrollHeight: terminal.scrollHeight,
+        clientHeight: terminal.clientHeight,
+        scrollWidth: clipper.scrollWidth,
+        clientWidth: clipper.clientWidth,
+      };
+      dispose();
+      host.remove();
+      clipper.remove();
+      spacer.remove();
+      return { verticalClipped, horizontalClipped, offscreen, receipt, geometry };
+    });
+    assert.equal(results.recoveryGeometry.verticalClipped, null);
+    assert.equal(results.recoveryGeometry.horizontalClipped, null);
+    assert.equal(results.recoveryGeometry.offscreen, null);
+    assert(
+      results.recoveryGeometry.geometry.scrollHeight >
+        results.recoveryGeometry.geometry.clientHeight,
+    );
+    assert(
+      results.recoveryGeometry.geometry.scrollWidth > results.recoveryGeometry.geometry.clientWidth,
+    );
+    assert(
+      Number.isFinite(historyRecoveryMeasurement(results.recoveryGeometry.receipt, true).visibleMs),
+    );
+  } finally {
+    await geometryContext.close();
   }
   await writeFile(
     path.join(artifacts, "proof.json"),
