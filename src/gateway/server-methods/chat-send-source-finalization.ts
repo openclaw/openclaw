@@ -118,6 +118,9 @@ export function createChatSendLateReplyFinalizer(
         const queueNotices = payloads.filter((payload) =>
           isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
         );
+        const stuck = queueNotices.some(
+          (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice === "stuck",
+        );
         if (queueNotices.length > 0) {
           const noticeResult = await finalizeChatSendAgentReplyPayloads({
             ...params,
@@ -129,7 +132,7 @@ export function createChatSendLateReplyFinalizer(
             publishMessage: (message) => {
               publicationStarted = true;
               const text = typeof message?.text === "string" ? message.text : undefined;
-              if (text) {
+              if (text && !stuck) {
                 // Keep the existing final delivery checks, but never seed an answer buffer.
                 broadcastChatQueueNotice({ ...broadcastParams, text });
               }

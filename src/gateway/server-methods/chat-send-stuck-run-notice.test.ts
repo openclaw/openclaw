@@ -95,7 +95,7 @@ async function sendBehindActiveRun(
 }
 
 it.for(["steer", "followup"] as const)(
-  "tells the sender when their message is queued behind a run whose cleanup is exhausted (%s mode)",
+  "marks the queued row and sends no answer delta behind a run whose cleanup is exhausted (%s mode)",
   async (mode, { signal }) => {
     const { fixture, cleanup, events, queuedInput } = await sendBehindActiveRun(
       `agent:main:dashboard:stuck-run-notice-${mode}`,
@@ -103,15 +103,14 @@ it.for(["steer", "followup"] as const)(
       signal,
     );
     try {
-      await vi.waitFor(
-        () =>
-          expect(chatText(fixture)).toContain(
-            JSON.stringify(REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT).slice(1, -1),
-          ),
-        { timeout: 5_000 },
-      );
-      expect(queuedInput()?.queuedBehindStuckRun).toBe(true);
+      await vi.waitFor(() => expect(queuedInput()?.queuedBehindStuckRun).toBe(true), {
+        timeout: 5_000,
+      });
       expect(events).toContain("agent.input.queue-status");
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(chatText(fixture)).not.toContain(
+        JSON.stringify(REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT).slice(1, -1),
+      );
       expect(runtime.execute).not.toHaveBeenCalled();
     } finally {
       cleanup();
