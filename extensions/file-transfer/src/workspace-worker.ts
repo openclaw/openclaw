@@ -27,7 +27,6 @@ export async function runNodeWorkspaceWorker(
     params: { ...params, workspaceDir: options.remoteRoot },
     signal,
     assertCurrent: options.assertCurrent,
-    // The existing node transport supplies liveness heartbeats for subscriptions.
     timeoutMs: onLine || params.operation === "installDependencies" ? 0 : 60_000,
   });
   void channel.closed.catch(() => {});
@@ -57,11 +56,9 @@ export async function runNodeWorkspaceWorker(
         }
       }
     });
-    // The admitted node owns cleanup before any source bytes are uploaded.
     await beforeStart?.();
     signal.throwIfAborted();
     options.assertCurrent?.();
-    // Wait until the caller has installed its output listener before starting IO.
     await channel.send(Buffer.from("start"));
     const result = asOptionalRecord(await channel.closed);
     await pending;
@@ -74,7 +71,6 @@ export async function runNodeWorkspaceWorker(
   } finally {
     unsubscribe?.();
     channel.close();
-    // Revocation prevents new IO, but accepted node work still owns its cleanup.
     await channel.closed.catch(() => {});
   }
 }

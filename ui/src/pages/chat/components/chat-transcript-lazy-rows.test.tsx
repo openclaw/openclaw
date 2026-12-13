@@ -52,7 +52,6 @@ it("commits a cached run's message body with its row shell", async () => {
   const mounting = mountTestTranscript("cached-run-first-frame", [
     row("run:cached", completedFrame("run:cached", "cached", answer)),
   ]);
-  // The helper renders synchronously before waiting for deferred row cleanup.
   const firstCommit = document.querySelector(".chat-virtual-row")?.textContent;
   const firstGroup = document.querySelector(".chat-virtual-row .chat-group.assistant");
   const view = await mounting;

@@ -47,7 +47,6 @@ export function currentChatComments(
   );
 }
 
-/** Owns comment mutations even when plugins or history errors replace the transcript. */
 export function ChatCommentController(view: {
   props: ChatAttachmentControlsProps;
   disabled: boolean;
@@ -118,7 +117,6 @@ export function ChatCommentController(view: {
     if (detail?.action === "delete") {
       deleteComment(attachment.id, detail.focusDelete);
     } else if (detail?.action === "edit" && event.target instanceof HTMLElement) {
-      // Opening must not queue a transcript scroll that would dismiss the editor.
       void editComment(attachment, detail.anchor ?? event.target);
     }
   };
@@ -158,7 +156,6 @@ export function ChatCommentController(view: {
       focusComposer();
       return;
     }
-    // Wait for the attachment owner to render the renumbered list before moving focus.
     focusFrame = requestAnimationFrame(() => {
       focusFrame = undefined;
       if (!canChange(signal) || view.sessionKey !== sessionKey) {
@@ -268,7 +265,6 @@ export function ChatCommentController(view: {
     }
   }
 
-  // The imperative editor belongs to the admitted read scope and comment set.
   const readScope = createMemo(() => [view.props.readSignal, view.sessionKey] as const, {
     equals: (previous, next) => previous[0] === next[0] && previous[1] === next[1],
   });
@@ -291,7 +287,6 @@ export function ChatCommentController(view: {
         previous.disabled === next.disabled,
     },
   );
-  // Close the imperative editor when its visible attachment stops being editable.
   createEffect(editingScope, ({ attachments, sessionKey, presented, disabled }) => {
     if (
       !presented ||

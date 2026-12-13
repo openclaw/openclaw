@@ -8,8 +8,6 @@ import { base64, decodeUtf8, fromBase64, fromBase64url, utf8 } from "./encoding.
 import { parseHandleEpoch } from "./identity.js";
 import type { SignedReceipt } from "./receipts.js";
 
-// Replay-store contract lives here (the leaf) so replay implementations can
-// depend on envelope types without creating an import cycle.
 export type ReplayClaim = "new" | "duplicate" | "mismatch" | "in_flight";
 
 export interface CompletedReplay {
@@ -19,7 +17,6 @@ export interface CompletedReplay {
 
 export interface ReplayStore {
   claim(peer: string, id: string, envelopeHash: string): Promise<ReplayClaim>;
-  /** Renews an in-flight claim while slow guard or review work is active. */
   refresh?(peer: string, id: string): Promise<void>;
   complete(peer: string, id: string, receipt: SignedReceipt, body?: MessageBody): Promise<void>;
   release(peer: string, id: string): Promise<void>;
@@ -183,9 +180,7 @@ export async function openClaimed(options: OpenOptions): Promise<ClaimedOpenResu
       canonicalBytes(unsigned),
       decodeKey(options.senderSigningPublicKey),
     );
-  } catch {
-    // Malformed signature/key material follows the same BadSignatureError path as a mismatch.
-  }
+  } catch {}
   if (!validSignature) {
     throw new BadSignatureError();
   }

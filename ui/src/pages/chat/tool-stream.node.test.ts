@@ -85,7 +85,6 @@ it.each(["live", "history"] as const)(
     const message = entry?.message;
     const publication = vi.fn();
     const stop = chatRunPresentation(host).subscribe(publication);
-    // Identical text alone would hide duplicate admission and redundant publication.
     expect(handleAgentEvent(host, progress, source)).toBe(false);
     expect(host.toolStreamSyncTimer).toBeNull();
     vi.advanceTimersByTime(80);
@@ -634,7 +633,6 @@ it.each(["live", "history"] as const)(
     vi.advanceTimersByTime(80);
     expect(host.chatToolMessages).toEqual([]);
     expect(host.toolStreamOrder).toEqual([]);
-    // A later attention result has no display suppression and must still create its card.
     handleAgentEvent(
       host,
       agentEvent("run-quiet", 7, "tool", {

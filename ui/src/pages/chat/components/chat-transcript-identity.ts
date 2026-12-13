@@ -44,8 +44,6 @@ export function resolveTranscriptParticipants(
 ) {
   const activeSession = props.transcriptMetadata ?? props.selectedSession;
   const sessionParticipants = activeSession?.expandedParticipants ?? activeSession?.participants;
-  // Pending-input lists are freshly filtered by renderChat; their immutable
-  // records, not that temporary array, identify the unfiltered inputs.
   return participants(
     props.messages,
     [
@@ -55,8 +53,6 @@ export function resolveTranscriptParticipants(
       ...(props.pendingInputs ?? []),
     ],
     () => {
-      // Use unfiltered history and retained participants so searching or paging away
-      // another person's messages cannot turn a shared conversation into a solo one.
       const showOwnSenderName =
         (sessionParticipants ?? []).some(
           ({ identity }) =>
@@ -77,8 +73,6 @@ export function resolveTranscriptParticipants(
             );
           },
         );
-      // The session row counts every person who spoke, including rows not loaded yet.
-      // Grouping adds the loaded senders with the same keys, so one person counts once.
       const sessionPeople = new Set(
         [
           activeSession?.owner?.actor.identity,
@@ -101,18 +95,12 @@ export function resolveTranscriptAvatarPlacement(
   chatItems: ReturnType<typeof buildCachedChatItems>,
 ): { isDirectThread: boolean; avatarPlacement: "none" | "footer" | "gutter" } {
   const sessionHost = props.sessionHost ?? null;
-  // Global-alias routing ignores the capped session list, which may omit the
-  // canonical row. The scope gate keeps per-sender main threads direct.
   const isGlobalAliasKey =
     parseAgentSessionKey(props.sessionKey)?.rest === "global" ||
     (sessionHost !== null &&
       isUiGlobalScopeConfigured(sessionHost) &&
       resolveUiGlobalAliasAgentId(sessionHost, props.sessionKey) !== null);
   const activeSession = props.transcriptMetadata ?? props.selectedSession;
-  // 1:1 exchanges do not need an avatar gutter; group threads keep it to identify
-  // multiple voices. The capped sessions list may omit the selected row, so absent
-  // or unknown rows classify by key, with global aliases taking precedence.
-  // senderLabels are not a signal: gateway sanitization also labels 1:1 channel DMs.
   const rowKind = activeSession?.kind;
   const sessionKind =
     rowKind && rowKind !== "unknown"
@@ -120,10 +108,6 @@ export function resolveTranscriptAvatarPlacement(
       : isGlobalAliasKey
         ? "global"
         : classifySessionKind(props.sessionKey);
-  // Only agent-solo kinds qualify. Global sessions aggregate inbound contexts,
-  // including groups/channels; identity-resolving gateways also share sessions
-  // between people, so both keep avatars. A forwarded cross-session message adds
-  // another voice to a direct exchange and restores identity chrome.
   const hasForwardedGroups = forwardedGroups(chatItems, [getChatItemsGeneration(chatItems)], () =>
     chatItems.some((item) => item.kind === "group" && hasForwardedSource(item)),
   );
@@ -136,6 +120,5 @@ export function resolveTranscriptAvatarPlacement(
     activeSession?.classification === "subagent" || isSubagentSessionKey(props.sessionKey)
       ? "none"
       : defaultAvatarPlacement;
-  // Hidden subagent avatars must not leave the group layout reserving their columns.
   return { isDirectThread: avatarPlacement !== "gutter", avatarPlacement };
 }

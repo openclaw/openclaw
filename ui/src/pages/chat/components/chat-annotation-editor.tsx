@@ -176,10 +176,6 @@ export function showChatAnnotationEditor(options: {
     ),
     document.createElement("div"),
   );
-  // A width or height change repositions the editor and makes the transcript
-  // follow its end by scrolling. That layout compensation must not discard a
-  // comment the user is still writing, so an edited comment survives the
-  // scroll; an untouched editor still closes, keeping its existing behavior.
   const originalComment = options.comment;
   const signal = mountChatSelectionPopup(
     popup,
@@ -194,13 +190,11 @@ export function showChatAnnotationEditor(options: {
     observer.observe(options.anchorElement, { attributes: true });
     listen(signal, "abort", () => observer.disconnect(), { once: true });
   }
-  // Resolve text only when this lazy editor opens, not on the chat boot path.
   const anchor = options.selectionAnchor;
   const sourceRange = anchor?.bubbles
     ? resolveChatCommentAnchor(anchor.bubbles, anchor.selection)?.range
     : undefined;
   if (sourceRange && typeof Highlight !== "undefined") {
-    // Keep the passage visible as a selection after focus moves into the textarea.
     CSS.highlights.set("openclaw-comment", new Highlight(sourceRange));
     listen(signal, "abort", () => CSS.highlights.delete("openclaw-comment"), {
       once: true,

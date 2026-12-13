@@ -11,7 +11,6 @@ describe("buildCredentialSafetyPrompt", () => {
   ])("scopes guidance to known availability for $name", ({ input, lines }) => {
     const prompt = buildCredentialSafetyPrompt(input);
 
-    // Legacy and unknown callers keep handoff-only credential guidance.
     expect(prompt.split("\n")).toHaveLength(lines);
     expect(prompt.includes("openclaw channels add <channel>")).toBe(lines === 4);
     expect(prompt.includes("User-supplied credentials:")).toBe(lines > 2);

@@ -64,8 +64,6 @@ function readLinuxProcessRssBytes(
     const match = status.match(/^VmRSS:[ \t]+(\d+)[ \t]+kB[ \t]*$/mu);
     const rssKiB = parseStrictNonNegativeInteger(match?.[1]);
     if (rssKiB === undefined) {
-      // An unreaped, fully exited child holds no resident memory. A zombie
-      // leader with surviving threads can still hold memory, so keep it unknown.
       if (
         pid !== rootPid &&
         /^State:[ \t]+Z\b/mu.test(status) &&
@@ -230,8 +228,6 @@ function readProcessTreeMetric(params: {
     return null;
   }
 
-  // ps can report zero after a leader exits while its threads still hold memory.
-  // Require VmRSS unless procfs confirms that a descendant is fully exited.
   const readRequiredMetric =
     process.platform === "linux" && params.posixColumn === "rss="
       ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid, onUnavailable)
@@ -299,7 +295,6 @@ export function readProcessTreeRssBytes(
     unavailable?.startsWith("vmrss-unavailable ") ||
     unavailable?.startsWith("proc-status-unreadable ")
   ) {
-    // A child can exit between ps and /proc. Rebuild membership, not just the failed read.
     return readProcessTreeMetric({ ...params, onUnavailable });
   }
   if (unavailable !== undefined) {

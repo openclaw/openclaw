@@ -115,7 +115,6 @@ export function resolveRepository(repoRoot: string): Promise<ResolvedRepository>
   return withRepositoryRealPath(repoRoot, resolveRepositoryFromRealPath);
 }
 
-/** A linked checkout can record a bare primary repository as its canonical root. */
 export function resolveRegisteredRepository(repoRoot: string): Promise<ResolvedRepository> {
   return withGitProcessOperation(
     "repository.identities",

@@ -14,7 +14,6 @@ import type {
 } from "./internal-hook-types.js";
 export type { InternalHookEvent, InternalHookEventType, InternalHookHandler };
 
-// Share registrations across copies of this module emitted into separate bundle chunks.
 const INTERNAL_HOOK_HANDLERS_KEY = Symbol.for("openclaw.internalHookHandlers");
 const handlers = resolveGlobalSingleton<Map<string, InternalHookHandler[]>>(
   INTERNAL_HOOK_HANDLERS_KEY,
@@ -42,7 +41,6 @@ function clearLegacyPluginInternalHooks(): void {
   (context?.registry ?? requireActivePluginRegistry()).legacyInternalHooks.length = 0;
 }
 
-/** Register for a family (e.g. "command") or an exact action (e.g. "command:new"). */
 export function registerInternalHook(eventKey: string, handler: InternalHookHandler): void {
   if (!handlers.has(eventKey)) {
     handlers.set(eventKey, []);
@@ -84,12 +82,10 @@ export function hasInternalHookListeners(type: InternalHookEventType, action: st
   );
 }
 
-/** Dispatch family handlers before exact-action handlers, in registration order; isolate errors. */
 export async function triggerInternalHook(event: InternalHookEvent): Promise<void> {
   if (!internalHooksEnabledState.enabled) {
     return;
   }
-  // An admitted event finishes its snapshot even if a handler awaits across a reload or disable.
   const specificKey = `${event.type}:${event.action}`;
   const allHandlers = [
     ...(handlers.get(event.type) ?? []),
@@ -127,7 +123,6 @@ export function createInternalHookEvent(
   };
 }
 
-/** Hook listeners receive session entries, never their recorded authentication sources. */
 export function omitHookSessionOperatorSources<T>(entry: T): T {
   if (!isRecord(entry) || !Object.hasOwn(entry, "operatorSources")) {
     return entry;

@@ -423,7 +423,6 @@ it("records terminal metrics without reading logs or private diagnostic content"
 it("exports production-shaped worker, WebSocket, and late RPC populations without drops", () => {
   using metrics = createMetricsHarness();
   expect(metrics.render()).not.toContain("openclaw_gc_duration_seconds");
-  // Worker/RPC startup traffic precedes the first completed run and memory sample.
   for (let index = 0; index < 400; index++) {
     metrics.record({
       type: "worker.request",
@@ -469,7 +468,6 @@ it("exports production-shaped worker, WebSocket, and late RPC populations withou
       frameBytes: frameBuckets(),
     });
   }
-  // RPC arrives after worker and WebSocket traffic; sessions.list is the last method.
   for (let index = 0; index < 170; index += 1) {
     const base = {
       ...baseEvent(),
@@ -541,7 +539,6 @@ it("exports production-shaped worker, WebSocket, and late RPC populations withou
     },
   };
   metrics.record(sample);
-  // Rebuilding gauges releases only their entries; cumulative reader snapshots do not add twice.
   metrics.record(sample);
   for (const kind of [
     "scavenge",
@@ -624,7 +621,6 @@ it("exports bounded family drop counts and warns once per process across exporte
         activation: "read",
       });
     }
-    // Rejected observations are counted each time; these are not unique-series counts.
     metrics.record({
       type: "skill.used",
       skillName: "synthetic-129",

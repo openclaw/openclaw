@@ -1,5 +1,3 @@
-// Keyless People invalidations reuse the Gateway's connection and run owners.
-// Every send checks current scope and membership; a former owner is not a recipient.
 import { onGatewayWorkMetricsChanged } from "../../infra/gateway-work-metrics-events.js";
 import { GATEWAY_EVENT_ID_PEOPLE_CHANGED } from "../events.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
@@ -8,7 +6,6 @@ import type { GatewayClientRegistry } from "../server/client-registry.js";
 import { resolveOpenClawIdClientChannel, resolveOpenClawIdClientPeerKey } from "./channel.js";
 import type { OpenClawIdService } from "./service.js";
 
-/** Binds People invalidation producers for this Gateway lifetime; no periodic refresh. */
 export function startOpenClawIdPeopleEvents(params: {
   clients: GatewayClientRegistry;
   service: OpenClawIdService;
@@ -29,7 +26,6 @@ export function startOpenClawIdPeopleEvents(params: {
     if (stopped) {
       return;
     }
-    // No await between the current authority check and targeted transport publication.
     const connIds = new Set(
       candidates
         .filter(
@@ -57,7 +53,6 @@ export function startOpenClawIdPeopleEvents(params: {
   const unsubscribe = [
     params.service.onPeopleChanged(changed),
     params.clients.subscribeChanges(changed),
-    // RPC source registration/removal and execution-start publish from their owners.
     onGatewayWorkMetricsChanged(changed),
   ];
   return {

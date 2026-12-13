@@ -24,7 +24,6 @@ type CatalogReadPool = ReturnType<
 class PluginModelCatalogInputError extends WorkerTaskError {
   constructor(input: PluginModelCatalogReadInput, cause: unknown) {
     let field = "input";
-    // Inspect only after transport rejection; successful requests pay no extra clone cost.
     for (const [key, value] of Object.entries(input)) {
       try {
         structuredClone(value);
@@ -62,7 +61,6 @@ function catalogReadPool(): CatalogReadPool {
     );
     pools.set(key, pool);
     const retained = pool;
-    // Both executable CLI cleanup and delegated update Doctor join the default native source.
     const owner =
       source.runtimeGeneration ??
       captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
@@ -74,7 +72,6 @@ function catalogReadPool(): CatalogReadPool {
   return pool;
 }
 
-/** Task workers receive owner publications, so admission survives native reader close. */
 export async function readPluginModelCatalogsInWorker(
   input: PluginModelCatalogReadInput,
   signal: AbortSignal,
