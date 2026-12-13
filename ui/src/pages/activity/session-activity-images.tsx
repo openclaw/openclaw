@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { ArtifactsListResult } from "../../../../packages/gateway-protocol/src/schema/artifacts.js";
 import { resolveArtifactDownloadSource } from "../../api/artifact-download.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -6,7 +6,6 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { projectGateway } from "../../lib/reactive/application.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { buildManagedOutgoingImageVariantUrl } from "../chat/components/chat-message-local-media.ts";
 
@@ -14,6 +13,14 @@ registerEnglishCatalog(registerActivityEnglish);
 
 const SHOWN_IMAGES = 3;
 const PREVIEW_WIDTH = 480;
+const FAILED_ICON = {
+  position: "absolute",
+  inset: "0",
+  width: "16px",
+  height: "16px",
+  margin: "auto",
+  color: "var(--muted)",
+} as const;
 // Rows start reading this far below the visible area, so a strip lands before the reader sees it.
 const PREFETCH_MARGIN = "0px 0px 240px 0px";
 
@@ -44,14 +51,13 @@ export function ActivitySessionImages(props: {
   const [urls, setUrls] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [failed, setFailed] = createSignal<ReadonlySet<string>>(new Set());
   const shown = slots;
-  const [visible, setVisible] = createSignal(false);
   const abort = new AbortController();
   const objectUrls: string[] = [];
   const { context, sessionKey, agentId } = props;
-  const gateway = projectGateway(context.gateway);
   const scope = { sessionKey, ...(agentId ? { agentId } : {}) };
   let element: HTMLSpanElement | undefined;
   let started = false;
+  let visible = false;
 
   const load = async (client: GatewayBrowserClient) => {
     const listed = await client.request<ArtifactsListResult>(
@@ -102,10 +108,6 @@ export function ActivitySessionImages(props: {
 
   // Visibility and Gateway readiness are separate: a row first seen offline reads on reconnect.
   const admittedClient = () => {
-    if (!visible()) {
-      return null;
-    }
-    gateway.revision();
     const snapshot = context.gateway.snapshot;
     return snapshot.client &&
       snapshot.phase === "connected" &&
@@ -113,8 +115,9 @@ export function ActivitySessionImages(props: {
       ? snapshot.client
       : null;
   };
-  createEffect(admittedClient, (client) => {
-    if (!client || started || abort.signal.aborted) {
+  const start = () => {
+    const client = visible && !started && !abort.signal.aborted ? admittedClient() : null;
+    if (!client) {
       return;
     }
     started = true;
@@ -124,25 +127,31 @@ export function ActivitySessionImages(props: {
         started = false;
       }
     });
-  });
+  };
 
   onSettled(() => {
+    const stopGateway = context.gateway.subscribe(start);
+    const reveal = () => {
+      visible = true;
+      start();
+    };
     let observer: IntersectionObserver | undefined;
     if (typeof IntersectionObserver === "function" && element) {
       observer = new IntersectionObserver(
         (entries) => {
           if (entries.some((entry) => entry.isIntersecting)) {
             observer?.disconnect();
-            setVisible(true);
+            reveal();
           }
         },
         { root: scrollRoot(element), rootMargin: PREFETCH_MARGIN },
       );
       observer.observe(element);
     } else {
-      setVisible(true);
+      reveal();
     }
     return () => {
+      stopGateway();
       observer?.disconnect();
       abort.abort();
       for (const url of objectUrls) {
@@ -174,7 +183,7 @@ export function ActivitySessionImages(props: {
                   )}
                 </Show>
                 <Show when={failed().has(id())}>
-                  <Icon name="image" />
+                  <Icon name="image" style={FAILED_ICON} />
                 </Show>
               </span>
             )}
