@@ -102,8 +102,6 @@ for await (const line of createInterface({ input: process.stdin })) {
 it.each(["local_agent", "local_workflow"])(
   "holds a nested %s answer until its parent-lane result",
   async (childType) => {
-    // Claude Code non-interactive routing: a subagent's task notifies that subagent
-    // while it runs, and the parent stream only once it has ended.
     const fixture = String.raw`
 import { createInterface } from "node:readline";
 const send = (record) => process.stdout.write(JSON.stringify(record) + "\n");
@@ -175,7 +173,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           continue;
         }
         const detail = JSON.parse(String(record.result)) as Record<string, unknown>;
-        // A wrongly held final answer leaves the iterator open; check each result as it arrives.
         expect(record.openclaw_interim_result).toBe(detail.answer === "final" ? undefined : true);
         answers.push(detail);
       }
@@ -191,8 +188,6 @@ for await (const line of createInterface({ input: process.stdin })) {
 );
 
 it("never lends a later warm turn to a descendant that outlived its foreground parent", async () => {
-  // Claude Code 2.1.310 reparents a nested background Agent when its foreground parent
-  // finishes; the main answer can arrive while that descendant still runs.
   const fixture = String.raw`
 import { createInterface } from "node:readline";
 const send = (record) => process.stdout.write(JSON.stringify(record) + "\n");
@@ -233,7 +228,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(first.answer).toBe("parent final");
   expect(liveSession.current()).toBeUndefined();
   firstDeadline.abort(new DOMException("First request deadline elapsed", "TimeoutError"));
-  // The next turn starts a fresh process; that process's descendant still runs, too.
   const next = resultDetail(await collect({ ...context, useResume: true }));
   expect(next).toMatchObject({ answer: "parent final" });
   expect(next.pid).not.toBe(first.pid);
