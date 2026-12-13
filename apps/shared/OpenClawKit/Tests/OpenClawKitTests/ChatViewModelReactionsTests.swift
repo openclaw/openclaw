@@ -338,11 +338,11 @@ struct ChatViewModelReactionsTests {
 
     @Test func `reaction labels include the count when names are incomplete`() {
         let partial = OpenClawChatReactionSummary(emoji: "🎉", count: 12, identities: [.init(id: "Kai")])
-        let label = ChatReactionNames.label(partial, viewerID: nil)
-        #expect(label.contains(12.formatted()))
-        #expect(label.contains("Kai"))
+        #expect(ChatReactionNames.label(partial, viewerID: nil) == "Reactions with 🎉: 12. Includes Kai")
         let unnamed = OpenClawChatReactionSummary(emoji: "👍", count: 3, identities: [])
-        #expect(ChatReactionNames.label(unnamed, viewerID: nil).contains(3.formatted()))
+        #expect(ChatReactionNames.label(unnamed, viewerID: nil) == "Reactions with 👍: 3")
+        let complete = OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [.init(id: "Kai")])
+        #expect(ChatReactionNames.label(complete, viewerID: nil) == "Kai reacted with 🎉")
     }
 
     @Test func `own reactions toggle and events outrank pending write responses`() async throws {

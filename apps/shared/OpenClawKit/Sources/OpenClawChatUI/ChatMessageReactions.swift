@@ -251,16 +251,22 @@ enum ChatReactionNames {
             names.append(identity.label ?? identity.id)
             if names.count == 3 { break }
         }
-        let shown = names.joined(separator: ", ")
-        let format = String(localized: "%@ reacted with %@")
         if reaction.count > reaction.identities.count {
-            let total = String(format: format, reaction.count.formatted(), reaction.emoji)
-            return shown.isEmpty ? total : "\(total) (\(shown))"
+            if names.isEmpty {
+                return String.localizedStringWithFormat(
+                    String(localized: "Reactions with %@: %lld"), reaction.emoji, reaction.count)
+            }
+            return String.localizedStringWithFormat(
+                String(localized: "Reactions with %@: %lld. Includes %@"),
+                reaction.emoji,
+                reaction.count,
+                names.formatted(.list(type: .and)))
         }
+        let shown = names.joined(separator: ", ")
         let label = reaction.identities.count > 3
             ? String(format: String(localized: "%@ and %lld others"), shown, reaction.identities.count - 3)
             : shown
-        return String(format: format, label, reaction.emoji)
+        return String(format: String(localized: "%@ reacted with %@"), label, reaction.emoji)
     }
 }
 
