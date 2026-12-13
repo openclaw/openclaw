@@ -12,6 +12,7 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   turnAdoptionLifecycle?: WhatsAppIngressLifecycle;
   readReceipt?: WhatsAppReadReceiptTarget;
   receiveOrder?: number;
+  replayedPayload?: boolean;
 };
 
 export function createWhatsAppInboundMessageDebouncer(options: {
@@ -145,6 +146,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           replacements.delete(original);
         }
         original.payload = entry.payload;
+        // An edit changes the content source while the original keeps its claim.
+        original.replayedPayload = entry.replayedPayload;
         original.quote = entry.quote;
         original.group = {
           ...original.group,
@@ -293,7 +296,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 ...admissionLifecycle,
                 admittedGroupHistory,
                 // A mixed row contains live text and must participate in normal eviction.
-                isReplay: orderedEntries.every((entry) => entry.turnAdoptionLifecycle?.isReplay),
+                isReplay: orderedEntries.every((entry) => entry.replayedPayload),
                 hasBufferedMentionEdit: replacements.size > 0,
                 saveGroupHistory: batchHistoryWriter(entries, replacements),
               }),

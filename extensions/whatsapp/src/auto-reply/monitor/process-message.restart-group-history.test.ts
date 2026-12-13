@@ -1049,8 +1049,8 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
-  it.each(["after", "during"])(
-    "allows live notes to replace history %s a replay that no longer mentions the bot",
+  it.each(["after replay", "during replay", "by editing the replay"])(
+    "allows a live correction to replace history %s when the question no longer triggers a reply",
     async (timing) => {
       const options = { groupHistoryLimit: 1 };
       const cfg = makeGroupConfig(options);
@@ -1071,11 +1071,21 @@ describe("WhatsApp queued followup group context across restart", () => {
       }
       const { recovered } = await restartAndRecover(cfg, queue, 0, {
         ...options,
-        debounceMs: timing === "during" ? 1_000 : 0,
+        debounceMs: timing === "after replay" ? 0 : 1_000,
         afterReplay: async (monitor) => {
-          if (timing === "during") {
+          if (timing !== "after replay") {
             await waitForClaims(queue, 1);
-            emitNote(monitor, "correction", "Friday", 1_700_000_062);
+            if (timing === "by editing the replay") {
+              sendGroupEdit(
+                monitor,
+                "question",
+                SENDER_JID,
+                { conversation: "Friday" },
+                1_700_000_062,
+              );
+            } else {
+              emitNote(monitor, "correction", "Friday", 1_700_000_062);
+            }
             await waitForClaims(queue, 2);
             await waitForInboundWorkDrained();
           } else {
@@ -1090,7 +1100,7 @@ describe("WhatsApp queued followup group context across restart", () => {
         },
       });
       expect(recovered[0]?.history).toEqual([
-        timing === "during" ? "@helper Which day?\nFriday" : "Friday",
+        timing === "during replay" ? "@helper Which day?\nFriday" : "Friday",
       ]);
     },
   );
