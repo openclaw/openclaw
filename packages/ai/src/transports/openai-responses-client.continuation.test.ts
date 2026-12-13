@@ -30,6 +30,7 @@ import { createDeferred, withTestTimeout } from "../../../../test/helpers/promis
 import { Agent } from "../../../agent-core/src/agent.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { requestBody } from "./openai-responses-prompt-observer.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 import {
   completedResponse,
@@ -44,6 +45,7 @@ const sseState = vi.hoisted(() => ({
   clientHeaders: [] as Array<Record<string, string>>,
   outcomes: [] as Array<Error | SdkResponse>,
   requests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
 }));
 
 vi.mock("openai", async () => {
@@ -194,6 +196,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     sseState.clientHeaders.length = 0;
     sseState.outcomes.length = 0;
     sseState.requests.length = 0;
+    sseState.requestBodies.length = 0;
     let turn = 0;
     configureAiTransportHost({
       ...initialHost,
@@ -365,6 +368,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "fixed reply with final policy changing assistant identity",
     "fixed reply with earlier assistant text redacted",
     "fixed reply with unstored tool commentary",
+    "fixed reply with final policy redacting before unstored tool commentary",
+    "fixed reply with final policy reordering users",
     "fixed reply with final policy moving activation",
     "fixed reply with final policy restoring reminder",
     "fixed reply duplicated by hook",
@@ -627,7 +632,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       };
       messages.push(deferred);
     }
-    if (scenario === "fixed reply with unstored tool commentary") {
+    const unstoredTool = scenario.endsWith("unstored tool commentary");
+    if (unstoredTool) {
       const output = [
         { ...deadline, id: "rd_new" },
         { ...wireMessage("msg_progress", "Looking that up."), phase: "commentary" },
@@ -672,6 +678,25 @@ describe("native OpenAI Responses SSE continuation", () => {
             expect(index).toBeGreaterThanOrEqual(0);
             if (scenario === "fixed reply with final policy moving activation") {
               payload.input.push(...payload.input.splice(index, 1));
+            } else if (scenario === "fixed reply with final policy reordering users") {
+              const previous = payload.input.findLastIndex(
+                (item, i) => i < index && item.role === "user",
+              );
+              const current = payload.input.findIndex(
+                (item, i) => i > index && item.role === "user",
+              );
+              expect(previous).toBeGreaterThanOrEqual(0);
+              expect(current).toBeGreaterThan(index);
+              [payload.input[current], payload.input[previous]] = [
+                payload.input[previous],
+                payload.input[current],
+              ];
+            } else if (unstoredTool) {
+              const fixed = payload.input
+                .slice(0, index)
+                .findLast((item) => item.role === "assistant");
+              expect(fixed.content[0].text).toBe("Fixed-effort reply.");
+              fixed.content[0].text = "Redacted answer";
             } else if (scenario === "fixed reply with final policy restoring reminder") {
               payload.input.push({
                 type: "current_time_reminder",
@@ -776,7 +801,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         return undefined;
       })(),
     };
-    if (scenario === "fixed reply with unstored tool commentary") {
+    if (unstoredTool) {
       const execute = vi.fn(async () => ({
         content: [{ type: "text" as const, text: "found" }],
         details: {},
@@ -797,9 +822,29 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(execute).toHaveBeenCalledTimes(1);
       expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
       expect(sseState.requests).toHaveLength(2);
-      const replay = sseState.requests[1]?.input;
+      const encoded = await Promise.all(
+        sseState.requestBodies.map((body) => requestBody({ body })),
+      );
+      expect(encoded).toHaveLength(2);
+      const replay = encoded[1]?.input;
       if (!Array.isArray(replay)) {
         throw new Error("Expected a full replay");
+      }
+      if (scenario.startsWith("fixed reply with final policy")) {
+        expect(sseState.requests[0]?.input).toContainEqual(
+          expect.objectContaining({
+            role: "assistant",
+            content: [expect.objectContaining({ text: "Fixed-effort reply." })],
+          }),
+        );
+        for (const request of encoded) {
+          expect(request.input).toContainEqual(
+            expect.objectContaining({
+              role: "assistant",
+              content: [expect.objectContaining({ text: "Redacted answer" })],
+            }),
+          );
+        }
       }
       expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
       expect(replay.slice(-4)).toMatchObject([
@@ -831,6 +876,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       if (
         scenario === "fixed reply with final policy restoring reminder" ||
         scenario === "fixed reply with final policy moving activation" ||
+        scenario === "fixed reply with final policy reordering users" ||
         scenario === "fixed reply with final policy redacting ambiguous assistant" ||
         scenario === "fixed reply with final policy copying truncated text" ||
         scenario === "fixed reply with final policy changing assistant identity" ||
@@ -854,7 +900,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     const answer = await send();
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
     expect(sseState.requests).toHaveLength(1);
-    const input = sseState.requests[0]?.input;
+    expect(sseState.requestBodies).toHaveLength(1);
+    const input = (await requestBody({ body: sseState.requestBodies[0] })).input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
     }

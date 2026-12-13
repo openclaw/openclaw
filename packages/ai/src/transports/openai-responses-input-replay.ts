@@ -217,6 +217,25 @@ export function responsesInputFingerprint(item: unknown): string {
   return sha256Hex(stableStringify(item));
 }
 
+function messageFingerprint(item: Record<string, unknown>, includeText: boolean): string {
+  const message =
+    !includeText && Array.isArray(item.content)
+      ? {
+          ...item,
+          content: item.content.map((part: unknown) =>
+            isRecord(part) &&
+            part.type === (item.role === "user" ? "input_text" : "output_text") &&
+            typeof part.text === "string"
+              ? { ...part, text: "" }
+              : part,
+          ),
+        }
+      : !includeText && typeof item.content === "string"
+        ? { ...item, content: "" }
+        : item;
+  return responsesInputFingerprint(projectJsonObject(message));
+}
+
 function dialogueKey(item: unknown, includeText = true): string | undefined {
   if (!isRecord(item)) {
     return undefined;
@@ -224,21 +243,7 @@ function dialogueKey(item: unknown, includeText = true): string | undefined {
   if (item.role === "user") {
     return "user";
   }
-  if (item.role !== "assistant") {
-    return undefined;
-  }
-  const message =
-    !includeText && Array.isArray(item.content)
-      ? {
-          ...item,
-          content: item.content.map((part: unknown) =>
-            isRecord(part) && part.type === "output_text" && typeof part.text === "string"
-              ? { ...part, text: "" }
-              : part,
-          ),
-        }
-      : item;
-  return responsesInputFingerprint(projectJsonObject(message));
+  return item.role === "assistant" ? messageFingerprint(item, includeText) : undefined;
 }
 
 export function preserveCompactedWireTransition(request: unknown): (payload: unknown) => unknown {
@@ -247,7 +252,7 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
       return undefined;
     }
     const input: unknown[] = [];
-    const assistants: string[] = [];
+    const dialogue: string[] = [];
     for (const item of payload.input) {
       if (!isRecord(item)) {
         return undefined;
@@ -256,9 +261,9 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
         input.push(projectJsonObject(item));
       } else if (item.role === "system" || item.role === "developer") {
         continue;
-      } else if (item.role === "assistant") {
-        assistants.push(responsesInputFingerprint(projectJsonObject(item)));
-        input.push(dialogueKey(item, false));
+      } else if (item.role === "assistant" || item.role === "user") {
+        dialogue.push(messageFingerprint(item, true));
+        input.push(messageFingerprint(item, false));
       } else {
         input.push([item.role ?? item.type, item.call_id ?? null]);
       }
@@ -269,19 +274,19 @@ export function preserveCompactedWireTransition(request: unknown): (payload: unk
         projectJsonObject({ reasoning: payload.reasoning }),
         input,
       ],
-      assistants,
+      dialogue,
     };
   };
   const admitted = controls(request);
   return (payload) => {
     const candidate = controls(payload);
-    const origins = new Map(admitted?.assistants.map((key) => [key, key]));
+    const origins = new Map(admitted?.dialogue.map((key) => [key, key]));
     if (
       !admitted ||
       !candidate ||
       !projectedJsonEqual(admitted.transition, candidate.transition) ||
-      candidate.assistants.some((key, index) => {
-        const original = admitted.assistants[index];
+      candidate.dialogue.some((key, index) => {
+        const original = admitted.dialogue[index];
         if (original === undefined || (origins.has(key) && origins.get(key) !== original)) {
           return true;
         }

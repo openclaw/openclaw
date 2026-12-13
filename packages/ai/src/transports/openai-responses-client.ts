@@ -40,6 +40,7 @@ import {
   recordResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
+import { projectJsonValue } from "./openai-responses-json-projection.js";
 import {
   buildOpenAIResponsesParams,
   sanitizeOpenAICodexResponsesParams,
@@ -390,19 +391,21 @@ function createResponsesTransportExecutor(config: {
           const request = persistent
             ? persistent.wireRequest(initialRequest, missingDeadline)
             : initialRequest;
-          const finalizer =
+          const encodeCompactedBody =
             persistent &&
             missingDeadline &&
             options &&
             modelRequestBodyState(options).hasFinalPolicy
-              ? preserveCompactedWireTransition(request)
+              ? prepareModelRequestBody(options, preserveCompactedWireTransition(request))
               : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
             request,
             requestOptions,
             model,
-            encodeBody: finalizer ? prepareModelRequestBody(options, finalizer) : encodeBody,
+            encodeBody: encodeCompactedBody
+              ? (payload) => encodeCompactedBody(projectJsonValue(payload, "", new Map()))
+              : encodeBody,
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),
