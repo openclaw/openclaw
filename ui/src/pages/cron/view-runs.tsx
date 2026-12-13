@@ -622,12 +622,6 @@ function isInteractiveTarget(target: EventTarget | null) {
     target instanceof Element && target.closest("a, button, summary, input, textarea") !== null
   );
 }
-function renderedHtmlText(html: string): string {
-  const spaced = html.replace(/<br\s*\/?>|<\/(?:p|div|li|pre|blockquote|h[1-6]|tr)>/gi, " ");
-  const parsed = new DOMParser().parseFromString(spaced, "text/html");
-  return (parsed.body.textContent ?? "").replace(/\s+/g, " ").trim();
-}
-
 function Run(props: {
   entry: CronRunLogEntry;
   formatTimestamp: ReturnType<typeof createCompactMsFormatter>;
@@ -643,8 +637,14 @@ function Run(props: {
     props.entry.status === "error" && props.entry.triggerFired === false;
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
-  const summary = () =>
-    (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ?? props.entry.summary;
+  const error = () => formatUiExternalText(props.entry.error);
+  const summary = () => {
+    const text =
+      (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
+      props.entry.summary;
+    const errorText = error();
+    return text && errorText && formatUiExternalText(text) === errorText ? undefined : text;
+  };
   // An unknown outcome is not a fact worth showing.
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
@@ -668,11 +668,10 @@ function Run(props: {
       ? (formatDurationCompact(props.entry.durationMs) ??
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
-  const rawError = () => formatUiExternalText(props.entry.error);
   // Older history copied the run error into the delivery error; show each error once.
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
-    return text && text === rawError() ? "" : text;
+    return text === error() ? "" : text;
   };
   const suppressionReason = () => formatUiExternalText(props.entry.deliverySuppressionReason);
   const facts = createMemo(() =>
@@ -696,21 +695,6 @@ function Run(props: {
   const [userExpanded, setUserExpanded] = createSignal<boolean>();
   const expanded = () => userExpanded() ?? Boolean(highlighted());
   const toggle = () => setUserExpanded(!expanded());
-  const expandedSummaryHtml = createMemo(() => {
-    const rawSummary = summary();
-    return expanded() && rawSummary ? toSanitizedMarkdownHtml(rawSummary) : "";
-  });
-  const error = () => {
-    const text = rawError();
-    const rawSummary = summary();
-    if (!text || !rawSummary || formatUiExternalText(rawSummary) !== text) {
-      return text;
-    }
-    const renderedSummary = expanded()
-      ? renderedHtmlText(expandedSummaryHtml())
-      : flattenMarkdownToPlainText(rawSummary);
-    return formatUiExternalText(renderedSummary) === text ? "" : text;
-  };
   let row!: HTMLDivElement;
   onSettled(() => props.onRunMount?.(row, () => props.entry));
   return (
@@ -773,7 +757,7 @@ function Run(props: {
             <SanitizedHtml
               tag="div"
               class="cron-run-entry__body cron-run-entry__summary chat-text"
-              html={expandedSummaryHtml()}
+              html={toSanitizedMarkdownHtml(message())}
             />
           </Show>
         )}
