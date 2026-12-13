@@ -366,6 +366,7 @@ struct RootTabs: View {
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
+                openSessionDashboard: self.openSessionDashboard,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -391,6 +392,7 @@ struct RootTabs: View {
                     .navigationDestination(item: self.$subagentChat) { child in
                         ChatProTab(
                             selectLinkedSession: self.selectSidebarSession,
+                            openSessionDashboard: self.openSessionDashboard,
                             childKey: child.key,
                             childName: child.name,
                             headerSidebarAction: nil,
@@ -840,18 +842,13 @@ extension RootTabs {
     }
     #endif
 
+    private func openSessionDashboard(_ target: OpenClawChatSessionTarget) {
+        self.presentedSheet = .sessionDashboard(sessionKey: target.sessionKey, agentId: target.agentID)
+    }
+
     private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
-        switch Self.sidebarPresentation(for: session) {
-        case .chat:
-            self.appModel.openChat(sessionKey: session.key, preview: session)
-            self.selectSidebarDestination(.chat)
-        case .dashboard:
-            self.presentedSheet = .sessionDashboard(
-                sessionKey: session.key,
-                agentId: session.agentId)
-            guard self.isSidebarDrawerLayout else { return }
-            self.hideSidebar()
-        }
+        self.appModel.openChat(sessionKey: session.key, preview: session)
+        self.selectSidebarDestination(.chat)
     }
 
     /// The cover appears in place, without the sheet slide: search takes the sidebar's spot, it is not a new layer.

@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
+    let openDashboard: (OpenClawChatSessionTarget) -> Void
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
@@ -113,6 +114,24 @@ struct ChatInfoPage: View {
             VStack(spacing: 22) {
                 self.header
                 self.actions
+            }
+            if self.isCurrent, let session = self.session, session.hasBoard == true {
+                Button {
+                    self.openDashboard(.init(
+                        sessionKey: session.key, agentID: session.agentId ?? self.visit.catalogTarget.agentID))
+                } label: {
+                    ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
+                        HStack {
+                            Text("Dashboard").font(OpenClawType.body)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
+                                .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
+                        }
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .chatSectionSurface(OpenClawBrand.surfaceRaised)
+                .accessibilityIdentifier("chat-info-dashboard")
             }
             if let environment = self.visit.environment {
                 ChatInfoSection("Environment") {

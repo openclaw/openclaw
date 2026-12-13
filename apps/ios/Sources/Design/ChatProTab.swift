@@ -44,6 +44,7 @@ struct ChatProTab: View {
     @State private var linkedAutomation: AutomationLinkTarget?
     @State private var linkedSession: OpenClawChatSessionLink?
     var selectLinkedSession: ((OpenClawChatSessionEntry) -> Void)?
+    var openSessionDashboard: ((OpenClawChatSessionTarget) -> Void)?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -155,7 +156,12 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 guard self.viewModel === model, model.currentSessionTarget == source else { return }
                 if let entry, !self.isAttachmentOwnerPinned, !self.isGatewayTransitionPending {
-                    self.selectLinkedSession?(entry)
+                    switch link.destination {
+                    case .chat: self.selectLinkedSession?(entry)
+                    case .dashboard: self.openSessionDashboard?(.init(
+                            sessionKey: entry.key,
+                            agentID: entry.agentId ?? link.agentID))
+                    }
                 } else {
                     self.appModel.toasts.post(.failure(String(localized: "Couldn’t open this session.")))
                 }
@@ -170,11 +176,15 @@ struct ChatProTab: View {
                 let catalog = self.appModel.chatPresentation.infoCatalog(
                     for: visit,
                     profileID: self.appModel.sidebarProfileID)
-                ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
-                    .environment(catalog)
-                    .id(catalog.id)
-                    .chatEndPullHandoffLift()
-                    .chatEndPullArrival()
+                ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled) { target in
+                    guard !self.isGatewayTransitionPending, let openSessionDashboard else { return }
+                    self.infoVisit = nil
+                    openSessionDashboard(target)
+                }
+                .environment(catalog)
+                .id(catalog.id)
+                .chatEndPullHandoffLift()
+                .chatEndPullArrival()
             }
             .task(id: self.viewModel.map(ObjectIdentifier.init)) {
                 // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
