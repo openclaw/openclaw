@@ -2184,6 +2184,7 @@ src/skills/discovery/filter.ts
 src/skills/discovery/skill-command-provenance.ts
 src/skills/skill-file-host.ts
 src/skills/skill-library-error.ts
+src/skills/skill-read-error.ts
 src/skills/lifecycle/upload-store-error.ts
 src/skills/workspace-skill-read-path.ts
 src/state/agent-creation-claim.ts
@@ -2843,6 +2844,7 @@ src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
 src/agents/failover/request-error-facets.ts
+src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts
 src/agents/failover/temporary-authorization-copy.ts
 src/agents/failover/user-copy.ts
