@@ -48,7 +48,6 @@ import {
   purgeAgentSessionStoreEntries,
   resolveSessionTranscriptsDirForAgent,
 } from "../config/sessions.js";
-import { withLocalAgentCronJobsRemoved } from "../cron/local-service.js";
 import { resolveGatewayMutationFallback } from "../gateway/call-mutation-fallback.js";
 import {
   buildGatewayConnectionDetails,
@@ -371,6 +370,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
           deletion,
         );
       if (gatewayAttempt === "unreachable") {
+        const { withLocalAgentCronJobsRemoved } = await import("../cron/local-service.js");
         await withLocalAgentCronJobsRemoved(agentId, () => cfg, commitRoster);
       } else {
         // Credential resolution fails before transport, so a live scheduler may still own the store.
@@ -389,7 +389,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       throw error;
     }
 
-    // Purge session store entries for this agent so orphaned sessions cannot be targeted (#65524).
+    // Purge session store entries for this agent so orphaned sessions cannot be targeted.
     const purgeFailed = await purgeAgentSessionStoreEntries(cfg, agentId, {
       runDatabaseCleanup: deletion.runDatabaseCleanup,
     });
@@ -407,7 +407,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     const workspaceRetained = sharedWithSurvivor(workspaceDir);
 
     const quietRuntime = opts.json ? { ...runtime, log: () => {} } : runtime;
-    // Only trash the workspace if no other agent can depend on that path (#70890).
+    // Only trash the workspace if no other agent can depend on that path.
     let workspaceCleanupError: Error | undefined;
     const removed: AgentDeleteRemovedPath[] = [];
     const failed: AgentDeleteFailedPath[] = [];

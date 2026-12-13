@@ -94,6 +94,21 @@ it("ignores unloaded unrelated vector tables but requires facts for declared vir
   }
 });
 
+it("accepts either reported type of the FTS5 table-name column", () => {
+  using database = new DatabaseSync(":memory:");
+  database.exec("CREATE VIRTUAL TABLE search USING fts5(body)");
+  const catalog = readSqliteSchemaCatalog(database);
+  const tables = catalog.tables.map((table) => ({
+    ...table,
+    columns: table.columns.map((column) =>
+      column.hidden === 1 && column.name === "search"
+        ? { ...column, type: column.type === "" ? "BLOB" : "" }
+        : column,
+    ),
+  }));
+  expect(collectSqliteSchemaIssues(database, { ...catalog, tables })).toEqual([]);
+});
+
 it("includes virtual column facts when a shared reader reaches a later declared fragment", () => {
   const ordinary = "CREATE TABLE records (id INTEGER PRIMARY KEY);";
   const virtual = "CREATE VIRTUAL TABLE record_search USING fts5(body);";

@@ -12,6 +12,7 @@ import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-fac
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
+import { ADMIN_SCOPE, READ_SCOPE } from "../../gateway/operator-scopes.js";
 import {
   DEFAULT_UPDATE_TIMEOUT_MS,
   summarizeUpdateRunResponse,
@@ -150,6 +151,7 @@ export function createGatewayTool(options?: {
         if (!ownerEligible && !(operatorSchedule && !operatorAuthority)) {
           const hint = formatCommandOwnerHint({
             channel: caller?.turnSourceChannel,
+            accountId: caller?.turnSourceAccountId,
             id: options?.requesterSenderId,
           });
           return jsonResult({
@@ -260,9 +262,6 @@ export function createGatewayTool(options?: {
         throw new ToolInputError(`Action not available: ${action}`);
       }
       if (action === "users.getRole" || action === "users.setRole") {
-        if (params.gatewayUrl != null || params.gatewayToken != null) {
-          throw new ToolInputError("Profile roles can only be managed on the current Gateway.");
-        }
         if (!readOperatorToolRunAuthority()) {
           throw new ToolInputError("Profile roles require an authenticated Gateway operator.");
         }
@@ -313,7 +312,13 @@ export function createGatewayTool(options?: {
 
       if (action === "config.get") {
         const path = readToolStringParam(params, "path");
-        const snapshot = await callConfigGateway("config.get", {});
+        // Owner turns read the redacted snapshot; a non-admin operator's turn keeps its own tier.
+        const snapshot = await callGatewayTool(
+          "config.get",
+          gatewayOpts,
+          {},
+          { signal, scopes: [READ_SCOPE, ADMIN_SCOPE] },
+        );
         let result = snapshot;
         if (path) {
           const record = asOptionalObjectRecord(snapshot);

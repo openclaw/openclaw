@@ -153,6 +153,72 @@ it("retires verified migration originals only after a later native update is acc
   });
 });
 
+it.each(["sqlite", "postgres"] as const)(
+  "finishes and retries with %s history when the PostgreSQL connection cannot resolve",
+  async (stateEngine) => {
+    const dsnKey = "OPENCLAW_TEST_FINISH_UNAVAILABLE_DSN";
+    const env = { [dsnKey]: undefined };
+    await withOpenClawTestState({ scenario: "minimal", env }, async (state) => {
+      vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue();
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const backupRoot = state.path("supervised-update", "native");
+      const sqlitePath = openOpenClawStateDatabase({ env: state.env }).path;
+      await closeOpenClawStateDatabaseAsync();
+      await updateMigrateCommand(backupRoot);
+      const receiptPath = `${backupRoot}.receipt.json`;
+      const migrated = JSON.parse(await readText(receiptPath));
+      await state.writeConfig({
+        database: {
+          engine: "postgres",
+          families: { state: { engine: stateEngine } },
+          postgres: { connection: { source: "env", provider: "default", id: dsnKey } },
+        },
+      });
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await updateFinishCommand(backupRoot);
+        await closeOpenClawStateDatabaseAsync();
+        expect(JSON.parse(await readText(receiptPath))).toMatchObject({
+          status: "finished",
+          runId: migrated.runId,
+          configFiles: [],
+        });
+        await expect(fs.stat(migrated.backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
+        const pending =
+          stateEngine === "sqlite" ? "Deferred inspections or recovery cleanup" : "Update history";
+        expect(output.mock.lastCall?.[0]).toMatchObject({
+          status: "finished",
+          warning: expect.stringContaining(pending),
+        });
+        expect(output.mock.lastCall?.[0]).toMatchObject({
+          warning: expect.stringContaining("Configure a resolvable PostgreSQL DSN"),
+        });
+
+        // Read the physical SQLite ledger, not the same selector that performed the write.
+        using db = new DatabaseSync(sqlitePath, { readOnly: true });
+        const hasHistory = db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'update_runs'")
+          .get();
+        const rows = hasHistory
+          ? db.prepare("SELECT run_id, trigger, status, created_at_ms FROM update_runs").all()
+          : [];
+        expect(rows).toEqual(
+          stateEngine === "sqlite"
+            ? [
+                {
+                  run_id: migrated.runId,
+                  trigger: "cli",
+                  status: "succeeded",
+                  created_at_ms: migrated.startedAtMs,
+                },
+              ]
+            : [],
+        );
+      }
+    });
+  },
+);
+
 it("preserves a recoverable cold-navigation deadline in native update receipts", async () => {
   await withOpenClawTestState(nativeDoctorState, async (state) => {
     vi.spyOn(doctorUi, "maybeRepairUiProtocolFreshness").mockResolvedValue();
@@ -251,7 +317,7 @@ it("migrates the Claws preference through candidate Doctor with a rollback origi
     const receipt = JSON.parse(await readText(`${backupRoot}.receipt.json`));
     expect(receipt.status).toBe("migrated");
     expect(engineInspection).not.toHaveBeenCalled();
-    expect(receipt.deferredInspectionCheckIds).toContain("core/doctor/database-engine");
+    expect(receipt.deferredInspectionCheckIds).toEqual([]);
     expect(receipt.configFiles).toContainEqual(
       expect.objectContaining({ path: state.configPath, raw: original }),
     );

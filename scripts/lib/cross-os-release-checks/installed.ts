@@ -84,6 +84,9 @@ export function resolveInstalledCliInvocation(
     platform: process.platform,
   },
 ) {
+  if (/\.mjs$/iu.test(cliPath)) {
+    return { command: process.execPath, args: [cliPath, ...args], shell: false };
+  }
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") {
     return { command: cliPath, args, shell: false };

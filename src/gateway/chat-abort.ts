@@ -53,6 +53,7 @@ import {
   retireRpcSource,
   requestRpcSourceCancellation,
   setRpcSourceProjectSessionActive,
+  setRpcSourceTerminalProjection,
   type RpcSourceAdapter,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
@@ -429,10 +430,10 @@ export function abortChatRunById(
   const runProjection = ops.chatRunState.getOrCreate(runId);
   const previousMarker = runProjection.abortMarker;
   const previousProjectSessionActive = getRpcSourceProjectSessionActive(active);
+  const previousTerminalPending = active.adapter.projectSessionTerminalPending;
   const previous = {
     abortStopReason: active.adapter.abortStopReason,
     abortDiagnosticReason: active.adapter.abortDiagnosticReason,
-    projectSessionTerminalPending: active.adapter.projectSessionTerminalPending,
     projectSessionTerminalObservedAt: active.adapter.projectSessionTerminalObservedAt,
   };
   const abortMarker = createChatAbortMarker();
@@ -462,13 +463,14 @@ export function abortChatRunById(
   // Reserve terminal ownership before abort listeners run; synchronous caller
   // cleanup must not erase the entry before Gateway observes the event below.
   if (!params.preserveTerminal) {
-    active.adapter.projectSessionTerminalPending = true;
+    setRpcSourceTerminalProjection(active, true);
     active.adapter.projectSessionTerminalObservedAt = undefined;
   }
   const restorePrevious = () => {
     terminal?.release();
     revokeAbortPreparation?.();
     Object.assign(active.adapter, previous);
+    setRpcSourceTerminalProjection(active, previousTerminalPending);
     setRpcSourceProjectSessionActive(active, previousProjectSessionActive);
     runProjection.abortMarker = previousMarker;
   };
@@ -510,7 +512,7 @@ export function abortChatRunById(
   if (replacement && replacement !== active) {
     terminal?.release();
     if (!params.preserveTerminal) {
-      active.adapter.projectSessionTerminalPending = false;
+      setRpcSourceTerminalProjection(active, false);
     }
     if (cancellationFailure) {
       throw cancellationFailure.error;
@@ -588,7 +590,7 @@ export function abortChatRunById(
     active.adapter.projectSessionTerminalObservedAt === undefined &&
     !active.adapter.projectSessionTerminalPersistence
   ) {
-    active.adapter.projectSessionTerminalPending = false;
+    setRpcSourceTerminalProjection(active, false);
     retireRpcSource(runId, active);
   } else if (params.preserveTerminal) {
     retireRpcSource(runId, active);

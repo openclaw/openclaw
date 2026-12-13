@@ -49,6 +49,7 @@ describe("early service capability routing", () => {
           retainedOwnerBinding: true,
           originalDefinitionBinding: true,
           originalRuntimePinBinding: true,
+          ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
         }) + "\nprobe returned",
       );
     } finally {

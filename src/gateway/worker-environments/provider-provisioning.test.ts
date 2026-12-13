@@ -51,6 +51,11 @@ describe("worker environment service", () => {
       });
       report?.({ mode: "cold", reason: "no-snapshot-yet", phase: "saving" });
       expect(service.get(environmentId)?.startStatus?.phase).toBe("saving");
+      report?.({ mode: "snapshot", startupPhase: "enrolling" });
+      expect(service.get(environmentId)?.startStatus).toEqual({
+        mode: "snapshot",
+        startupPhase: "enrolling",
+      });
       const prepared = support.testState.store.list()[0]!;
       expect(service.readStartStatus(prepared)).toEqual(service.get(environmentId)?.startStatus);
       expect(

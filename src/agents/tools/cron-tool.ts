@@ -13,20 +13,21 @@ import {
 } from "../../cron/stream-exec-authority.js";
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { GatewayClientRequestError } from "../../gateway/client.js";
-import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
+import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
+  readPersonalCronGrant,
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
-import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
+import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationAction } from "./automations-tool-name.js";
 import {
   type AnyAgentTool,
   jsonResult,
@@ -135,7 +136,10 @@ function assertCronSelfRemoveScope(
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const config = opts?.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
-  const managementAuthority = bindCronManagementGrant(opts?.runId, config);
+  const personal = readPersonalCronGrant(opts?.runId);
+  const personalTask = Boolean(personal && isSubagentSessionKey(opts?.agentSessionKey));
+  const managementAuthority =
+    personalTask || personal?.editsOnly ? undefined : bindCronManagementGrant(opts?.runId, config);
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
@@ -143,11 +147,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   // Trigger-gated surfaces default on, matching cron/service/jobs-validation.ts.
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
-  const { callerScoped, selfRemoveOnly, management } = resolveCronToolListing(
-    opts,
-    config,
-    managementAuthority,
-  );
+  const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
   const tool: AnyAgentTool = {
     label: "Automations",
     name: AUTOMATIONS_TOOL_NAME,
@@ -158,7 +158,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
-      managementOnly: management === "only",
       allowCommandJobs,
       defaultDestinationConfigured:
         resolveCronDefaultDeliveryDestination({
@@ -174,7 +173,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
-      management,
+      management: !callerScoped,
     }),
     prepareArguments: prepareCronToolArguments,
     execute: async (_toolCallId, args, operationSignal) => {
@@ -185,9 +184,17 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       if (
-        managementAuthority?.managementOnly &&
-        !CRON_MANAGEMENT_METHODS.some((method) => method === `cron.${action}`)
+        (personal?.editsOnly || personalTask) &&
+        !isPersonalAutomationAction(
+          action,
+          !personal?.editsOnly || personal.callerScopedCreation === true,
+        )
       ) {
+        throw new Error(
+          operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),
+        );
+      }
+      if (managementAuthority && !managementAuthority.allowsMethod(`cron.${action}`)) {
         throw new Error(
           "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
         );
@@ -543,7 +550,17 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               }
               return mutationResult(
                 await withCreatorAuthorityProvenance(resolvedAuthority, () =>
-                  callGateway("cron.add", gatewayOpts, job),
+                  callGateway("cron.add", gatewayOpts, job).catch((error: unknown) => {
+                    if (
+                      isGatewayProtocolResponseError(error) &&
+                      error.gatewayCode === "INVALID_REQUEST" &&
+                      isRecord(error.details) &&
+                      error.details.mutationAccepted === false
+                    ) {
+                      slot?.release();
+                    }
+                    throw error;
+                  }),
                 ),
               );
             }
@@ -554,9 +571,13 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 params,
                 "update",
               );
-              if (!managementAuthority || !allowCommandJobs) {
-                assertNoCronShellExecution(canonicalPatch);
-              }
+              // Owner and admin turns may edit these unless config refuses every chat turn.
+              const assertCommandEdit = (value: Record<string, unknown>) => {
+                if (!managementAuthority || !allowCommandJobs) {
+                  assertNoCronShellExecution(value, allowCommandJobs && !callerScoped);
+                }
+              };
+              assertCommandEdit(canonicalPatch);
               assertCronDeliveryInputNonBlankFields(canonicalPatch.delivery);
               assertCronPacingInput(canonicalPatch.pacing);
               if (
@@ -593,7 +614,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                     id,
                     expectedConfigRevision,
                     patch,
-                    adminManagement: Boolean(managementAuthority) && allowCommandJobs,
+                    assertCommandEdit,
                     creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
                     creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
                     resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,

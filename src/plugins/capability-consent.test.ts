@@ -13,12 +13,12 @@ import { createManagedPluginArtifactConsentHandler } from "./capability-consent.
 import {
   type PluginCapabilityConsentReview,
   buildPluginCapabilitySummary,
-  computeDeclaredSurfaceHash,
   diffDeclaredSurfaceWidening,
   mergePluginDeclaredSurfaces,
   resolveAcceptedSurfaceCurrent,
   resolvePluginInstallRecordIntegrity,
 } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { resolveInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import { loadInstalledPluginIndexWithDiscovery } from "./installed-plugin-index.js";
 import { recordPluginInstall } from "./installs.js";
@@ -348,6 +348,37 @@ it.each([true, false])(
           : { skills: ["./bundle-skills"] },
       ),
     );
+  },
+);
+
+const bundleMcpServers = { mcpServers: { notes: { command: "node" } } };
+
+it.each<[string, string, object, Record<string, object>]>([
+  ["Claude .mcp.json", ".claude-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
+  ["Claude manifest", ".claude-plugin/plugin.json", bundleMcpServers, {}],
+  ["Codex .mcp.json", ".codex-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
+  ["Cursor .mcp.json", ".cursor-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
+])(
+  "requires fresh review when a bundle update adds an MCP server in %s",
+  async (_label, manifestPath, manifestFields, files) => {
+    const bundle = { name: "bundle", skills: ["./bundle-skills"] };
+    const previousDir = createArtifactFixture({ [manifestPath]: bundle });
+    const stagedDir = createArtifactFixture({
+      [manifestPath]: { ...bundle, ...manifestFields },
+      ...files,
+    });
+    const options = { previousRecords: { bundle: acceptedRecord(previousDir, "sha512-previous") } };
+    // An unchanged bundle keeps its acceptance; only the added server needs review.
+    await createConsent(options).onBeforePluginArtifactCommit(
+      makeArtifact(previousDir, "bundle", "update"),
+    );
+    await expect(
+      createConsent(options).onBeforePluginArtifactCommit(
+        makeArtifact(stagedDir, "bundle", "update"),
+      ),
+    ).rejects.toMatchObject({
+      capabilityConsent: { pluginId: "bundle", widened: { mcpServers: ["notes"] } },
+    });
   },
 );
 

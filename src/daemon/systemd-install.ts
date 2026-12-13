@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
@@ -48,8 +49,9 @@ import {
   isSystemdUserScopeUnavailable,
   readSystemctlDetail,
   reloadSystemdUserManager,
+  systemdInspectionError,
 } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -626,10 +628,30 @@ export async function uninstallSystemdService({
   stdout,
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
-  const unitName = `${resolveSystemdServiceName(env)}.service`;
+  const installed = await findSystemdGatewayScope(env, "user");
+  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
+  const fragment = await execSystemctlUser(
+    env,
+    ["show", "--property=FragmentPath", "--value", unitName],
+    5000,
+  );
+  if (
+    fragment.code !== 0 &&
+    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
+  ) {
+    throw systemdInspectionError(
+      fragment,
+      "The systemd service file could not be inspected.",
+      "user",
+    );
+  }
+  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  const unitPath =
+    path.posix.basename(fragmentPath) === unitName
+      ? fragmentPath
+      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
-  const unitPath = resolveSystemdUnitPath(env);
   let removed = false;
   try {
     await fs.unlink(unitPath);

@@ -37,6 +37,7 @@ export function createGatewayCloseSteps(
     name: string,
     fn: () => Promise<void> | void,
     inspectPending?: () => Readonly<Record<string, string | number | boolean | null>>,
+    inspectDetails?: Parameters<typeof measureGatewayCloseStep>[3],
   ) => {
     const work = cleanupWork.track(async () => {
       try {
@@ -44,6 +45,7 @@ export function createGatewayCloseSteps(
           `restart.close.${name}`,
           fn,
           inspectPending ?? [["reason", reason]],
+          inspectDetails,
         );
       } catch (err: unknown) {
         if (isGatewayCleanupRetainedError(err)) {
@@ -76,10 +78,14 @@ export function recordGatewayShutdownWarning(warnings: string[], name: string): 
 /** Shutdown is published before ingress closes; absent restart metadata stays absent. */
 export function resolveGatewayShutdownNotice(options?: GatewayCloseOptions) {
   const restartExpectedMs = options?.restartExpectedMs;
+  const updateRunId = normalizeOptionalString(options?.updateRunId);
   return {
     reason: normalizeOptionalString(options?.reason) || "gateway stopping",
     ...(typeof restartExpectedMs === "number" && Number.isFinite(restartExpectedMs)
-      ? { restartExpectedMs: Math.max(0, Math.floor(restartExpectedMs)) }
+      ? {
+          restartExpectedMs: Math.max(0, Math.floor(restartExpectedMs)),
+          ...(updateRunId ? { updateRunId } : {}),
+        }
       : {}),
   };
 }

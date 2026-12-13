@@ -11,6 +11,39 @@ import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { emitUserProfilesChanged } from "../state/user-profile-events.js";
 import { resolvePreparedGatewayOperatorAccessAuthority } from "./operator-access-policy.js";
 
+it("resumes an authorize-only policy only while its original grant remains continuous", async () => {
+  const instance = createOwnedTestInstance("person-access");
+  let grantId = "original";
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(createPluginRecord({ id: "person-access" }));
+  registry.gatewayAccessPolicies.push({
+    pluginId: "person-access",
+    source: "fixture",
+    policy: bindPluginGatewayAccessPolicy(
+      {
+        authorize: () => ({ grantId, signal: new AbortController().signal, assertCurrent() {} }),
+      },
+      instance,
+    ),
+  });
+  const previous = captureActivePluginRegistrySnapshot();
+  stageActivePluginRegistry(registry, null, "default");
+  const restore = () =>
+    resolvePreparedGatewayOperatorAccessAuthority(
+      { profileId: "person", emails: [], role: null, isCurrent: () => true },
+      {},
+      { grant: { pluginId: "person-access", grantId: "original" } },
+    );
+  try {
+    expect(restore()).not.toBeNull();
+    grantId = "replacement";
+    expect(restore).toThrow("access-cause=grant-revoked");
+  } finally {
+    await instance.dispose();
+    rollbackStagedPluginRegistry(previous);
+  }
+});
+
 it("recomputes an unclassified failure before revoking a grant that ended without a signal", async () => {
   const instance = createOwnedTestInstance("person-access");
   const grant = new AbortController();

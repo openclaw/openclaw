@@ -45,6 +45,7 @@ registerPluginMetadataProcessMemoLifecycleClear(() => {
 export function resolvePluginSkillRoots(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
+  agentSkillContainers?: Set<string>;
   /** Override the plugin skills directory for testing. */
   pluginSkillsDir?: string;
   acpRuntimeAvailable?: boolean;
@@ -65,6 +66,7 @@ export function resolvePluginSkillRoots(params: {
 export function resolvePluginSkillRootsFromMetadata(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
+  agentSkillContainers?: Set<string>;
   pluginSkillsDir?: string;
   metadataSnapshot: PluginMetadataSnapshot;
   acpRuntimeAvailable?: boolean;
@@ -85,6 +87,7 @@ function resolvePluginSkillRootsInOwner(
   return resolvePluginSkillRootsFromContributions({
     contributions: capturePluginSkillContributions(params),
     pluginSkillsDir: params.pluginSkillsDir,
+    agentSkillContainers: params.agentSkillContainers,
   });
 }
 
@@ -147,12 +150,16 @@ export function resolvePluginAgentSkillsDirs(params: {
 export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
   pluginSkillsDir?: string;
+  agentSkillContainers?: Set<string>;
 }): ResolvedPluginSkillRoot[] {
   const seen = new Set<string>();
   const resolved: ResolvedPluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
     for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
+      if (record.bundleFormat === "agent") {
+        params.agentSkillContainers?.add(root.dir);
+      }
       // Publish every valid immediate child. Inspection has a separate traversal budget.
       const targets: ResolvedPluginSkillRoot[] =
         record.bundleFormat === "agent"

@@ -1,8 +1,3 @@
-/**
- * The Telegram "Current message:" block, split out of inbound-meta.test.ts so that
- * file stays under the line cap (the ratchet rejects growth on a file that is
- * already over it). Subject: src/auto-reply/reply/inbound-meta.current-message.ts.
- */
 import { describe, expect, it } from "vitest";
 import type { TemplateContext } from "../templating.js";
 import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";

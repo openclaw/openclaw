@@ -27,6 +27,11 @@ extension ChatTranscriptRow {
         }
     }
 
+    private var startsWorkTurn: Bool {
+        if case let .historyDivider(divider) = self, case .projectMove = divider.kind { return true }
+        return self.startsTurn
+    }
+
     static func collapseCompletedWork(
         _ rows: [Self],
         runWorking: Bool,
@@ -37,17 +42,21 @@ extension ChatTranscriptRow {
         runDurations: [String: Double]? = nil,
         onNarratedStretch: ((String, [OpenClawChatMessage]) -> Void)? = nil) -> [Self]
     {
-        guard !searchActive else { return rows }
+        guard !searchActive, rows.contains(where: { row in
+            switch row {
+            case let .message(message): message.recordsWork || message.isNestedToolActivity
+            case .completedWork: true
+            case .systemNotice, .historyDivider: false
+            }
+        }) else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
         var turns: [[Self]] = []
         for row in rows {
-            if turns.isEmpty || row.startsTurn {
+            if turns.isEmpty || row.startsWorkTurn {
                 turns.append([])
             }
             turns[turns.count - 1].append(row)
         }
-        guard !turns.isEmpty else { return rows }
-
         let (continuations, predecessors) = Self.continuationIndexes(in: turns)
         let ownership = Self.completedWorkOwnership(
             in: turns, continuations: continuations, predecessors: predecessors)
@@ -84,10 +93,11 @@ extension ChatTranscriptRow {
                   Self.isOpenAIWork(turn)
             else {
                 #if os(iOS)
-                if liveTurns.contains(index), !liveToolRunIDs.isEmpty {
+                if liveTurns.contains(index) {
+                    // Streaming reply text ends the working indicator's tool stretch, not earlier activity groups.
                     let parts = turn.flatMap { row -> [Self] in
                         guard case let .message(message) = row, let runID = message.workRunID,
-                              liveToolRunIDs.contains(runID) else { return [row] }
+                              activeRunIDs.contains(runID) else { return [row] }
                         return message.workPresentationParts.map(Self.message)
                     }
                     // Claude CLI history rows carry no run ID. Inside the turn the narrated run's input
@@ -626,7 +636,9 @@ extension OpenClawChatMessage {
     }
 
     var hasWorkReplyContent: Bool {
-        self.hasWorkMedia || (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasVisibleText(in: self))
+        self
+            .hasWorkMedia ||
+            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasWorkReplyText(in: self))
     }
 
     var workPhase: String? {

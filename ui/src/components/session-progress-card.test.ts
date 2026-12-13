@@ -147,7 +147,7 @@ describe("renderSessionProgressCard", () => {
       expect(container.querySelectorAll(".session-progress-card__step")).toHaveLength(3);
       render({ ...input, runtime: { connected: false, hasActiveSubagentRun: true } }, container);
       expect(container.querySelector('[role="status"]')?.textContent).toContain(
-        "Disconnected · Activity may be outdated",
+        "Not connected to the Gateway. Activity may be out of date.",
       );
       expect(container.querySelector(".session-run-spinner")).toBeNull();
       render({ ...input, runtime: { known: false } }, container);

@@ -8,9 +8,15 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
+const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
+
 /** The stable reservation ID of a run's individual completion input. */
 export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
-  `subagent-completion:${entry.runId}:${entry.generation ?? 0}`;
+  `${SUBAGENT_COMPLETION_SOURCE_PREFIX}${entry.runId}:${entry.generation ?? 0}`;
+
+/** Classify a reserved input before its FollowupRun carries completion provenance. */
+export const isSubagentCompletionSourceId = (sourceTurnId: string | undefined): boolean =>
+  sourceTurnId?.startsWith(SUBAGENT_COMPLETION_SOURCE_PREFIX) === true;
 
 /** Exact membership is required: sibling IDs and earlier yield generations are distinct inputs. */
 function* subagentControllerInputs(entry: SubagentRunRecord) {

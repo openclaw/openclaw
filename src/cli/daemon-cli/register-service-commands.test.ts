@@ -134,7 +134,8 @@ describe("addGatewayServiceCommands", () => {
       const program = new Command().name("openclaw").enablePositionalOptions();
       addGatewayServiceCommands(program.command(parent));
       registerPreActionHooks(program, "9.9.9-test");
-      const argv = ["node", "openclaw", parent, action, "--update-executor", "check"];
+      const probe = action === "install" ? ["--stage-only"] : [];
+      const argv = ["node", "openclaw", parent, action, ...probe, "--update-executor", "check"];
       const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
       await parseStartup(program, argv);
       expect(output.mock.calls.map(([chunk]) => String(chunk)).join("")).toBe(
@@ -145,6 +146,7 @@ describe("addGatewayServiceCommands", () => {
           retainedOwnerBinding: true,
           originalDefinitionBinding: true,
           originalRuntimePinBinding: true,
+          ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
         }),
       );
       expect(ensureConfigReady).not.toHaveBeenCalled();

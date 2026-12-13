@@ -15,7 +15,7 @@ import {
   appendGitHubPublicationMessage,
   type createGitHubPublicationCommandRunner,
 } from "./github-publication-git-transport.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
 type BranchHistory = {
   cwd: string;
@@ -93,6 +93,7 @@ export async function prepareGitHubPublicationContent(params: {
   // Reuse the retained publication owner; do not open another session read.
   readCurrentEntry: () => InternalSessionEntry | undefined;
   defaultDescription: string;
+  emptyMarkerSignoff?: string;
   /** Local history of the published branch; a repository checkpoint has none to read. */
   history?: BranchHistory;
   /** An existing pull request keeps its title and body, so it needs no defaults. */
@@ -149,7 +150,11 @@ export async function prepareGitHubPublicationContent(params: {
     trailers,
     commitMessage: `${appendGitHubPublicationMessage(
       credit ? `${commitTitle}\n\nWorked on by:\n${credit}` : commitTitle,
-      [...trailers, `OpenClaw-Publication: ${row.request_id}`],
+      [
+        ...trailers,
+        ...(params.emptyMarkerSignoff ? [params.emptyMarkerSignoff] : []),
+        `OpenClaw-Publication: ${row.request_id}`,
+      ],
     )}\n`,
     assertAction: () => {
       params.assertCurrent();
@@ -179,7 +184,7 @@ export async function prepareGitHubPublicationContent(params: {
 
 /** Shared attribution names the retained participant, never the session creator or API writer. */
 export function publicationParticipantDisplayName(
-  requester?: GitHubPublicationRequesterPolicyV2,
+  requester?: GitHubPublicationRequesterV2,
 ): string | undefined {
   const ceiling = requester?.snapshot.participation?.ceiling;
   return ceiling

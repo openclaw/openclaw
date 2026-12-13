@@ -8,7 +8,7 @@ title: "Thinking levels"
 ## What it does
 
 - Start a message with `/t <level>`, `/think:<level>`, or `/thinking <level>` (leading whitespace and channel-owned bot addressing are allowed). You can follow it with task text or other directives. Mid-sentence mentions such as `Please explain /think high` remain ordinary text.
-- Levels (aliases): `off | minimal | low | medium | high | xhigh | adaptive | max | ultra`, roughly mirroring Anthropic's classic "think" < "think hard" < "think harder" < "ultrathink" magic-word ladder:
+- Levels: `off | minimal | low | medium | high | xhigh | adaptive | max | ultra | persistent`.
   - minimal ~ "think"
   - low ~ "think hard"
   - medium ~ "think harder"
@@ -32,7 +32,8 @@ title: "Thinking levels"
   - OpenRouter-routed DeepSeek V4 models expose `/think xhigh` and send OpenRouter-supported `reasoning.effort` values instead of DeepSeek-native top-level `reasoning_effort`. Lower non-off levels map to `high`, and stored `max` overrides fall back to `xhigh`.
   - Ollama thinking-capable models expose `/think low|medium|high|max`. Verified full-effort Ollama Cloud families such as GLM 5.2, GLM 5.3, GLM 5.3 Flash, Kimi K3, DeepSeek V4, and DeepSeek V4.1 Flash send native `think: "max"` for `/think max`; other models and local Ollama keep the compatible `high` mapping.
   - OpenAI GPT models map `/think` through the selected model and auth route's effort support. On supported OpenAI Platform/API-key routes, `/think off` sends explicit `reasoning.effort: "none"`, including when using the Codex runtime. Subscription routes that do not support `none` retain the provider or native runtime's default reasoning behavior; `off` does not guarantee zero reasoning there. Supervised native Codex threads keep their own thinking settings.
-  - GPT-6 Astra and GPT-5.6 Sol and Terra expose native `/think ultra` through the Codex runtime with either Platform API-key or ChatGPT subscription auth. OpenClaw preserves Ultra for ordinary turns; `/btw` intentionally runs at `off`. Codex owns proactive delegation and the model-specific inference effort (Astra uses `xhigh`). Ultra is not sent as a raw Responses API reasoning effort. Other Codex models with a native reasoning effort can also use Ultra: Codex selects their supported inference effort while retaining its native delegation policy. Models with no native effort choices can use host-bootstrapped Ultra through the OpenClaw runtime.
+  - On Codex, `/think ultra` delegates work and uses a model-specific effort (GPT-6 Astra uses `xhigh`). `/btw` stays at `off`.
+  - GPT-6.3 Astra supports `/think persistent` on direct OpenAI Responses and when Codex lists it. Codex owns its budget. On OpenClaw, a [24-hour deadline](https://developers.openai.com/api/docs/guides/persistent-reasoning) spans one turn and its tool calls. This can cost more. Stop and normal timeouts still apply. Choose another level to switch back.
   - The OpenClaw and Claude Code runtimes expose logical `/think ultra` for all models. They select the highest supported native effort and add run-scoped planning and verification guidance. Delegation guidance appears only when `sessions_spawn` is available; Ultra does not grant tools or bypass their policy. On managed Claude Code turns, Claude's native subagents and workflows are available only when an operator keeps them with `managedNativeTools` (see [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns)); Ultra guidance then names the kept orchestration tools as delegation options beside `sessions_spawn` (a kept `WebSearch` is not a delegation option). Without that opt-in, Ultra on Claude Code means maximum effort plus planning and verification guidance, with `sessions_spawn` as the only delegation path. Nonreasoning models remain nonreasoning, and models without an effort control retain the provider default.
   - Changing effort in a cached OpenAI conversation can append a `configuration_update` while keeping the original request-level effort for prompt reuse. The latest update determines effective effort; an unchanged top-level field is not a downgrade.
   - Custom OpenAI-compatible catalog entries can opt into `/think xhigh` by setting `models.providers.<provider>.models[].compat.supportedReasoningEfforts` to include `"xhigh"`. This uses the same compat metadata that maps outbound OpenAI reasoning effort payloads, so menus, session validation, agent CLI, and `llm-task` agree with transport behavior.
@@ -94,6 +95,10 @@ cannot be made non-thinking by changing an effort label.
 6. Global default (`agents.defaults.thinkingDefault` in config).
 7. Fallback: provider-declared default when available; otherwise reasoning-capable models resolve to `medium` or the nearest supported non-`off` level for that model, and non-reasoning models stay `off`. For declared Qwen chat-template models, this fallback does not send a nested effort: the server keeps its template default until a turn, session, or configuration selects a level.
 
+When a chat turn falls back to a different model, an inline or session thinking
+choice carries over. With thinking set to default, OpenClaw resolves the default
+for the fallback model.
+
 ## Setting a model default
 
 Use `params.thinking` to set the default for one configured model without changing
@@ -148,12 +153,14 @@ check the per-agent setting if the model default still does not take effect.
 - Directive-only message toggles a session fast-mode override and replies `Fast mode set to auto.`, `Fast mode enabled.`, or `Fast mode disabled.`. Use `/fast default` to clear the session override and inherit the configured default; aliases include `inherit`, `clear`, `reset`, and `unpin`.
 - Send `/fast` (or `/fast status`) with no mode to see the current effective fast-mode state.
 - OpenClaw resolves fast mode in this order:
-  1. Inline `/fast auto|on|off|ultrafast` override on the current message
-  2. Stored session override from a directive-only message (`/fast default` clears this layer)
+  1. An explicit speed for the current turn (`chat.send.fastMode` or inline `/fast auto|on|off|ultrafast`)
+  2. Stored session override for the same provider and model (`/fast default` clears this layer)
   3. Per-agent default (`agents.entries.*.fastModeDefault`)
   4. Global default (`agents.defaults.fastModeDefault`)
-  5. Per-model config (`agents.defaults.models["<provider>/<model>"].params.fastMode`)
-  6. Fallback: `off`
+  5. Configured `fastMode` or `fast_mode` parameters, in descending priority: agent parameters, agent-specific model parameters, global model parameters, global parameters
+  6. An applicable configured OpenAI `serviceTier` or `service_tier` when no speed was chosen
+  7. Standard (`off`)
+- Faster service can cost more. A different provider or model starts at Standard unless you request a speed for the turn or a configured default applies to the destination. Catalog availability alone never selects a faster tier. Automatic fallback leaves the original model's preference intact: it applies again when that model returns. Choosing a different model in the picker or with `/model` uses the destination default; choosing the same model again keeps the saved speed.
 - Valid model-scoped `params.fastMode` / `params.fast_mode` values and valid cutoff keys are typed agent-runtime controls. They do not count as authored provider request params and do not select OpenClaw or Codex by themselves. Pin `agentRuntime.id: "openclaw"` or `agentRuntime.id: "codex"` when a recipe depends on one runtime.
 - `auto` keeps the session/config mode as auto but resolves each new model call independently. Calls that start before the auto cutoff have fast mode enabled; later retry, fallback, tool-result, or continuation calls start with fast mode disabled. The cutoff defaults to 60 seconds; set `agents.defaults.models["<provider>/<model>"].params.fastAutoOnSeconds` on the active model to change it.
 - For `openai/*`, fast mode maps to OpenAI API Fast mode (formerly Priority processing). OpenClaw sends `service_tier=priority` for ordinary Fast and `service_tier=ultrafast` for explicit Ultrafast on supported Responses requests, including the OpenClaw runtime. The provider decides whether the selected account and model can use that tier; sending it does not guarantee faster service.

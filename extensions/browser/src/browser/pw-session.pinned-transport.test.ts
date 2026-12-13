@@ -60,7 +60,7 @@ async function openServer() {
 }
 
 async function listPages(cdpUrl: string) {
-  await expect(listPagesViaPlaywright({ cdpUrl, ssrfPolicy: {} })).resolves.toEqual([
+  await expect(listPagesViaPlaywright({ cdpUrl, cdpPolicy: {} })).resolves.toEqual([
     expect.objectContaining({ targetId: "A" }),
   ]);
   expect(connectOverCdpSpy).toHaveBeenCalledOnce();
@@ -153,7 +153,7 @@ describe("pw-session Playwright CDP transport", () => {
       expect(commands).toHaveLength(2);
     });
     const cdpUrl = transportUrl.replace("ws:", "http:").replace("/devtools/browser/test", "");
-    await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toEqual([
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toEqual([
       expect.objectContaining({ targetId: "A" }),
     ]);
   });

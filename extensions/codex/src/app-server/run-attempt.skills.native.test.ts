@@ -99,11 +99,13 @@ const NATIVE_FIRST_CATALOG =
  */
 async function startResponsesFixture(): Promise<{
   requests: JsonObject[];
+  output: JsonObject[];
   port: number;
   usage: { tokens: number };
   close: () => Promise<void>;
 }> {
   const requests: JsonObject[] = [];
+  const output: JsonObject[] = [];
   const usage = { tokens: 10 };
   const server = http.createServer((request, response) => {
     let body = "";
@@ -124,6 +126,7 @@ async function startResponsesFixture(): Promise<{
       requests.push(parsed);
       const events = [
         { type: "response.created", response: { id: "skill-response" } },
+        ...output.splice(0).map((item) => ({ type: "response.output_item.done", item })),
         {
           type: "response.completed",
           response: {
@@ -151,6 +154,7 @@ async function startResponsesFixture(): Promise<{
   }
   return {
     requests,
+    output,
     port: address.port,
     usage,
     close: async () => {
@@ -314,6 +318,14 @@ describe("native Codex skill delivery", () => {
         params.disableTools = restricted;
         if (!restricted) {
           setCodexTestModelSupportsTools(params, true);
+          // Codex defers native questions to the JavaScript exec catalog.
+          fixture.output.push({
+            type: "custom_tool_call",
+            call_id: "question-tools",
+            name: "exec",
+            input:
+              'text("native=" + ALL_TOOLS.some(t => t.name === "message_user__request_user_input"))',
+          });
         }
         setCodexTestToolFactory(params, () =>
           askUser ? [createRuntimeDynamicTool("ask_user")] : [],
@@ -341,7 +353,7 @@ describe("native Codex skill delivery", () => {
           },
         });
         expect(result.terminal).toEqual({ kind: "ok" });
-        expect(fixture.requests).toHaveLength(1);
+        expect(fixture.requests).toHaveLength(restricted ? 1 : 2);
         const input = fixture.requests[0]?.input;
         expect(Array.isArray(input)).toBe(true);
         const developerMessages = Array.isArray(input)
@@ -351,8 +363,18 @@ describe("native Codex skill delivery", () => {
         expect(developerText).not.toContain("Synthetic model-owned Default policy.");
         expect(developerText).not.toContain("# Collaboration Mode: Default");
         expect(developerText.includes("request_user_input")).toBe(defaultQuestions);
-        const tools = JSON.stringify(fixture.requests[0]?.tools);
-        expect(tools.includes('"name":"request_user_input"')).toBe(nativeTool);
+        if (!nativeTool) {
+          const tools = JSON.stringify(fixture.requests[0]?.tools);
+          expect(tools).not.toContain('"name":"request_user_input"');
+        }
+        if (!restricted) {
+          const followUp = fixture.requests[1]?.input;
+          assert(Array.isArray(followUp));
+          const resultItem = followUp.find(
+            (item) => isJsonObject(item) && item.type === "custom_tool_call_output",
+          );
+          expect(JSON.stringify(resultItem)).toContain(`native=${nativeTool}`);
+        }
         expect(JSON.stringify(fixture.requests[0]).includes("ask_user")).toBe(askUser);
         expect(developerText).toContain(params.skillsSnapshot.prompt);
       } finally {

@@ -42,11 +42,12 @@ export async function resolveChatMetadataReadParams(
   draftAccountSelection?.assertCurrent();
   // The requester is checked once here; a started read publishes with this captured profile.
   const requester = await prepareAuthenticatedProfile(options);
+  // A started read publishes even if config changes meanwhile; the next request sees the change.
   const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
-    if (!isRequestCurrent() || context.getRuntimeConfig() !== cfg) {
+    if (!isRequestCurrent()) {
       throw new PreparedModelRuntimePublicationSupersededError(
-        "Chat metadata access changed while preparing its metadata. Retry the request.",
+        "Chat metadata request ended. Start a new request to retry.",
       );
     }
     draftAccountSelection?.assertCurrent();

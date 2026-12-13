@@ -1,4 +1,4 @@
-// Temporary #174343 upgrade dead-end repair; remove after 2026-11-29 with
+// Temporary upgrade dead-end repair; remove after 2026-11-29 with
 // Doctor compat record doctor-pre-july-retired-state.
 import os from "node:os";
 import path from "node:path";
@@ -135,7 +135,7 @@ export async function migrateRetiredRuntimeState(
         { env },
       );
     },
-    "Restore the archived defaultTarget and routes through Voice Wake routing settings.",
+    "Voice Wake routing is read-only. Valid legacy routing is imported only when no routing is already stored; there is no supported routing editor. Consult the archive for defaultTarget and routes.",
   );
   await migrate(
     "bindings/current-conversations.json",

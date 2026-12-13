@@ -164,8 +164,6 @@ function send(
     entries: [],
     historyBoundaryCount: live.compactions ?? 0,
     tools: compacted.tools,
-    // The production default for a fixed listing: a later turn never extends the pin.
-    admitNewTools: false,
   });
   return Object.assign(sent, { built: compacted.tools });
 }
@@ -219,8 +217,8 @@ it("sends one tool list across user, cron, exec-wake, subagent and steer turns",
 });
 
 it("re-pins after /compact on a cron turn with the owner turn's tool list", () => {
-  // From the #201655 upgrade run: a cron turn right after /compact pinned one more tool than
-  // the chat had, and the next owner turn stayed on that list.
+  // During an upgrade, a cron turn right after /compact pinned one more tool than the chat
+  // had, and the next owner turn stayed on that list.
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const ownerTurn = send(chat.state, turns.user!);
   const before = definitions(ownerTurn);

@@ -6,9 +6,11 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   statSync,
 } from "node:fs";
 import path from "node:path";
+import { isManagedGitHubProfileId } from "../config/github-identity-profile-id.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -30,7 +32,7 @@ const chmodWarnedTargets = createDedupeCache({
 
 // Permission hardening is best-effort only on filesystems that cannot apply
 // it: the database stays usable without the chmod, and crashing at open would
-// take the gateway down on Azure Files/NFS/Docker volumes (#91919). Unexpected
+// take the gateway down on Azure Files/NFS/Docker volumes. Unexpected
 // chmod failures on owned paths still throw so credentials-adjacent hardening stays loud.
 function bestEffortChmodSync(target: string, mode: number): void {
   let result: ReturnType<typeof applyPrivateModeSync>;
@@ -67,8 +69,7 @@ const UPDATE_CAPTURE_ROOT_SUFFIX = ".update-captures";
 
 // Restoration binds every mutation to an open descriptor. Pathname chmod
 // re-resolves each component, so an alias introduced above or at the target
-// after admission would receive the change instead of the verified object
-// (clawsweeper review of #194307).
+// after admission would receive the change instead of the verified object.
 function bestEffortFchmodSync(fd: number, target: string, mode: number): void {
   let result: ReturnType<typeof applyPrivateModeToFdSync>;
   try {
@@ -110,7 +111,7 @@ function openStorePathSync(target: string, directory: boolean): number | undefin
     }
     // Admission needs to read the object, which a foreign owner or a mode
     // without owner-read refuses. Permission hardening stays best-effort and
-    // must not take the gateway down (#91919); the store's own owner still
+    // must not take the gateway down; the store's own owner still
     // decides whether this process may use it.
     if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
       if (!chmodWarnedTargets.check(target)) {
@@ -152,7 +153,7 @@ function describesSamePathSync(fd: number, target: string): boolean {
 function restoreAdmittedModeSync(
   fd: number,
   target: string,
-  mode: number,
+  mode: number | "owner",
   kind: "directory" | "file",
 ): boolean {
   const opened = fstatSync(fd, { bigint: true });
@@ -178,46 +179,91 @@ function restoreAdmittedModeSync(
   if ((bits & 0o7070n) === 0n) {
     return true;
   }
-  bestEffortFchmodSync(fd, target, mode);
+  bestEffortFchmodSync(fd, target, mode === "owner" ? Number(bits & 0o700n) : mode);
   return true;
 }
 
 /**
- * Restores a store directory, then the database files it is admitted to hold.
+ * Restores a store directory, then its named files.
  *
  * Admitting the directory decides whether its children may be touched at all:
  * a refused directory may be an alias, and a pathname below it would resolve
  * through that alias to an object this installation does not own.
  */
-function restoreStoreDirectorySync(directory: string, files: readonly string[]): void {
+function restoreStoreDirectorySync(
+  directory: string,
+  files: readonly string[],
+  modes: "fixed" | "owner",
+): void {
   const directoryFd = openStorePathSync(directory, true);
   if (directoryFd === undefined) {
     return;
   }
   try {
-    if (!restoreAdmittedModeSync(directoryFd, directory, OPENCLAW_STATE_DIR_MODE, "directory")) {
+    const directoryMode = modes === "owner" ? modes : OPENCLAW_STATE_DIR_MODE;
+    const fileMode = modes === "owner" ? modes : OPENCLAW_STATE_FILE_MODE;
+    if (!restoreAdmittedModeSync(directoryFd, directory, directoryMode, "directory")) {
       return;
     }
     for (const file of files) {
-      for (const candidate of resolveSqliteDatabaseFilePaths(path.join(directory, file))) {
-        // A pathname below the admitted directory is only safe while that
-        // directory still occupies the path it was admitted at.
-        if (!describesSamePathSync(directoryFd, directory)) {
-          return;
-        }
-        const fileFd = openStorePathSync(candidate, false);
-        if (fileFd === undefined) {
-          continue;
-        }
-        try {
-          restoreAdmittedModeSync(fileFd, candidate, OPENCLAW_STATE_FILE_MODE, "file");
-        } finally {
-          closeSync(fileFd);
-        }
+      // Keep the mutation bound to the directory admitted above.
+      if (!describesSamePathSync(directoryFd, directory)) {
+        return;
+      }
+      const candidate = path.join(directory, file);
+      const fileFd = openStorePathSync(candidate, false);
+      if (fileFd === undefined) {
+        continue;
+      }
+      try {
+        restoreAdmittedModeSync(fileFd, candidate, fileMode, "file");
+      } finally {
+        closeSync(fileFd);
       }
     }
   } finally {
     closeSync(directoryFd);
+  }
+}
+
+/** Only descend through real directories, including the ancestors of a GitHub profile. */
+function childStoreDirectories(directory: string, accepts: (name: string) => boolean): string[] {
+  const fd = openStorePathSync(directory, true);
+  if (fd === undefined) {
+    return [];
+  }
+  try {
+    const entries = readdirSync(directory, { withFileTypes: true });
+    if (!describesSamePathSync(fd, directory)) {
+      return [];
+    }
+    return entries
+      .filter((entry) => entry.isDirectory() && accepts(entry.name))
+      .map((entry) => path.join(directory, entry.name));
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+      return [];
+    }
+    if (!hasErrnoCode(error, "EACCES") && !hasErrnoCode(error, "EPERM")) {
+      throw error;
+    }
+    if (!chmodWarnedTargets.check(directory)) {
+      stateDbLog.warn(`skipped permission restore for ${directory}: ${String(error)}`);
+    }
+    return [];
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Cold node startup needs the version before the Codex plugin registers its command. */
+export function restoreCodexRuntimeFileModes(stateDir: string): void {
+  if (process.platform !== "win32") {
+    restoreStoreDirectorySync(
+      path.join(stateDir, "codex-runtime"),
+      ["version", "config.toml"],
+      "owner",
+    );
   }
 }
 
@@ -228,7 +274,7 @@ function restoreStoreDirectorySync(directory: string, files: readonly string[]):
  * of a volume on each mount, and Linux propagates the volume's setgid bit into
  * directories the gateway creates under it. The private-storage owners then
  * refuse to open state this installation already owns, and the Gateway cannot
- * start (#192959). `fsGroupChangePolicy: OnRootMismatch` only narrows when this
+ * start. `fsGroupChangePolicy: OnRootMismatch` only narrows when this
  * will happen; it does not restore permissions already broadened.
  *
  * This repairs an enumerated set of owned paths before those owners run, so
@@ -243,9 +289,30 @@ export function restorePrivateStateStoreModes(env: NodeJS.ProcessEnv): void {
   // (src/config/io.write-config.test.ts). Only the private stores under and
   // beside it must be private.
   const stateDir = path.resolve(resolveStateDir(env));
-  restoreStoreDirectorySync(`${stateDir}${UPDATE_CAPTURE_ROOT_SUFFIX}`, []);
+  restoreStoreDirectorySync(`${stateDir}${UPDATE_CAPTURE_ROOT_SUFFIX}`, [], "fixed");
   for (const [directory, file] of PRIVATE_STATE_STORES) {
-    restoreStoreDirectorySync(path.join(stateDir, directory), [file]);
+    restoreStoreDirectorySync(
+      path.join(stateDir, directory),
+      resolveSqliteDatabaseFilePaths(file),
+      "fixed",
+    );
+  }
+  restoreCodexRuntimeFileModes(stateDir);
+  const [github] = childStoreDirectories(
+    path.join(stateDir, "credentials"),
+    (name) => name === "github",
+  );
+  if (!github) {
+    return;
+  }
+  const agentScopes = childStoreDirectories(path.join(github, "agents"), (name) =>
+    /^[a-f0-9]{64}$/u.test(name),
+  );
+  const scopes = [path.join(github, "system"), path.join(github, "personal"), ...agentScopes];
+  for (const scope of scopes) {
+    for (const profile of childStoreDirectories(scope, isManagedGitHubProfileId)) {
+      restoreStoreDirectorySync(profile, ["config.yml", "hosts.yml"], "owner");
+    }
   }
 }
 

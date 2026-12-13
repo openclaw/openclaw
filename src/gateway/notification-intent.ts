@@ -426,8 +426,8 @@ export function approvalRequestDetail(
   return sanitizeNotificationDetail(normalizeOptionalString(source?.title));
 }
 
-/** Access → People, where join requests and member devices are decided. */
-const PEOPLE_PAGE_PATH = `plugin?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`;
+/** The Access page, where join requests and member devices are decided. */
+const ACCESS_PAGE_PATH = "access";
 
 function openclawIdAttentionCopy(item: OwnerAttention): {
   category: NotificationCategory;
@@ -454,7 +454,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       category: "approval-requested",
       title: "Join request waiting for approval",
       identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
-      path: PEOPLE_PAGE_PATH,
+      path: ACCESS_PAGE_PATH,
     };
   }
   if (item.kind === "node-join") {
@@ -462,7 +462,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       category: "approval-requested",
       title: "Node join request waiting for approval",
       identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
-      path: PEOPLE_PAGE_PATH,
+      path: ACCESS_PAGE_PATH,
     };
   }
   if (item.kind === "recovery-use") {
@@ -470,7 +470,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       category: "account-security",
       title: "Recovery kit used",
       identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to add ${label(item.deviceLabel) ?? "a browser"}.`,
-      path: `${PEOPLE_PAGE_PATH}&${new URLSearchParams({ "p.member": item.accountId, "p.device": item.peerKey })}`,
+      path: `${ACCESS_PAGE_PATH}?${new URLSearchParams({ member: item.accountId, device: item.peerKey })}`,
     };
   }
   return {

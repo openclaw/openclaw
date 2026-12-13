@@ -29,6 +29,7 @@ import { reportGatewayServiceFailure } from "./doctor-service-audit.js";
 
 export type DoctorGatewayInstallationMaintenance = {
   managerUid?: number;
+  windowsTaskAutoStartSuspended?: boolean;
   assertCurrent: () => void;
   assertReadCurrent: () => void;
   beforeMutation?: () => Promise<void>;

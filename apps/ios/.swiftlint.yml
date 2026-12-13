@@ -16,10 +16,6 @@ excluded:
   - ../macos-mlx-tts
   - ../shared/OpenClawKit/Sources/OpenClawProtocol/GatewayModels.swift
 
-type_body_length:
-  warning: 900
-  error: 1300
-
 custom_rules:
   openclaw_design_colors:
     name: "OpenClaw design colors"

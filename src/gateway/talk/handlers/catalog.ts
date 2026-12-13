@@ -14,6 +14,7 @@ import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { isUnresolvedSecretInputError } from "../../../config/types.secrets.js";
 import { resolveProviderRawConfig } from "../../../plugin-sdk/provider-selection-runtime.js";
 import { getCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { getPluginRegistryVersion } from "../../../plugins/runtime-state.js";
@@ -333,7 +334,7 @@ async function buildTalkCatalog(
     measure("realtimeProviders", () =>
       settleTalkCatalogTasks(
         listRealtimeVoiceProviders(config, realtimeProviderIds).map(async (provider) => {
-          const available = isSecretOwnerAvailable("capability", "talk:realtime");
+          let available = isSecretOwnerAvailable("capability", "talk:realtime");
           const selected =
             available && provider.id === activeRealtimeProvider
               ? realtimeSelection.resolved
@@ -352,15 +353,26 @@ async function buildTalkCatalog(
           const rawConfigWithModel = model ? { ...rawConfig, model } : rawConfig;
           const defaultRawConfig = { ...rawConfig };
           delete defaultRawConfig.model;
-          const resolveConfig = async (rawInput: typeof defaultRawConfig) =>
-            available
-              ? ((await (provider.resolveConfigAsync?.({
-                  ...realtimeResolveContext,
-                  rawConfig: rawInput,
-                }) ??
-                  provider.resolveConfig?.({ ...realtimeResolveContext, rawConfig: rawInput }))) ??
-                rawInput)
-              : rawInput;
+          const resolveConfig = async (rawInput: typeof defaultRawConfig) => {
+            if (!available) {
+              return rawInput;
+            }
+            const context = { ...realtimeResolveContext, rawConfig: rawInput };
+            try {
+              return (
+                (await (provider.resolveConfigAsync?.(context) ??
+                  provider.resolveConfig?.(context))) ?? rawInput
+              );
+            } catch (error) {
+              if (selected || !isUnresolvedSecretInputError(error)) {
+                throw error;
+              }
+              // Unlike request-wide provider failure isolation, Talk expects unresolved refs
+              // on inactive surfaces: the secrets runtime deliberately skips those refs.
+              available = false;
+              return rawInput;
+            }
+          };
           // Selection already prepared this request's effective config and capabilities.
           // Only an explicit model needs a separate discovery-default resolution.
           const defaultProviderConfig =
@@ -383,6 +395,9 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 })
               : provider.capabilities;
+          const supportsBrowserSession = Boolean(
+            capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
+          );
           const entry: Record<string, unknown> = {
             id: provider.id,
             label: provider.label,
@@ -397,10 +412,13 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 }).catch(onReadinessError))),
             modes: ["realtime"],
-            brains: [resolveRealtimeVoiceProviderBrain(capabilities)],
-            supportsBrowserSession: Boolean(
-              capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
-            ),
+            brains: [
+              resolveRealtimeVoiceProviderBrain(
+                capabilities,
+                supportsBrowserSession ? realtimeSurface : "gateway-relay",
+              ),
+            ],
+            supportsBrowserSession,
           };
           if (entry.configured && realtimeSurface === "browser-session") {
             const authRoute = await readInternalRealtimeVoiceProviderApi(provider)

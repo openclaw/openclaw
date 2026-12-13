@@ -62,6 +62,35 @@ describe("describeReplyTarget", () => {
     });
   });
 
+  it("reads a partial quote of a rich message from rich_texts", () => {
+    // Shape Telegram sent for a manual quote of one list item in a bot rich message.
+    const result = replyTarget(
+      {
+        rich_message: {
+          blocks: [
+            { type: "heading", text: "Sunday Drop", size: 2 },
+            { type: "paragraph", text: [{ type: "bold", text: "Linen Overshirt" }, ", ₹4,890"] },
+            { type: "paragraph", text: [{ type: "bold", text: "MIDI Keyboard" }, ", ₹8,750"] },
+          ],
+        },
+      },
+      {
+        quote: {
+          text: "",
+          rich_texts: [[{ type: "bold", text: "Linen Overshirt" }, ", ₹4,890"]],
+          position: 12,
+          is_manual: true,
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      kind: "quote",
+      body: "Linen Overshirt, ₹4,890",
+      quoteText: "Linen Overshirt, ₹4,890",
+      quotePosition: 12,
+    });
+  });
+
   it("marks top-level quote metadata on external replies as external targets", () => {
     const entities = [{ type: "italic", offset: 0, length: 6 }];
     const result = replyTarget(

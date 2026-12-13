@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { vi, type Mock } from "vitest";
+import { vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
 import {
@@ -7,6 +7,7 @@ import {
   createAssistantResultStream,
   type testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import type { ProviderConfigInput } from "../sessions/model-registry.js";
 import type { loadCompactHooksHarness } from "./compact.hooks.harness.js";
 
@@ -15,14 +16,9 @@ type FixtureDependencies = {
   sessions: typeof import("../sessions/index.js");
   accessor: typeof import("../../config/sessions/session-accessor.js");
   model: typeof testModel & { contextWindow: number };
-  summary: string;
   resolveModelMock: typeof import("./compact.hooks.harness.js").resolveModelMock;
   streamResolution: typeof import("./stream-resolution.js");
   applyExtraParamsToAgentMock: typeof import("./compact.hooks.harness.js").applyExtraParamsToAgentMock;
-  requestPreparedCompaction: Mock<
-    typeof import("@openclaw/ai/transports").requestPreparedOpenAIResponsesCompaction
-  >;
-  replay: typeof import("../openai-transport-stream.test-support.js").testing;
   configRuntime: typeof import("../../config/runtime-snapshot.js");
   accounting: typeof import("./run/compaction-accounting-bridge.js");
 };
@@ -36,8 +32,6 @@ export type DelegateFixtureOptions = {
 
 export async function createDelegateCompactionFixture(
   dependencies: FixtureDependencies,
-  operation: "summary" | "endpoint",
-  globalAlias = false,
   options: DelegateFixtureOptions = {},
 ) {
   const {
@@ -45,19 +39,16 @@ export async function createDelegateCompactionFixture(
     sessions,
     accessor,
     model,
-    summary,
     resolveModelMock,
     streamResolution,
     applyExtraParamsToAgentMock,
-    requestPreparedCompaction,
-    replay,
     configRuntime,
     accounting,
   } = dependencies;
   const target = {
-    agentId: globalAlias ? "marketing" : "main",
+    agentId: "main",
     sessionId: "compaction-session",
-    sessionKey: globalAlias ? "global" : "agent:main:compaction-session",
+    sessionKey: "agent:main:compaction-session",
     storePath: join(workspaceDir, "alternate", "openclaw-agent.sqlite"),
   };
   const configuredStore = join(workspaceDir, "configured", "openclaw-agent.sqlite");
@@ -130,7 +121,9 @@ export async function createDelegateCompactionFixture(
   const originalMessages = sessionManager.buildSessionContext().messages;
   const originalEntries = sessionManager.getEntries();
   const stream = vi.fn<NonNullable<ProviderConfigInput["streamSimple"]>>((activeModel) =>
-    createAssistantResultStream(createAssistant(activeModel, [{ type: "text", text: summary }])),
+    createAssistantResultStream(
+      createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+    ),
   );
   const authStorage = sessions.AuthStorage.inMemory();
   authStorage.setRuntimeApiKey(model.provider, "test-api-key");
@@ -147,19 +140,8 @@ export async function createDelegateCompactionFixture(
     streamFn: stream,
     strategy: "session-custom",
   });
-  applyExtraParamsToAgentMock.mockReturnValue({
-    effectiveExtraParams: { responsesCompactEndpoint: operation === "endpoint" },
-  });
-  requestPreparedCompaction.mockResolvedValue({
-    item: { type: "compaction", id: "cmp_fixture", encrypted_content: "opaque-fixture" },
-    output: [{ type: "compaction", id: "cmp_fixture", encrypted_content: "opaque-fixture" }],
-    historyMode: "compacted-prefix",
-    usage: { input_tokens: 1_000, output_tokens: 200 },
-    model,
-    replayMetadata: replay.buildOpenAIResponsesReasoningReplayMetadata(model, {
-      sessionId: target.sessionId,
-    }),
-  });
+  applyExtraParamsToAgentMock.mockReturnValue({ effectiveExtraParams: {} });
+
   const runtimeContext = {
     workspaceDir,
     provider: model.provider,
@@ -171,7 +153,7 @@ export async function createDelegateCompactionFixture(
       agents: {
         ownership: "explicit",
         entries: { main: {}, marketing: {} },
-        defaults: { compaction: { mode: "default", keepRecentTokens: 1, postIndexSync: "off" } },
+        defaults: { compaction: { keepRecentTokens: 1, postIndexSync: "off" } },
       },
     },
   } satisfies ContextEngineRuntimeContext & { config: OpenClawConfig };

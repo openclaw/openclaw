@@ -236,15 +236,17 @@ suite.define(() => {
             ];
             await expect.poll(() => aborts().length).toBe(1);
             const abort = aborts()[0]!;
+            // The composer Stops the exact run it shows: chat.abort names that run, whatever
+            // source started it, and leaves the queued follow-up in place.
             expect(abort).toMatchObject({
-              method: "sessions.abort",
-              params: { key: sessionKey, runId: announceRunId },
+              method: "chat.abort",
+              params: { sessionKey, runId: announceRunId },
             });
             await expect
               .poll(() => wire.response(abort.id))
               .toMatchObject({
                 ok: true,
-                payload: { abortedRunId: announceRunId, status: "aborted" },
+                payload: { aborted: true, runIds: [announceRunId] },
               });
 
             // The announce run ends; the preserved follow-up then starts the next turn.

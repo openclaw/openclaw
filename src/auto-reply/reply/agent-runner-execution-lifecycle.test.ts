@@ -176,7 +176,8 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           sessionWriter: fact.target,
           compaction: { count, durable: [fact] },
         });
-        expect(onAgentRunTerminalOutcome).not.toHaveBeenCalled();
+        // A user stop is its own terminal outcome, never completed or failed.
+        expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("aborted");
         expect(isSessionRunActive(sessionId)).toBe(false);
         const terminals = terminalEvents(result.runId);
         expect(terminals).toHaveLength(1);
@@ -297,26 +298,37 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
   });
 
   it.each([
-    { override: "default", requested: "ultra", expected: ["ultra", "ultra"] },
-    { override: undefined, requested: "high", expected: ["high", "off"] },
+    { source: "model default", override: undefined, expected: "low" },
+    { source: "reset to default", override: "default", expected: "low" },
+    { source: "inline pin", override: "high", expected: "medium" },
+    { source: "session pin", override: undefined, expected: "medium" },
   ] as const)(
-    "revalidates original thinking for main-chat fallback with turn request=$requested",
-    async ({ override, requested, expected }) => {
+    "selects thinking for main-chat fallback with $source",
+    async ({ source, override, expected }) => {
       const followupRun = createFollowupRun({
         provider: "openai",
         model: "gpt-5.6-sol",
-        thinkLevel: requested,
+        thinkLevel: "high",
+        thinkingExplicit: true,
         thinkLevelOverride: override,
         thinkingCatalog: [
           { provider: "openai", id: "gpt-5.6-sol", reasoning: true },
-          { provider: "demo", id: "basic", reasoning: false },
+          {
+            provider: "demo",
+            id: "fallback",
+            reasoning: true,
+            compat: { thinkingLevels: ["off", "low", "medium"], defaultThinkingLevel: "low" },
+          },
         ],
         config: {
           agents: {
             defaults: {
               models: {
-                "openai/gpt-5.6-sol": { agentRuntime: { id: "openclaw" } },
-                "demo/basic": { agentRuntime: { id: "openclaw" } },
+                "openai/gpt-5.6-sol": {
+                  agentRuntime: { id: "openclaw" },
+                  params: { thinking: "high" },
+                },
+                "demo/fallback": { agentRuntime: { id: "openclaw" } },
               },
             },
           },
@@ -328,25 +340,32 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           return runFallbackCandidate(
             params,
             "demo",
-            "basic",
+            "fallback",
             fallbackAttemptOptions(params, "unknown"),
           );
         },
       );
       state.runEmbeddedAgentMock.mockResolvedValue(createRunResult("ok"));
 
-      const result = await execute({ followupRun });
+      const result = await execute({
+        followupRun,
+        getActiveSessionEntry: () =>
+          source === "session pin"
+            ? { sessionId: followupRun.run.sessionId, updatedAt: 0, thinkingLevel: "high" }
+            : undefined,
+      });
 
-      expect(state.runEmbeddedAgentMock.mock.calls.map((call) => call[0]?.thinkLevel)).toEqual(
+      expect(state.runEmbeddedAgentMock.mock.calls.map((call) => call[0]?.thinkLevel)).toEqual([
+        "high",
         expected,
-      );
-      expect(followupRun.run.thinkLevel).toBe(requested);
+      ]);
+      expect(followupRun.run.thinkLevel).toBe("high");
       if (result.kind !== "success") {
         throw new Error("Expected a successful fallback");
       }
       expect(result.runResult.meta.requestShaping?.thinkingClamp).toBe(
-        requested === "high"
-          ? "Thinking level clamped to off for demo/basic (requested high; preference retained)."
+        expected === "medium"
+          ? "Thinking level clamped to medium for demo/fallback (requested high; preference retained)."
           : undefined,
       );
     },

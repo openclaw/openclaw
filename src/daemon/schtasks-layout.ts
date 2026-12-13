@@ -54,7 +54,7 @@ export function resolveTaskName(env: GatewayServiceEnv): string {
 }
 
 // Keeps the service gateway's stdin off the (possibly hidden) console so TTY
-// heuristics fail closed for permission prompts (#112173).
+// heuristics fail closed for permission prompts.
 const STDIN_NUL_REDIRECT = "< NUL";
 const DIRECT_TASK_LAUNCHER_MARKER = `if not defined ${WINDOWS_TASK_LAUNCHER_ENV} set "${WINDOWS_TASK_LAUNCHER_ENV}=cmd"`;
 

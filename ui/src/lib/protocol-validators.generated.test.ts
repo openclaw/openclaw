@@ -35,8 +35,10 @@ import {
   SessionsFilesGetResultSchema,
 } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { TalkVoiceChangeEventSchema } from "../../../packages/gateway-protocol/src/schema/talk-voice.js";
+import { readTranscriptSenderIdentity as readSourceSenderIdentity } from "../../../src/chat/sender-identity.js";
 import { readTranscriptDisplayPosition } from "../../../src/chat/transcript-display-position.js";
 import { CHAT_TRANSCRIPT_METADATA_KEYS } from "../pages/chat/chat-transcript-metadata.ts";
+import { readTranscriptSenderIdentity as readBrowserSenderIdentity } from "./chat/sender-identity.ts";
 import * as activityChecks from "./protocol-validators.generated/activity.js";
 import * as approvalChecks from "./protocol-validators.generated/approvals.js";
 import * as boardChecks from "./protocol-validators.generated/board.js";
@@ -53,6 +55,20 @@ const checks = {
   ...historyStateChecks,
   isSessionParticipantIdentity,
 };
+
+it.each([
+  { type: "profile", id: "profile-1" },
+  { type: "agent", id: "agent-1" },
+  { type: "legacy", actorType: "user", source: null, id: "" },
+  { type: "remote", pluginId: "slack", domain: "workspace", idKind: "user", id: "user-1" },
+  { type: "observation", pluginId: null, accountId: null, senderKind: "bot", id: "actor-1" },
+  { type: "profile", id: "profile-1", displayName: "Extra field" },
+  { type: "profile", id: " " },
+  { type: "profile", id: "a".repeat(513) },
+  null,
+])("keeps source and browser transcript attribution in parity for %j", (value) => {
+  expect(readSourceSenderIdentity(value)).toEqual(readBrowserSenderIdentity(value));
+});
 const activity = { itemId: "tool-1", phase: "start", kind: "tool", title: "Read file" };
 const approval = {
   id: "approval:1",

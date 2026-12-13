@@ -10,7 +10,6 @@ import {
   extractToolCallsFromAssistant,
   extractToolResultId,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { stripCompactionReplayCheckpoint } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { derivePromptTokens, normalizeUsage } from "../../agents/usage.js";
 import { projectModelContextMessages } from "../../shared/model-context-message.js";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -21,6 +20,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { findSessionTranscriptHeader, isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
+import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
@@ -99,13 +99,16 @@ export function estimateParentForkPromptTokens(
     }
     let contextEvent = event;
     if (isRecord(event) && isRecord(event.message)) {
-      const message =
-        context !== "current" &&
+      let message = event.message;
+      if (
         isIndexedSessionEntry(event) &&
         event.type === "message" &&
-        event.message.role === "assistant"
-          ? stripCompactionReplayCheckpoint(event.message)
-          : event.message;
+        event.message.role === "assistant" &&
+        isRetiredCompactionReplay(event.message.providerReplay)
+      ) {
+        const { providerReplay: _retired, ...rest } = event.message;
+        message = rest;
+      }
       contextEvent = { ...event, message: projectModelContextMessages([message])[0] };
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
@@ -371,6 +374,23 @@ function generateEntryId(existingIds: Set<string>): string {
   const id = randomUUID();
   existingIds.add(id);
   return id;
+}
+
+export function hasCommittedParentFork(existing: unknown, expected: unknown): boolean {
+  if (existing === undefined) {
+    return false;
+  }
+  if (
+    isRecord(existing) &&
+    isRecord(expected) &&
+    existing.type === "session" &&
+    existing.id === expected.id &&
+    typeof existing.parentSession === "string" &&
+    existing.parentSession === expected.parentSession
+  ) {
+    return true;
+  }
+  throw new Error("Parent fork target already contains another transcript");
 }
 
 export function buildForkedChildTranscriptEvents(params: {

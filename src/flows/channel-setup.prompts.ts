@@ -12,6 +12,7 @@ import {
   hasConfiguredCommandOwners,
 } from "../commands/doctor-command-owner.js";
 import type { ChannelChoice } from "../commands/onboard-types.js";
+import { parseAccountQualifiedCommandOwner } from "../config/command-owner-selectors.js";
 import type { DmPolicy } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
@@ -69,7 +70,11 @@ export async function maybeConfigureCommandOwner(params: {
           : undefined,
     })
   ).trim();
-  const owner = formatCommandOwnerFromChannelSender({ channel: channel.id, id });
+  const owner = formatCommandOwnerFromChannelSender({
+    channel: channel.id,
+    accountId: channel.accountId,
+    id,
+  });
   if (!owner) {
     return cfg;
   }
@@ -93,7 +98,7 @@ export async function maybeConfigureCommandOwner(params: {
     operatorProfile.onLink({
       channelId: channel.id,
       accountId: channel.accountId,
-      senderId: owner.slice(owner.indexOf(":") + 1),
+      senderId: parseAccountQualifiedCommandOwner(owner)!.senderId,
     });
   }
   return { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [owner] } };

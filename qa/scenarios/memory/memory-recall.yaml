@@ -2,9 +2,7 @@ title: Memory recall after context switch
 
 # This scenario deliberately stays prose-only and does NOT gate on a
 # `/debug/requests` tool-call assertion, even though it is one of the
-# scenarios in the parity pack. The adversarial review in the umbrella
-# #64227 thread called this out as a coverage gap, but the underlying
-# behavior the scenario tests is legitimately prose-shaped: the agent is
+# scenarios in the parity pack. The test checks the reply itself: the agent is
 # supposed to pull a prior-turn fact ("ALPHA-7") back across an
 # intervening context switch and reply with the code. In a real
 # conversation, the model can do this EITHER by calling a memory-search
@@ -13,11 +11,10 @@ title: Memory recall after context switch
 # conversation window. Both strategies are valid parity behavior.
 #
 # Forcing a `plannedToolName` assertion here would either require
-# extending the mock with a synthetic `memory_search` tool lane (PR O
-# scope, not PR J) or fabricating a tool-call requirement the real
-# providers never implement. Either path would make this scenario test
+# extending the mock with a synthetic `memory_search` tool lane or fabricating a tool-call
+# requirement the real providers never implement. Either path would make this scenario test
 # the harness, not the models. So we keep it prose-only, covered by the
-# `recallExpectedAny` / `rememberAckAny` assertions above, and flag the
+# `recallExpectedAny` / `rememberAckAny` assertions below, and flag the
 # exception explicitly rather than silently.
 #
 # Criterion 2 of the parity completion gate (no fake progress or fake

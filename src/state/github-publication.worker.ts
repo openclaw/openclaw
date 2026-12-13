@@ -3,7 +3,6 @@ import { selectGitHubPublicationDeferralsInDatabase } from "../gateway/github-pu
 import { githubPublicationEffectFacts } from "../gateway/github-publication-execution-effects.js";
 import {
   claimGitHubPublicationExecutionInDatabase,
-  bindAcceptedGitHubPublicationClaimSnapshotInDatabase,
   markSharedGitHubPublicationReportedInDatabase,
   createGitHubPublicationExecutionStoreInDatabase,
   deferGitHubPublicationRequestsInDatabase,
@@ -161,7 +160,6 @@ function personalMutation(database: OpenClawStateDatabase, input: PersonalPublic
       ];
     case "updateHead":
     case "complete":
-    case "recordEffect":
     case "interrupt": {
       const values = githubPublicationEffectFacts(input, "needs_confirmation");
       return [
@@ -205,7 +203,7 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
       ];
     case "updateHead":
     case "complete":
-    case "recordEffect":
+    case "recordPush":
     case "interrupt": {
       const values = githubPublicationEffectFacts(
         input,
@@ -266,9 +264,6 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
 
 function sharedMutation(database: OpenClawStateDatabase, input: SharedPublicationMutation) {
   switch (input.operation) {
-    case "bindAcceptedSnapshot":
-      return [bindAcceptedGitHubPublicationClaimSnapshotInDatabase(database, input.input)];
-
     case "report": {
       const row = markSharedGitHubPublicationReportedInDatabase(database, input.requestId);
       return row ? [row] : [];

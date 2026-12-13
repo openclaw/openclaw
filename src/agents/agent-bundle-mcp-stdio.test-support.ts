@@ -11,6 +11,7 @@ type FixtureTool = {
   outputSchema?: unknown;
   execution?: { taskSupport?: "forbidden" | "optional" | "required" };
   _meta?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 };
 
 export async function writeListToolsMcpServer(

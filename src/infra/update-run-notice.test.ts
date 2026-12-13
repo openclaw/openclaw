@@ -94,6 +94,15 @@ describe("update conversation notices", () => {
     );
   });
 
+  it("asks once for consent-blocked plugins with the reviewing command", () => {
+    expect(createPluginMaintenanceRetry("update", ["enterpret", "linear"], true).fact.message).toBe(
+      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.",
+    );
+    expect(createPluginMaintenanceRetry("update", ["linear"], true).fact.message).toBe(
+      "linear wants new permissions: run `openclaw plugins update linear` to review and approve.",
+    );
+  });
+
   it("only announces the current milestone", () => {
     const requested = { status: "running" as const, phase: "requested" as const, reason: null };
     expect(renderUpdateRunNotice(requested, "parking")).toBe(
@@ -128,6 +137,33 @@ describe("update conversation notices", () => {
     const text = renderUpdateRunSummary(run);
     expect(text).toContain("(build-failed). Disk is full Free space");
     expect(renderUpdateRunNotice(run, "finished")).toBe(text);
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it.each([
+    ["runtime-artifact-publication", "runtime-artifact-publication"],
+    ["service-restart-failed", "shared-install-gateway"],
+  ])("keeps other failure details and recovery advice for %s (%s)", (reason, check) => {
+    const detail = "The selected Gateway could not be restarted.";
+    const action = "Inspect the selected service before restarting it.";
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason,
+      origin: { nextAction: action },
+      steps: [
+        {
+          step: "runtime-artifact-publication",
+          status: "failed",
+          detail,
+          failureFacts: [
+            { check, code: "runtime-artifact-publication", message: "Publication was refused." },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain(`(${reason}).`);
+    expect(text).toContain(detail);
+    expect(text).toContain(`Next: ${action}`);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 

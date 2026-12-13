@@ -26,6 +26,10 @@ export function digestTemplateMcpServer(server: Record<string, unknown>): string
   return digestTemplateValue(migrateLegacyConfiguredMcpServer(server));
 }
 
+export function templateMcpServerCollisionMessage(name: string): string {
+  return `MCP server ${JSON.stringify(name)} already exists. Use matching settings or a different server name in the Template.`;
+}
+
 /**
  * Add a shared MCP requirement without creating a Template ownership record.
  * Each ref is recorded in the caller's `refs` before its write, because a write

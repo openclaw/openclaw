@@ -78,7 +78,7 @@ export function resolveSessionPatchTargetError(
     (patch.expectedArchived !== undefined &&
       (entry?.archivedAt !== undefined) !== patch.expectedArchived) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      entry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (entry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (initialEntry !== undefined && entry === undefined) ||
     (patch.archived === true &&
       (initialEntry === undefined

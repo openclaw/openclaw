@@ -10,6 +10,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { isActiveRunSafePluginCommand } from "../plugins/plugin-command-runtime.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
@@ -150,6 +151,7 @@ export function listNativeCommandSpecsForConfig(
 export function mergeNativeCommandSpecs(params: {
   primary: readonly NativeCommandSpec[];
   secondary: readonly NativeCommandSpec[];
+  reservedSecondaryNames?: ReadonlySet<string>;
   onCollision?: (normalizedName: string) => void;
 }): NativeCommandSpec[] {
   const merged: NativeCommandSpec[] = [];
@@ -163,7 +165,10 @@ export function mergeNativeCommandSpecs(params: {
       if (!normalizedName) {
         continue;
       }
-      if (names.has(normalizedName)) {
+      if (
+        names.has(normalizedName) ||
+        (reportCollision && params.reservedSecondaryNames?.has(normalizedName))
+      ) {
         if (reportCollision) {
           params.onCollision?.(normalizedName);
         }
@@ -223,8 +228,13 @@ export function isActiveRunSafeCommandTurn(params: {
             ? resolveTextCommand(`/${commandTurn.commandName}`, params.cfg)
             : null)
         )?.command;
-  const policy = command?.activeRunSafe;
-  if (!command || policy === undefined) {
+  if (!command) {
+    return isActiveRunSafePluginCommand(commandTurn.body ?? `/${commandTurn.commandName ?? ""}`, {
+      channel: params.provider ?? "",
+    });
+  }
+  const policy = command.activeRunSafe;
+  if (policy === undefined) {
     return false;
   }
   if (policy === true) {

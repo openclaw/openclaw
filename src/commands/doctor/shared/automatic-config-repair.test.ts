@@ -13,9 +13,15 @@ import {
 } from "../../../config/resolution-facts.js";
 import { writeOpenClawConfig } from "../../../config/test-helpers.js";
 import type { ConfigFileSnapshot } from "../../../config/types.js";
-import { recordDeferredPluginMigrations } from "../../../infra/deferred-plugin-migrations.js";
+import {
+  readDeferredPluginMigrations,
+  recordDeferredPluginMigrations,
+} from "../../../infra/deferred-plugin-migrations.js";
 import { isPathInside } from "../../../infra/path-guards.js";
+import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
+import { withPluginGenerationSourceCustody } from "../../../plugins/plugin-generation-source-lookup.js";
 import * as pluginModuleLoader from "../../../plugins/plugin-module-loader-cache.js";
+import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { withDoctorConfigPreflightHome } from "../../doctor-config-preflight.test-support.js";
@@ -199,6 +205,64 @@ describe("automatic config repair", () => {
       });
     },
   );
+
+  it("keeps a refreshed owner's cold Doctor source deferred through reference restoration", async () => {
+    await withDoctorConfigPreflightHome((home) =>
+      withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, async () => {
+        const root = path.join(home, ".openclaw", "extensions", "pending-owner");
+        await fs.mkdir(root, { recursive: true });
+        await Promise.all([
+          fs.writeFile(
+            path.join(root, "package.json"),
+            JSON.stringify({
+              name: "@fixture/pending-owner",
+              version: "2.0.0",
+              type: "module",
+              openclaw: { extensions: ["./index.mjs"] },
+            }),
+          ),
+          fs.writeFile(path.join(root, "index.mjs"), "export default { register() {} };"),
+          fs.writeFile(
+            path.join(root, "openclaw.plugin.json"),
+            JSON.stringify({
+              id: "pending-owner",
+              configSchema: { type: "object" },
+              doctorContract: { configRepair: true },
+            }),
+          ),
+          fs.writeFile(
+            path.join(root, "doctor-contract-api.mjs"),
+            "export function normalizeCompatibilityConfig({ cfg }) { return { config: cfg, changes: [] }; }",
+          ),
+        ]);
+        await seedInstalledPluginIndex({
+          "pending-owner": {
+            source: "npm",
+            spec: "@fixture/pending-owner@2.0.0",
+            resolvedName: "@fixture/pending-owner",
+            resolvedVersion: "2.0.0",
+            installPath: root,
+          },
+        });
+        await recordDeferredPluginMigrations({ pending: [pending] });
+        const { configPath } = await writeFixture(home, {
+          gateway: { mode: "local" },
+          meta: { migrations: { utilityModelSeparation: true } },
+          tools: { exec: { timeoutSec: 45 } },
+          plugins: pendingPlugin,
+          legacyPluginInput,
+        });
+        const snapshot = await readFixture(configPath, { deferredPluginMigrations: [pending] });
+        await using cache = createPluginCache();
+        const plan = await withPluginCache(cache, () =>
+          withPluginGenerationSourceCustody(() => requireRepair(snapshot)),
+        );
+        expect(plan.writeConfig.tools?.exec).toEqual({ timeoutSeconds: 45 });
+        expect(plan.writeConfig).toHaveProperty("legacyPluginInput", legacyPluginInput);
+        expect(readDeferredPluginMigrations()).toContainEqual(expect.objectContaining(pending));
+      }),
+    );
+  });
 
   it.each(["deferred", "unavailable", "commit"])(
     "preserves plugin inputs during core repair (%s)",

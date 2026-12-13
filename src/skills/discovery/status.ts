@@ -343,6 +343,7 @@ export function buildWorkspaceSkillStatus(
       install: installOptions,
       ...(clawhub ? { clawhub } : {}),
       ...(skillCard ? { skillCard } : {}),
+      ...(fileFacts?.missingFiles ? { missingFiles: fileFacts.missingFiles } : {}),
     });
   }
   return report;

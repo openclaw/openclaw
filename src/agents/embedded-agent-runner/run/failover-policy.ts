@@ -161,7 +161,7 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     ) {
       return surfaceError;
     }
-    // Same model, another login or a compaction cannot fix it; the next model can (#198288).
+    // Same model, another login or a compaction cannot fix it; the next model can.
     if (params.listedModelRejected) {
       return params.fallbackConfigured
         ? { action: "fallback_model", reason: "format" }

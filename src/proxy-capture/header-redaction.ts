@@ -4,24 +4,21 @@ import {
   collectRequestHeaderSecretValues,
   createExactSecretValueRedactor,
 } from "../infra/request-header-secrets.js";
-import {
-  MIN_SECRET_VALUE_LENGTH,
-  redactRegisteredSecretValues,
-} from "../logging/secret-redaction-registry.js";
+import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provider-header-policy.js";
 
 export const REDACTED_CAPTURE_HEADER_VALUE = "[REDACTED]";
 
 type CaptureHeaders = HeadersLike | Record<string, string | string[] | undefined> | undefined;
-export type CaptureShortValueRedactor = ReturnType<typeof createExactSecretValueRedactor>;
+export type CaptureHeaderValueRedactor = ReturnType<typeof createExactSecretValueRedactor>;
 
 export function redactCaptureText(
   value: string,
-  redactShort?: CaptureShortValueRedactor,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
   truncated = false,
 ): string {
   const registered = redactRegisteredSecretValues(value, () => REDACTED_CAPTURE_HEADER_VALUE);
-  return redactShort ? redactShort(registered, truncated) : registered;
+  return redactHeaderValues ? redactHeaderValues(registered, truncated) : registered;
 }
 
 function isSensitiveCaptureHeaderName(normalized: string): boolean {
@@ -40,30 +37,42 @@ function captureHeaderEntries(headers: NonNullable<CaptureHeaders>) {
 function redactHeaderEntries(
   entries: ReturnType<typeof captureHeaderEntries>,
   isSensitive: (normalizedName: string) => boolean,
-  redactShort?: CaptureShortValueRedactor,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
 ) {
-  const redacted: Record<string, string> = {};
+  const redacted = new Map<string, string>();
   let contentType: string | undefined;
   for (const [name, value] of entries) {
     const normalized = name.trim().toLowerCase();
-    redacted[name] = isSensitive(normalized)
+    const capturedName = redactCaptureText(name, redactHeaderValues);
+    const capturedValue = isSensitive(normalized)
       ? REDACTED_CAPTURE_HEADER_VALUE
-      : redactCaptureText(Array.isArray(value) ? value.join(", ") : (value ?? ""), redactShort);
+      : redactCaptureText(
+          Array.isArray(value) ? value.join(", ") : (value ?? ""),
+          redactHeaderValues,
+        );
+    const previous = redacted.get(capturedName);
+    redacted.set(
+      capturedName,
+      previous === undefined ? capturedValue : `${previous}, ${capturedValue}`,
+    );
     if (normalized === "content-type") {
-      contentType = redacted[name];
+      contentType = capturedValue;
     }
   }
-  return { headers: redacted, contentType };
+  return { headers: Object.fromEntries(redacted), contentType };
 }
 
 export function redactedCaptureHeaders(
   headers: CaptureHeaders,
-  redactShort?: CaptureShortValueRedactor,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
 ) {
   return (
     headers &&
-    redactHeaderEntries(captureHeaderEntries(headers), isSensitiveCaptureHeaderName, redactShort)
-      .headers
+    redactHeaderEntries(
+      captureHeaderEntries(headers),
+      isSensitiveCaptureHeaderName,
+      redactHeaderValues,
+    ).headers
   );
 }
 
@@ -72,7 +81,7 @@ export function prepareCaptureRequestHeaders(
   additionalSensitiveNames?: Iterable<string>,
 ) {
   if (!headers) {
-    return { headers: undefined, contentType: undefined, redactShort: undefined };
+    return { headers: undefined, contentType: undefined, redactHeaderValues: undefined };
   }
   const entries = captureHeaderEntries(headers);
   const sensitiveNames = new Set(
@@ -91,13 +100,12 @@ export function prepareCaptureRequestHeaders(
       }
     }
   }
-  // A short credential can also be an ordinary word. Match it only in this exchange.
-  const shortValues = collectRequestHeaderSecretValues(sensitiveHeaders).filter(
-    (value) => value.length > 0 && value.length < MIN_SECRET_VALUE_LENGTH,
-  );
-  const redactShort = shortValues.length ? createExactSecretValueRedactor(shortValues) : undefined;
+  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
+    includeCookieComponents: true,
+  });
+  const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {
-    ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactShort),
-    redactShort,
+    ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),
+    redactHeaderValues,
   };
 }

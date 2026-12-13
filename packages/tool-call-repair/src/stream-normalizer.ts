@@ -1383,4 +1383,3 @@ export async function* normalizePlainTextToolCallStreamEvents(
     yield emit(held);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

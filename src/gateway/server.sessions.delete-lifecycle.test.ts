@@ -703,7 +703,7 @@ test("sessions.delete closes child ACP runtimes spawned from the deleted parent"
   }
   await expectSessionDeleteSucceeds({ key: "acp-parent" });
 
-  // Both runtimes must close, otherwise the child's ACP process is orphaned (#68916).
+  // Both runtimes must close, otherwise the child's ACP process is orphaned.
   const closedKeys = (
     acpManagerMocks.closeSession.mock.calls as unknown as Array<[{ sessionKey?: string }]>
   ).map((call) => call[0]?.sessionKey);

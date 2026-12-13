@@ -23,6 +23,7 @@ import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
 } from "../../inherited-tool-deny.js";
+import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import {
   asSessionCapabilityLookup,
@@ -301,6 +302,12 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
+    directCompletion?: {
+      sourceSessionKey: string;
+      sourceSessionId?: string;
+      oneShotSourceRevision?: string;
+      targetSessionKey: string;
+    };
   },
   visited = new Set<string>(),
 ): PersistedSubagentToolPolicyEnvelope | undefined {
@@ -320,16 +327,51 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     entry.spawnDepth >= 1;
   const role = normalizeSubagentRole(entry?.subagentRole);
   const controlScope = normalizeSubagentControlScope(entry?.subagentControlScope);
-  if (
-    !entry ||
-    !spawnedBy ||
-    entry.inheritedToolPolicyVersion !== 1 ||
-    !isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry }) ||
-    (!hasSpawnDepth && role === undefined && controlScope === undefined)
-  ) {
+  if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {
     return undefined;
   }
   const completionOwnerSessionKey = normalizeOptionalString(entry.completionOwnerSessionKey);
+  const classified = isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry });
+  if (!(classified && (hasSpawnDepth || role !== undefined || controlScope !== undefined))) {
+    // An unrestricted one-shot ACP child records a direct parent, not a subagent role.
+    // Only the exact consumed completion receipt can use that edge to replay the parent's cap.
+    const receipt = opts?.directCompletion;
+    if (
+      classified ||
+      entry.spawnDepth !== undefined ||
+      entry.subagentRole !== undefined ||
+      entry.subagentControlScope !== undefined ||
+      !isAcpSessionKey(normalizedSessionKey) ||
+      entry.createdVia !== "spawn" ||
+      entry.inheritedToolPolicySource !== undefined ||
+      entry.delegatedToolPolicy !== undefined ||
+      ![entry.inheritedToolAllow, entry.inheritedToolDeny].every(
+        (list) =>
+          list === undefined ||
+          (Array.isArray(list) &&
+            list.length > 0 &&
+            list.every((name) => typeof name === "string" && name.trim())),
+      ) ||
+      receipt?.sourceSessionKey !== normalizedSessionKey ||
+      !receipt.sourceSessionId ||
+      !receipt.oneShotSourceRevision ||
+      typeof entry.sessionId !== "string" ||
+      typeof entry.lifecycleRevision !== "string" ||
+      !matchesSubagentChildSessionIdentity(
+        {
+          childSessionIdentity: {
+            sessionId: receipt.sourceSessionId,
+            lifecycleRevision: receipt.oneShotSourceRevision,
+          },
+        },
+        { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
+      ) ||
+      receipt.targetSessionKey !== spawnedBy ||
+      completionOwnerSessionKey !== spawnedBy
+    ) {
+      return undefined;
+    }
+  }
   let delegatedToolPolicy = readDelegatedToolPolicy(entry.delegatedToolPolicy);
   if (delegatedToolPolicy) {
     const targetAgentId = delegatedToolPolicy.targetAgentId;

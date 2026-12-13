@@ -11,6 +11,7 @@ export type SqliteTrajectoryRuntimeScope = {
 };
 
 export type SerializedTrajectoryEvent = Pick<TrajectoryEvent, "runId" | "ts"> & {
+  type?: string;
   line: string;
 };
 
@@ -28,6 +29,7 @@ export type SqliteTrajectoryRuntimeAppend = Pick<
   windowFacts?: TrajectoryRuntimeWindowFacts;
   /** The queued prefix exceeded this session's rolling window before admission. */
   discardPrevious?: boolean;
+  trajectoryArchiveGuard?: boolean;
 };
 
 export type SqliteTrajectoryRuntimeReadScope = Omit<

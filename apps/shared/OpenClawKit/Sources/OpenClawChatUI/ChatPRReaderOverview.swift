@@ -6,6 +6,20 @@ import UIKit
 /// Optional enrichment on opening a PR. The chat subscription stays summary-only.
 public protocol ChatPRReaderTransport: Sendable {
     func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data?
+    /// The reader's checks section. The overview leaves checks for a later read.
+    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data?
+    /// Whether the connected Gateway can read this pull request at all.
+    func canReadPullRequest(url: String) async -> Bool
+}
+
+extension ChatPRReaderTransport {
+    public func pullRequestChecks(url _: String, sessionKey _: String) async throws -> Data? {
+        nil
+    }
+
+    public func canReadPullRequest(url _: String) async -> Bool {
+        true
+    }
 }
 
 struct ChatPRReaderOverview: Decodable {
@@ -50,10 +64,14 @@ final class ChatPRReader {
     struct Entry {
         let overview: ChatPRReaderOverview
         let details: OpenClawSessionPullRequestSnapshot.PullRequest?
+        /// The PR as the reader describes it, for a link to a PR the chat doesn't link.
+        let pullRequest: ChatActivityPullRequest?
         let received: ContinuousClock.Instant
     }
 
     private(set) var entries: [String: Entry] = [:]
+    /// URLs whose last read failed or returned no overview. A new read clears its URL.
+    private(set) var failures: Set<String> = []
     @ObservationIgnored private var reads: [String: (
         details: OpenClawSessionPullRequestSnapshot.PullRequest?, task: Task<Void, Never>)] = [:]
 
@@ -73,16 +91,32 @@ final class ChatPRReader {
         // The Gateway also keeps a successful overview for five minutes. A changed push wins immediately.
         if let last, last.details == pr.details, now - last.received < .seconds(300) { return nil }
         let changed = last.map { $0.details != pr.details } ?? false
+        self.failures.remove(pr.url)
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
+            var data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
+            // A PR the chat doesn't link has no pushed checks, so an open or draft one reads them from GitHub.
+            if pr.details == nil, let overview = data,
+               let state = ChatPRReaderPullRequest.decode(overview, for: pr.url)?.state,
+               state == "open" || state == "draft",
+               let checks = try? await transport.pullRequestChecks(url: pr.url, sessionKey: sessionKey)
+            {
+                data = ChatPRReaderPullRequest.merging(checks: checks, into: overview, url: pr.url) ?? overview
+            }
             guard !Task.isCancelled, let self else { return }
             self.reads[pr.url] = nil
-            guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else { return }
+            guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else {
+                self.failures.insert(pr.url)
+                return
+            }
             if self.entries[pr.url] == nil, self.entries.count >= 16,
                let oldest = self.entries.min(by: { $0.value.received < $1.value.received })?.key
             { self.entries[oldest] = nil }
-            self.entries[pr.url] = Entry(overview: overview, details: pr.details, received: .now)
+            self.entries[pr.url] = Entry(
+                overview: overview,
+                details: pr.details,
+                pullRequest: ChatPRReaderPullRequest.decode(data, for: pr.url)?.pullRequest(for: pr),
+                received: .now)
         }
         self.reads[pr.url] = (pr.details, task)
         return task
@@ -94,6 +128,7 @@ final class ChatPRReader {
         }
         self.reads.removeAll()
         self.entries.removeAll()
+        self.failures.removeAll()
     }
 }
 #endif

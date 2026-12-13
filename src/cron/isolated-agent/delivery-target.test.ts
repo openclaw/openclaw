@@ -13,6 +13,8 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { createOutboundTestPlugin } from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { makeCronJob } from "../delivery.test-helpers.js";
+import { resolveCronFailureAlertSessionRoute } from "../service/notification-intents.js";
 
 const { extractDeliveryInfoMock, sessionEntries } = vi.hoisted(() => ({
   extractDeliveryInfoMock: vi.fn(),
@@ -203,7 +205,7 @@ describe("resolveDeliveryTarget", () => {
   );
 
   it.each([
-    // Regression #91613: the shared main bucket can belong to another conversation.
+    // The shared main bucket can belong to another conversation.
     ["shared recipient", undefined, "alpha", "wrong room"],
     ["missing target", undefined, "alpha", "requires target"],
     ["empty recipient", "telegram:", "telegram", "Target is required"],
@@ -228,6 +230,73 @@ describe("resolveDeliveryTarget", () => {
     const result = await resolveTarget({ channel: "last" }, cfg, { dryRun: true });
 
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
+  });
+
+  it("retains native allowFrom recovery for current alerts without a captured source", async () => {
+    const sessionKey = `agent:${AGENT_ID}:conversation`;
+    setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
+    const alert = { channel: "last" } as const;
+    const job = makeCronJob({ agentId: AGENT_ID, sessionTarget: "current", sessionKey });
+    const session = resolveCronFailureAlertSessionRoute(job, AGENT_ID, alert);
+    const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+    expect(
+      await resolveTarget(
+        { ...alert, sessionKey: session.sessionKey, sessionTarget: "current" },
+        cfg,
+        { boundConversationKey: session.conversationKey },
+      ),
+    ).toMatchObject({ ok: true, to: "room-allowed" });
+  });
+
+  it.each(["reject", "replace"] as const)(
+    "keeps a bound alert owed when its channel tries to %s the remembered recipient",
+    async (policy) => {
+      if (policy === "replace") {
+        const channel = plugin("alpha");
+        setPlugins({
+          ...channel,
+          config: { ...channel.config, resolveAllowFrom: () => ["room-allowed"] },
+          outbound: {
+            ...createStubOutbound("Alpha"),
+            resolveTarget: ({ to, mode }) =>
+              to
+                ? { ok: true, to: mode === "implicit" ? "room-allowed" : to.trim() }
+                : { ok: false, error: new Error("missing test target") },
+          },
+        });
+      }
+      const sessionKey = `agent:${AGENT_ID}:conversation`;
+      setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
+      const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+      expect(
+        await resolveTarget({ channel: "last", sessionKey }, cfg, {
+          boundConversationKey: sessionKey,
+        }),
+      ).toMatchObject({
+        ok: false,
+        channel: "alpha",
+      });
+    },
+  );
+
+  it("never selects even one otherwise usable channel for a bound alert", async () => {
+    vi.mocked(resolveMessageChannelSelection).mockClear();
+    const sessionKey = `agent:${AGENT_ID}:conversation`;
+    const resolved = await resolveTarget({ channel: "last", sessionKey }, makeCfg(), {
+      boundConversationKey: sessionKey,
+    });
+    expect(resolved).toMatchObject({ ok: false, channel: undefined });
+    expect(resolveMessageChannelSelection).not.toHaveBeenCalled();
+  });
+
+  it("reads the remembered recipient from a job's named global conversation", async () => {
+    setSessionEntry("global", { channel: "alpha", to: "room-global" });
+    const resolved = await resolveTarget(
+      { channel: "last", sessionKey: "global" },
+      makeCfg({ session: { store: "/tmp/test-store.json", scope: "global" } }),
+      { boundConversationKey: "global" },
+    );
+    expect(resolved).toMatchObject({ ok: true, channel: "alpha", to: "room-global" });
   });
 
   const accountCases = [

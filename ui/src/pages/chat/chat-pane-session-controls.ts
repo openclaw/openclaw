@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
@@ -173,7 +174,7 @@ export function renderChatPaneComposerControls(params: {
   canSelectFull: boolean;
   onModelSetup: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
-  onModelAccounts?: () => void;
+  navigate?: ApplicationContext["navigate"];
 }): {
   composerControls: Parameters<typeof ChatPaneModelControl>[0] & {
     component: typeof ChatPaneModelControl;
@@ -192,7 +193,7 @@ export function renderChatPaneComposerControls(params: {
     canSelectFull,
     onModelSetup,
     onProviderSettings,
-    onModelAccounts,
+    navigate,
   } = params;
   state.accessPreferences?.synchronize();
   const sessionKey = state.sessionKey;
@@ -316,7 +317,7 @@ export function renderChatPaneComposerControls(params: {
               modelAccess.allowed && canPatch({ model: `${accountModel}@${account.authProfileId}` })
                 ? switchChatModel(state, `${accountModel}@${account.authProfileId}`, sessionKey)
                 : Promise.resolve(false),
-            onManage: onModelAccounts,
+            navigate,
           }),
         activeRunId: state.chatRunId,
         agentDefaultModel,
@@ -440,6 +441,11 @@ export function renderChatPaneComposerControls(params: {
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
+      // Only the native OpenClaw runtime applies a mode to its running turn; others keep theirs.
+      appliesNextTurn:
+        selectedSession?.hasActiveRun === true &&
+        selectedSession.agentRuntime !== undefined &&
+        selectedSession.agentRuntime.id !== "openclaw",
       onSelect: async (permissionMode) => {
         const activeChange = selection.pending;
         if (
@@ -529,7 +535,6 @@ export function createChatPaneSessionActionCallbacks(params: {
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
-  const sessionAbortable = state.chatRunSessionAbortable === true;
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
     const snapshot = params.getSnapshot();
@@ -545,7 +550,6 @@ export function createChatPaneSessionActionCallbacks(params: {
       state.sessionKey === sessionKey &&
       scopedAgentParamsForSession(state, sessionKey).agentId === agentId &&
       (state.chatRunId ?? null) === runId &&
-      (state.chatRunSessionAbortable === true) === sessionAbortable &&
       (!sessionId || !currentSession?.sessionId || currentSession.sessionId === sessionId) &&
       (!activeRunIds ||
         (currentSession?.activeRunIds?.length === activeRunIds.length &&
@@ -557,7 +561,6 @@ export function createChatPaneSessionActionCallbacks(params: {
     const hasLocalRun = Boolean(state.chatRunId);
     const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
       session: selectedChatSessionRow(state),
-      sessionAbortable: state.chatRunSessionAbortable === true,
       runId: state.chatRunId,
     });
     // Offline Stop captures intent only. The pane retires runs on client

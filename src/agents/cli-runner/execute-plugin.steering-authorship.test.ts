@@ -19,6 +19,7 @@ import { steerSessionControllerOperation } from "../../sessions/session-controll
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
@@ -108,7 +109,7 @@ it.for(["opener", "other participant"] as const)(
         pluginId: "anthropic",
         normalizeConfig: undefined,
         config: {
-          command: process.execPath,
+          command: resolveTestNodeExecPath(),
           args: [program],
           output: "jsonl",
           input: "stdin",

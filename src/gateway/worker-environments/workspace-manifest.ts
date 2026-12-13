@@ -64,7 +64,9 @@ const GIT_COMMIT_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 
 export class UnsafeWorkspaceManifestPathError extends Error {
   constructor() {
-    super("Worker workspace manifest contains an unsafe path");
+    super(
+      "Worker workspace manifest contains an unsafe path. Rename invalid paths in the source workspace, then regenerate the result and retry.",
+    );
   }
 }
 
@@ -72,6 +74,8 @@ export function manifestPath(value: unknown): string {
   if (
     typeof value !== "string" ||
     !value ||
+    !value.isWellFormed() ||
+    value.endsWith("/") ||
     value.includes("\\") ||
     path.posix.isAbsolute(value) ||
     path.posix.normalize(value) !== value ||

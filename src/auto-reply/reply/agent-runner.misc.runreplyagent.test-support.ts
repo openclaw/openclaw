@@ -242,7 +242,7 @@ vi.mock("../../agents/subagents/registry/subagent-registry-read.js", async (impo
   getLatestSubagentRunByChildSessionKey: async () => null,
 }));
 
-// #85714: keep the real private-final decision but spy the WARN emitter so we
+// Keep the real private-final decision but spy the WARN emitter so we
 // can assert it fires only through the substantive text suppression branch.
 const warnPrivateFinalSpy = vi.hoisted(() => vi.fn());
 vi.mock("./private-message-tool-final.js", async (importOriginal) => {

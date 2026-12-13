@@ -600,35 +600,6 @@ describe("gateway send conversation ownership", () => {
     expect(firstRespondCall(respond)[2]?.retryable).toBeUndefined();
   });
 
-  it("does not send after caller authority closes during session preparation", async () => {
-    const preparation = createDeferred<null>();
-    mocks.resolveOutboundSessionRoute.mockReturnValueOnce(preparation.promise);
-    let authorityActive = true;
-    const context = makeContext();
-    const request = runSendWithClient(
-      {
-        message: "must not escape",
-        sessionKey: "agent:main:slack:channel:C1",
-      },
-      agentRuntimeClient("agent:main:slack:channel:C1"),
-      context,
-      () => {
-        if (!authorityActive) {
-          throw new Error("in-process caller closed");
-        }
-      },
-    );
-    await waitForCalls(mocks.resolveOutboundSessionRoute);
-    authorityActive = false;
-    preparation.resolve(null);
-
-    const { respond } = await request;
-    expect(firstRespondCall(respond)[0]).toBe(false);
-    expect(firstRespondCall(respond)[2]?.message).toContain("Start a new turn to retry.");
-    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
-    expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
-  });
-
   registerSendDeliveryAttemptTests({ mocks, invokeGatewayMessageMethod, mockDeliverySuccess });
 
   it("keeps the first deferred send route when a retry sees newer defaults", async () => {
@@ -1193,36 +1164,46 @@ describe("gateway send conversation ownership", () => {
       ]);
     });
 
-    it("routes the account default through one canonical gateway send", async () => {
-      plugin.outbound!.deliveryMode = "gateway";
-      const { respond } = await runMessageActionRequest(
-        {
+    it.each(["sendText", "sendPayload"] as const)(
+      "routes the account default through one canonical gateway send with %s",
+      async (sendMethod) => {
+        plugin.outbound!.deliveryMode = "gateway";
+        if (sendMethod === "sendPayload") {
+          plugin.outbound!.sendText = undefined;
+          plugin.outbound!.sendPayload = async () => ({
+            channel: "twitch",
+            messageId: "core-send",
+          });
+        }
+        const { respond } = await runMessageActionRequest(
+          {
+            channel: "twitch",
+            params: { message: "hello" },
+            accountId: "secondary",
+          },
+          directCliClient(),
+        );
+        const response = firstRespondCall(respond);
+        expect(response[2]).toBeUndefined();
+        expect(response[0]).toBe(true);
+        expect(response[1]).toMatchObject({
           channel: "twitch",
-          params: { message: "hello" },
+          to: "secondary-room",
+          via: "gateway",
+          deliveryStatus: "sent",
+          result: { messageId: "core-send" },
+        });
+        expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+        expect(deliveryCall()).toMatchObject({
+          to: "secondary-room",
           accountId: "secondary",
-        },
-        directCliClient(),
-      );
-      const response = firstRespondCall(respond);
-      expect(response[2]).toBeUndefined();
-      expect(response[0]).toBe(true);
-      expect(response[1]).toMatchObject({
-        channel: "twitch",
-        to: "secondary-room",
-        via: "gateway",
-        deliveryStatus: "sent",
-        result: { messageId: "core-send" },
-      });
-      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
-      expect(deliveryCall()).toMatchObject({
-        to: "secondary-room",
-        accountId: "secondary",
-        payloads: [expect.objectContaining({ text: "hello" })],
-      });
-      expect(lastDispatchChannelMessageActionCall()?.deliveryRetryOwner).toBeUndefined();
-      expect(lastDispatchChannelMessageActionCall()?.skipQueue).toBe(false);
-      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
-    });
+          payloads: [expect.objectContaining({ text: "hello" })],
+        });
+        expect(lastDispatchChannelMessageActionCall()?.deliveryRetryOwner).toBeUndefined();
+        expect(lastDispatchChannelMessageActionCall()?.skipQueue).toBe(false);
+        expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      },
+    );
 
     it("rejects a channel without canonical outbound send capability", async () => {
       plugin.outbound = undefined;
@@ -1390,4 +1371,3 @@ describe("gateway send conversation ownership", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

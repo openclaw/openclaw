@@ -109,6 +109,9 @@ suite.define(() => {
       async ({ page }) => {
         const sent: Array<{ id: string; method?: string }> = [];
         const responses = new Set<string>();
+        const refused = new Set<string>();
+        const enableWrites = () =>
+          sent.filter((frame) => frame.method === "plugins.setEnabled" && !refused.has(frame.id));
         const observedMethods = new Set([
           "plugins.setEnabled",
           "plugins.uiDescriptors",
@@ -130,6 +133,11 @@ suite.define(() => {
               ok?: boolean;
               event?: string;
               payload?: unknown;
+              error?: {
+                code?: string;
+                retryable?: boolean;
+                details?: { mutationAccepted?: boolean };
+              };
             };
             if (frame.type === "event" && frame.event === "plugins.changed") {
               recordControlUiE2eFailureFacts(page, { workshopRegistryChanged: true });
@@ -144,6 +152,16 @@ suite.define(() => {
                     frame.payload.methods.includes("skills.workshop.list"),
                 });
               }
+            }
+            if (
+              frame.type === "res" &&
+              method === "plugins.setEnabled" &&
+              frame.ok === false &&
+              frame.error?.code === "UNAVAILABLE" &&
+              frame.error.retryable === true &&
+              frame.error.details?.mutationAccepted === false
+            ) {
+              refused.add(frame.id);
             }
             if (frame.type === "res" && frame.ok) {
               responses.add(frame.id);
@@ -176,7 +194,6 @@ suite.define(() => {
             ),
           )
           .toBe(true);
-        expect(sent.filter((frame) => frame.method === "plugins.setEnabled")).toHaveLength(1);
         expect(workshopRequests().map((frame) => frame.method)).toContain("skills.workshop.list");
         expect(await pluginEnabled()).toBe(true);
         // The Gateway persisted the switch (and any allowlist entry) to the authored config.
@@ -189,14 +206,8 @@ suite.define(() => {
 
         // Publication precedes lifecycle cleanup; join the mutation before the next write.
         await expect
-          .poll(
-            () =>
-              sent
-                .filter((frame) => frame.method === "plugins.setEnabled")
-                .every((frame) => responses.has(frame.id)),
-            { timeout: 60_000 },
-          )
-          .toBe(true);
+          .poll(() => enableWrites().map((frame) => responses.has(frame.id)), { timeout: 60_000 })
+          .toEqual([true]);
 
         // The choice is durable: a fresh load serves the Workshop directly.
         await page.reload();

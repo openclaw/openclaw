@@ -8,7 +8,7 @@ import { runMeetingBrowserAct } from "./browser-act-lock.js";
 import type { MeetingBrowserAudioCaptureRequest } from "./browser-audio-capture-source.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
 import {
-  createMeetingCaptureMulawEncoder,
+  createMeetingCapture8kEncoder,
   type MeetingRealtimeAudioFormat,
 } from "./realtime-audio-format.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
@@ -33,7 +33,9 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
   }
   const captureId = randomUUID();
   const inputEncoder =
-    params.audioFormat === "g711-ulaw-8khz" ? createMeetingCaptureMulawEncoder() : undefined;
+    params.audioFormat === "g711-ulaw-8khz"
+      ? createMeetingCapture8kEncoder("pcm16-24khz", "mulaw")
+      : undefined;
   let stopped = false;
   let inputStarted = false;
   let fatal = false;

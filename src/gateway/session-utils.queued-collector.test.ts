@@ -5,7 +5,9 @@ import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import * as killRuntime from "../agents/subagents/registry/subagent-control-kill-runtime.js";
 import * as subagentKill from "../agents/subagents/registry/subagent-control-kill.js";
+import * as killSession from "../agents/subagents/registry/subagent-control-session.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { isSubagentRunQueued } from "../agents/subagents/registry/subagent-registry-read.js";
 import { loadSubagentSessionListRunsFromSqlite } from "../agents/subagents/registry/subagent-registry.store.sqlite.js";
@@ -594,37 +596,84 @@ describe("queued collector session projection", () => {
     }
   });
 
-  it.each([
-    ["session access revoked", false],
-    ["registry replaced", false],
-    ["session access revoked", true],
-  ] as const)("rejects queued-child Stop when %s (typed=%s)", async (failure, typed) => {
-    const { entry, registration } = await createQueuedReservation();
+  it.each(["before selection", "during selection", "after admission"] as const)(
+    "preserves the successor when a queued child is replaced %s",
+    async (phase) => {
+      const { entry, registration } = await createQueuedReservation();
+      const unrelated = await createQueuedReservation("unrelated");
+      const replaceBefore =
+        <Args extends unknown[], Result>(resume: (...args: Args) => Promise<Result>) =>
+        async (...args: Args) => {
+          const hold = expectDefined(holdQueuedSwarmRun(entry.runId), "original reservation");
+          expect(hold.withdraw()).toBe(true);
+          await hold.release();
+          reserveAgain(entry);
+          await registerSubagentRun(registration);
+          return resume(...args);
+        };
+      const { killSubagentRunAdmin } = subagentKill;
+      const { prepareSubagentKillSession } = killSession;
+      const { mutateSubagentRunForKill } = killRuntime;
+      using _ =
+        phase === "before selection"
+          ? vi
+              .spyOn(subagentKill, "killSubagentRunAdmin")
+              .mockImplementationOnce(replaceBefore(killSubagentRunAdmin))
+          : phase === "during selection"
+            ? vi
+                .spyOn(killSession, "prepareSubagentKillSession")
+                .mockImplementationOnce(replaceBefore(prepareSubagentKillSession))
+            : vi
+                .spyOn(killRuntime, "mutateSubagentRunForKill")
+                .mockImplementationOnce(replaceBefore(mutateSubagentRunForKill));
+      const respond = await abortCollector({
+        key: entry.childSessionKey,
+        runId: entry.runId,
+        agentId: "main",
+      });
+      expect(respond).toHaveBeenCalledOnce();
+      if (phase === "before selection") {
+        expect(respond).toHaveBeenCalledWith(
+          true,
+          { ok: true, status: "no-active-run", abortedRunId: null },
+          undefined,
+          undefined,
+        );
+      } else if (phase === "during selection") {
+        expectRejected(respond, {
+          code: "INVALID_REQUEST",
+          message: "Dormant subagent obligation changed; retry Stop.",
+        });
+      } else {
+        expectRejected(respond, {
+          code: "UNAVAILABLE",
+          message: "Subagent ownership changed during cancellation; retry.",
+        });
+      }
+      const successor = expectDefined(subagentRuns.get(entry.runId), "successor");
+      expect(successor.generation).toBeGreaterThan(entry.generation!);
+      expect(isSubagentRunQueued(successor)).toBe(true);
+      for (const untouched of [entry, successor, unrelated.entry]) {
+        expect(untouched.execution.endedAt).toBeUndefined();
+        expect(untouched.collectorCompletion).toBeUndefined();
+      }
+      expect(isSubagentRunQueued(unrelated.entry)).toBe(true);
+      expect(launchedRunIds).toEqual([]);
+    },
+  );
+
+  it.each([false, true])("rejects queued-child Stop on access loss (typed=%s)", async (typed) => {
+    const { entry } = await createQueuedReservation();
     const unrelated = await createQueuedReservation("unrelated");
     const context = requestContext();
-    let authorizationObserved = false;
     let accessRevoked = false;
-    const authorization = createDeferred();
-    // Preserve the post-authorization microtask race, but join queued registration's durable setup.
-    const mutation = authorization.promise.then(async () => {
-      if (!authorizationObserved) {
-        return;
-      }
-      if (failure === "session access revoked") {
-        accessRevoked = true;
-      }
-      if (failure === "registry replaced") {
-        await registerSubagentRun(registration);
-      }
-    });
     const assertCurrent = () => {
-      if (!authorizationObserved) {
-        authorizationObserved = true;
-        authorization.resolve();
-      }
       if (accessRevoked) {
         throw new Error("Session mutation authorization changed");
       }
+      queueMicrotask(() => {
+        accessRevoked = true;
+      });
     };
     const options = requestOptions(
       context,
@@ -637,28 +686,12 @@ describe("queued collector session projection", () => {
       ...options,
       sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent },
     };
-    const { respond } = options;
-    const abort = typed
-      ? handleChatSend(authorizedOptions)
-      : sessionAbortHandlers["sessions.abort"]!(authorizedOptions);
-    await Promise.all([Promise.resolve(abort).finally(() => authorization.resolve()), mutation]);
-    if (failure === "session access revoked") {
-      expectRejected(respond);
+    if (typed) {
+      await handleChatSend(authorizedOptions);
     } else {
-      expect(respond).toHaveBeenCalledOnce();
-      const [ok, result, error] = respond.mock.calls[0]!;
-      if (ok) {
-        expect(result).toEqual({ ok: true, status: "no-active-run", abortedRunId: null });
-        expect(error).toBeUndefined();
-      } else {
-        expect(result).toBeUndefined();
-        expect(error).toMatchObject({ code: "INVALID_REQUEST" });
-      }
-      const replacement = subagentRuns.get(entry.runId);
-      expect(replacement).not.toBe(entry);
-      expect(replacement?.execution.endedAt).toBeUndefined();
-      expect(replacement?.collectorCompletion).toBeUndefined();
+      await sessionAbortHandlers["sessions.abort"]!(authorizedOptions);
     }
+    expectRejected(options.respond);
     expect(entry.execution.endedAt).toBeUndefined();
     expect(entry.collectorCompletion).toBeUndefined();
     if (typed) {

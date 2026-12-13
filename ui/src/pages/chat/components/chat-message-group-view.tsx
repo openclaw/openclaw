@@ -12,7 +12,12 @@ import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
 import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
-import { hasForwardedSource, isSessionActivityGroup } from "../chat-turn-boundary.ts";
+import {
+  hasForwardedSource,
+  isInterSessionMessage,
+  isSessionActivityGroup,
+  readInterSessionSummary,
+} from "../chat-turn-boundary.ts";
 import { isActivityMessageGroup } from "../chat-turn-presentation.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { ForwardedAttribution } from "./chat-forwarded-attribution.tsx";
@@ -569,7 +574,7 @@ function FramedMessageGroup(props: {
                     frame().isPeerGroup ||
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
-                "chat-group-footer--send-status": frame().statusFooter,
+                "chat-group-footer--send-status": Boolean(frame().pendingSteer),
               },
             ]}
           >
@@ -592,7 +597,8 @@ function FramedMessageGroup(props: {
                 <SenderIdentity frame={frame()} />
                 {/* Keep delivery status and timestamp in one slot to avoid wrapping them together. */}
                 <Show
-                  when={frame().sendStatus}
+                  when={frame().sendStatus?.id}
+                  keyed
                   fallback={
                     <MessageMeta
                       timestamp={frame().footerTimestamp}
@@ -601,7 +607,7 @@ function FramedMessageGroup(props: {
                     />
                   }
                 >
-                  <ChatSendStatus status={frame().sendStatus} actions={options()} />
+                  {(_id) => <ChatSendStatus status={frame().sendStatus} actions={options()} />}
                 </Show>
               </div>
               <Show
@@ -656,7 +662,18 @@ function SessionActivityGroup(props: {
               options={{
                 ...options(),
                 isForwarded: true,
-                onToggleUserMessageExpanded: undefined,
+                onToggleUserMessageExpanded:
+                  isInterSessionMessage(item().message) &&
+                  !readInterSessionSummary(item().message) &&
+                  !options().searchResult
+                    ? options().onToggleUserMessageExpanded
+                    : undefined,
+                forwardedDescription: readInterSessionSummary(item().message)
+                  ? {
+                      text: readInterSessionSummary(item().message)!,
+                      disclosureId: "session-activity:" + item().key,
+                    }
+                  : undefined,
                 replyLine: resolveGroupReplyLine(
                   { ...props.group, messages: [item()] },
                   options().resolveReplyPreview,

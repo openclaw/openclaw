@@ -41,7 +41,7 @@ import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../../secrets/runtime.js";
-import { diffGatewayReloadPaths } from "../config-diff.js";
+import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
   listConfigReloadRefinementPrefixes,
@@ -56,6 +56,7 @@ import {
   summarizeChangedPaths,
 } from "../control-plane-audit.js";
 import { resolveOperatorRoleSelfLockout } from "../operator-role-policy.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
 import { resolveBaseHashParam } from "./base-hash.js";
 import {
@@ -318,7 +319,7 @@ async function commitConfigRestartWrite(params: {
   summary?: boolean;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
-  const changedPaths = diffGatewayReloadPaths(
+  const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
     snapshot.config,
     params.nextConfig,
     listConfigReloadRefinementPrefixes(),
@@ -342,7 +343,7 @@ async function commitConfigRestartWrite(params: {
     client: params.client,
     disconnectSharedAuthClients,
     awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
-      changedPaths,
+      changedPaths: reloadPaths,
       previousConfig: snapshot.config,
       nextConfig: params.nextConfig,
     }),
@@ -372,7 +373,7 @@ async function commitConfigRestartWrite(params: {
     return;
   }
   const noopReload = isNoopGatewayReloadPlan(
-    buildGatewayReloadPlan(changedPaths, {
+    buildGatewayReloadPlan(reloadPaths, {
       previousConfig: snapshot.config,
       candidateConfig: params.nextConfig,
     }),
@@ -390,7 +391,7 @@ async function commitConfigRestartWrite(params: {
     kind: params.mode === "config.patch" ? "config-patch" : "config-apply",
     mode: params.mode,
     configPath: writeResult.path,
-    changedPaths,
+    changedPaths: reloadPaths,
     previousConfig: snapshot.config,
     nextConfig: params.nextConfig,
     client: params.client,
@@ -486,13 +487,14 @@ async function commitGatewayConfigWriteOrRespond(
 }
 
 export const configHandlers: GatewayRequestHandlers = {
-  "config.get": async ({ params, respond, context, acceptsSerializedJson }) => {
+  "config.get": async ({ params, respond, context, client, acceptsSerializedJson }) => {
     if (!assertValidParams(params, validateConfigGetParams, "config.get", respond)) {
       return;
     }
     const gateway = context.configRevisionProjector;
     const recoveryAtStart = configWriteRecovery.get(gateway);
     const snapshot = await readConfigGetResponse({
+      disclosure: hasGatewayAdminScope(client) ? "admin" : "read",
       getHotReloadStatus: context.getConfigReloaderHotReloadStatus,
       revisionProjector: context.configRevisionProjector,
     });
@@ -821,4 +823,3 @@ export const configHandlers: GatewayRequestHandlers = {
     }
   },
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

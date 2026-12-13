@@ -4439,10 +4439,5 @@ describe("requester settle wake trigger", () => {
     }
   });
 
-  registerCleanupBurstAuthorityTest({
-    createRunEntry,
-    createLifecycleController,
-    waitForLifecycleState,
-  });
+  registerCleanupBurstAuthorityTest({ createRunEntry, createLifecycleController });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

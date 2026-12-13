@@ -323,7 +323,7 @@ export function createDiscordMessageDispatcher(
       // The same check exists in preflightDiscordMessage(), but by that point
       // the message has already consumed debounce capacity and blocked
       // legitimate user messages. On active servers this causes cumulative
-      // slowdown (see #15874).
+      // slowdown.
       const msgAuthorId = data.message?.author?.id ?? data.author?.id;
       if (params.botUserId && msgAuthorId === params.botUserId) {
         return { kind: "completed" };

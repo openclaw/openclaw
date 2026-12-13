@@ -35,6 +35,7 @@ import {
 } from "../../../helpers/gateway-websocket.js";
 import { withinTest } from "../../../helpers/promise.js";
 import { runQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 import { startPairedNodeWorkerLifecycleProvider } from "./paired-node-worker-lifecycle-provider.js";
 import {
   closeWireServer,
@@ -355,7 +356,11 @@ for (const scenario of ["allowed", "cancelled-before-successor"] as const) {
             },
             { timeout: 30_000, interval: 250 },
           );
-          const dispatched = await gateway.call("sessions.dispatch", { key, deviceId: nodeId });
+          const dispatched = await gateway.call(
+            "sessions.dispatch",
+            { key, deviceId: nodeId },
+            { timeoutMs: PROOF_TIMEOUT_MS },
+          );
           expect(dispatched).toMatchObject({ placement: { state: "active" } });
           const send = async (message: string) => {
             const runId = randomUUID();

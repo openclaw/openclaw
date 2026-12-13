@@ -22,10 +22,7 @@ import { resolveDefaultTelegramAccountId, resolveTelegramAccountConfig } from ".
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeAllowFrom, resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
 import { resolveTelegramInboundBody } from "./bot-message-context.body.js";
-import {
-  buildTelegramInboundContextPayload,
-  loadTelegramMessageContextSessionRuntime,
-} from "./bot-message-context.session.js";
+import { buildTelegramInboundContextPayload } from "./bot-message-context.session.js";
 import type {
   BuildTelegramMessageContextParams,
   TelegramMessageContextOptions,
@@ -110,6 +107,7 @@ export const buildTelegramMessageContext = async ({
   replyChain = [],
   promptContext = [],
   resolveSenderMedia,
+  resolveBufferedReplyMedia,
   storeAllowFrom,
   options,
   bot,
@@ -154,7 +152,7 @@ export const buildTelegramMessageContext = async ({
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
   const resolveTopicMetadata = async (threadId: number, direct = false) => {
-    const topicRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntime);
+    const topicRuntime = sessionRuntime;
     let scope = topicRuntime.resolveStorePath(cfg.session?.store, {
       agentId:
         ownerAgentId?.trim() ||
@@ -434,6 +432,7 @@ export const buildTelegramMessageContext = async ({
     conversationAvatar: resolveDirectAvatar?.(primaryCtx, cfg),
     replyMedia,
     replyChain,
+    resolveBufferedReplyMedia,
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,

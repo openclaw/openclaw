@@ -536,6 +536,8 @@ export function createDesktopSessionRegistry() {
     claimStream,
     createStream,
     retainActivity,
+    hasSession: (sourceKey: string, ownerEpoch: number) =>
+      Boolean(entryForOwner(sourceKey, ownerEpoch)),
     hasActivity: (sourceKey: string, ownerEpoch: number) => {
       const entry = entryForOwner(sourceKey, ownerEpoch);
       return Boolean(

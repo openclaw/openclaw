@@ -144,6 +144,7 @@ async function resolveDiscordMessageAccess(
       })
     : await resolveDiscordTextCommandAccess({
         ...common,
+        isGroupDm: facts.isGroupDm,
         ownerAllowFrom: policy.allowFrom,
         memberAccessConfigured: member.hasAccessRestrictions,
         memberAllowed: member.memberAllowed,

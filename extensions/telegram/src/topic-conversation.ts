@@ -80,6 +80,18 @@ export function resolveTelegramTargetThread(
   return Number.isFinite(id) ? { id, scope: "forum" } : { scope: "none" };
 }
 
+/** Formats the outbound destination, including a separately selected forum or bot-private topic. */
+export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
+  const parsed = parseTelegramTarget(to);
+  const thread = resolveTelegramTargetThread({
+    ...parsed,
+    messageThreadId: messageThreadId ?? parsed.messageThreadId,
+  });
+  return thread.scope === "none"
+    ? to
+    : buildTelegramConversationId({ chatId: parsed.chatId, thread });
+}
+
 /**
  * The one Telegram conversation identity: a topic conversation id, else a
  * target whose encoded topic wins over the separate thread id.

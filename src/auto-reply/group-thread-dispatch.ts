@@ -1,7 +1,9 @@
 import { normalizeChatType } from "../channels/chat-type.js";
 import {
+  combineAgentRunTerminalOutcomes,
   readAgentRunTerminalOutcome,
   recordAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
@@ -325,13 +327,15 @@ export async function dispatchGroupThread(
       : {}),
     ...(metadata.length > 0 ? { sessionMetadataChanges: metadata } : {}),
   };
-  if (
-    run.failedTurns > 0 ||
-    run.results.some((value) => readAgentRunTerminalOutcome(value) === "failed")
-  ) {
-    recordAgentRunTerminalOutcome(result, "failed");
-  } else if (run.results.some((value) => readAgentRunTerminalOutcome(value) === "completed")) {
-    recordAgentRunTerminalOutcome(result, "completed");
+  let outcome: AgentRunTerminalOutcome | undefined = run.failedTurns > 0 ? "failed" : undefined;
+  for (const value of run.results) {
+    const recorded = readAgentRunTerminalOutcome(value);
+    if (recorded) {
+      outcome = combineAgentRunTerminalOutcomes(outcome, recorded);
+    }
+  }
+  if (outcome) {
+    recordAgentRunTerminalOutcome(result, outcome);
   }
   return result;
 }

@@ -60,6 +60,15 @@ export function isClaudeSyntheticNoResponse(parsed: Record<string, unknown>): bo
   );
 }
 
+/** Serving model named by a parent frame; undefined for the synthetic meta marker and unnamed frames. */
+export function normalizeClaudeObservedModel(model: unknown): string | undefined {
+  if (typeof model !== "string") {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  return trimmed && trimmed !== "<synthetic>" ? trimmed : undefined;
+}
+
 export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -568,19 +577,42 @@ export function parseClaudeCliJsonlResult(params: {
       return null;
     }
     // Tool-only turns may have an empty result and still carry continuity and usage.
-    text = unwrapNestedCliResultText(params.parsed.result).trim();
+    text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
+  const childReceipt = isClaudeStreamJsonDialect(params)
+    ? params.parsed.openclaw_child_runs
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
+      ? {
+          childRuns: {
+            nativeSessionId:
+              typeof childReceipt.session_id === "string" ? childReceipt.session_id : undefined,
+            runs: childReceipt.runs
+              .slice(0, 129)
+              .map((run: unknown): [string, string] | null =>
+                Array.isArray(run) &&
+                run.length === 2 &&
+                typeof run[0] === "string" &&
+                typeof run[1] === "string" &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[0]) &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[1])
+                  ? [run[0], run[1]]
+                  : null,
+              ),
+          },
+        }
+      : {}),
     ...(errorText ? { errorText, ...(terminalFailure ? { terminalFailure } : {}) } : {}),
   };
 }
 
 // A tool-split turn streams pre-tool answer text the terminal result envelope
 // omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content (#106760). The result
+// final delivery cannot erase already-streamed content. The result
 // must match the complete final streamed message: a bare suffix match inside a
 // single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {

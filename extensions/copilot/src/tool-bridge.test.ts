@@ -11,6 +11,7 @@ import {
 import {
   createContractToolTerminalObserver,
   createOwnerBackedContractTool,
+  gateAgentToolExecution,
   textToolResult,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -128,6 +129,25 @@ describe("createCopilotToolBridge", () => {
     expect(opts.toolSearchCatalogRef?.current?.entries?.map((entry) => entry.name)).toEqual([
       "read",
     ]);
+  });
+
+  it("forwards the prepared Tool Search mode and selected limits to host tool construction", async () => {
+    const settings = {
+      enabled: true,
+      mode: "directory",
+      searchDefaultLimit: 3,
+      maxSearchLimit: 4,
+    } as const;
+    const config = { tools: { codeMode: false, toolSearch: settings } } as const;
+    const options = await captureOptions({ attemptParams: { ...searchAttempt, config } });
+
+    expect(options.includeToolSearchControls).toBe(true);
+    expect(options.toolSearchConfig).toEqual({
+      ...settings,
+      // Only registered declarations have Copilot SDK handlers.
+      mode: "tools",
+    });
+    expect(config.tools.toolSearch.mode).toBe("directory");
   });
 
   it("binds retained code-mode source and SDK controls exactly once", async () => {
@@ -436,7 +456,7 @@ describe("createCopilotToolBridge tool conversion", () => {
     const result = await invoke(await toSdk(sourceTool, {}), {});
     const field = (result as { textResultForLlm?: unknown }).textResultForLlm;
     const text = typeof field === "string" ? field : "";
-    const spillPath = /chars omitted\. Full output: (\S+)\]/u.exec(text)?.[1];
+    const spillPath = /Full output: (\S+)\]/u.exec(text)?.[1];
 
     expect(text.length).toBeLessThan(full.length);
     expect(text).toContain("row 0");
@@ -499,6 +519,22 @@ describe("createCopilotToolBridge tool conversion", () => {
       expect(terminal.lastError()).toBeUndefined();
     },
   );
+
+  it("marks a call this turn refused so no tool-call hook observes it", async () => {
+    const onToolCompleted = vi.fn();
+    const refused = gateAgentToolExecution(
+      makeTool() as unknown as AnyAgentTool,
+      "tool-a is outside the tools this run allows. Do not retry tool-a.",
+    );
+    const sdkTool = await toSdk(refused, { onToolCompleted });
+
+    await invoke(sdkTool, {});
+    await flushAsync();
+
+    expect(onToolCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: "tool-a", pureGate: true }),
+    );
+  });
 
   it("reports returned OpenClaw error results to both tool observers", async () => {
     const onAgentToolResult = vi.fn();

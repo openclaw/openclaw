@@ -166,6 +166,7 @@ function resolveTrustedExistingOverride(resolvedOverride: string): string | null
 export function isPluginInPackageBundledRoots(params: {
   rootDir: string;
   packageRoot: string;
+  directChild?: boolean;
 }): boolean {
   const realPluginRoot = safeRealpathSync(params.rootDir);
   const realPackageRoot = safeRealpathSync(params.packageRoot);
@@ -178,7 +179,9 @@ export function isPluginInPackageBundledRoots(params: {
       (trustedRoot) =>
         trustedRoot !== null &&
         isPathInside(realPackageRoot, trustedRoot) &&
-        isPathInside(trustedRoot, realPluginRoot),
+        (params.directChild
+          ? path.dirname(realPluginRoot) === trustedRoot
+          : isPathInside(trustedRoot, realPluginRoot)),
     );
 }
 

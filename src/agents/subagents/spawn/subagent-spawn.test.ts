@@ -749,7 +749,7 @@ describe("spawnSubagentDirect seam flow", () => {
   );
 
   it("rejects a split-key sandboxed requester spawning an unsandboxed native child via the explicit sandboxed flag", async () => {
-    // The durable lineage key is unsandboxed; the active caller classification must win (#137779).
+    // The durable lineage key is unsandboxed; the active caller classification must win.
     await expectRefusedSpawn({}, "cannot spawn unsandboxed", { sandboxed: true }, "forbidden");
   });
 

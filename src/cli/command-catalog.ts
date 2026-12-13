@@ -536,7 +536,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   { commandPath: ["uninstall"], policy: { networkProxy: "bypass" } },
   // Update commands retain their own config, state, and protocol admission boundaries.
-  ...["migrate", "restore", "finish"].map((action): CliCommandCatalogEntry => ({
+  ...["migrate", "restore", "finish", "publish-app"].map((action): CliCommandCatalogEntry => ({
     commandPath: ["update", action],
     exact: true,
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true, ownsProtocolStdout: true },

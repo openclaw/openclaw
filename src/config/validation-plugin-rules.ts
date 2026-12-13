@@ -37,7 +37,10 @@ import {
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
 } from "./validation-channel-rules.js";
-import { collectRedactPatternWarnings } from "./validation-core.js";
+import {
+  collectDeniedWritePatchWarnings,
+  collectRedactPatternWarnings,
+} from "./validation-core.js";
 import {
   formatChannelConfigIssueMessage,
   resolveDeferredChannelConfigWarning,
@@ -115,6 +118,7 @@ export function validatePreparedConfigWithPlugins(
   if (opts.semanticValidation === "strict" && warnings.length > 0) {
     return { ok: false, issues: warnings, warnings: [] };
   }
+  warnings.push(...collectDeniedWritePatchWarnings(raw));
   if (workshopPolicy.ignored) {
     warnings.push({
       path: "plugins",
@@ -572,7 +576,7 @@ export function validatePreparedConfigWithPlugins(
           cacheKey: `channel:${trimmed}`,
           value: config.channels[trimmed],
           applyDefaults: true, // Always apply defaults for plugin schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config (#61841)
+          // writeConfigFile persists persistCandidate, not validated.config
         },
         ensureSchemaValidations(),
       );

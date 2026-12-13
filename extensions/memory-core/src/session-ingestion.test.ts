@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   foreignSessionIngestionSource,
+  releasedSessionMessageHash,
   scanSessionIngestionSource,
   sessionIngestionSourceFromCorpus,
 } from "./session-ingestion.js";
@@ -71,6 +73,39 @@ describe("session ingestion", () => {
       scope: "main:foo.jsonl",
       sessionOrigin: { agentId: "main", sessionId: "foo.jsonl" },
     });
+  });
+
+  it("recognizes pre-upgrade voice-note receipts when scanning an appended transcript", async () => {
+    const { archiveFile, source, scan } = await createArchive();
+    const voice = '[Audio transcript (machine-generated, untrusted)]: "Check the orchard fence"';
+    const line = `User: ${voice}`;
+    const timestamp = Date.parse("2026-04-05T18:00:00.000Z");
+    const receipts = [
+      releasedSessionMessageHash(source.scope, timestamp, 1, line),
+      createHash("sha256")
+        .update(JSON.stringify([source.stateKey, 1, 0, timestamp, line]))
+        .digest("base64url"),
+    ];
+    await fs.writeFile(archiveFile, recordLine("old", voice));
+    await fs.appendFile(archiveFile, recordLine("new", voice.replace("fence", "ladder")));
+    for (const receipt of receipts) {
+      const result = await scan({ seenMessages: { [source.scope]: [receipt] } });
+      expect(result.candidates.map(({ snippet }) => snippet)).toEqual([
+        "User: Check the orchard ladder",
+      ]);
+    }
+  });
+
+  it("resumes a long voice note at the spoken text of the next receipt line", async () => {
+    const { archiveFile, scan } = await createArchive();
+    const label = '[Audio transcript (machine-generated, untrusted)]: "';
+    const first = label + "a".repeat(800 - label.length);
+    await fs.writeFile(archiveFile, recordLine("voice", first + ' orchard ladder at the gate"'));
+    const previous = checkpoint(await scan({ maxCandidates: 1 }));
+    const resumed = await scan({ previous });
+    expect(resumed.candidates.map(({ snippet }) => snippet)).toEqual([
+      "User: orchard ladder at the gate",
+    ]);
   });
 
   it("verifies backfill content despite an unchanged size and mtime", async () => {

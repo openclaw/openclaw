@@ -11,6 +11,8 @@ read_when:
 The tool repeat guard stops a model that calls the same tool with the same
 arguments again and again. It is on by default.
 
+<a id="repeated-tool-errors" />
+
 ## How it works
 
 The guard compares each tool call with the call before it. It compares only the
@@ -36,7 +38,7 @@ Some tools poll or wait, so identical calls are expected. These tools declare
 
 - `wait` (Code Mode)
 - `process` with `poll`, `log` or `list`
-- `agents_wait`, `sessions_yield`, and `subagents` with `list` or `wait`
+- `agents_wait`, `sessions_yield`, and `subagents` with `list`
 - `computer` with `screenshot` or `wait`
 
 A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }`

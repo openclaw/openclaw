@@ -480,8 +480,7 @@ export function userFacingTextFilters(
         }
       : {
           transform: stripInternalRuntimeContext,
-          // The canonical preflight also recognizes reflowed whitespace in carrier notices.
-          create: () => createConditionalTextProjector(stripInternalRuntimeContext, () => true),
+          activationTokens: [...RUNTIME_CONTEXT_STREAM_DELIMITERS, "runtime-generated,"],
         },
     {
       transform: stripInboundMetadata,

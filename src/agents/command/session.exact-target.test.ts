@@ -215,9 +215,9 @@ it.each([
     } satisfies OpenClawConfig;
 
     const first = await resolveSession({ cfg, sessionKey });
-    // Supersedes #142746, which returned the request spelling. The nested embedded run claims
-    // the session under the persisted locator, so a request-cased key reached the session
-    // controller as a second alias and the run waited on its own turn.
+    // The nested embedded run claims the session under the persisted locator.
+    // Returning the request spelling would give the controller a second alias
+    // and leave the run waiting on its own turn.
     expect(first.sessionKey).toBe(canonicalKey);
     expect(first.sessionEntry).toBeUndefined();
     expect(first.isNewSession).toBe(true);

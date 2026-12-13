@@ -16,7 +16,7 @@ import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createThemedChatOpener, themeConfigResponse } from "./theme-typography.test-support.ts";
 
-// Trailing spaces trigger the JetBrains Mono corruption from #137473.
+// Trailing spaces expose the JetBrains Mono rendering bug when this sequence is typed incrementally.
 const COMPOSER_LIGATURE_SEQUENCE = ">= ... -> => != <= :: ";
 
 const suite = createControlUiE2eSuite({
@@ -123,7 +123,7 @@ suite.define(() => {
     expect(await smoothing(page.locator("body"))).toBe("antialiased");
   });
 
-  // #137473: compare incremental input pixels with a whole-value assignment.
+  // Compare incremental input pixels with a whole-value assignment.
   it.each(["crt", "phosphor"])(
     "paints typed operator sequences like their own value in the %s composer",
     async (theme) => {

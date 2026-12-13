@@ -188,6 +188,7 @@ export type PluginManifestActivation = {
   onProviders?: string[];
   /** Agent harness runtime ids that should include this plugin in activation/load plans. */
   onAgentHarnesses?: string[];
+  agentHarnessesUseProviderId?: true;
   /** Command ids that should include this plugin in activation/load plans. */
   onCommands?: string[];
   /** Channel ids that should include this plugin in activation/load plans. */
@@ -493,6 +494,12 @@ export type PluginManifest = {
   /** Account-key selection rules available before channel runtime loads. */
   channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicy>;
   providers?: string[];
+  /**
+   * Display name per provider id this manifest declares (`providers`, `cliBackends`,
+   * `modelCatalog.providers`, `contracts.decisionProviders`), as a person would
+   * recognise it ("OpenRouter"). Read before provider runtime loads.
+   */
+  providerNames?: Record<string, string>;
   /** The declared providers own transient rate-limit/overload recovery, never auth or billing. */
   managesOwnAvailability?: boolean;
   /**
@@ -657,6 +664,11 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  /** `always` asks Tool Search and Code Mode to keep the schema loaded, within a shared budget. */
+  loading?: "always" | "deferred";
+  /** Additional plugin-local operation IDs on a multi-operation tool. */
+  policyOperations?: string[];
+  readOnlyActions?: string[];
 };
 
 export type PluginManifestToolProfile = "minimal" | "coding" | "messaging" | "full";

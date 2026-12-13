@@ -46,7 +46,7 @@ it("rejects statically suppressed pairs but leaves retired ones to Doctor", () =
 });
 
 it("accepts a chat-suppressed image model as an image generation selection only", () => {
-  // Same row as the bundled Google manifest's suppression (#210939).
+  // Same row as the bundled Google manifest's suppression.
   const reason = "Gemini image models are for image generation, not chat.";
   const manifestRegistry = registry({
     id: "google",

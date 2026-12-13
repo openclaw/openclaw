@@ -19,6 +19,7 @@ export type LinkReaderPanelToggleDetail = {
   newTab?: boolean;
   open?: boolean;
   trigger?: HTMLElement;
+  activation?: "keyboard" | "touch";
   agentId?: string;
 };
 

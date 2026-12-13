@@ -54,6 +54,18 @@ it("lists page labels and unfiled recent claims, never bodies, sources or filed 
   expect(text).toContain("All pages are listed.");
 });
 
+it("labels the saved source without treating a personal preference as everyone's", () => {
+  const preference = rec("claim", {
+    title: "Use short reports",
+    meta: { claim_kind: "preference", attribution: "Ada" },
+  });
+  const team = rec("page", { title: "Team runbook" });
+  const index = buildMemoryIndex([preference, team], AS_OF);
+  expect(index).toContain("[Attribution: Ada] - preference: Use short reports");
+  expect(index).toMatch(/another person's memory/iu);
+  expect(index).toContain("\n- note: Team runbook");
+});
+
 it("is a pure function of the cutoff: later records and withdrawn records are excluded", () => {
   const early = rec("page", { title: "Early page" });
   const later = rec("page", { title: "Saved after the cutoff", at: "2026-10-23T07:00:00Z" });
@@ -68,14 +80,23 @@ it("is a pure function of the cutoff: later records and withdrawn records are ex
 });
 
 it("stays within budget on a large vault and summarizes unlisted pages by type", () => {
-  const records = Array.from({ length: 2_000 }, (_, i) =>
-    rec(i % 3 ? "claim" : "page", {
+  let labelReads = 0;
+  const records = Array.from({ length: 2_000 }, (_, i) => {
+    const record = rec(i % 3 ? "claim" : "page", {
       title: `Record number ${i} with a reasonably long descriptive title for budget pressure`,
       type: i % 3 ? undefined : i % 2 ? "person" : "project",
-    }),
-  );
+    });
+    return {
+      ...record,
+      get title() {
+        labelReads++;
+        return record.title;
+      },
+    };
+  });
   const text = buildMemoryIndex(records, AS_OF, 3_000);
   expect(text.length).toBeLessThanOrEqual(3_000);
+  expect(labelReads).toBeLessThan(records.length);
   expect(text).toMatch(/Unlisted pages by type: (project|person) \d+, (project|person) \d+\.$/u);
 });
 

@@ -17,7 +17,7 @@ import {
   formatMSTeamsSendErrorHint,
   formatUnknownError,
 } from "./errors.js";
-import { prepareFileConsentActivityFs, requiresFileConsent } from "./file-consent-helpers.js";
+import { prepareFileConsentActivity, requiresFileConsent } from "./file-consent-helpers.js";
 import { formatMSTeamsMarkdown } from "./format.js";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
 import {
@@ -32,7 +32,6 @@ import {
 } from "./message-activity.js";
 import { buildConversationReference, sendMSTeamsMessages } from "./messenger.js";
 import { setPendingUploadActivityIdFs } from "./pending-uploads-fs.js";
-import { setPendingUploadActivityId } from "./pending-uploads.js";
 import { buildMSTeamsPollCard, createMSTeamsPollStoreState } from "./polls.js";
 import {
   deleteMSTeamsActivityWithReference,
@@ -217,9 +216,8 @@ export async function sendMessageMSTeams(
         bufferSize: media.buffer.length,
       })
     ) {
-      // Persist consent bytes so the Gateway can receive the callback after this process exits.
       assertMSTeamsSendHandoff(params);
-      const { activity, uploadId } = await prepareFileConsentActivityFs({
+      const { activity, uploadId } = await prepareFileConsentActivity({
         media: { buffer: media.buffer, filename: fileName, contentType: media.contentType },
         conversationId,
         description: messageText || undefined,
@@ -233,9 +231,6 @@ export async function sendMessageMSTeams(
         onPlatformSendDispatch: params.onPlatformSendDispatch,
       });
 
-      // Store the activity ID so the accept handler can replace the consent
-      // card in-place. Mirror it into the FS store too because the invoke
-      // callback may be delivered to a different process than the CLI send.
       const result = createMSTeamsSendResult({
         messageId,
         conversationId,
@@ -243,7 +238,6 @@ export async function sendMessageMSTeams(
         pendingUploadId: uploadId,
       });
       return finishMSTeamsSend(result, async () => {
-        setPendingUploadActivityId(uploadId, messageId);
         try {
           await params.onDeliveryResult?.(result);
         } finally {

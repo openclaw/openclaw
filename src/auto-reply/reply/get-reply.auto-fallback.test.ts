@@ -45,7 +45,12 @@ async function expectRun(
   opts?: Parameters<typeof reply>[1],
 ) {
   await expect(reply(cfg, opts)).resolves.toEqual({ text: "ok" });
-  expect(vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0]).toMatchObject(expected);
+  const selected = vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0];
+  expect(selected).toMatchObject(expected);
+  expect(selected?.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+    providerId: selected?.provider,
+    canonicalModelId: selected?.model,
+  });
 }
 
 function makeReasoningModelConfig(

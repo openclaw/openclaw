@@ -37,6 +37,7 @@ export type AgentEventStream =
 
 /** Enriched event delivered to subscribers after sequencing and context stamping. */
 export type AgentEventPayload = {
+  readonly execSourceRunId?: string;
   runId: string;
   seq: number;
   stream: AgentEventStream;
@@ -74,9 +75,11 @@ export type AgentAssistantProjection = {
 /** Gateway-only routing metadata stamped onto events after public input validation. */
 export type AgentEventRuntimePayload = AgentEventPayload & {
   readonly terminalPersistence?: ReturnType<typeof captureAgentRunTerminalPersistence>;
+  readonly replayAdmissionConflict?: true;
   readonly admitLifecyclePublication?: () => boolean;
   readonly assistantSource?: AgentAssistantSourceReceipt;
   readonly assistantProjection?: AgentAssistantProjection;
+  readonly assistantAppendBase?: string;
   readonly controlUiVisible?: boolean;
   readonly contextClaimId?: string;
   readonly deliverySessionKey?: string;

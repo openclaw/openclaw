@@ -119,6 +119,7 @@ function createClient(scopes: string[], deviceId?: string, opts?: { isDeviceToke
       scopes,
       ...(deviceId ? { device: { id: deviceId } } : {}),
     },
+    ...(deviceId ? { internal: { operatorDeviceTokenIdentity: { deviceId, key: "key" } } } : {}),
   } as never;
 }
 

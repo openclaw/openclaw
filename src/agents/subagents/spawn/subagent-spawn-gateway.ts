@@ -120,7 +120,7 @@ async function dispatchSubagentGateway(
   // independently negotiates least-privilege scopes the first connection pairs
   // at a lower tier and every subsequent higher-tier call triggers a
   // scope-upgrade handshake that headless gateway-client connections cannot
-  // complete interactively, causing close(1008) "pairing required" (#59428).
+  // complete interactively, causing close(1008) "pairing required".
   //
   // Only admin-requiring calls are pinned to ADMIN_SCOPE; other methods (e.g.
   // "agent" -> write) keep their least-privilege scope. Apply the trusted
@@ -176,8 +176,14 @@ async function dispatchSubagentGateway(
         ? (workerIdentity?.delegatedAuthority ??
           getActiveAgentRunDelegatedAuthority(operationalRunInstance))
         : undefined;
+      // A participant child needs its verified parent run even when audit lineage is disabled.
+      const participantLaunch =
+        isChildRunLaunch && gatewayCaller?.operatorAuthority?.participationCeiling;
       const agentRuntimeIdentity: AgentRuntimeIdentity | undefined =
-        sessionSpawnContext && gatewayCaller && operationalRunInstance && activeAuthority
+        (sessionSpawnContext || participantLaunch) &&
+        gatewayCaller &&
+        operationalRunInstance &&
+        activeAuthority
           ? {
               kind: "agentRuntime",
               agentId: workerIdentity?.agentId ?? gatewayCaller.agentId,

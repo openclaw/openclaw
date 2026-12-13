@@ -418,7 +418,8 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
             JSON.stringify({ Authorization: relayAuthorization }),
           ],
         };
-        browserState.resolved.ssrfPolicy = undefined;
+        // Chrome MCP explicit endpoints need the named private-network opt-in.
+        browserState.resolved.ssrfPolicy = { dangerouslyAllowPrivateNetwork: true };
         const routeContext = createBrowserRouteContext({
           getState: () => browserState,
           refreshConfigFromDisk: false,
@@ -534,6 +535,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         let relayPlaywrightContext: BrowserContext;
         try {
           const relayPage = await getPageForTargetId({
+            cdpPolicy: {},
             cdpUrl: routeContext.forProfile("e2e").profile.cdpUrl,
             targetId: earlyPlaywrightTarget,
           });
@@ -635,7 +637,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         const actedPage = await getPageForTargetId({
           cdpUrl: extensionCdpUrl,
           targetId: selectedTab.targetId,
-          ssrfPolicy: browserState.resolved.ssrfPolicy,
+          cdpPolicy: browserState.resolved.ssrfPolicy,
         });
         const detachedNavigation = vi.spyOn(actedPage, "goto").mockImplementationOnce(() => {
           diagnostic.mark("injection.used", true);
@@ -665,7 +667,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           const recoveredPage = await getPageForTargetId({
             cdpUrl: extensionCdpUrl,
             targetId: selectedTab.targetId,
-            ssrfPolicy: browserState.resolved.ssrfPolicy,
+            cdpPolicy: browserState.resolved.ssrfPolicy,
           });
           diagnostic.mark("adapter.fresh", recoveredPage !== actedPage);
           expect(recoveredPage).not.toBe(actedPage);

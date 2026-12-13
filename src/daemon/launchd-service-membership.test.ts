@@ -62,9 +62,13 @@ it.each([
   expect(state.launchctlCalls).toContainEqual(expected);
 });
 
-it("reloads a preserved LaunchAgent when only WorkingDirectory changes", async () => {
-  setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>WorkingDirectory</key><string>/new</string>"]);
-  state.printOutput = "working directory = /old\narguments = {\n\tnode\n\tgateway.js\n}";
+it.each([
+  ["WorkingDirectory", "<string>/new</string>", "working directory = /old"],
+  ["KeepAlive", "<true/>", "properties = inferred program"],
+  ["RunAtLoad", "<false/>", "properties = runatload | inferred program"],
+])("reloads a preserved LaunchAgent when only %s changes", async (key, value, loaded) => {
+  setLegacyGatewayLaunchAgentPlist(PLIST, [`<key>${key}</key>${value}`]);
+  state.printOutput = `${loaded}\narguments = {\n\tnode\n\tgateway.js\n}`;
   await restartLaunchAgent(control({ preserveDefinition: true }));
   expect(state.launchctlCalls).toContainEqual(["bootstrap", DOMAIN, PLIST]);
 });

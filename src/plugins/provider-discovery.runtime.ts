@@ -1,4 +1,3 @@
-// Runtime boundary for provider discovery through plugin entrypoints.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { sortUniqueStrings } from "../../packages/normalization-core/src/string-normalization.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -22,6 +21,8 @@ import type {
   ProviderDiscoveryPlan,
   ResolveRuntimePluginDiscoveryProvidersParams,
 } from "./provider-discovery.js";
+// Runtime boundary for provider discovery through plugin entrypoints.
+import { bindProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 import { getProviderOwnerIndex } from "./provider-owner-index.js";
 import { resolveDiscoveredProviderPluginIds } from "./providers.js";
 import { resolvePluginProvidersCore } from "./providers.runtime.js";
@@ -101,7 +102,10 @@ function loadProviderDiscoveryProviders(manifest: PluginManifestRecord): Provide
         loadModule,
       ),
     ).map((provider) =>
-      Object.assign({}, provider, { pluginId: manifest.id, pluginRoot: rootDir }),
+      bindProviderManifestModelDefaults(
+        Object.assign({}, provider, { pluginId: manifest.id, pluginRoot: rootDir }),
+        manifest.manifestModelDefaults,
+      ),
     );
   if (
     // Native bundled libraries do not bind callbacks; their setup inventory owns SDK resolution.

@@ -5,6 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionGoal, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -38,14 +39,9 @@ const enrichedOptions = { ...foregroundOptions, includeDerivedTitles: true };
 
 function listRequest(read?: (call: number, params?: unknown) => unknown, patch?: () => unknown) {
   let calls = 0;
-  return vi.fn(async (method: string, params?: unknown) => {
-    if (method === "sessions.list" && read) {
-      return read(++calls, params);
-    }
-    if (method === "sessions.patch" && patch) {
-      return patch();
-    }
-    throw new Error(`Unexpected request: ${method}`);
+  return sessionRequest({
+    "sessions.list": read ? (params) => read(++calls, params) : undefined,
+    "sessions.patch": patch ? () => patch() : undefined,
   });
 }
 

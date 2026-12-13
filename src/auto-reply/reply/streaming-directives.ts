@@ -18,6 +18,7 @@ type ConsumeOptions = {
 
 export type StreamingDirectiveAccumulator = {
   readonly sourceText: string;
+  readonly sourceAppend: string | undefined;
   consume(raw: string, options?: ConsumeOptions): ReplyDirectiveParseResult | null;
   reset(): void;
 };
@@ -64,6 +65,14 @@ export const splitTrailingDirective = (
 };
 
 export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumulator {
+  return createStreamingDirectiveSnapshotAccumulator();
+}
+
+/** Retains the prepared source of cumulative commentary without replaying reply metadata. */
+export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiveAccumulator & {
+  readonly sourceSettled: boolean;
+  consumeSnapshot(raw: string, options: ConsumeOptions & { append?: string }): string | null;
+} {
   let pendingTail = "";
   let pendingSeparator = "";
   let replyToId: string | undefined;
@@ -79,6 +88,8 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
   let probeTail = "";
   let insideFinalEnvelope = false;
   let sourceText = "";
+  let sourceAppend: string | undefined;
+  let snapshot: { raw: string; identity: boolean; appendable: boolean; dirty: boolean } | undefined;
 
   const reset = () => {
     pendingTail = "";
@@ -96,9 +107,12 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
     probeTail = "";
     insideFinalEnvelope = false;
     sourceText = "";
+    sourceAppend = undefined;
+    snapshot = undefined;
   };
 
   const consume = (raw: string, options?: ConsumeOptions): ReplyDirectiveParseResult | null => {
+    sourceAppend = "";
     let prepared = raw ?? "";
     if (probeEnvelope && (envelopeParser || prepared.trimStart())) {
       if (!envelopeParser && !prepared.trimStart().startsWith("<")) {
@@ -130,6 +144,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
             const source = sourceText + pendingProtocol + prepared;
             const start = findReplyEnvelopeStart(source);
             if (start !== undefined) {
+              sourceAppend = undefined;
               sourceText = source.slice(0, start);
               prepared = source.slice(start);
               pendingProtocol = "";
@@ -163,6 +178,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
           (!insideFinalEnvelope || closingTail === "</final>")
         ) {
           if (close >= 0) {
+            sourceAppend = undefined;
             sourceText += pendingProtocol.slice(close);
           }
           pendingProtocol = "";
@@ -185,6 +201,7 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
       }
       pendingProtocol = "";
     }
+    sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;
     sourceText += prepared;
     const hadPendingTail = pendingTail.length > 0;
     const heldSeparator = pendingSeparator;
@@ -253,7 +270,56 @@ export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumul
     get sourceText() {
       return sourceText;
     },
-    consume,
+    get sourceAppend() {
+      return sourceAppend;
+    },
+    get sourceSettled() {
+      return protocolResolved && !probeEnvelope;
+    },
+    consumeSnapshot(raw, { final, append }) {
+      if (!final && snapshot?.appendable) {
+        const delta =
+          append !== undefined && raw.length === snapshot.raw.length + append.length
+            ? append
+            : raw.startsWith(snapshot.raw)
+              ? raw.slice(snapshot.raw.length)
+              : null;
+        if (delta !== null) {
+          // Only the message head can change prepared source. The caller does not
+          // consume reply metadata here, so defer parsing it until needed.
+          sourceText = snapshot.identity ? raw : sourceText + delta;
+          sourceAppend = undefined;
+          snapshot.raw = raw;
+          snapshot.dirty ||= Boolean(delta);
+          return delta;
+        }
+      }
+      reset();
+      consume(raw, { final });
+      sourceAppend = undefined;
+      snapshot = {
+        raw,
+        identity: sourceText === raw,
+        appendable:
+          !final && protocolResolved && !probeEnvelope && !raw.trimStart().startsWith("<"),
+        dirty: false,
+      };
+      return null;
+    },
+    consume(raw, options) {
+      const replayed = snapshot?.dirty === true;
+      if (snapshot?.dirty) {
+        const previous = snapshot.raw;
+        reset();
+        consume(previous);
+      }
+      snapshot = undefined;
+      const result = consume(raw, options);
+      if (replayed) {
+        sourceAppend = undefined;
+      }
+      return result;
+    },
     reset,
   };
 }
