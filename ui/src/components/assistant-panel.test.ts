@@ -84,7 +84,6 @@ async function mountPanel({
     assistantDock: new AssistantDock(),
     sessions: createSessionCapability(baseContext.gateway, baseContext.agentSelection),
   };
-  // The app owns this capability; removing its panel does not stop subscription retries.
   onTestFinished(() => context.sessions.dispose());
   const provider = createApplicationContextProvider(context);
   const store = new CustodianSessionStore();
@@ -464,7 +463,6 @@ describe("assistant panel", () => {
     await panel.updateComplete;
     await openHome(panel);
     const workContext = () => home(panel)?.workContext;
-    // Field derivation is covered by chat-work-context.test.ts; this boundary owns subscriptions.
     expect(workContext()?.file).toBe("src/parser.ts");
     await update(panel, { pageRouteId: "appearance" });
     expect(workContext()).toEqual({ page: "appearance" });
@@ -573,7 +571,6 @@ describe("assistant panel", () => {
       await panel.updateComplete;
       expect(home(panel)).toBeNull();
       if (replacement === "route replacement") {
-        // A superseded route must not release Home from the old pane's late commit.
         await update(panel, { pageSessionKey: "agent:main:next-task" });
       } else if (replacement === "pane detachment") {
         primaryPane = undefined;

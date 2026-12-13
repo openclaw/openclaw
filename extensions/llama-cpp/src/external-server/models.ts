@@ -102,8 +102,6 @@ function buildCompat(
   };
 }
 
-// Only infer a binary switch from a direct branch that emits a thinking marker. A variable
-// mentioned in a comment, namespace or prompt isn't evidence of a request control.
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -126,7 +124,6 @@ function hasThinkingSwitch(template: unknown): boolean {
     if (statement === "raw" || statement === "endraw") {
       raw = statement === "raw";
     } else if (!raw) {
-      // Accept a template's default for the incoming value, but not a shadowing local.
       if (
         (/^set\s+enable_thinking\b/u.test(statement) &&
           !/^set\s+enable_thinking\s*=\s*enable_thinking\b/u.test(statement)) ||
@@ -158,7 +155,6 @@ export function mapLlamaServerModel(
   if (!id || (row.object !== undefined && row.object !== "model")) {
     return null;
   }
-  // The router lists unfinished downloads so its UI can resume them. They cannot serve requests.
   if (row.status?.value === "downloading" || row.status?.value === "incomplete") {
     return null;
   }
@@ -168,12 +164,10 @@ export function mapLlamaServerModel(
     asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
     asPositiveSafeInteger(props?.n_ctx) ??
     asPositiveSafeInteger(row.meta?.n_ctx);
-  // Setup must not turn an unverified runtime fallback into an authored override.
   const contextWindow =
     nativeContextWindow ??
     runtimeContextWindow ??
     (useRuntimeDefaults ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW : undefined);
-  // Cold router rows report native capacity, not the loaded server's effective cap.
   const contextTokens =
     runtimeContextWindow ?? (nativeContextWindow === undefined ? contextWindow : undefined);
   const compat = buildCompat(props, useRuntimeDefaults);

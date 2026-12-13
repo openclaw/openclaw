@@ -45,7 +45,6 @@ export function registerTelegramRequesterAuthorityCases(
           isCurrent: () => kind !== "revoked",
         });
       }
-      // Even a configured owner flag and matching raw fields do not authenticate ingress.
       if (kind === "other account") {
         params.ctx.AccountId = params.sessionCtx.AccountId = "other";
       }
@@ -85,7 +84,6 @@ export function registerTelegramRequesterAuthorityCases(
       try {
         await runPrepared({ ...params, cfg });
         expect(observed).toBe(true);
-        // An owner turn ends with the grant or a recorded reason, never neither.
         expect(recorded).toHaveBeenCalledTimes(kind === "owner" ? 0 : 1);
       } finally {
         releaseAgentRunDelegatedAuthority(authority);

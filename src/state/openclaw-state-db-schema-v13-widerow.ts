@@ -77,8 +77,6 @@ function reprojectLegacyCronJson(db: DatabaseSync): void {
       }
     }
     if (typeof job.enabled !== "boolean") {
-      // Early cron rows kept this flag only in the retained projection.
-      // Restore it after delivery so its change flag cannot create a delivery object.
       job.enabled = row.enabled !== 0;
       changed = true;
     }
@@ -115,7 +113,6 @@ function rebuildJsonCanonicalTable(db: DatabaseSync, tableName: string): void {
     const additive = CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS.some(
       (column) => column.tableName === tableName && column.columnName === columnName,
     );
-    // Released tables lack later additive facts; retain unknown provenance as NULL.
     return additive && !tableHasColumn(db, tableName, columnName)
       ? "NULL"
       : quoteSqliteIdentifier(columnName);
@@ -127,7 +124,6 @@ function rebuildJsonCanonicalTable(db: DatabaseSync, tableName: string): void {
   db.exec(`ALTER TABLE ${migrationTable} RENAME TO ${tableName};`);
 }
 
-/** Fold obsolete physical projections into canonical JSON before removing their columns. */
 export function migrateJsonCanonicalWideRowsV13(
   db: DatabaseSync,
   previousVersion: number,
@@ -144,8 +140,6 @@ export function migrateJsonCanonicalWideRowsV13(
   const hasSetupState = tableExists(db, "workspace_setup_state");
   const hasAttestations = tableExists(db, "workspace_attestations");
   if (hasSetupState && !tableHasColumn(db, "workspace_setup_state", "attested_at_ms")) {
-    // Grow the old table, then rebuild to the canonical merged shape (version
-    // and updated_at relax to nullable so attestation-only rows can exist).
     db.exec("ALTER TABLE workspace_setup_state ADD COLUMN attested_at_ms INTEGER;");
     db.exec("ALTER TABLE workspace_setup_state ADD COLUMN attestation_updated_at_ms INTEGER;");
     rebuildJsonCanonicalTable(db, "workspace_setup_state");
@@ -164,9 +158,6 @@ export function migrateJsonCanonicalWideRowsV13(
              )
        WHERE workspace_key IN (SELECT workspace_key FROM workspace_attestations);
     `);
-    // Attestation-only workspaces borrow their path from an alias when one
-    // exists; the legacy attestation table never stored a path, so orphans
-    // keep a NULL path and heal it when the workspace next appears.
     const workspacePath = tableExists(db, "workspace_path_aliases")
       ? `(SELECT alias.workspace_path FROM workspace_path_aliases alias
            WHERE alias.workspace_key = a.workspace_key LIMIT 1)`
@@ -189,7 +180,6 @@ export function migrateJsonCanonicalWideRowsV13(
     (hasSetupState || hasAttestations) &&
     tableExists(db, "workspace_generated_bootstrap_hashes")
   ) {
-    // Repoint the FK to the merged table and drop hashes whose owner row is gone.
     rebuildJsonCanonicalTable(db, "workspace_generated_bootstrap_hashes");
     db.exec(`
       DELETE FROM workspace_generated_bootstrap_hashes
@@ -203,7 +193,6 @@ export function migrateJsonCanonicalWideRowsV13(
     if (!tableExists(db, tableName)) {
       continue;
     }
-    // Shared-state singletons keyed 'shared'; the agent-DB twins are untouched.
     db.prepare(
       `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
        SELECT ?, ${jsonColumn}, updated_at FROM ${tableName} WHERE store_key = 'shared'
@@ -213,7 +202,6 @@ export function migrateJsonCanonicalWideRowsV13(
     migrated = true;
   }
   if (tableExists(db, "installed_plugin_index")) {
-    // Fold the singleton index row (revision lived in updated_at_ms) into the KV.
     const row = db
       .prepare("SELECT * FROM installed_plugin_index WHERE index_key = 'installed-plugin-index'")
       .get();
@@ -226,7 +214,6 @@ export function migrateJsonCanonicalWideRowsV13(
         const message =
           `Preserved invalid legacy installed_plugin_index row in diagnostic_events (${scope}). ` +
           "Run openclaw doctor --fix or openclaw plugins registry --refresh to repair the plugin index; inspect the preserved row if install records need recovery.";
-        // As with cron quarantine, operator recovery data must outlive audit retention.
         createSqliteAuditRecordKernel(db, { scope, maxEntries: Number.MAX_SAFE_INTEGER }).register(
           prepareSqliteAuditRecord(scope, {
             key: createHash("sha256").update(JSON.stringify(row)).digest("hex"),
@@ -236,8 +223,6 @@ export function migrateJsonCanonicalWideRowsV13(
         );
         deferSqlitePostCommitPublication(db, () => createSubsystemLogger("state/db").warn(message));
       }
-      // Keep the install ledger readable independently of damaged derived metadata.
-      // Null retains invalid-record state; it must never become a valid empty ledger.
       const index = {
         version: Number(row.version),
         ...(typeof row.warning === "string" && row.warning ? { warning: row.warning } : {}),
@@ -267,7 +252,6 @@ export function migrateJsonCanonicalWideRowsV13(
     migrated = true;
   }
   if (tableExists(db, "subagent_runs") && tableHasColumn(db, "subagent_runs", "task")) {
-    // Shipped pending-delivery columns can hold the only surviving result text.
     repairLegacySubagentRetainedResults(db);
     rebuildJsonCanonicalTable(db, "subagent_runs");
     migrated = true;

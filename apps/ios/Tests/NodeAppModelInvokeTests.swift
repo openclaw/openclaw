@@ -8221,7 +8221,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: ["history", "removal", "side", "side-error"])
+    @Test(arguments: ["history", "legacy", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
         scenario: String) async throws
     {
@@ -8264,9 +8264,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                     let method = try #require(frame["method"] as? String)
                     if method == "connect" { return }
-                    _ = await requests.holdFirstSend(commandID: method)
+                    let attempt = await requests.holdFirstSend(commandID: method)
                     let payload: [String: Any]
                     switch method {
+                    case "agent.wait" where ["side", "legacy"].contains(scenario) && attempt == 2:
+                        payload = ["status": "timeout", "runId": command.commandId]
                     case "agent.wait":
                         var reply: [String: Any] = ["text": "Ordinary output"]
                         if side {
@@ -8281,6 +8283,16 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
+                        } else if scenario == "legacy",
+                                  (frame["params"] as? [String: Any])?["inputRunIds"] != nil
+                        {
+                            let message = "invalid chat.history params: at root: unexpected property 'inputRunIds'"
+                            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                                id: #require(frame["id"] as? String),
+                                code: "INVALID_REQUEST",
+                                message: message,
+                                details: [:])))
+                            return
                         }
                         if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
@@ -8349,6 +8361,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 return false
             }
             #expect(recovered)
+            if scenario == "legacy" {
+                #expect(Array(requests.commandIDs.suffix(2)) == ["chat.history", "chat.history"])
+            }
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)

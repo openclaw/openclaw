@@ -39,7 +39,6 @@ export type VectorSearch<Row> = {
   query: (native: { match: RawBuilder<boolean>; distance: RawBuilder<number> }) => {
     toOperationNode(): RootOperationNode;
   };
-  /** Optional scoped prefilter projecting one unique `id`; undefined keeps exact search. */
   candidates?: (native: {
     match: RawBuilder<boolean>;
     distance: RawBuilder<number>;

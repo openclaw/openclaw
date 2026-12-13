@@ -388,7 +388,6 @@ describe("sendPoll channel normalization", () => {
     };
     const request = vi
       .spyOn(gateway, "request")
-      // The upload outlives the caller's timer, but the Gateway keeps sending.
       .mockRejectedValueOnce(
         new GatewayProtocolRequestTimeoutError({
           method: "send",
@@ -447,7 +446,6 @@ describe("sendPoll channel normalization", () => {
         idempotencyKey: "slow-upload",
       });
 
-      // A send that never reached the Gateway cannot be joined; retrying would deliver anew.
       if (requestDispatched) {
         await expect(sending).resolves.toMatchObject({ result: { messageId: "late" } });
       } else {

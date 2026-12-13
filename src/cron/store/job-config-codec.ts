@@ -44,10 +44,8 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
       `Cannot persist plugin command cron job ${job.id} without its reserved payload`,
     );
   }
-  // Runtime state and authority have separate owners; JSON is canonical for config.
   return {
     ...rest,
-    // Older releases must hold this job, not use the previous chat’s account.
     ...(rest.useTransferredOwnerAccount ? { ownerTransferPending: true } : {}),
     ...(rawStreamOperatorSource !== undefined
       ? { streamOperatorSource: decodeCronStreamOperatorSource(rawStreamOperatorSource) }
@@ -58,12 +56,9 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
       : {}),
-    // Older readers must quarantine the script rather than force-run it with ambient authority.
     ...(requiresOperatorSource && payload
       ? { payload: { ...payload, kind: "operatorScript", toolsAllow: storedToolsAllow } }
       : {}),
-    // Follow the command-schedule envelope: older readers quarantine an unknown kind
-    // instead of silently running an Access-constrained job with inherited Access.
     ...(payload?.kind === "agentTurn" &&
     (payload.scribeReaders !== undefined ||
       payload.toolsAllowExact === true ||
@@ -82,8 +77,6 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
           },
         }
       : {}),
-    // Hosts without command schedules quarantine this unknown kind as invalid-payload. A
-    // persisted agentTurn would instead run there as an unbounded ordinary model prompt.
     ...(rest.pluginCommand !== undefined
       ? { payload: { kind: "pluginCommand", toolsAllow: storedToolsAllow ?? toolsAllow } }
       : {}),
@@ -95,8 +88,6 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
 }
 
 export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): string {
-  // Match job_json: drop ordinary undefined fields after deliveryToJson has
-  // encoded meaningful explicit destination clears as null.
   const storedDefinition = safeParseJsonRecord(JSON.stringify(stripJobRuntimeFields(job)));
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
@@ -112,7 +103,6 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
   return hashCronJobDefinition(definition);
 }
 
-/** Restore supported runtime config without changing the marker retained for recovery. */
 export function decodeStoredCronJobConfig(
   jobJson: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -139,7 +129,6 @@ export function decodeStoredCronJobConfig(
     (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true)
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
-    // Only the private envelope selects the reserved runner; without it the row stays invalid.
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)
       ? {
           payload: {
@@ -152,7 +141,6 @@ export function decodeStoredCronJobConfig(
   };
 }
 
-/** Keep legacy creator authority in the runtime projection until Doctor persists the owner. */
 export function decodeRuntimeCronJobConfig(
   jobJson: Record<string, unknown>,
 ): Record<string, unknown> {

@@ -4,7 +4,6 @@ import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob } from "../types.js";
 import type { RunCronAgentTurnResult } from "./run.types.js";
 
-/** Rejects deterministic command prompts whose stored cap cannot execute them. */
 export function resolveCronCommandPromptPreflight(
   job: CronStoredJob,
 ): RunCronAgentTurnResult | undefined {

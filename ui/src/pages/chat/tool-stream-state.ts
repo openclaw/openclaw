@@ -7,7 +7,6 @@ import type { ToolStreamEntry, ToolStreamState } from "./tool-stream-contract.ts
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export function closeWidgetInput(host: ToolStreamState, entry: ToolStreamEntry, failed: boolean) {
-  // Tool Search streams input under the dispatch call; the nested widget can finish first.
   const parent =
     entry.name === "show_widget" && entry.parentToolCallId
       ? host.toolStreamById.get(buildToolStreamIdentity(entry.runId, entry.parentToolCallId))
@@ -41,8 +40,6 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
   const content: Array<Record<string, unknown>> = [
     { type: "toolcall", ...common, arguments: entry.args ?? {} },
   ];
-  // Emit the result block whenever a result landed, even with empty output;
-  // otherwise a completed no-stdout command keeps its running state in the UI.
   if (entry.output || entry.resultReceived) {
     content.push({
       type: "toolresult",
@@ -61,10 +58,6 @@ export function refreshToolStreamMessage(entry: ToolStreamEntry) {
     ...(entry.activity ? { activity: entry.activity } : {}),
     content,
     timestamp: entry.startedAt,
-    // Running-state markers: only live tool-stream cards may show a spinner,
-    // and completion comes from a result or live item end, never partial output
-    // or a status-less history placeholder. Transcript messages never carry these,
-    // so historical output-less calls (aborted runs) stay inert.
     __openclawToolStreamLive: true,
     ...(entry.widgetInputPreview
       ? {
@@ -114,7 +107,6 @@ export function syncToolStreamMessages(host: ToolStreamState, structureChanged =
     }
     addPreviousIdentity(before);
     changedTools.push(identity);
-    // Canvas output also changes conversation structure, unlike command stdout.
     presentationChanged ||= Boolean(
       readToolStreamCanvasPreview(before) || readToolStreamCanvasPreview(message),
     );
@@ -134,7 +126,6 @@ export function cancelToolStreamSync(host: Pick<ToolStreamState, "toolStreamSync
   }
 }
 
-/** Captured partial cards survive a terminal event without claiming ongoing execution. */
 export function retireToolStreamLiveState(host: ToolStreamState, runId: string) {
   let changed = false;
   for (const entry of host.toolStreamById.values()) {
@@ -177,8 +168,6 @@ export function resetToolStream(
   }
   host.knownAgentRunIds?.clear();
   host.waitingApprovalStatuses?.clear();
-  // Resolution can beat the overlay queue update. Keep tombstones across transient stream resets
-  // until snapshot reconciliation observes the approval leaving the queue.
 }
 
 export function resetToolStreamRun(
@@ -192,8 +181,6 @@ export function resetToolStreamRun(
     if (entry?.runId !== runId) {
       return true;
     }
-    // A terminal reply settles execution, not delivery of its saved view. History
-    // reconciles this invocation in place once its tool result is in the transcript.
     if (
       options?.preserveInlineViews &&
       entry.resultReceived &&

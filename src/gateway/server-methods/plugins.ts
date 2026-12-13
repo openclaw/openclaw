@@ -130,7 +130,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         return;
       }
       const registry = getPluginRegistryForContext();
-      // The first loaded record owns shadowed IDs; read runtime facts after catalog I/O.
       const records = new Map(registry?.plugins.toReversed().map((record) => [record.id, record]));
       const failures = new Map(
         registry
@@ -214,8 +213,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         config: context.getRuntimeConfig(),
         ...target,
       });
-      // Cross-session acquisition IDs are administrator diagnostics, not catalog metadata.
-      // Recheck the connection after inventory/module I/O and immediately before disclosure.
       const canInspectRetentions =
         !remote &&
         client &&
@@ -364,7 +361,6 @@ export const pluginsHandlers: GatewayRequestHandlers = {
               cursor: params.cursor,
               limit: params.pageSize ?? 20,
             });
-      // Observe optional remote failure immediately; inventory failures still return promptly.
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled([remoteRequest]),
         listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }),

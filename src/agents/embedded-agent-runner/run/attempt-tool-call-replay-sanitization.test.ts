@@ -298,7 +298,6 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
       content: [{ type: "text", text: "aborted" }],
     });
 
-    // Changed replay inputs must not reuse facts from the removed tool call.
     const call = requireAssistantMessage(assistant).content[0];
     if (!call || call.type !== "toolCall") {
       throw new Error("expected image tool call");

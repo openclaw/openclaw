@@ -15,9 +15,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
 type ChatDetailsPeopleFacts = {
-  /** Session people in the parent's order, including its projected owner/creator. */
   people: readonly SessionParticipant[];
-  /** The loaded identities are not a confirmed complete participant list. */
   partial?: boolean;
 };
 
@@ -57,7 +55,6 @@ export function PeopleAvatar(props: { person: SessionParticipant }) {
   );
 }
 
-/** Metadata slot only. Details owns the heading, disclosure and in-memory choice. */
 export function ChatDetailsPeopleSummary(props: ChatDetailsPeopleSummaryProps) {
   const people = createMemo(() => uniquePeople(props.people));
   const preview = () => people().slice(0, people().length > 3 ? 2 : 3);

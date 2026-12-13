@@ -190,7 +190,6 @@ describe("worker turn launcher remote handoff", () => {
         expect(acknowledgeCredentialDelivery).not.toHaveBeenCalled();
         request.onDispatchReady?.();
         expect(acknowledgeCredentialDelivery).toHaveBeenCalledOnce();
-        // Remote commits arrive on their own RPC context, outside the launching tool.
         return runWithoutOwnedSessionTranscriptWrites(async () => {
           return completeTurn(request, "Worker reply", 21);
         });
@@ -272,7 +271,6 @@ describe("worker turn launcher remote handoff", () => {
         execution,
         "Worker settled before workspace preparation",
       );
-      // Descriptor timeout belongs to worker execution, not host preparation.
       clock.mockReturnValue(preparationStartedAtMs + 6_000);
       await vi.advanceTimersByTimeAsync(1_000);
       resumePreparation.resolve();

@@ -1,4 +1,3 @@
-// Config writer helper for onboard E2E scenarios.
 import fs from "node:fs";
 import { applyMockOpenAiModelConfig } from "../fixtures/mock-openai-config.mjs";
 

@@ -1,4 +1,3 @@
-// Keep bundled plugins enabled: disabling them hid a startup stall from UI e2e proof.
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -23,7 +22,6 @@ import { getFreePort } from "../test-utils/ports.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createStartupTestState, gatewayStartupOptions } from "./server-startup.test-support.js";
 
-// Allow loaded CI headroom while catching stalls here instead of in UI e2e.
 const BOOT_BUDGET_MS = 90_000;
 const bootOptions = gatewayStartupOptions("gateway-minimal-boot-smoke-token");
 const { auth } = bootOptions;
@@ -36,9 +34,7 @@ async function readTimelineAtReady(port: number, timelinePath: string): Promise<
       if (response.ok) {
         return readFileSync(timelinePath, "utf8");
       }
-    } catch {
-      // The HTTP listener comes up before the readiness boundary.
-    }
+    } catch {}
     await new Promise((resolve) => {
       setTimeout(resolve, 10);
     });
@@ -180,8 +176,6 @@ it(
       const timelineAtReadiness = readTimelineAtReady(port, timelinePath);
       const server = await pendingServer;
       try {
-        // Performance collectors stop their startup interval at /readyz, so the
-        // request-runtime span must already be on disk when readiness turns green.
         const readinessEvents = (await timelineAtReadiness)
           .trim()
           .split("\n")

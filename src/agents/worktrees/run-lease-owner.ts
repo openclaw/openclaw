@@ -77,9 +77,6 @@ function inspectRunLeases(
       continue;
     }
     if (row.lease_key === WORKTREE_REMOVING_LEASE_KEY) {
-      // A removal marker whose remover process died before finalize must self-heal,
-      // otherwise a still-live worktree stays permanently unadmittable. A live marker
-      // carries the owning claim token so a competing remover is rejected.
       removingToken = row.owner;
       continue;
     }
@@ -133,7 +130,6 @@ export const worktreeRunLeaseReadOperations = {
 export function reapWorktreeRunLeasesInDatabase(db: EngineConnection, scopes: string[]): void {
   const k = getNodeSqliteKysely<WorktreeLeaseDatabase>(db);
   for (const scope of scopes) {
-    // Recheck current owners under the transaction; the sweep grants no delete authority.
     collectLiveRunLeases(db, k, scope);
   }
 }
@@ -142,7 +138,6 @@ export function worktreeRunLeaseScope(worktreeId: string): string {
   return `${WORKTREE_RUN_LEASE_SCOPE_PREFIX}${worktreeId}`;
 }
 
-/** Removed exact snapshots retain exclusive lifecycle custody during destructive expiry. */
 export function assertRegistryMutationCustody(
   db: EngineConnection,
   k: ReturnType<typeof getNodeSqliteKysely<WorktreeLeaseDatabase>>,

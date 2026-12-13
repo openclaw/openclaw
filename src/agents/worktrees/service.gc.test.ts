@@ -45,7 +45,6 @@ import { listTemplatesAsync } from "./template-registry-async.js";
 
 const execFileAsync = promisify(execFile);
 
-/** Commits both sides of a modify/delete conflict for a tracked `entry` file. */
 async function commitConflictedParent(repo: string): Promise<void> {
   await fs.writeFile(path.join(repo, "entry"), "base\n");
   await git(repo, "add", "entry");
@@ -211,7 +210,6 @@ describe("ManagedWorktreeService garbage collection", () => {
       ),
     );
     expect(kept.filter(Boolean)).toHaveLength(1);
-    // Stopping is not a cleanup failure.
     expect(await warnings.findText("worktree orphan cleanup deferred")).toBeUndefined();
     warnings.cleanup();
   });
@@ -622,14 +620,12 @@ describe("ManagedWorktreeService garbage collection", () => {
     for (let index = 0; index < 64; index++) {
       await fs.writeFile(path.join(dependencies, `generated-dependency-file-${index}.txt`), "");
     }
-    // Index, tree and status listings each outgrow the shrunk default below.
     for (const file of tracked) {
       await fs.writeFile(path.join(created.path, file), "preserve local edit\n");
     }
     await updateRegistryWorktree(env, created.id, {
       lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
     });
-    // Stand in for a repository larger than the runner's default; explicit caps keep applying.
     const resolve = execOutput.resolveMaxOutputBytes;
     const capped = vi
       .spyOn(execOutput, "resolveMaxOutputBytes")
@@ -720,8 +716,6 @@ describe("ManagedWorktreeService garbage collection", () => {
       await git(repo, "add", "entry");
       await git(repo, "commit", "-m", "add tracked parent");
       const created = await materializeRunOwnedFixture(`replaced-${_label}`, "workboard");
-      // Git skips its worktree comparison for flagged entries, so neither the collapsed
-      // listing nor diff-files reports the directory that replaced this tracked file.
       await git(created.path, "update-index", flag, "entry");
       const parentPath = path.join(created.path, "entry");
       await fs.rm(parentPath);
@@ -747,9 +741,6 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("detects a nested repository inside a directory replacing a conflicted tracked file", async () => {
     await commitConflictedParent(repo);
     const created = await materializeRunOwnedFixture("replaced-conflicted", "workboard");
-    // A modify/delete conflict leaves index stages 1 and 3 without stage 2, which
-    // diff-files reports as unmerged rather than deleted, and which keeps the
-    // replacement directory out of the collapsed untracked listing.
     await expect(
       execFileAsync("git", ["-C", created.path, "merge", "theirs"]),
     ).rejects.toBeTruthy();
@@ -778,8 +769,6 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(
       execFileAsync("git", ["-C", created.path, "merge", "theirs"]),
     ).rejects.toBeTruthy();
-    // Stages 1 and 3 without stage 2, and no blob in HEAD: the snapshot index has
-    // no stage 0 entry Git could drop by name when the path becomes a directory.
     expect(
       (await git(created.path, "ls-files", "--stage", "--", "entry"))
         .split("\n")
@@ -830,7 +819,6 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("garbage collects a large Git index and restores local edits and deletions", async () => {
     const created = await materializeRunOwnedFixture("large-index", "workboard");
     const blob = await git(created.path, "rev-parse", "HEAD:README.md");
-    // Build real tracked entries without creating thousands of files; their absence is a deletion.
     const entries = Array.from(
       { length: 180_000 },
       (_, index) => `100644 ${blob}\tfile-${String(index).padStart(6, "0")}\n`,
@@ -845,7 +833,6 @@ describe("ManagedWorktreeService garbage collection", () => {
       lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
     });
 
-    // Gateway cleanup runs on Node's main thread, whose stack limit differs from Vitest workers.
     const collected = await runNodeScript(
       (workerArgv) => workerArgv(resolveRuntimeWorkerUrl(managedWorktreeGcEntrypoint)),
       env,
@@ -926,7 +913,6 @@ describe("ManagedWorktreeService garbage collection", () => {
       for (const record of records) {
         expect(await fs.stat(record.path)).toBeTruthy();
       }
-      // A later collection must discover an externally released lock.
       await git(repo, "worktree", "unlock", records[0]!.path);
       expect((await service.gc()).removed).toEqual([records[0]!.id]);
     } finally {
@@ -1038,7 +1024,6 @@ describe("ManagedWorktreeService garbage collection", () => {
     async (leftover) => {
       const created = await materializeDownstreamFixture("retention-leftover");
       const removed = await service.remove({ id: created.id, reason: "retention" });
-      // Older retired records can still own their branch after checkout removal.
       await git(repo, "update-ref", `refs/heads/${created.branch}`, "HEAD");
       await updateRegistryWorktree(env, created.id, {
         removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
@@ -1079,7 +1064,6 @@ describe("ManagedWorktreeService garbage collection", () => {
         await closeOpenClawStateDatabaseAsync();
         closeOpenClawStateDatabaseForTest();
         service = new ManagedWorktreeService({ env });
-        // Even after external repair and restart, only explicit retry clears the hold.
         expect(await service.gc()).toMatchObject({
           snapshotsPruned: 0,
           failedCount: 0,

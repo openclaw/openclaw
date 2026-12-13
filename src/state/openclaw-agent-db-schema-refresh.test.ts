@@ -106,7 +106,6 @@ describe("agent schema refresh", () => {
           readerObservation.restore();
           observation.restore();
         }
-        // Unclassified DDL still invalidates the agent contract.
         database.db.exec("DROP TABLE derived_vectors");
         expect(adoptOpenClawAgentDatabaseSchema(database)).toBe(false);
         const refreshObservation = trackSqliteStatementExecutions(

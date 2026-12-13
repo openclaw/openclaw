@@ -25,7 +25,6 @@ export {
   resolveToolProfilePolicy,
 } from "./tool-policy-shared.js";
 
-/** Tool allow/deny policy shape accepted by agent and sandbox config. */
 export type ToolPolicyLike = {
   mode?: "exact";
   allow?: string[];
@@ -33,16 +32,12 @@ export type ToolPolicyLike = {
   [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]?: true;
 };
 
-/** Plugin-owned tool group expansion state. */
 export type PluginToolGroups = {
   all: string[];
-  /** Claimed owners still match deny entries. */
   byPlugin: Map<string, string[]>;
-  /** Only verified owners can grant plugin-scoped access. */
   allowByPlugin: Map<string, string[]>;
 };
 
-/** Analysis of an allowlist after matching core and plugin tool ids. */
 type AllowlistResolution = {
   unknownAllowlist: string[];
 };
@@ -53,22 +48,14 @@ export type DeclaredToolAllowlistContext = {
   mcpServerNames?: Iterable<string>;
 };
 
-/** Synthetic allowlist entry that means "use default plugin tools". */
 export const DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY = "__openclaw_default_plugin_tools__";
 
 const SHIPPED_PLUGIN_POLICY_FAMILY_CORE_TOOLS = new Map<string, readonly string[]>([
-  // `canvas` is a shipped operator policy family. Keep promoted `show_widget`
-  // in that family so existing allow/deny configs retain their old surface.
   ["canvas", ["show_widget"]],
 ]);
 
-const SHIPPED_CORE_POLICY_RENAMES = new Map<string, string>([
-  // Mirror the shipped plugin-family mapping above without renaming runtime events:
-  // old update_plan allow/deny entries now govern the replacement progress_card tool.
-  ["update_plan", "progress_card"],
-]);
+const SHIPPED_CORE_POLICY_RENAMES = new Map<string, string>([["update_plan", "progress_card"]]);
 
-/** Expands shipped policy names into their current tool families. */
 export function expandShippedCoreToolPolicyNames(list: string[] | undefined): string[] | undefined {
   if (!list) {
     return undefined;
@@ -92,7 +79,6 @@ export function expandShippedCoreToolPolicyNames(list: string[] | undefined): st
     : expanded;
 }
 
-/** Returns true when an allow policy is narrower than all/default plugin tools. */
 export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
   if (policy?.mode === "exact") {
     return true;
@@ -108,8 +94,6 @@ export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
     return restrictions.some((allow) => allow.length === 0 || hasRestrictiveAllowPolicy({ allow }));
   }
   const normalizedAllow = policy.allow.map((entry) => normalizeToolPolicyName(entry));
-  // A wildcard remains allow-all when additive entries are present. Treating
-  // those extras as restrictive would unnecessarily cap delegated sessions.
   if (normalizedAllow.includes("*")) {
     return false;
   }
@@ -118,7 +102,6 @@ export function hasRestrictiveAllowPolicy(policy?: ToolPolicyLike): boolean {
   );
 }
 
-/** Returns whether a policy removes at least one tool from the default surface. */
 export function toolPolicyRestrictsTools(policy?: ToolPolicyLike): boolean {
   if (policy?.mode === "exact") {
     return true;
@@ -135,7 +118,6 @@ export function toolPolicyRestrictsTools(policy?: ToolPolicyLike): boolean {
     : Boolean(policy.allow?.length) && !expandToolGroups(policy.allow).includes("*");
 }
 
-/** Replaces an allowlist with the normalized names of an effective tool array. */
 export function replaceWithEffectiveToolAllowlist(
   target: string[],
   tools: ReadonlyArray<{ name: string }>,
@@ -155,8 +137,6 @@ export function collectExplicitAllowlist(policies: Array<ToolPolicyLike | undefi
     for (const value of readToolAllowlistIntersection(policy.allow)?.flat() ?? policy.allow) {
       const trimmed = value.trim();
       if (trimmed === "*" && policy[IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW] === true) {
-        // alsoAllow implicitly injects "*" for sandbox compatibility; do not
-        // report that implicit wildcard as an explicit operator allow entry.
         continue;
       }
       if (trimmed) {
@@ -204,7 +184,6 @@ export function buildPluginToolGroups<T extends { name: string }>(params: {
   return { all, byPlugin, allowByPlugin };
 }
 
-/** Expands group:plugins and plugin-id entries into concrete plugin tool names. */
 function expandPluginGroups(
   list: string[] | undefined,
   groups: PluginToolGroups,
@@ -226,7 +205,6 @@ function expandPluginGroups(
   return uniqueStrings(expanded);
 }
 
-/** Expands plugin groups in a policy while preserving undefined policies. */
 export function expandPolicyWithPluginGroups(
   policy: ToolPolicyLike | undefined,
   groups: PluginToolGroups,
@@ -281,7 +259,6 @@ function isDeclaredMcpAllowlistEntry(entry: string, prefixes: Set<string>): bool
   return false;
 }
 
-/** Finds allowlist entries that match neither core nor declared plugin tools. */
 export function analyzeAllowlistByToolType(
   policy: ToolPolicyLike | undefined,
   groups: PluginToolGroups,
@@ -335,7 +312,6 @@ export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   policy: TPolicy | undefined,
   alsoAllow?: readonly string[],
 ): TPolicy | undefined {
-  // An empty allowlist already permits every tool; extras would turn it into a restriction.
   if (!policy?.allow?.length || !alsoAllow?.length) {
     return policy;
   }

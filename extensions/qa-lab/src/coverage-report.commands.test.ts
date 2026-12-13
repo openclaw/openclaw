@@ -20,8 +20,6 @@ vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
 }));
 
 function captureReportedArgv(command: string): string[] {
-  // Previews use POSIX quoting; Windows test hosts need Git Bash's sh on PATH.
-  // Capture the shell-expanded arguments without starting pnpm or a QA provider.
   const argv = execFileSync("sh", ["-c", `pnpm() { printf '%s\\0' pnpm "$@"; }\n${command}`], {
     encoding: "utf8",
     timeout: 5_000,
@@ -50,7 +48,6 @@ function selectReportedCommands(scenarios: QaSeedScenarioWithSource[]) {
         name,
       );
     }
-    // Parse the real options without running the suite action or starting a provider.
     expect(suite.parseOptions(argv.slice(suiteArgv.length))).toEqual({ operands: [], unknown: [] });
     const opts = suite.opts<SuiteFilters & { scenario: string[] }>();
     expect(opts.scenario.length).toBeGreaterThan(0);

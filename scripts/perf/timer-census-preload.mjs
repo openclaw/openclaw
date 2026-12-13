@@ -1,12 +1,3 @@
-/**
- * Diagnostic main-isolate timer census for a synthetic dist Gateway:
- *   node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts \
- *     --candidate "$PWD" --output "$PWD/.local/timer-census" --minutes 10 \
- *     --mode timing --gateway-preload "$PWD/scripts/perf/timer-census-preload.mjs"
- * Counts every set/clear call and samples 1/16 stacks during the harness window.
- * timer-census.json reports estimated call-site counts/minute; timer-census.cpuprofile
- * attributes CPU to timer internals. Instrumented latency/allocation is diagnostic.
- */
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { syncBuiltinESMExports } from "node:module";

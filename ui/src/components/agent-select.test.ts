@@ -336,8 +336,6 @@ it("aborts the stale request on auth rotation without duplicating the current fe
     "Bearer tok2",
   ]);
 
-  // Let the canceled request's rejection settle, then force another render while
-  // the replacement is pending. It must not clear the replacement's route claim.
   await Promise.resolve();
   element.identityById = { ...element.identityById };
   await element.updateComplete;

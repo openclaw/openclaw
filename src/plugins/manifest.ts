@@ -1,4 +1,3 @@
-/** Loads and normalizes OpenClaw plugin manifests, including contracts and config schemas. */
 import path from "node:path";
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import type {
@@ -44,7 +43,6 @@ export {
   normalizeManifestChannelCommandDefaults,
 } from "./manifest-setup-normalizers.js";
 
-/** Canonical plugin manifest filename inside plugin roots. */
 export const PLUGIN_MANIFEST_FILENAME = "openclaw.plugin.json";
 const MAX_PLUGIN_MANIFEST_BYTES = 256 * 1024;
 const CORE_RESERVED_PLUGIN_IDS = new Set(["node-mcp", "openclaw"]);
@@ -192,8 +190,6 @@ export function loadPluginManifest(
     maxBytes: MAX_PLUGIN_MANIFEST_BYTES,
     rejectHardlinks,
   });
-  // Aliased roots share this cached result, so retain the checked file's identity
-  // rather than the first caller's path for canonical-root registry/hash reads.
   const manifestPath = file.ok ? file.path : path.join(rootDir, PLUGIN_MANIFEST_FILENAME);
   if (!file.ok) {
     return matchRootFileOpenFailure(file.failure, {
@@ -333,7 +329,6 @@ export function loadPluginManifest(
         ...(recoveryCli !== undefined ? { recoveryCli } : {}),
       } as PluginManifestDoctorContract)
     : undefined;
-  /** The documented V1 manifest is an input adapter, not a second catalog. */
   const normalizeManifestModelCatalog = (): ModelCatalog | undefined => {
     const ownedProviders = new Set([
       ...providers,
@@ -348,8 +343,6 @@ export function loadPluginManifest(
     if (!legacy?.length) {
       return catalog;
     }
-    // Reserve explicit identities before validation: a rejected canonical declaration
-    // must not be resurrected as an apparently usable legacy capability.
     const declaredModels = new Map<string, Set<string>>();
     if (isRecord(raw.modelCatalog) && isRecord(raw.modelCatalog.providers)) {
       for (const [catalogProviderId, provider] of Object.entries(raw.modelCatalog.providers)) {
@@ -374,7 +367,6 @@ export function loadPluginManifest(
         continue;
       }
       const current = catalogProviders[provider];
-      // An explicit canonical declaration owns the entire row, never a blended contract.
       if (declaredModels.get(provider)?.has(model.id)) {
         continue;
       }
@@ -382,7 +374,6 @@ export function loadPluginManifest(
       const questions: NonNullable<ModelDecisionCapabilities["questions"]> = {};
       for (const questionKind of capabilities?.questionTypes ?? []) {
         questions[questionKind] = {
-          // V1 reports estimates, but never promises categorical normalization or abstention.
           probabilities: questionKind === "boolean" ? "boolean" : "provider-defined",
           abstention: false,
           ...(questionKind === "boolean" && capabilities?.requiresBooleanCriteria !== undefined
@@ -472,7 +463,6 @@ export function loadPluginManifest(
         : (normalizeOptionalString(raw.capabilityCatalogEntry) ?? ""),
     modelSupport: modelProviderNormalizers.normalizeManifestModelSupport(raw.modelSupport),
     modelCatalog,
-    // CLI backends own pricing policies as they own catalog rows: their usage needs an estimate too.
     modelPricing: modelProviderNormalizers.normalizeManifestModelPricing(raw.modelPricing, {
       ownedProviders: new Set([...providers, ...cliBackends]),
     }),
@@ -547,8 +537,6 @@ export function loadPluginManifest(
 
   return cacheResult({
     ok: true,
-    // Older readers ignored this advisory field; invalid display metadata must
-    // not prevent an installed plugin from loading after an OpenClaw update.
     ...(!uiCapabilities.ok || !recommendedPrompts.ok || !recipes.ok
       ? {
           warnings: [

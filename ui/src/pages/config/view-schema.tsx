@@ -16,8 +16,6 @@ export function asConfigSchema(value: unknown): JsonSchema | null {
   return value as JsonSchema;
 }
 
-// Hides optional feature controls from the page without changing the editable
-// config; an unresolved schema passes through unchanged.
 export function visibleConfigSchema(
   value: unknown,
   openclawIdEnabled: boolean | undefined,

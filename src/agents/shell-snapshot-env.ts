@@ -23,7 +23,6 @@ export const SAFE_ENV_NAMES: ReadonlySet<string> = new Set([
 export const SECRET_ENV_PATTERN =
   /(secret|token|password|passwd|credential|cookie|session|auth|key)/i;
 
-/** Keep capture and replay on the same shell environment policy. */
 export function captureShellSnapshotEnvironment(
   env: Record<string, unknown>,
 ): Record<string, string> {

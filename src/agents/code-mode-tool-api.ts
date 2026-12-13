@@ -6,7 +6,6 @@ import { readToolOutputSchemaVariants } from "./schema/tool-output-schema.js";
 import { MAX_TOOL_SCHEMA_DECLARATION_CHARS, toolSchemaDeclaration } from "./tool-schema-hints.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 
-/** Generate only on API.read, from the same effective schemas as describe(). */
 export async function createCodeModeToolApiFile(
   callableName: string,
   entry: Pick<ToolSearchCatalogEntry, "source" | "parameters" | "outputSchema">,
@@ -24,7 +23,6 @@ export async function createCodeModeToolApiFile(
         value: {},
       }).ok;
     } catch {
-      // Invalid or unsupported contracts must never advertise optional required input.
     }
   }
   const specialized = variants?.canNarrow
@@ -97,7 +95,6 @@ function factorObjectDeclaration(
   initialOutput: string,
 ): string {
   let output = initialOutput;
-  // Extended results share their already-declared fields without widening either contract.
   for (const base of objects) {
     if (
       !Object.entries(base.properties).every(
@@ -152,7 +149,6 @@ function createVariantDeclarations(params: {
   };
   const prefix = `__OpenClaw_${callableName}`;
   const inputName = `${prefix}.Input`;
-  // Input keeps its original independent allowance and appears only once.
   if (!append(`declare namespace ${prefix} {\ntype Input = ${input};`, input.length)) {
     return undefined;
   }
@@ -160,7 +156,6 @@ function createVariantDeclarations(params: {
   const objects: ObjectDeclaration[] = [];
   for (const [index, schema] of variants.variants.entries()) {
     const name = `Output${index}`;
-    // Preserve root shape constraints; unsupported types stay unknown.
     let output = toolSchemaDeclaration({ ...outputSchema, anyOf: [schema] });
     const object = output === "unknown" ? undefined : readObjectDeclaration(name, schema);
     if (object) {
@@ -200,11 +195,7 @@ function createVariantDeclarations(params: {
   if (!append("};")) {
     return undefined;
   }
-  // Both overloads share the complete union; constrain the inferred key so the
-  // conditional also needs only one fallback.
   const fallback = `${prefix}.Output`;
-  // The action map already names its result types. Index it instead of listing every
-  // alias twice; unmapped branches still belong to the complete fallback union.
   const mapped = new Set(variants.mapping.values());
   const union = names.join(" | ");
   const indexed = [

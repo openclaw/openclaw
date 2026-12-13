@@ -197,7 +197,6 @@ async function runWithVerboseAndTimeout(
   });
 }
 
-/** Register status/health plus persistent session inspection command groups. */
 export function registerStatusHealthSessionsCommands(program: Command) {
   program
     .command("status")
@@ -503,7 +502,6 @@ export function registerStatusHealthSessionsCommands(program: Command) {
         )}`,
     )
     .action(async (key: string, opts, command) => {
-      // Preserve parent agent/JSON options, but reject selectors the Gateway cannot honor.
       const parentOpts = command.parent?.opts() as SessionsListCliOptions | undefined;
       rejectUnsupportedSessionsParentOptions(
         "compact",

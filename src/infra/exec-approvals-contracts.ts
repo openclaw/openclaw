@@ -40,7 +40,6 @@ export type ExecAuthorizationCommitInput = {
   resolvedPath?: string;
   authorization: ExecApprovalUsageAuthorization;
   allowAlwaysDecision?: AllowAlwaysPersistenceDecision;
-  /** Native spawn consumes this final admission even when no usage row changes. */
   requireCommit?: true;
 };
 

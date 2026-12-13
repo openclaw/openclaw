@@ -34,9 +34,7 @@ const resolveCommitSearchDir = (options: { cwd?: string; moduleUrl?: string }) =
   if (options.moduleUrl) {
     try {
       return path.dirname(fileURLToPath(options.moduleUrl));
-    } catch {
-      // moduleUrl is not a valid file:// URL; fall back to process.cwd().
-    }
+    } catch {}
   }
   return process.cwd();
 };
@@ -107,9 +105,7 @@ const readCommitProbe = (
         return null;
       }
     }
-  } catch {
-    // Invalid module URL means no loaded build metadata is available.
-  }
+  } catch {}
   return undefined;
 };
 
@@ -160,9 +156,7 @@ export const resolveCommitHash = (
     if (gitCommit !== undefined) {
       return cacheGitCommit(searchDir, gitCommit);
     }
-  } catch {
-    // Fall through to baked metadata for packaged installs that are not in a live checkout.
-  }
+  } catch {}
   const buildInfoCommit = readCommitFromBuildInfo();
   if (buildInfoCommit) {
     return cacheGitCommit(searchDir, buildInfoCommit);
@@ -174,7 +168,6 @@ export const resolveCommitHash = (
   return cacheGitCommit(searchDir, null);
 };
 
-/** Resolve the commit that produced the loaded artifact, not the checkout's current revision. */
 export function resolveLoadedCommitHash(
   options: { env?: NodeJS.ProcessEnv; moduleUrl?: string } = {},
 ): string | null {
