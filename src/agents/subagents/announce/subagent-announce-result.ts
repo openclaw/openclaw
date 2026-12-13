@@ -191,19 +191,26 @@ async function readSubagentRunFinalMessageUsing(
       // Delivery mirrors supply display text only, never continuationParts. Still look past
       // the mirror for an earlier genuine raw assistant record so a newer mirror cannot hide
       // a live continuation bracket for the same run.
-      const rawFound =
+      let rawEvent: unknown =
         sessionId && (source || !isIncognitoSessionKey(sessionKey))
-          ? await deps.findTranscriptEvent(
-              { ...scope, sessionId },
-              { kind: "visible-final", runId, excludeMirrors: true },
-              undefined,
-              "subagent-final-answer",
-            )
+          ? (
+              await deps.findTranscriptEvent(
+                { ...scope, sessionId },
+                { kind: "visible-final", runId, excludeMirrors: true },
+                undefined,
+                "subagent-final-answer",
+              )
+            )?.event
           : undefined;
+      if (!rawEvent && !isIncognitoSessionKey(sessionKey)) {
+        rawEvent = (
+          await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId, {
+            excludeMirrors: true,
+          })
+        )?.event;
+      }
       assertCurrent?.();
-      const rawMessage = isRecord(rawFound?.event)
-        ? asOptionalObjectRecord(rawFound.event.message)
-        : undefined;
+      const rawMessage = isRecord(rawEvent) ? asOptionalObjectRecord(rawEvent.message) : undefined;
       const rawAssistant =
         rawMessage && !isDeliveryMirrorAssistantMessage(rawMessage)
           ? {

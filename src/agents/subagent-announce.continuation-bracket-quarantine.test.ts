@@ -3796,6 +3796,211 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
   );
 
   it(
+    "refuses parentCompletion late brackets (allows commentary), backfills legacy tombstone atomically before prune, and holds past-retention legacy ambiguous brackets",
+    { timeout: 45_000 },
+    async () => {
+      // Round 25 (1): parentCompletion canonical row refuses late bracket append, while
+      // commentary-only (phase: "commentary") messages are NOT falsely refused.
+      const parentCompRun = await spawnRun();
+      const parentCompEndedAt = await markRunEnd();
+      await writeRealRunTranscript(parentCompRun, parentCompEndedAt, ["Parent reply."]);
+      await closeOpenClawStateDatabaseAsync();
+      const pcDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const pcRow = pcDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(parentCompRun.runId) as { payload_json: string } | undefined;
+      const pcParsed = JSON.parse(pcRow!.payload_json) as Record<string, unknown>;
+      const pcWrapped = {
+        parentCompletion: {
+          ...pcParsed,
+          completionTarget: "parent",
+          cleanupHandled: true,
+          cleanupCompletedAt: parentCompEndedAt + 1,
+        },
+      };
+      pcDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(pcWrapped), parentCompRun.runId);
+      pcDb.close();
+      const pcStorePath = resolveSessionStorePathCore(undefined, {
+        agentId: parentCompRun.childAgentId,
+      });
+      const pcSessionId = (await loadSessionEntryByKey(parentCompRun.childSessionKey))!.sessionId;
+      const pcMgr = await SessionManager.openAsync({
+        agentId: parentCompRun.childAgentId,
+        sessionKey: parentCompRun.childSessionKey,
+        sessionId: pcSessionId,
+        storePath: pcStorePath,
+      });
+      await expect(
+        pcMgr.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: "[[CONTINUE_DELEGATE: QR-PARENT-COMP-REFUSED]]" }],
+            stopReason: "stop",
+            timestamp: parentCompEndedAt + 5,
+          }),
+          __openclaw: { runId: parentCompRun.runId, runTerminal: true },
+        } as never),
+      ).rejects.toThrow(/completed subagent run/);
+      // Commentary-only intermediate message is NOT a final answer -> still accepted.
+      await expect(
+        pcMgr.appendMessageAsync({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text: "Thinking [[CONTINUE_DELEGATE: QR-COMMENTARY]]" }],
+            stopReason: "stop",
+            timestamp: parentCompEndedAt + 6,
+          }),
+          phase: "commentary",
+          __openclaw: { runId: parentCompRun.runId },
+        } as never),
+      ).resolves.toBeTypeOf("string");
+
+      // Round 25 (3a): Legacy already-resolved run WITHOUT continuationBracketResolvedAt ->
+      // 10-day prune backfills continuationBracketResolvedAt from the retained custody row
+      // in the same state.db transaction -> scan does NOT reopen or re-elect.
+      const legacyResolvedRun = await spawnRun();
+      const legacyResolvedEndedAt = await markRunEnd();
+      await endRun(
+        legacyResolvedRun,
+        legacyResolvedEndedAt,
+        "Done. [[CONTINUE_DELEGATE: QR-LEGACY-RESOLVED-BACKFILL]]",
+      );
+      await waitFor(
+        async () =>
+          (await readCustodyRecordForTest(legacyResolvedRun.bracketRecordId)) !== undefined,
+        10_000,
+      );
+      await settle(200);
+      await closeOpenClawStateDatabaseAsync();
+      const lrDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const lrRow = lrDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(legacyResolvedRun.runId) as { payload_json: string } | undefined;
+      const lrParsed = JSON.parse(lrRow!.payload_json) as Record<string, unknown>;
+      delete lrParsed.continuationBracketResolvedAt;
+      lrParsed.cleanupHandled = true;
+      lrParsed.cleanupCompletedAt = legacyResolvedEndedAt + 1;
+      lrDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(lrParsed), legacyResolvedRun.runId);
+      lrDb
+        .prepare(
+          "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, terminal_notice_pending = NULL WHERE record_id = ?",
+        )
+        .run(legacyResolvedEndedAt + 1, legacyResolvedRun.bracketRecordId);
+      lrDb.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+      await maintainContinuationCustody({
+        aliveSince: legacyResolvedEndedAt,
+        now: legacyResolvedEndedAt + 10 * DAY_MS,
+      });
+      expect(await readCustodyRecordForTest(legacyResolvedRun.bracketRecordId)).toBeUndefined();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(legacyResolvedRun.runId) !== undefined, 5_000);
+      expect(getSubagentRunByRunId(legacyResolvedRun.runId)?.continuationBracketResolvedAt).toBe(
+        legacyResolvedEndedAt + 1,
+      );
+      const scannedLegacyResolved = await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        legacyResolvedEndedAt + 10 * DAY_MS,
+      );
+      expect(
+        scannedLegacyResolved.some((candidate) => candidate.runId === legacyResolvedRun.runId),
+      ).toBe(false);
+
+      // Round 25 (3b): Legacy ambiguous-history run (cleanupCompletedAt > 7d old, no tombstone,
+      // no custody row) -> resolution is unknowable -> preserved in HOLD (never re-elected).
+      const legacyAmbigRun = await spawnRun();
+      const legacyAmbigEndedAt = await markRunEnd();
+      await writeRealRunTranscript(legacyAmbigRun, legacyAmbigEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-LEGACY-AMBIGUOUS-HOLD]]",
+      ]);
+      await closeOpenClawStateDatabaseAsync();
+      const laDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const laRow = laDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(legacyAmbigRun.runId) as { payload_json: string } | undefined;
+      const laParsed = JSON.parse(laRow!.payload_json) as Record<string, unknown>;
+      laParsed.execution = {
+        ...(laParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: legacyAmbigEndedAt,
+        outcome: { status: "ok" },
+      };
+      laParsed.cleanupHandled = true;
+      laParsed.cleanupCompletedAt = legacyAmbigEndedAt;
+      delete laParsed.continuationBracketResolvedAt;
+      delete laParsed.continuationElectionPending;
+      laDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(laParsed), legacyAmbigRun.runId);
+      laDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(legacyAmbigRun.runId) !== undefined, 5_000);
+      const scannedAmbig = await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        legacyAmbigEndedAt + 10 * DAY_MS,
+      );
+      expect(scannedAmbig.some((candidate) => candidate.runId === legacyAmbigRun.runId)).toBe(
+        false,
+      );
+      expect(await readCustodyRecordForTest(legacyAmbigRun.bracketRecordId)).toMatchObject({
+        kind: "delegate",
+        status: "failed",
+        endedAt: Number.MAX_SAFE_INTEGER,
+      });
+      expect(dispatchesOf("QR-LEGACY-AMBIGUOUS-HOLD")).toBe(0);
+
+      // Round 25 (3c): Unresolved legacy run within 7d retention (no tombstone, no custody row,
+      // genuine raw bracket present) -> reopened with continuationElectionPending=true.
+      const legacyUnresolvedRun = await spawnRun();
+      const legacyUnresolvedEndedAt = await markRunEnd();
+      await writeRealRunTranscript(legacyUnresolvedRun, legacyUnresolvedEndedAt, [
+        "Done. [[CONTINUE_DELEGATE: QR-LEGACY-UNRESOLVED-REOPEN]]",
+      ]);
+      await closeOpenClawStateDatabaseAsync();
+      const luDb = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      const luRow = luDb
+        .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+        .get(legacyUnresolvedRun.runId) as { payload_json: string } | undefined;
+      const luParsed = JSON.parse(luRow!.payload_json) as Record<string, unknown>;
+      luParsed.execution = {
+        ...(luParsed.execution as Record<string, unknown>),
+        status: "terminal",
+        endedAt: legacyUnresolvedEndedAt,
+        outcome: { status: "ok" },
+      };
+      luParsed.cleanupHandled = true;
+      luParsed.cleanupCompletedAt = legacyUnresolvedEndedAt;
+      delete luParsed.continuationBracketResolvedAt;
+      delete luParsed.continuationElectionPending;
+      luDb
+        .prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?")
+        .run(JSON.stringify(luParsed), legacyUnresolvedRun.runId);
+      luDb.close();
+      await resetSubagentRegistryForTests({ persist: false });
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(legacyUnresolvedRun.runId) !== undefined, 5_000);
+      const scannedUnresolved = await scanCompletedRunsForPersistedLateBrackets(
+        rootRequester.sessionKey,
+        rootRequester.agentId,
+        legacyUnresolvedEndedAt + DAY_MS,
+      );
+      expect(
+        scannedUnresolved.some((candidate) => candidate.runId === legacyUnresolvedRun.runId),
+      ).toBe(true);
+      expect(getSubagentRunByRunId(legacyUnresolvedRun.runId)?.continuationElectionPending).toBe(
+        true,
+      );
+    },
+  );
+
+  it(
     "refuses to record absent from silent/empty display disposition when raw parts hide a delegate bracket, survives restart and real pre-wake path, flags unresolved agentId unavailable, and clears presence on steer replacement",
     { timeout: 35_000 },
     async () => {

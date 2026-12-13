@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
+import { isIntermediateAssistantTranscriptMessage } from "../../agents/embedded-agent-runner/message-visibility.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import { stripContinuationSignal } from "../../auto-reply/continuation/signal.js";
@@ -124,10 +125,21 @@ function isSubagentRunCleanupCompletedInStateDb(runId: string): boolean {
     if (!row || typeof row.payload_json !== "string") {
       return false;
     }
-    const parsed = JSON.parse(row.payload_json) as { cleanupCompletedAt?: unknown };
-    return typeof parsed.cleanupCompletedAt === "number";
-  } catch {
-    return false;
+    const parsed = JSON.parse(row.payload_json) as {
+      cleanupCompletedAt?: unknown;
+      parentCompletion?: { cleanupCompletedAt?: unknown };
+    };
+    return (
+      typeof parsed.cleanupCompletedAt === "number" ||
+      typeof parsed.parentCompletion?.cleanupCompletedAt === "number"
+    );
+  } catch (err) {
+    const msg = String(err);
+    if (msg.includes("no such table") || msg.includes("not open")) {
+      return false;
+    }
+    defaultRuntime.log(`[warn] Failed to check subagent_runs cleanup state for ${runId}: ${msg}`);
+    throw err;
   }
 }
 
@@ -136,7 +148,12 @@ function assertLateSubagentBracketAppendAllowed(event: TranscriptEvent): void {
     return;
   }
   const message = event.message;
-  if (message.role !== "assistant" || isDeliveryMirrorAssistantMessage(message)) {
+  if (
+    message.role !== "assistant" ||
+    isDeliveryMirrorAssistantMessage(message) ||
+    message.endTurn === false ||
+    isIntermediateAssistantTranscriptMessage(message)
+  ) {
     return;
   }
   const openclawMeta = message["__openclaw"];

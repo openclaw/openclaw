@@ -334,7 +334,9 @@ export function findSessionTranscriptEventInWorker(
       const active = match.kind === "active-assistant" || match.kind === "canvas-widget";
       const matchesVisibleFinal =
         match.kind === "visible-final"
-          ? createVisibleAssistantResultEventMatcher(match.runId)
+          ? createVisibleAssistantResultEventMatcher(match.runId, {
+              excludeMirrors: match.excludeMirrors,
+            })
           : undefined;
       return complete(
         findSessionColdTranscriptEvent(
