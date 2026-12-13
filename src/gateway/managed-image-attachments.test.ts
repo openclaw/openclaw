@@ -414,6 +414,90 @@ describe("createManagedOutgoingImageBlocks", () => {
     });
   }
 
+  it.each(["generated", "inspected", "media only"] as const)(
+    "compares an authorized path-only generation with inspection copies (%s)",
+    async (first) => {
+      const root = path.join(stateDir, "workspace");
+      const generated = path.join(root, "generated.png");
+      const inspected = path.join(root, "inspected.png");
+      const distinct = path.join(root, "different.png");
+      const files =
+        first === "inspected" ? [inspected, generated, distinct] : [generated, inspected, distinct];
+      for (const file of files) {
+        await writeSource(
+          file,
+          createSolidPngBuffer(2, 2, { r: file === distinct ? 1 : 2, g: 3, b: 4 }),
+        );
+      }
+      const reply = mergeAttemptToolMediaPayloads({
+        payloads: first === "media only" ? [] : [{ text: "Picture" }],
+        toolMediaUrls: files,
+        hostOwnedToolMediaUrls: [generated],
+        generatedImageUrls: [generated],
+        inspectedImageUrls: [inspected, distinct],
+      })?.[0];
+      expect.assert(reply);
+      const prepared = new Map<string, readonly unknown[]>();
+      const blocks = await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        stateDir,
+        localRoots: [root],
+        items: prepareOutgoingMediaFromReplyPayload(reply),
+        onPrepared: (item, group) => prepared.set(item.url, group),
+      });
+      expect(blocks.map((block) => block.alt)).toEqual(["generated.png", "different.png"]);
+      expect(prepared.get(inspected)).toEqual([blocks[0]]);
+      expect(prepared.get(generated)).toEqual([blocks[0]]);
+      expect(JSON.stringify(blocks)).not.toContain(root);
+    },
+  );
+
+  it("checks local media access before comparing a generated path and inspection", async () => {
+    const root = path.join(stateDir, "workspace");
+    const generated = path.join(stateDir, "outside.png");
+    const inspected = path.join(root, "view.png");
+    const bytes = createSolidPngBuffer(2, 2, { r: 2, g: 3, b: 4 });
+    await writeSource(generated, bytes);
+    await writeSource(inspected, bytes);
+    const reply = mergeAttemptToolMediaPayloads({
+      toolMediaUrls: [generated, inspected],
+      hostOwnedToolMediaUrls: [generated],
+      generatedImageUrls: [generated],
+      inspectedImageUrls: [inspected],
+    })?.[0];
+    expect.assert(reply);
+    await expect(
+      createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        stateDir,
+        localRoots: [root],
+        items: prepareOutgoingMediaFromReplyPayload(reply),
+      }),
+    ).rejects.toThrow(/could not be prepared/i);
+  });
+
+  it("preserves a separately named hosted output matching an explicit attachment", async () => {
+    const root = path.join(stateDir, "workspace");
+    const explicit = path.join(root, "explicit.png");
+    const hosted = path.join(root, "outputs", "deliverable.png");
+    const bytes = createSolidPngBuffer(2, 2, { r: 2, g: 3, b: 4 });
+    await writeSource(explicit, bytes);
+    await writeSource(hosted, bytes);
+    const reply = mergeAttemptToolMediaPayloads({
+      payloads: [{ mediaUrls: [explicit] }],
+      toolMediaUrls: [hosted],
+      hostOwnedToolMediaUrls: [hosted],
+    })?.[0];
+    expect.assert(reply);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: prepareOutgoingMediaFromReplyPayload(reply),
+    });
+    expect(blocks.map((block) => block.alt)).toEqual(["explicit.png", "deliverable.png"]);
+  });
+
   it("prefers an explicit image over identical generated and inspected copies", async () => {
     const root = path.join(stateDir, "workspace");
     const explicit = path.join(root, "explicit.png");
@@ -431,6 +515,7 @@ describe("createManagedOutgoingImageBlocks", () => {
       payloads: [{ mediaUrls: [explicit] }],
       toolMediaUrls: files.slice(1),
       hostOwnedToolMediaUrls: [generated, distinct],
+      generatedImageUrls: [generated, distinct],
       inspectedImageUrls: [inspected],
     })?.[0];
     expect.assert(reply);

@@ -17,7 +17,7 @@ export type PreparedOutgoingMedia = {
   filename?: string;
   mimeType?: string;
   trustedLocal: boolean;
-  imageOrigin?: "explicit" | "automatic";
+  imageOrigin?: "explicit" | "generated" | "inspection";
   durationMs?: number;
   width?: number;
   height?: number;
@@ -54,7 +54,7 @@ export function prepareOutgoingMediaFromReplyPayload(
   }
   const comparison = getReplyPayloadMetadata(metadataSource)?.imageComparison;
   const seen = new Set<string>();
-  return collectReplyMediaEntries(payload).flatMap((entry) => {
+  const items = collectReplyMediaEntries(payload).flatMap<PreparedOutgoingMedia>((entry) => {
     const key = entry.url.trim();
     if (!key || seen.has(key)) {
       return [];
@@ -66,9 +66,11 @@ export function prepareOutgoingMediaFromReplyPayload(
       const sources = [key, ...(entry.sourceUrls ?? [])];
       imageOrigin = sources.some((url) => comparison.explicit.has(url))
         ? "explicit"
-        : sources.some((url) => comparison.automatic.has(url))
-          ? "automatic"
-          : undefined;
+        : sources.some((url) => comparison.generated.has(url))
+          ? "generated"
+          : sources.some((url) => comparison.inspected.has(url))
+            ? "inspection"
+            : undefined;
     }
     return [
       {
@@ -83,6 +85,13 @@ export function prepareOutgoingMediaFromReplyPayload(
       },
     ];
   });
+  // A view may arrive before the generation. Prepare its preferred original first.
+  if (comparison?.generated.size && comparison.inspected.size) {
+    items.sort(
+      (a, b) => Number(a.imageOrigin === "inspection") - Number(b.imageOrigin === "inspection"),
+    );
+  }
+  return items;
 }
 
 export function createManagedMediaSourceLoader(params: {

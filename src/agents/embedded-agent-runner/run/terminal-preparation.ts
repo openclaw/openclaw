@@ -318,6 +318,7 @@ export function prepareEmbeddedRunTerminal(input: {
             payloads,
             toolMediaUrls: attempt.toolMediaUrls,
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+            generatedImageUrls: attempt.generatedImageUrls,
             inspectedImageUrls: attempt.inspectedImageUrls,
             toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
               attempt,

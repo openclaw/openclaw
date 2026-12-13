@@ -18,6 +18,7 @@ type EmbeddedRunPayload = NonNullable<EmbeddedAgentRunResult["payloads"]>[number
 
 type ToolMediaBatch = {
   toolMediaUrls?: readonly string[];
+  generatedImageUrls?: readonly string[];
   inspectedImageUrls?: readonly string[];
   hostOwnedToolMediaUrls?: readonly string[];
   toolAutoDeliveryMediaUrls?: readonly string[];
@@ -124,6 +125,26 @@ function mergeSelectedToolMedia(
     return appendOwnedMedia(payloads);
   }
 
+  const withImageComparison = (reply: EmbeddedRunPayload, original?: EmbeddedRunPayload) => {
+    if (!params.generatedImageUrls?.length && !params.inspectedImageUrls?.length) {
+      return reply;
+    }
+    const explicit = new Set([
+      ...(original?.mediaUrls ?? []),
+      ...(original?.mediaUrl ? [original.mediaUrl] : []),
+    ]);
+    const selectedImages = (urls?: readonly string[]) =>
+      new Set(mergeableMediaUrls.filter((url) => urls?.includes(url) && !explicit.has(url)));
+    const generated = selectedImages(params.generatedImageUrls);
+    const inspected = selectedImages(params.inspectedImageUrls);
+    if (
+      (explicit.size && generated.size) ||
+      ((explicit.size || generated.size) && inspected.size)
+    ) {
+      setReplyPayloadMetadata(reply, { imageComparison: { explicit, generated, inspected } });
+    }
+    return reply;
+  };
   const payload = payloads[payloadIndex];
   if (payload && !payload.isCommentary) {
     if (
@@ -142,29 +163,16 @@ function mergeSelectedToolMedia(
       audioAsVoice: payload.audioAsVoice || params.toolAudioAsVoice || undefined,
       trustedLocalMedia: payload.trustedLocalMedia || params.toolTrustedLocalMedia || undefined,
     });
-    if (params.inspectedImageUrls?.length || hostOwnedMediaUrls.length) {
-      const explicit = new Set([
-        ...(payload.mediaUrls ?? []),
-        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
-      ]);
-      const automatic = mergeableMediaUrls.filter(
-        (url) =>
-          (params.inspectedImageUrls?.includes(url) || hostOwnedMediaUrlSet.has(url)) &&
-          !explicit.has(url),
-      );
-      if (explicit.size && automatic.length) {
-        setReplyPayloadMetadata(payloads[payloadIndex], {
-          imageComparison: { explicit, automatic: new Set(automatic) },
-        });
-      }
-    }
+    withImageComparison(payloads[payloadIndex], payload);
     return appendOwnedMedia(payloads);
   }
 
   const needsMediaPayload =
     mergeableMediaUrls.length > 0 || (!shouldSplitHostOwnedMedia && !shouldSplitAutoDeliveryMedia);
   return appendOwnedMedia(
-    needsMediaPayload ? [...payloads, buildMediaPayload(mergeableMediaUrls, true)] : payloads,
+    needsMediaPayload
+      ? [...payloads, withImageComparison(buildMediaPayload(mergeableMediaUrls, true))]
+      : payloads,
   );
 }
 
@@ -179,6 +187,7 @@ export function createPendingToolMediaCarry() {
         copyCoreTtsAttemptResultProvenance(attempt, {
           toolMediaUrls: attempt.toolMediaUrls,
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
+          generatedImageUrls: attempt.generatedImageUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,

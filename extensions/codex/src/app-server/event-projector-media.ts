@@ -482,7 +482,9 @@ export class CodexGeneratedMediaProjection {
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
       ...(inspectedUrls.length ? { inspectedImageUrls: inspectedUrls } : {}),
-      hostOwnedToolMediaUrls: generatedUrls.length > 0 ? generatedUrls : undefined,
+      ...(generatedUrls.length
+        ? { generatedImageUrls: generatedUrls, hostOwnedToolMediaUrls: generatedUrls }
+        : {}),
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {
         const aliases = projectedUrlsByTarget.get(target);

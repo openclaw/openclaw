@@ -369,6 +369,7 @@ export type EmbeddedRunAttemptResult = {
   messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
   toolMediaUrls?: string[];
   hostOwnedToolMediaUrls?: string[];
+  generatedImageUrls?: string[];
   inspectedImageUrls?: string[];
   toolAudioAsVoice?: boolean;
   toolTrustedLocalMedia?: boolean;

@@ -999,6 +999,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
       );
     const saveSource = createManagedMediaSourceLoader(params);
     let explicitImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
+    let generatedImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
     for (const [index, item] of items.entries()) {
       const groupStart = blocks.length;
       const mediaUrl = item.url;
@@ -1020,7 +1021,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
 
       let savedOriginalPath: string | null = null;
       let insertedRecord: ManagedImageRecord | undefined;
-      let explicitDigest: string | undefined;
+      let imageDigest: string | undefined;
       let failureCode: ReplyMediaFailureCode = "delivery-failed";
       try {
         params.assertCurrent?.();
@@ -1085,10 +1086,15 @@ export async function createManagedOutgoingMediaBlocks(params: {
             ? parsedDataUrl.buffer
             : (await readLocalFileSafely({ filePath: savedOriginal.path })).buffer;
           assertManagedMediaByteLimit(originalBuffer.byteLength, "image", label, limits.maxBytes);
-          if (item.imageOrigin === "explicit") {
-            explicitDigest = sha256Hex(originalBuffer);
-          } else if (item.imageOrigin === "automatic" && explicitImages?.size) {
-            const original = explicitImages.get(sha256Hex(originalBuffer));
+          if (item.imageOrigin) {
+            imageDigest = sha256Hex(originalBuffer);
+            const original =
+              item.imageOrigin === "explicit"
+                ? undefined
+                : (explicitImages?.get(imageDigest) ??
+                  (item.imageOrigin === "inspection"
+                    ? generatedImages?.get(imageDigest)
+                    : undefined));
             if (original) {
               await unlinkIfExists(savedOriginal.path);
               params.onPrepared?.(item, original);
@@ -1244,10 +1250,13 @@ export async function createManagedOutgoingMediaBlocks(params: {
         await discardBlocks();
         throw sanitizedError;
       }
-      if (explicitDigest) {
-        (explicitImages ??= new Map()).set(explicitDigest, blocks.slice(groupStart));
+      const prepared = blocks.slice(groupStart);
+      if (imageDigest && item.imageOrigin === "explicit") {
+        (explicitImages ??= new Map()).set(imageDigest, prepared);
+      } else if (imageDigest && item.imageOrigin === "generated") {
+        (generatedImages ??= new Map()).set(imageDigest, prepared);
       }
-      params.onPrepared?.(item, blocks.slice(groupStart));
+      params.onPrepared?.(item, prepared);
     }
     return blocks;
   });

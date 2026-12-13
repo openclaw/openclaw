@@ -200,6 +200,7 @@ describe("CodexAppServerEventProjector media projection", () => {
       }
       const result = events.result();
       expect(result.toolMediaUrls).toHaveLength(2);
+      expect(result.generatedImageUrls).toEqual(result.hostOwnedToolMediaUrls);
       expect((await readImages(result.hostOwnedToolMediaUrls)).map(({ base64 }) => base64)).toEqual(
         [tinyPngBase64],
       );
@@ -208,6 +209,15 @@ describe("CodexAppServerEventProjector media projection", () => {
       ]);
     },
   );
+
+  it("marks a local path-only generation for authorized comparison without reading it", async () => {
+    const { events } = await createProjection();
+    const saved = "/synthetic/no-file-needed/image.png";
+    await events.completed(nativeImage("saved", undefined, saved));
+    const result = events.result();
+    expect(result.hostOwnedToolMediaUrls).toEqual([saved]);
+    expect(result.generatedImageUrls).toEqual([saved]);
+  });
 
   it("fences direct tool-result callbacks after blocked media when projection closes", async () => {
     const media = createDeferred<Buffer>();
