@@ -4,6 +4,7 @@ import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-rep
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
+import { matchDeliveryAudioDirectiveEnd } from "../../utils/directive-tags.js";
 import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
 
 type CronChannelTransform = {
@@ -122,15 +123,13 @@ export function labelCronDeliveryPayloads(
   const source = payload.text ?? "";
   const codeRegions = findCodeRegions(source);
   const readReply = createInlineReplyTagReader(source);
-  const audio = /\[\[\s*audio_as_voice\s*\]\]/iuy;
   let offset = 0;
   while (offset < source.length) {
     const start = offset + (source.slice(offset).match(/^\s*/)?.[0].length ?? 0);
     if (isInsideCode(start, codeRegions) || !source.startsWith("[[", start)) {
       break;
     }
-    audio.lastIndex = start;
-    const end = audio.test(source) ? audio.lastIndex : readReply(start)?.end;
+    const end = matchDeliveryAudioDirectiveEnd(source, start) ?? readReply(start)?.end;
     if (end === undefined) {
       break;
     }
