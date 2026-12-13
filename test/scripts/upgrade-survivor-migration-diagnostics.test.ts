@@ -105,6 +105,12 @@ function capture(f: ReturnType<typeof fixture>, outcome: "failed" | "passed" = "
 
 it("keeps the terminal activation error after bounded startup output", () => {
   const f = fixture();
+  write(path.join(f.artifacts, "update.json.settled"), {
+    runId: "failed-first-hop",
+    phase: "finished",
+    status: "failed",
+    reason: `candidate-readiness-refused token=${secret}`,
+  });
   fs.writeFileSync(
     path.join(f.artifacts, "pending-activation-launcher.log"),
     "EARLY_ACTIVATION_TRACE\n" +
@@ -112,6 +118,7 @@ it("keeps the terminal activation error after bounded startup output", () => {
       `Candidate activation failed: token=${secret}\n`,
   );
   const report = capture(f);
+  expect(report.logs["update.json.settled"]).toContain("candidate-readiness-refused");
   const log = report.logs["pending-activation-launcher.log"];
   expect(log).toContain("Candidate activation failed:");
   expect(log).not.toContain("EARLY_ACTIVATION_TRACE");
