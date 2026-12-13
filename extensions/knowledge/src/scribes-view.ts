@@ -1,9 +1,12 @@
+import { isRecord, truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import { SCRIBE_ASSESSMENT_LIMITS } from "./limits.js";
 /** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
 import { parseScribeRecipe } from "./scribe-contributions.js";
 import {
+  draftPermissions,
   openConfirmDialog,
   openStartDialog,
   pluginButton,
@@ -22,7 +25,9 @@ import {
 } from "./scribe-run-history.js";
 import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
+import { assessedScribe, offersReading, suggestScribes } from "./scribe-suggestions.js";
 import {
+  checkScribeActivation,
   needsUpgrade,
   replacesTurnCreated,
   repairScribe,
@@ -57,6 +62,9 @@ import { icon } from "./ui-icons.js";
 
 /** Why automation controls are off: scribe automations are written with administrator access. */
 const needsAdmin = () => t("knowledge.scribes.needsAdmin");
+const displaySession = (scribe: ScribeDefinition) =>
+  scribe.supplied || scribe.unavailable ? scribe.title : scribeLabel(scribe);
+
 // The installed scribe’s session and automation keep their existing names.
 const scribeTitle = (scribe: ScribeDefinition) =>
   scribe.id === "conversations"
@@ -81,7 +89,7 @@ const listText = (items: string[]) =>
     ? t("knowledge.common.andList", { items: items.slice(0, -1).join(", "), last: items.at(-1)! })
     : (items[0] ?? "");
 /** Human schedule for a scribe automation; daily cron expressions read as a time of day. */
-function scheduleText(schedule: ScribeJob["schedule"]) {
+function scheduleText(schedule: ScribeJob["schedule"], startingDraft = false) {
   if (schedule.kind === "cron" && schedule.expr) {
     // Daily ("M H * * *") and weekly ("M H * * D", one day 0-7) read as a time of day.
     const fields = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/.exec(schedule.expr.trim());
@@ -99,7 +107,14 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
       const at = new Date(2000, 0, 1, Number(fields[2]), Number(fields[1]));
       const clockText = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
       if (fields[3] === "*") {
-        return t("knowledge.scribes.schedule.daily", { time: clockText }) + tz;
+        return (
+          t(
+            startingDraft
+              ? "knowledge.scribes.suggested.starts"
+              : "knowledge.scribes.schedule.daily",
+            { time: clockText },
+          ) + tz
+        );
       }
       // 2000-01-02 was a Sunday, so day N of the week is January 2 + N.
       const day = new Date(2000, 0, 2 + (Number(fields[3]) % 7)).toLocaleDateString(undefined, {
@@ -132,6 +147,12 @@ function scheduleText(schedule: ScribeJob["schedule"]) {
   return schedule.kind === "event" ? t("knowledge.scribes.schedule.event") : schedule.kind;
 }
 
+function pendingPause(snapshot: ScribeSnapshot) {
+  return snapshot.scribe.unavailable?.retired && snapshot.jobs.some((job) => job.enabled)
+    ? t("knowledge.scribes.suggested.stillEnabled")
+    : undefined;
+}
+
 // One-line state for an "On" row.
 function activeMeta(snapshot: ScribeSnapshot) {
   const { status, job, result } = snapshot;
@@ -145,11 +166,16 @@ function activeMeta(snapshot: ScribeSnapshot) {
   meta.append(dot);
   const parts: string[] = [];
   if (snapshot.scribe.unavailable) {
-    parts.push(t("knowledge.scribes.supplied.unavailableShort"));
+    parts.push(
+      pendingPause(snapshot) ??
+        t(
+          `knowledge.scribes.${snapshot.scribe.unavailable.retired ? "suggested" : "supplied"}.unavailableShort`,
+        ),
+    );
   }
   if (status === "starting") {
     parts.push(t("knowledge.scribes.settingUp"));
-  } else if (status === "missing") {
+  } else if (status === "missing" && !snapshot.scribe.unavailable) {
     parts.push(
       snapshot.session?.archived
         ? t("knowledge.scribes.sessionArchived")
@@ -231,12 +257,15 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const answer = await host
     .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
     .catch(() => undefined);
-  const supplied = (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
+  const discovered = (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
     (recipe) => parseScribeRecipe(recipe) ?? [],
   );
+  const { drafts, isRetiredDraft } = await suggestScribes(host, agentId, discovered);
+  const supplied = [...discovered, ...drafts];
+  const load = () => loadScribes(host, agentId, ui.feature, supplied, isRetiredDraft);
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
-    loadScribes(host, agentId, ui.feature, supplied),
+    load(),
     // A detail only needs detection for its plugin; the list shows every scribe's facts.
     selected && !selected.plugin
       ? Promise.resolve({})
@@ -247,7 +276,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   if (host.connection.canAdmin) {
     const wrote = await Promise.all(snapshots.map((snapshot) => update(ui, snapshot, agentId)));
     if (wrote.some(Boolean)) {
-      snapshots = await loadScribes(host, agentId, ui.feature, supplied);
+      snapshots = await load();
     }
   }
   const snapshot = s.scribe ? snapshots.find((entry) => entry.scribe.id === s.scribe) : undefined;
@@ -303,36 +332,119 @@ function pageNames(ui: Page) {
 
 // Open the start dialog; a successful start shows the scribe's detail.
 function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
-  const { agentId, agentName } = pageNames(ui);
+  const { agentId, agentName, storeName } = pageNames(ui);
   const host = ui.s.context.host;
   const attempt = crypto.randomUUID();
   openStartDialog({
     scribe: snapshot.scribe,
     agentName,
+    storeName,
     detection,
     canWrite: host.connection.canWrite,
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
     ...(snapshot.scribe.supplied && {
-      schedule: scheduleText({ kind: "cron", expr: snapshot.scribe.supplied.schedule }),
+      schedule: scheduleText(
+        { kind: "cron", expr: snapshot.scribe.supplied.schedule },
+        Boolean(snapshot.scribe.drafted),
+      ),
     }),
     start: async (setup, text) => {
-      if (snapshot.scribe.requiredTools) {
-        const { missing } = await ui.base.invoke("scribe_preflight", {
-          agent: agentId,
-          scribe: snapshot.scribe.id,
-        });
-        if (missing.length) {
-          throw new ScribeActionError(
-            t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
-          );
-        }
-      }
+      await checkScribeActivation(ui, snapshot, agentId);
       await startScribe(host, snapshot, agentId, setup, text, attempt);
-      ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));
+      ui.announce(t("knowledge.scribes.started", { scribe: displaySession(snapshot.scribe) }));
       openScribe(ui, snapshot.scribe.id);
     },
   });
+}
+
+async function setUpDraft(
+  ui: Page,
+  snapshot: ScribeSnapshot,
+  detection: ScribeDetection,
+  control: HTMLButtonElement,
+  note: HTMLElement,
+) {
+  const { scribe } = snapshot;
+  if (!scribe.drafted || scribe.drafted.agentId !== ui.viewedAgent()) {
+    return;
+  }
+  const drafted = {
+    ...scribe.drafted,
+    skills: scribe.drafted.skills.slice(0, SCRIBE_ASSESSMENT_LIMITS.skills),
+  };
+  const host = ui.s.context.host;
+  const label = control.textContent;
+  note.querySelector(".scribe-assessment")?.remove();
+  control.disabled = true;
+  control.textContent = t("knowledge.scribes.suggested.reading", { source: drafted.source });
+  try {
+    const agentId = ui.viewedAgent();
+    const skills = await Promise.all(
+      drafted.skills.map(async ({ name, file }) => {
+        const { content } = await host.request<{ content: string }>("skills.files.get", {
+          agentId,
+          path: file,
+        });
+        return {
+          name,
+          content: truncateUtf16Safe(content, SCRIBE_ASSESSMENT_LIMITS.skillContentChars),
+        };
+      }),
+    );
+    if (ui.viewedAgent() !== agentId || !control.isConnected) {
+      return;
+    }
+    const tools = drafted.tools.map(({ id, description }) => ({ id, description }));
+    const sample = { source: drafted.source, skills, tools };
+    const encoder = new TextEncoder();
+    let width: number = SCRIBE_ASSESSMENT_LIMITS.skillContentChars;
+    while (
+      width > 0 &&
+      encoder.encode(JSON.stringify(sample)).length > SCRIBE_ASSESSMENT_LIMITS.payloadBytes
+    ) {
+      width = Math.floor(width / 2);
+      for (const skill of skills) {
+        skill.content = truncateUtf16Safe(skill.content, width);
+      }
+      for (const tool of tools) {
+        tool.description = truncateUtf16Safe(tool.description, width);
+      }
+    }
+    const answer = await ui.base.invoke("scribe_assess", sample, {
+      agentId,
+      sessionKey: `agent:${agentId}:main`,
+    });
+    if (ui.viewedAgent() !== agentId || !control.isConnected) {
+      return;
+    }
+    if (answer.worth && answer.recipe) {
+      start(
+        ui,
+        {
+          ...snapshot,
+          scribe: assessedScribe({ ...scribe, drafted }, answer.reason, answer.recipe),
+        },
+        detection,
+      );
+    } else {
+      note.append(
+        el(
+          "span",
+          t("knowledge.scribes.suggested.nothing", {
+            source: drafted.source,
+            reason: answer.reason,
+          }),
+          "scribe-meta scribe-assessment",
+        ),
+      );
+    }
+  } catch (error) {
+    note.append(el("span", ui.errorText(error), "scribe-meta knowledge-error scribe-assessment"));
+  } finally {
+    control.disabled = false;
+    control.textContent = label;
+  }
 }
 
 /** Show one scribe's detail, or the list for an empty id. */
@@ -349,7 +461,8 @@ function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection)
     rest = snapshots.filter((entry) => !isOn(entry.status));
   for (const [heading, group] of [
     ["on", on],
-    ["available", rest],
+    ["suggested", rest.filter((entry) => entry.scribe.supplied && offersReading(entry.scribe))],
+    ["available", rest.filter((entry) => !entry.scribe.supplied)],
   ] as const) {
     if (!group.length) {
       continue;
@@ -417,6 +530,16 @@ function availableRow(
   const { scribe } = snapshot;
   const startable = canStart(ui, scribe);
   const row = el("div", undefined, "scribe-row");
+  if (scribe.drafted && startable) {
+    row.dataset.readingKey = `scribe:${scribe.id}`;
+    row.dataset.preserveSignature = JSON.stringify([
+      scribe.drafted,
+      snapshot.status,
+      snapshot.session?.key,
+      snapshot.session?.sessionId,
+      snapshot.session?.archived,
+    ]);
+  }
   const copy = el("span", undefined, "scribe-copy");
   copy.append(
     el("span", scribeTitle(scribe), "scribe-title"),
@@ -441,7 +564,10 @@ function availableRow(
   }
   const startButton = button(
     scribeText(scribe, "start"),
-    () => start(ui, snapshot, detection),
+    () =>
+      scribe.drafted
+        ? void setUpDraft(ui, snapshot, detection, startButton, copy)
+        : start(ui, snapshot, detection),
     blocked
       ? "knowledge-button knowledge-small"
       : "knowledge-button knowledge-primary knowledge-small",
@@ -478,7 +604,7 @@ function detail(
   const heading = el("div");
   heading.append(
     el("h2", scribeTitle(scribe)),
-    el("p", scribeText(scribe, "blurb"), "knowledge-muted"),
+    el("p", pendingPause(snapshot) ?? scribeText(scribe, "blurb"), "knowledge-muted"),
   );
   const feedback = el("p", "", "knowledge-dialog-feedback");
   feedback.setAttribute("role", "status");
@@ -524,7 +650,8 @@ function detail(
     controls.push(node);
     return node;
   };
-  if (job && status !== "missing") {
+  const retired = scribe.unavailable?.retired;
+  if (job && status !== "missing" && !retired) {
     actions.append(
       control(
         t("knowledge.scribes.runNow"),
@@ -545,7 +672,10 @@ function detail(
   // A scribe with an automation repairs it; one without starts over from the start dialog.
   // Repairing an automation an agent turn created replaces it, so it asks first, as Upgrade does.
   if (job && !scribe.unavailable && (status === "missing" || status === "failing")) {
-    const repair = () => repairScribe(host, snapshot, job, agentId);
+    const repair = async () => {
+      await checkScribeActivation(ui, snapshot, agentId, job);
+      await repairScribe(host, snapshot, job, agentId);
+    };
     actions.append(
       replacesTurnCreated(snapshot)
         ? replacementButton(ui, snapshot, "Repair…", "Repair", "repaired and turned on", repair)
@@ -553,12 +683,12 @@ function detail(
             "Repair",
             repair,
             status === "missing" && session?.archived
-              ? t("knowledge.scribes.restored", { scribe: scribeLabel(scribe) })
+              ? t("knowledge.scribes.restored", { scribe: displaySession(scribe) })
               : t("knowledge.scribes.repaired", { scribe: scribeTitle(scribe) }),
           ),
     );
   }
-  if (job && status !== "missing") {
+  if (job && status !== "missing" && !(retired && !job.enabled)) {
     const paused = !job.enabled;
     actions.append(
       control(
@@ -569,7 +699,12 @@ function detail(
               ? "knowledge.scribes.stopAndDisable"
               : "knowledge.scribes.disable",
         ),
-        () => setScribePaused(host, job, !paused),
+        async () => {
+          if (paused) {
+            await checkScribeActivation(ui, snapshot, agentId, job);
+          }
+          await setScribePaused(host, job, !paused);
+        },
         t(paused ? "knowledge.scribes.resumed" : "knowledge.scribes.paused", {
           scribe: scribeTitle(scribe),
         }),
@@ -582,7 +717,7 @@ function detail(
       () =>
         openConfirmDialog(
           t("knowledge.scribes.turnOffTitle", { scribe: scribeTitle(scribe) }),
-          t("knowledge.scribes.turnOffBody", { session: scribeLabel(scribe) }),
+          t("knowledge.scribes.turnOffBody", { session: displaySession(scribe) }),
           t("knowledge.scribes.turnOff"),
           async () => {
             await turnOffScribe(host, job);
@@ -598,7 +733,10 @@ function detail(
   if (!job && status !== "starting") {
     const again = button(
       status === "failing" ? t("knowledge.scribes.startAgain") : scribeText(scribe, "start"),
-      () => start(ui, snapshot, detection),
+      () =>
+        scribe.drafted
+          ? void setUpDraft(ui, snapshot, detection, again, actions)
+          : start(ui, snapshot, detection),
       "knowledge-button knowledge-primary knowledge-small",
     );
     again.disabled = !canStart(ui, scribe);
@@ -687,7 +825,7 @@ function detail(
       t("knowledge.scribes.facts.session"),
       session
         ? [
-            scribeLabel(scribe),
+            displaySession(scribe),
             session.createdAt
               ? t("knowledge.scribes.startedAt", { time: when(session.createdAt) })
               : "",
@@ -707,7 +845,7 @@ function detail(
     scribe.supplied && job?.description ? SUPPLIED_DESCRIPTION.exec(job.description) : undefined;
   const skill = saved?.[1] ?? scribe.skill;
   const plugin = saved?.[2] ?? scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
-  if (skill) {
+  if (skill && !scribe.drafted) {
     facts.push([
       t("knowledge.scribes.facts.follows"),
       plugin
@@ -715,8 +853,16 @@ function detail(
         : t("knowledge.scribes.skill", { skill }),
     ]);
   }
-  if (scribe.supplied && Array.isArray(job?.payload?.toolsAllow)) {
-    facts.push([t("knowledge.scribes.facts.tools"), job.payload.toolsAllow.join(", ")]);
+  if (Array.isArray(job?.payload?.toolsAllow)) {
+    const readers = job.payload.scribeReaders;
+    if (isRecord(readers) && Array.isArray(readers.skills)) {
+      facts.push([
+        t("knowledge.scribes.facts.tools"),
+        draftPermissions(job.payload.toolsAllow, readers.skills),
+      ]);
+    } else if (scribe.supplied) {
+      facts.push([t("knowledge.scribes.facts.tools"), job.payload.toolsAllow.join(", ")]);
+    }
   }
   const readiness = neededPluginState(scribe, detection);
   if (scribe.plugin && readiness) {

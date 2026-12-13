@@ -43,6 +43,7 @@ export type StartDialogInput = {
   /** The Control UI's base path, for links to the Plugins page. */
   basePath: string;
   schedule?: string;
+  storeName?: string;
   /**
    * Starts the scribe with its choices and the text shown: a once run's prompt, or an ongoing
    * scribe's run message. A rejection keeps the dialog open with the error.
@@ -61,7 +62,10 @@ export function scribeText(
     return scribe.title;
   }
   if (key === "blurb") {
-    return scribe.supplied?.blurb ?? t("knowledge.scribes.supplied.unavailable");
+    return (
+      scribe.supplied?.blurb ??
+      t(`knowledge.scribes.${scribe.unavailable?.retired ? "suggested" : "supplied"}.unavailable`)
+    );
   }
   return t(`knowledge.scribes.supplied.${key}`);
 }
@@ -508,7 +512,7 @@ function effectText(input: StartDialogInput, mode: ScribeMode) {
       ? "knowledge.scribeDialog.effect.once"
       : "knowledge.scribeDialog.effect.ongoing",
   ).split("{session}");
-  lead.append(before, el("strong", scribeLabel(scribe)), after);
+  lead.append(before, el("strong", scribe.supplied ? scribe.title : scribeLabel(scribe)), after);
   effect.append(
     lead,
     el(
@@ -529,12 +533,12 @@ function effectText(input: StartDialogInput, mode: ScribeMode) {
  * an ongoing scribe receives. It follows the choices until the operator types in it; then it
  * keeps their text until they ask for the generated one again or switch between once and ongoing.
  */
-function promptField(generate: () => string, changed: () => void) {
+function promptField(generate: () => string, changed: () => void, label: string) {
   const details = el("details", undefined, "scribe-prompt");
   const text = el("textarea", undefined, "scribe-prompt-text");
   text.rows = 14;
   text.spellcheck = false;
-  text.setAttribute("aria-label", t("knowledge.scribeDialog.prompt"));
+  text.setAttribute("aria-label", label);
   const note = el("small");
   let edited = false;
   const sync = () => {
@@ -564,7 +568,7 @@ function promptField(generate: () => string, changed: () => void) {
   });
   const foot = el("span", undefined, "scribe-prompt-foot");
   foot.append(note, reset);
-  details.append(el("summary", t("knowledge.scribeDialog.prompt")), text, foot);
+  details.append(el("summary", label), text, foot);
   const discard = () => {
     edited = false;
     sync();
@@ -572,11 +576,21 @@ function promptField(generate: () => string, changed: () => void) {
   return { node: details, sync, discard, value: () => text.value, edited: () => edited };
 }
 
+export function draftPermissions(tools: readonly string[], skills: readonly string[]) {
+  const details = el("details", undefined, "scribe-prompt");
+  details.append(el("summary", t("knowledge.scribes.suggested.permissions")));
+  if (skills.length) {
+    details.append(el("p", t("knowledge.scribes.suggested.skills", { skills: skills.join(", ") })));
+  }
+  details.append(el("p", tools.join(", ")));
+  return details;
+}
+
 /** Open the start dialog for one scribe. Starting is disabled without write access. */
 export function openStartDialog(input: StartDialogInput) {
   const { scribe } = input;
   const frame = dialogFrame(scribeText(scribe, "dialogTitle"), scribeTile(scribe));
-  const effectSlot = el("div");
+  const effectSlot = scribe.drafted ? undefined : el("div");
   const permission = el("p", "", "knowledge-muted");
   let mode: () => ScribeMode = () => scribe.modes[0]!;
   let options: () => AnyScribeOptions = () => defaultOptions(scribe);
@@ -597,7 +611,7 @@ export function openStartDialog(input: StartDialogInput) {
     submit.textContent = starting
       ? t("knowledge.scribeDialog.starting")
       : scribeText(scribe, "submit");
-    effectSlot.replaceChildren(effectText(input, mode()));
+    effectSlot?.replaceChildren(effectText(input, mode()));
     permission.textContent = !input.canWrite
       ? t("knowledge.scribes.needsWrite")
       : allowed()
@@ -611,6 +625,7 @@ export function openStartDialog(input: StartDialogInput) {
   const prompt = promptField(
     () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
     refresh,
+    t(scribe.drafted ? "knowledge.scribes.suggested.edit" : "knowledge.scribeDialog.prompt"),
   );
   // A changed choice regenerates the prompt unless it was edited by hand; switching between
   // once and ongoing changes what the text is, so it discards a hand edit.
@@ -623,14 +638,34 @@ export function openStartDialog(input: StartDialogInput) {
     prompt.sync();
     refresh();
   };
-  frame.body.append(el("p", scribeText(scribe, "blurb"), "scribe-dialog-blurb"));
+  const blurb = el("p", scribeText(scribe, "blurb"), "scribe-dialog-blurb");
+  if (scribe.drafted) {
+    prompt.node.querySelector("summary")!.after(blurb);
+  } else {
+    frame.body.append(blurb);
+  }
   // A needed plugin that is known not to be ready blocks starting; an unknown state does not.
   const notice = pluginNotice(input);
   if (notice) {
     frame.body.append(notice.node);
     pluginReady = notice.ready;
   }
-  if (scribe.supplied) {
+  if (scribe.drafted && scribe.supplied) {
+    frame.body.append(
+      el(
+        "p",
+        t("knowledge.scribes.suggested.destination", {
+          source: scribe.drafted.source,
+          store: input.storeName ?? t("knowledge.common.knowledge"),
+        }),
+      ),
+      el("p", input.schedule, "scribe-dialog-blurb"),
+      draftPermissions(
+        scribe.supplied.tools,
+        scribe.drafted.skills.map(({ name }) => name),
+      ),
+    );
+  } else if (scribe.supplied) {
     const fields = suppliedFields(scribe, changed, undefined, input.schedule);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
@@ -673,8 +708,8 @@ export function openStartDialog(input: StartDialogInput) {
   }
   shownMode = mode();
   prompt.sync();
-  prompt.node.open = Boolean(scribe.supplied);
-  frame.body.append(prompt.node, effectSlot, permission);
+  prompt.node.open = Boolean(scribe.supplied && !scribe.drafted);
+  frame.body.append(prompt.node, ...(effectSlot ? [effectSlot] : []), permission);
   // Start once with the prompt shown; keep the dialog and its text when the Gateway rejects it.
   async function run() {
     if (starting || submit.disabled) {
@@ -729,9 +764,12 @@ export function openConfirmDialog(
       frame.feedback.className = "knowledge-dialog-feedback";
       confirm().then(
         () => frame.close(),
-        () => {
+        (error: unknown) => {
           submit.disabled = false;
-          frame.feedback.textContent = t("knowledge.scribes.actionFailed");
+          frame.feedback.textContent =
+            error instanceof ScribeActionError
+              ? error.message
+              : t("knowledge.scribes.actionFailed");
           frame.feedback.classList.add("knowledge-error");
         },
       );
