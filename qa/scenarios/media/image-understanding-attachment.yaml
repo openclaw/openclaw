@@ -48,7 +48,7 @@ flow:
                 - mimeType: image/png
                   fileName: two-regions.png
                   content:
-                    expr: imageUnderstandingValidPngBase64
+                    expr: imageUnderstandingLargePngBase64
               timeoutMs:
                 expr: liveTurnTimeoutMs(env, 45000)
         - call: readSessionTranscriptSummary

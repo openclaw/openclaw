@@ -481,9 +481,11 @@ async function runCronIsolatedAgentTurnInTrace(
                   },
                   abortReason,
                   isAborted,
-                  immutableThinkLevel: prepared.context.thinkingSelection.immutableThinkLevel,
-                  thinkingCatalog: prepared.context.thinkingSelection.catalog,
-                  loadThinkingCatalog: prepared.context.thinkingSelection.loadThinkingCatalog,
+                  thinking: {
+                    pinnedLevel: prepared.context.thinkingSelection.immutableThinkLevel,
+                    catalog: prepared.context.thinkingSelection.catalog,
+                    loadCatalog: prepared.context.thinkingSelection.loadThinkingCatalog,
+                  },
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
                 });
@@ -549,8 +551,11 @@ async function runCronIsolatedAgentTurnInTrace(
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
-                finalized.errorClassification =
-                  resolveCronAgentErrorClassification(terminalOutcome);
+                const runError = execution.runResult.meta?.error;
+                finalized.errorClassification = resolveCronAgentErrorClassification(
+                  terminalOutcome,
+                  runError?.reason,
+                );
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                   "restart";
@@ -559,6 +564,13 @@ async function runCronIsolatedAgentTurnInTrace(
                 if (finalized.interruptedByRestart || lifecycleAbortController.signal.aborted) {
                   finalized.errorClassification = { kind: "aborted" };
                   finalized.agentTerminal = undefined;
+                } else if (
+                  finalized.errorClassification?.kind === "reason" &&
+                  finalized.errorClassification.reason === "rate_limit" &&
+                  typeof runError?.rateLimitResetAt === "number" &&
+                  Number.isFinite(runError.rateLimitResetAt)
+                ) {
+                  finalized.rateLimitResetAt = runError.rateLimitResetAt;
                 }
               }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);

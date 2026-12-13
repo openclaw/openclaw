@@ -232,7 +232,13 @@ export async function launchCronRun(
     executionJob.state.startupCatchupAtMs !== undefined
   ) {
     // Startup staggering changes the wake time, not the occurrence's delivery age.
-    executionJob.state.nextRunAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
+    // Re-enabling an attempted one-shot gives it a fresh occurrence at activation.
+    const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
+    const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;
+    executionJob.state.nextRunAtMs =
+      scheduledAtMs !== undefined && lastRunAtMs !== undefined && lastRunAtMs >= scheduledAtMs
+        ? Math.max(scheduledAtMs, scheduleActivatedAtMs ?? scheduledAtMs)
+        : scheduledAtMs;
   }
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)

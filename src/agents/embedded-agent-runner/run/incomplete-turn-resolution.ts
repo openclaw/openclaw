@@ -329,7 +329,7 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
 }
 
 export const TRUNCATED_REPLY_NOTICE_TEXT =
-  "⚠️ Reply truncated at the model's output token limit. The text above is partial — ask to continue it.";
+  "⚠️ This reply is incomplete because it reached the length limit. Ask the assistant to continue.";
 
 export const CUT_OFF_SUMMARY_NOTICE_TEXT =
   "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";

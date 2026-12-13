@@ -139,7 +139,33 @@ async function createHarness(
   };
 }
 
-it("rejects saved forbidden Access before invoking a native harness", async () => {
+it.each(["fresh", "native"] as const)(
+  "rejects forbidden Access at the %s execution owner",
+  async (mode) => {
+    const { execute, attempt, runAttempt } = await createHarness(mode, false, true, accessRole([]));
+    attempt.cyberAccessProgram = "daybreak_blue";
+    let submitted = false;
+    runAttempt.mockImplementation(async (prepared) => {
+      const bind = expectDefined(
+        prepared.hostCapabilities?.bindModelExecution,
+        "native model binding",
+      );
+      const execution = bind({ ...permittedModel, cyberAccessProgram: "daybreak_blue" });
+      try {
+        execution?.assertCurrent();
+        submitted = true;
+        return result;
+      } finally {
+        execution?.release();
+      }
+    });
+    await expect(execute()).rejects.toThrow("operator role cannot use this Access level");
+    expect(submitted).toBe(false);
+    expect(runAttempt).toHaveBeenCalledTimes(mode === "native" ? 1 : 0);
+  },
+);
+
+it("admits the final native Standard choice without granting the saved Daybreak choice", async () => {
   const { execute, attempt, runAttempt } = await createHarness(
     "native",
     false,
@@ -147,8 +173,26 @@ it("rejects saved forbidden Access before invoking a native harness", async () =
     accessRole([]),
   );
   attempt.cyberAccessProgram = "daybreak_blue";
-  await expect(execute()).rejects.toThrow("operator role cannot use this Access level");
-  expect(runAttempt).not.toHaveBeenCalled();
+  runAttempt.mockImplementation(async (prepared) => {
+    const bind = expectDefined(
+      prepared.hostCapabilities?.bindModelExecution,
+      "native model binding",
+    );
+    expect(() => bind({ ...permittedModel, cyberAccessProgram: "daybreak_blue" })).toThrow(
+      "operator role cannot use this Access level",
+    );
+    const execution = expectDefined(
+      bind({ ...permittedModel, cyberAccessProgram: "standard" }),
+      "Standard binding",
+    );
+    try {
+      execution.assertCurrent();
+      return result;
+    } finally {
+      execution.release();
+    }
+  });
+  expect((await execute()).assistantTexts).toEqual(["done"]);
 });
 
 it.each<{ exact: boolean; scope: string; grants: AccessGrants | undefined; required: boolean }>([

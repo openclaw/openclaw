@@ -99,7 +99,7 @@ it("releases retired settings views while the completed config read remains curr
   expect(currentConfigRead(state)).toBe(read);
 });
 
-it("dispatches retained retry controls to the current settings operation", () => {
+it("keeps the current read retry and leaves write failures to the Settings save indicator", () => {
   const initialRead = vi.fn();
   const currentRead = vi.fn();
   const currentWrite = vi.fn();
@@ -130,11 +130,32 @@ it("dispatches retained retry controls to the current settings operation", () =>
     onConfigWriteRetry: currentWrite,
   }));
   flush();
-  expect(container.querySelector('[role="alert"] button')).toBe(retry);
-  retry.click();
-  expect(currentWrite).toHaveBeenCalledOnce();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(currentWrite).not.toHaveBeenCalled();
   expect(initialRead).toHaveBeenCalledOnce();
   expect(currentRead).toHaveBeenCalledOnce();
+});
+
+it("offers read-only retry for a current failed schema receipt even with cached data", async () => {
+  const readRetry = vi.fn();
+  const writeRetry = vi.fn();
+  const schemaRead = createDeferredCore<Result<void, string>>();
+  schemaRead.resolve({ ok: false, error: "Schema unavailable" });
+  const { container } = mountSolid(() => (
+    <PluginSettingsEditor
+      model={editorModel({
+        configSchemaRead: schemaRead.promise,
+        configError: "Schema unavailable",
+        onConfigReadRetry: readRetry,
+        onConfigWriteRetry: writeRetry,
+      })}
+    />
+  ));
+  const alert = () => container.querySelector('[role="alert"]');
+  await waitForSolid(() => expect(alert()?.textContent).toContain("Schema unavailable"));
+  alert()!.querySelector("button")!.click();
+  expect(readRetry).toHaveBeenCalledOnce();
+  expect(writeRetry).not.toHaveBeenCalled();
 });
 
 it("shows a later write failure after a caught configuration read failure", async () => {

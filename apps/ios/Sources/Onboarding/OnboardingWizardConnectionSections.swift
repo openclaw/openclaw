@@ -143,6 +143,7 @@ struct OnboardingStagedGatewaySetupSection: View {
     let isBusy: Bool
     let onConnect: () -> Void
     let onUseManualSetup: () -> Void
+    var onProxyLogin: (() -> Void)?
 
     var body: some View {
         Section {
@@ -151,6 +152,11 @@ struct OnboardingStagedGatewaySetupSection: View {
             self.onboardingLabeledContent(
                 "Security",
                 value: self.link.tls ? "TLS" : "Plaintext (local network)")
+            if let onProxyLogin {
+                Button(action: onProxyLogin) {
+                    Text("Proxy login").font(OpenClawType.subheadSemiBold)
+                }
+            }
 
             Button(action: self.onConnect) {
                 if self.isConnecting {

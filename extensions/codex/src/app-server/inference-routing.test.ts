@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   CodexInferenceAuthorizationError,
@@ -156,6 +158,17 @@ async function prepare(
   }
   return prepared.route;
 }
+
+it("releases the preparing attempt while its inference route stays open", async () => {
+  const { client } = owned(accountHarness());
+  async function prepareRoute() {
+    const signal = new AbortController().signal;
+    const context = new AsyncLocalStorage<AbortSignal>();
+    required(await context.run(signal, () => prepareThread(client, snapshot(), { signal })));
+    return new WeakRef(signal);
+  }
+  await expectCollected(await prepareRoute());
+});
 
 it("keeps proxy restarts equivalent without losing inference policy identity", async () => {
   const fingerprint = async (modelPolicyEnforced: boolean) => {

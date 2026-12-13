@@ -3,14 +3,12 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import {
-  closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
-import { readSessionGoalOperationInDatabase } from "./goals-operation-receipts.js";
+import { buildCreatedSessionGoal } from "./goals-transitions.js";
 import {
-  applySessionEntryLifecycleMutation,
   loadSessionEntry,
   loadTranscriptEvents,
   persistSessionTranscriptTurn,
@@ -33,13 +31,10 @@ describe("first transcript turn initialization", () => {
     storePath: fixture.storePath(),
   });
   const operation = {
-    action: "start" as const,
     operationId: "first-goal-operation",
-    issuedAtMs: now,
-    requestFingerprint: "first-goal-fingerprint",
     objective: "  /stop\nkeep the objective literal\n",
   };
-  const initialSessionEntry: SessionEntry = {
+  const baseEntry: SessionEntry = {
     sessionId,
     updatedAt: now,
     sessionStartedAt: now,
@@ -49,14 +44,15 @@ describe("first transcript turn initialization", () => {
     createdActor: { type: "human", source: "profile", id: "operator-profile" },
     sandbox: "required",
   };
+  const initialSessionEntry: SessionEntry = {
+    ...baseEntry,
+    goal: buildCreatedSessionGoal(baseEntry, { objective: operation.objective }, now),
+  };
   const userMessage = () => ({ role: "user" as const, content: operation.objective });
-  const goalMutation = { kind: "goal" as const, operation, runId: operation.operationId };
   type ShouldAppend = NonNullable<TurnOptions["messages"]>[number]["shouldAppend"];
   const preparingMessage = (shouldAppend: ShouldAppend) => [
     { message: userMessage(), shouldAppend },
   ];
-  const receiptRows = () =>
-    database().db.prepare("SELECT * FROM session_goal_operations ORDER BY operation_id").all();
   const database = () => openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())));
   const counts = () =>
     database()
@@ -64,8 +60,7 @@ describe("first transcript turn initialization", () => {
         `SELECT
           (SELECT count(*) FROM session_nodes) AS nodes,
           (SELECT count(*) FROM session_windows) AS windows,
-          (SELECT count(*) FROM transcript_events) AS events,
-          (SELECT count(*) FROM session_goal_operations) AS receipts`,
+          (SELECT count(*) FROM transcript_events) AS events`,
       )
       .get();
   const admit = (options: Partial<TurnOptions> = {}) =>
@@ -76,7 +71,6 @@ describe("first transcript turn initialization", () => {
       messages: [
         { message: { ...userMessage(), idempotencyKey: `${operation.operationId}:user` } },
       ],
-      sessionTurnMutation: goalMutation,
       sessionLifecyclePatch: {
         status: undefined,
         lifecycleRunId: operation.operationId,
@@ -92,7 +86,7 @@ describe("first transcript turn initialization", () => {
     clearRuntimeConfigSnapshot();
   });
 
-  it("creates the first session, Goal, input and run receipt atomically and replays after reopen", async () => {
+  it("creates the first session with its Goal and input atomically", async () => {
     expect(loadSessionEntry(scope())).toBeUndefined();
     const onMessageCommitted = vi.fn(({ messageId }: { messageId: string }) => {
       expect(loadTranscriptEventsSync(scope())).toContainEqual(
@@ -112,32 +106,12 @@ describe("first transcript turn initialization", () => {
         lifecycleRunId: operation.operationId,
         goal: { objective: operation.objective, status: "active" },
       },
-      sessionTurnMutationResult: {
-        replayed: false,
-        result: { action: "start", status: "started", sessionId, runId: operation.operationId },
-      },
     });
     expect(turn.sessionEntry!.updatedAt).toBeGreaterThanOrEqual(now);
     expect(turn.sessionEntry!.updatedAt).toBeLessThanOrEqual(Date.now());
     expect(turn.messages[0]?.message).toMatchObject({ content: operation.objective });
-    expect(counts()).toEqual({ nodes: 1, windows: 1, events: 2, receipts: 1 });
-    expect(
-      readSessionGoalOperationInDatabase(database(), {
-        ...scope(),
-        expectedSessionId: sessionId,
-        operation,
-      }),
-    ).toEqual(turn.sessionTurnMutationResult?.result);
-
-    await closeOpenClawAgentDatabasesAsync();
-    closeOpenClawAgentDatabasesForTest();
-    const replay = await admit({ onMessageCommitted });
     expect(onMessageCommitted).toHaveBeenCalledTimes(1);
-    expect(replay).toMatchObject({
-      messages: [],
-      sessionTurnMutationResult: { replayed: true, result: turn.sessionTurnMutationResult?.result },
-    });
-    expect(counts()).toEqual({ nodes: 1, windows: 1, events: 2, receipts: 1 });
+    expect(counts()).toEqual({ nodes: 1, windows: 1, events: 2 });
   });
 
   it.for(["success", "callback failure", "completion failure"] as const)(
@@ -204,7 +178,7 @@ describe("first transcript turn initialization", () => {
           expect(result).toEqual({ error: failure });
           expect(order).toEqual(completedOrder);
         }
-        expect(counts()).toEqual({ nodes: 1, windows: 1, events: 3, receipts: 1 });
+        expect(counts()).toEqual({ nodes: 1, windows: 1, events: 3 });
       } finally {
         release.resolve();
         await outcome;
@@ -228,57 +202,18 @@ describe("first transcript turn initialization", () => {
       expect(loadSessionEntry(scope())).toMatchObject(competing);
       expect(loadSessionEntry(scope())?.goal).toBeUndefined();
       expect(await loadTranscriptEvents(scope())).toEqual([]);
-      expect(counts()).toEqual({ nodes: 1, windows: 1, events: 0, receipts: 0 });
+      expect(counts()).toEqual({ nodes: 1, windows: 1, events: 0 });
     },
   );
-
-  it("rolls back even the session placeholder and header when the receipt cannot commit", async () => {
-    const db = database().db;
-    db.prepare(
-      `WITH RECURSIVE receipts(i) AS (
-        VALUES (0) UNION ALL SELECT i + 1 FROM receipts WHERE i < 4095
-      ) INSERT INTO session_goal_operations
-        SELECT ?, 'retained-' || i, ?, 'fingerprint', '{}', ? FROM receipts`,
-    ).run(scope().sessionKey, sessionId, Number.MAX_SAFE_INTEGER);
-    const retained = receiptRows();
-    await expect(admit()).rejects.toMatchObject({ code: "capacity" });
-    expect(loadSessionEntry(scope())).toBeUndefined();
-    expect(counts()).toEqual({ nodes: 0, windows: 0, events: 0, receipts: 4096 });
-    expect(receiptRows()).toEqual(retained);
-    db.exec("DELETE FROM session_goal_operations");
-    await expect(admit()).resolves.toMatchObject({ messages: [{ appended: true }] });
-  });
-
-  it("does not recreate a deleted session from its retained Goal receipt", async () => {
-    await admit();
-    await applySessionEntryLifecycleMutation({
-      agentId: "main",
-      storePath: fixture.storePath(),
-      removals: [{ sessionKey: scope().sessionKey }],
-      skipMaintenance: true,
-    });
-    expect(loadSessionEntry(scope())).toBeUndefined();
-    const before = counts();
-    expect(before).toMatchObject({ receipts: 1 });
-    await expect(admit()).resolves.toMatchObject({
-      rejectedReason: "session-rebound",
-      messages: [],
-    });
-    expect(loadSessionEntry(scope())).toBeUndefined();
-    expect(counts()).toEqual(before);
-  });
 
   it("keeps first-session creation absent when admission authority closes during preparation", async () => {
     let current = true;
     await expect(
       admit({
-        sessionTurnMutation: {
-          ...goalMutation,
-          assertCurrent: () => {
-            if (!current) {
-              throw new Error("admission closed");
-            }
-          },
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("admission closed");
+          }
         },
         messages: preparingMessage(async () => {
           current = false;
@@ -286,6 +221,6 @@ describe("first transcript turn initialization", () => {
         }),
       }),
     ).rejects.toThrow("admission closed");
-    expect(counts()).toEqual({ nodes: 0, windows: 0, events: 0, receipts: 0 });
+    expect(counts()).toEqual({ nodes: 0, windows: 0, events: 0 });
   });
 });

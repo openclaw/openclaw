@@ -8,11 +8,7 @@ import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.t
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
-import {
-  composeSessionSourceAssertion,
-  prepareSessionSourceAuthority,
-  type SessionSourceAssertion,
-} from "../../config/sessions/session-source-authority.js";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionTranscriptTurnLifecyclePatch } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import {
   measureDiagnosticsTimelineSpan,
@@ -34,17 +30,14 @@ import {
 import { readSuggestedBy } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
-import { captureWorkerTurnInputSource } from "../worker-environments/worker-turn-transcript-target.js";
 import { formatForLog } from "../ws-log.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
-import {
-  requiresRuntimeApprovedChatInput,
-  type createChatSendGoalCommitGuard,
-} from "./chat-send-goal-admission.js";
+import { requiresRuntimeApprovedChatInput } from "./chat-send-local-input.js";
 import {
   resolveChatSendReplyContext,
   type ChatSendReplyContextFields,
@@ -64,6 +57,7 @@ type GatewayChatUserTurnController = {
   persist: GatewayChatUserTurnPersist;
   persistBestEffort: GatewayChatUserTurnPersist;
   recorder: UserTurnTranscriptRecorder;
+  titleInput?: Promise<UserTurnOriginalInputCommit>;
   replyContextFieldsPromise?: Promise<ChatSendReplyContextFields>;
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -90,7 +84,6 @@ export function createGatewayChatUserTurnController(params: {
   startedAt: number;
   warn: (message: string) => void;
   mentionInbox?: MentionInbox;
-  goalCommitGuard?: ReturnType<typeof createChatSendGoalCommitGuard>;
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
 }): GatewayChatUserTurnController {
@@ -111,10 +104,9 @@ export function createGatewayChatUserTurnController(params: {
     ...(previousModel ? { previous: previousModel } : {}),
   };
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
-  const sender =
-    request.goalOperation?.action === "resume"
-      ? undefined
-      : gatewayClientSenderFields(params.client).sender;
+  const sender = request.goalContinuation
+    ? undefined
+    : gatewayClientSenderFields(params.client).sender;
   const senderProfileId = recoveredInput
     ? recoveredInput.requesterProfile?.id
     : params.client?.authenticatedUserProfile?.profileId;
@@ -159,7 +151,7 @@ export function createGatewayChatUserTurnController(params: {
     : admission.senderTimeZone;
   const baseInput: UserTurnInput = {
     ...params.transcript,
-    ...(request.goalOperation?.action === "resume" ? { display: false } : {}),
+    ...(request.goalContinuation ? { display: false } : {}),
     text: request.rawMessage,
     requesterOrigin,
     ...(request.workContext ? { workContext: request.workContext } : {}),
@@ -208,14 +200,6 @@ export function createGatewayChatUserTurnController(params: {
   let mentionCommit: Promise<void> | undefined;
   const onPersistenceError = (error: unknown) =>
     params.warn(`gateway user transcript persistence failed: ${formatForLog(error)}`);
-  const captureWorkerGoalSource = () =>
-    captureWorkerTurnInputSource({
-      agentId: session.agentId,
-      sessionId: getRpcSourceIdentity(admission.sourceRef).sessionId,
-      sessionKey: session.sessionKey,
-    });
-  const prepareWorkerGoalSource = async () =>
-    prepareSessionSourceAuthority(captureWorkerGoalSource());
   const selectedCommittedMentions = (message: UserTurnOriginalInputCommit["message"]) => {
     const stored = message["__openclaw"]?.humanMentions;
     const text =
@@ -241,21 +225,24 @@ export function createGatewayChatUserTurnController(params: {
         );
     return { retained, text };
   };
-  const workerGoalSource: SessionSourceAssertion | undefined =
-    admission.runtimeGoal === "worker"
-      ? Object.assign(() => captureWorkerGoalSource()(), {
-          prepareSessionSource: prepareWorkerGoalSource,
-          prepareSessionSourceScope: prepareWorkerGoalSource,
-        })
+  const requiresRuntimeApproval = requiresRuntimeApprovedChatInput(params.client);
+  const deferTranscript =
+    requiresRuntimeApproval && !isChatSendTextCommand(request) && !request.humanAddressed;
+  const committedInput =
+    requiresRuntimeApproval || !admission.admittedSessionEntry
+      ? createDeferredCore<UserTurnOriginalInputCommit>()
       : undefined;
+  const submittedInput =
+    requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     onMessagePersisted: params.onMessagePersisted,
+    onInputSubmitted: submittedInput?.resolve,
+    onOriginalInputCommitted: committedInput?.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     // Attribution and submitted bytes survive reconnect; generated state does not.
     pendingInputRequestFingerprint:
       recoveredInput?.requestFingerprint ??
-      request.goalOperation?.requestFingerprint ??
       (sender?.id
         ? sha256Hex(
             stableStringify([
@@ -270,23 +257,6 @@ export function createGatewayChatUserTurnController(params: {
             ]),
           )
         : undefined),
-    ...(request.goalOperation
-      ? {
-          sessionTurnMutation: {
-            kind: "goal",
-            operation: request.goalOperation,
-            runId: session.clientRunId,
-            ...params.goalCommitGuard,
-            assertCurrent:
-              admission.runtimeGoal === "worker"
-                ? composeSessionSourceAssertion([
-                    params.goalCommitGuard?.assertCurrent,
-                    workerGoalSource,
-                  ])
-                : params.goalCommitGuard?.assertCurrent,
-          },
-        }
-      : {}),
     input: baseInput,
     resolveInput: async () => {
       using _ = observeDiagnosticsTimelinePhases("persist.resolveInput");
@@ -431,7 +401,9 @@ export function createGatewayChatUserTurnController(params: {
                 },
               }
             : {}),
-          onOriginalInputCommitted: ({ message, anchor }: UserTurnOriginalInputCommit) => {
+          onOriginalInputCommitted: (commit: UserTurnOriginalInputCommit) => {
+            committedInput?.resolve(commit);
+            const { message, anchor } = commit;
             const { retained, text } = selectedCommittedMentions(message);
             if (!retained.length) {
               params.warn(
@@ -468,21 +440,12 @@ export function createGatewayChatUserTurnController(params: {
       : {}),
   });
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
-  if (
-    !isChatSendTextCommand(request) &&
-    !request.humanAddressed &&
-    requiresRuntimeApprovedChatInput(params.client)
-  ) {
+  if (deferTranscript) {
     bindDeferredUserTurnAdmission(recorder);
   }
   const persist: GatewayChatUserTurnController["persist"] = async (options) => {
     if (options?.contextFreeCommand === true && !recorder.hasPersisted()) {
       contextFreeCommand = true;
-    }
-    // A setup/error fallback must not activate a Goal before placement admission.
-    // The selected runtime promotes staged input through persistApproved.
-    if (admission.runtimeGoal && !recorder.hasPersisted()) {
-      return undefined;
     }
     const persisted = await measureDiagnosticsTimelineSpan(
       "gateway.chat_send.persist_user_transcript",
@@ -507,11 +470,15 @@ export function createGatewayChatUserTurnController(params: {
       return await persist(options).catch(() => undefined);
     },
     recorder,
+    titleInput:
+      committedInput && submittedInput
+        ? submittedInput.promise.then(() => committedInput.promise)
+        : committedInput?.promise,
     replyContextFieldsPromise,
     getSessionInitializationOptions: () => ({
       requestedSessionId: session.requestedSessionId,
       resumeRequestedSession: request.reconnectResumeRequested,
-      ...(admission.localInputAdmission || admission.runtimeGoal
+      ...(admission.localInputAdmission
         ? {
             expectedExistingSessionId: admission.admittedSessionId,
             pinExpectedExistingSession: true,

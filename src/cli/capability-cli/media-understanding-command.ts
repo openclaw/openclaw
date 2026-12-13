@@ -1,9 +1,11 @@
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import type { Command } from "commander";
 import { findDecisionReason } from "../../../packages/media-understanding-common/src/format.js";
-import { resolveSecretInputRef, type SecretInput } from "../../config/types.secrets.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
+import type { ResolveImageModelRequest } from "../../media-understanding/resolve.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { appendConfigPathSegment } from "../../shared/dot-path.js";
+import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
 import { formatEnvelopeForText } from "./output.js";
 import { runCapabilityCommand } from "./providers-command.js";
@@ -50,34 +52,65 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
-        const resolveModelBearerToken = async (token: SecretInput, index: number) => {
-          if (!resolveSecretInputRef({ value: token, defaults: cfg.secrets?.defaults }).ref) {
-            return token;
+        const resolveModelRequest: ResolveImageModelRequest = async (
+          entry,
+          headerNames,
+          useBearer,
+        ) => {
+          const request = entry.request;
+          const isSection = request === cfg.tools?.media?.[kind]?.request;
+          const index =
+            cfg.tools?.media?.models?.findIndex((model) => model.request === request) ?? -1;
+          if (!request || (!isSection && index < 0)) {
+            return request;
+          }
+          const prefix = isSection
+            ? `tools.media.${kind}.request`
+            : `tools.media.models[${index}].request`;
+          const allowedPaths = new Set(
+            headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
+          );
+          if (useBearer) {
+            allowedPaths.add(`${prefix}.auth.token`);
+          }
+          if (allowedPaths.size === 0) {
+            return request;
           }
           const { resolveCommandConfigWithSecrets } =
             await import("../command-config-resolution.js");
           const { resolvedConfig } = await resolveCommandConfigWithSecrets({
             config: cfg,
             commandName,
-            agentId,
-            targetIds: new Set(["tools.media.models[].request.auth.token"]),
-            allowedPaths: new Set([`tools.media.models[${index}].request.auth.token`]),
+            targetIds: new Set([
+              `tools.media.${kind}.request.headers.*`,
+              `tools.media.${kind}.request.auth.token`,
+              "tools.media.models[].request.headers.*",
+            ]),
+            allowedPaths,
           });
-          const resolvedAuth = resolvedConfig.tools?.media?.models?.[index]?.request?.auth;
-          return resolvedAuth?.mode === "authorization-bearer" ? resolvedAuth.token : token;
+          return (
+            (isSection
+              ? resolvedConfig.tools?.media?.[kind]
+              : resolvedConfig.tools?.media?.models?.[index]
+            )?.request ?? request
+          );
         };
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
         const signal = getAsyncWorkSignal();
-        let mime: "audio/webm" | undefined;
+        const fileMime = mimeTypeFromFilePath(filePath);
+        let mime: "audio/webm" | "audio/mp4" | undefined;
         if (
           audio &&
           cfg.tools?.media?.audio?.enabled !== false &&
-          mimeTypeFromFilePath(filePath) === "video/webm"
+          (fileMime === "video/webm" || fileMime === "video/mp4")
         ) {
-          const { probeAudioWebmMime } = await import("../../media/media-probe.js");
+          const { probeAudioContainerMime } = await import("../../media/media-probe.js");
           const { withCommandProcessScope } = await import("../../process/exec-spawn.js");
-          mime = await withCommandProcessScope(() => probeAudioWebmMime(filePath), signal);
+          mime = await withCommandProcessScope(
+            () => probeAudioContainerMime(filePath, fileMime),
+            signal,
+          );
           // A best-effort probe returns no MIME hint even when its child was canceled.
           signal?.throwIfAborted();
         }
@@ -90,7 +123,16 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
-          ...(audio ? { resolveModelBearerToken } : {}),
+          resolveModelRequest,
+          ...(audio
+            ? {
+                resolveModelBearerToken: createAudioModelBearerResolver(
+                  cfg,
+                  agentId,
+                  "infer audio transcribe",
+                ),
+              }
+            : {}),
         };
         const execution = signal
           ? { signal, assertCurrent: () => signal.throwIfAborted() }

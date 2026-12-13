@@ -80,11 +80,8 @@ describe("worktree GC inventories", () => {
     for (const record of records.slice(0, 9)) {
       await registry.updateRegistryWorktree(env, record.id, { lastActiveAt: 1 });
     }
-    for (const record of records.slice(0, 4)) {
+    for (const record of records.slice(0, 7)) {
       await fs.mkdir(path.join(record.path, "nested", ".git"), { recursive: true });
-    }
-    for (const record of records.slice(4, 7)) {
-      await git(record.path, "checkout", "--detach");
     }
     await fs.rm(path.join(records[7]!.path, ".git"));
     const missingRepository = path.join(root, "missing-repository");
@@ -160,8 +157,7 @@ describe("worktree GC inventories", () => {
       const inspections = vi.spyOn(checkoutInspection, "inspectManagedWorktreeCheckout");
 
       const first = await service.gc();
-      expect(first.removed).toEqual([]);
-      expect(first.protectionReasons["branch-moved"]).toBe(1);
+      expect(first.removed).toEqual([moved!.id]);
       expect(first.issues).toContainEqual(
         expect.objectContaining({
           id: nested!.id,
@@ -189,12 +185,6 @@ describe("worktree GC inventories", () => {
       ]);
       expect(inspections.mock.calls.length).toBeGreaterThan(0);
       expect(inspections.mock.calls.some(([record]) => record.id === nested!.id)).toBe(true);
-      inspections.mockClear();
-      await git(moved!.path, "checkout", moved!.branch);
-      expect(getRegistryWorktree(env, moved!.id)?.lastActiveAt).toBe(1);
-      expect((await service.gc()).removed).toEqual([moved!.id]);
-      expect(inspections.mock.calls.length).toBeGreaterThan(0);
-      expect(inspections.mock.calls.every(([record]) => record.id === moved!.id)).toBe(true);
     },
   );
 

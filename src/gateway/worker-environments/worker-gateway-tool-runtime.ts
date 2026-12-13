@@ -22,6 +22,7 @@ import {
   copyAgentToolMetadata,
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
+import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
@@ -147,11 +148,33 @@ export function createWorkerGatewayToolRuntime(params: {
         ...additionalInheritedToolNames,
       ];
     },
+    filterCallableToolNames(names) {
+      assertCurrent();
+      const available = new Set<string>();
+      for (const tool of issuedTools?.values() ?? []) {
+        if (names.has(tool.name) && isAgentToolExecutionAvailable(tool)) {
+          available.add(tool.name);
+        }
+      }
+      const result = new Set<string>();
+      for (const name of names) {
+        if (available.has(name)) {
+          result.add(name);
+        }
+      }
+      return result;
+    },
     isToolCallable(name) {
       assertCurrent();
       return [...(issuedTools?.values() ?? [])].some(
         (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
       );
+    },
+    recordPlacementToolPolicyDenial(toolId, toolCallId) {
+      const tool = issuedTools?.get(toolId);
+      if (tool && getAgentToolExecutionLocation(tool).kind === "placement") {
+        recordGenericToolActionDecision(tool, toolCallId, "denied");
+      }
     },
     async getSurface(identity) {
       assertCurrent();
@@ -278,6 +301,7 @@ export function createWorkerGatewayToolRuntime(params: {
         const errors = formatToolArgumentErrors(
           Value.Errors(tool.parameters, request.arguments),
           request.arguments,
+          tool.parameters,
         );
         throw new Error(`Worker tool arguments are invalid:\n${errors}`);
       }

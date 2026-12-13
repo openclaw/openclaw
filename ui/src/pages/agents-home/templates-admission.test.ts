@@ -152,6 +152,11 @@ it.each([
         expect(view.queryByRole("button", { name: "Retry setup" })).toBeNull();
         expect(composer.canAdopt()).toBe(false);
         if (outcome === "unknown") {
+          expect(
+            view.getByText(
+              "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
+            ),
+          ).toBeTruthy();
           view.getByRole("button", { name: "Check setup status" }).click();
         } else {
           expect(
@@ -377,6 +382,73 @@ it.each([false, true])(
     expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
   },
 );
+
+it("explains a restart-required save and resumes the same chat without a duplicate agent", async () => {
+  const { request, context } = await createLoadedPage({ templatesEnabled: true });
+  const original = request.getMockImplementation()!;
+  const first = createDeferredCore<unknown>();
+  const second = createDeferredCore<unknown>();
+  let attempts = 0;
+  request.mockImplementation((method, params, options) => {
+    if (method === "templates.add.apply") {
+      attempts += 1;
+      options?.onSent?.(attempts === 1 ? "restart-required" : "restart-retry");
+      return attempts === 1 ? first.promise : second.promise;
+    }
+    return original(method, params, options);
+  });
+  const applying = addTemplateAgent(context, template, false);
+  const creation = context.chatSubmissions.creation;
+  const composer = context.chatSubmissions.readCreate()!.composer!;
+  const view = mountSolid(() =>
+    createComponent(CreationComposerView, { composer, onOpenImage: () => {} }),
+  );
+  onTestFinished(view.unmount);
+
+  first.resolve({
+    agentId: template.agentId,
+    sessionKey: "agent:workflow-operator:team-room",
+    status: "partial",
+    agentRetained: true,
+    initializationPending: true,
+    readiness: { ready: false },
+    error: {
+      code: "agent_runtime_recovery_required",
+      message: "The Gateway published the agent but requires a recovery restart.",
+    },
+  });
+  await applying;
+  await waitForSolid(() =>
+    expect(view.getByRole("alert").textContent).toContain(
+      "Workflow Operator was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
+    ),
+  );
+
+  view.getByRole("button", { name: "Retry setup" }).click();
+  expect(attempts).toBe(2);
+  expect(context.chatSubmissions.creation).toBe(creation);
+  expect(context.chatSubmissions.readCreate()?.composer).toBe(composer);
+  expect(request.mock.calls.filter(([method]) => method === "templates.add.apply")[1]?.[1]).toEqual(
+    {
+      mode: "chat",
+      source,
+      agentId: template.agentId,
+      resume: true,
+    },
+  );
+  expect(
+    request.mock.calls.filter(([method]) => ["sessions.create", "chat.send"].includes(method)),
+  ).toHaveLength(0);
+
+  second.resolve({
+    agentId: template.agentId,
+    sessionKey: "agent:workflow-operator:team-room",
+    status: "complete",
+    readiness: { ready: true },
+  });
+  await waitForSolid(() => expect(context.chatSubmissions.creating).toBe(false));
+  expect(request.mock.calls.filter(([method]) => method === "templates.add.apply")).toHaveLength(2);
+});
 
 it.each([false, true])(
   "recovers Template A after creating B while A fails (live: %s)",

@@ -48,6 +48,8 @@ const hostedEntrypoints = {
 
 // An idle endpoint that cannot acknowledge its stop has no other termination boundary.
 const ENDPOINT_STOP_DEADLINE_MS = 10_000;
+// Busy work without its own timeout must not postpone stop escalation indefinitely.
+const ENDPOINT_STOP_MAX_WAIT_MS = 300_000;
 
 /** Owners stop an idle endpoint for these reasons; every other reason replaces the host. */
 const logicalStopReasons = new Set<WorkerRetirementReason>([
@@ -170,6 +172,8 @@ class SharedWorkerHost {
   readonly worker: RetainedNativeWorker;
   readonly control: MessagePort;
   readonly endpoints = new Map<number, HostedWorkerEndpoint>();
+  /** Shared [activeWorkCount, workSequence] counters updated atomically by the worker isolate. */
+  private readonly activeWork = new Int32Array(new SharedArrayBuffer(8));
   failure?: Error;
   private physicalStop?: RetainedOperation<void>;
   private servicing = false;
@@ -189,6 +193,7 @@ class SharedWorkerHost {
       workerData: {
         sharedWorkerHost: true,
         control: port2,
+        activeWork: this.activeWork,
         databaseEngineSelection: getDatabaseEngineSelection(),
       },
       transferList: [port2],
@@ -283,6 +288,58 @@ class SharedWorkerHost {
     this.control.postMessage(request, transferList);
   }
 
+  currentWork(): { sequence: number; active: boolean } {
+    const active = Atomics.load(this.activeWork, 0) > 0;
+    return { sequence: this.workSequence(), active };
+  }
+
+  workSequence(): number {
+    return Atomics.load(this.activeWork, 1);
+  }
+
+  /**
+   * Defer a graceful logical stop deadline only while the work that was already running when the
+   * stop was requested is still running, then allow one final full deadline for acknowledgement.
+   */
+  canDeferStopDeadline(endpoint: HostedWorkerEndpoint): boolean {
+    if (this.failure || !endpoint.canDeferLogicalStop()) {
+      return false;
+    }
+    let hasLiveSibling = false;
+    for (const other of this.endpoints.values()) {
+      if (other !== endpoint && !other.executionStopped && !other.isStopping()) {
+        hasLiveSibling = true;
+        break;
+      }
+    }
+    if (!hasLiveSibling) {
+      return false;
+    }
+    const requested = endpoint.stopRequestWork;
+    if (!requested) {
+      return false;
+    }
+    const current = this.currentWork();
+    if (!requested.active) {
+      if (!current.active) {
+        return false;
+      }
+      // Queued sibling work can enter before the separate control port delivers stop.
+      endpoint.stopRequestWork = current;
+      return true;
+    }
+    // The captured work still holds the thread; later work cannot renew this snapshot.
+    if (current.active && current.sequence === requested.sequence) {
+      return true;
+    }
+    // It ended: allow one last full deadline for the acknowledgement, never more for progress alone.
+    if (!endpoint.finalStopDeadline) {
+      endpoint.finalStopDeadline = true;
+      return true;
+    }
+    return false;
+  }
+
   /** Every hosted endpoint fails explicitly; the next claim starts a replacement host. */
   fail(cause: Error): void {
     this.failure ??= new Error(`Shared worker host failed: ${cause.message}`, { cause });
@@ -296,6 +353,8 @@ class SharedWorkerHost {
     }
     if (reply.type === "started") {
       endpoint.markStarted();
+    } else if (reply.type === "stopping") {
+      endpoint.markStopDelivered();
     } else if (reply.type === "stopped") {
       if (this.endpoints.size > 1 || this.failure) {
         endpoint.finish(0);
@@ -328,7 +387,7 @@ class SharedWorkerHost {
       const now = performance.now();
       for (const endpoint of this.endpoints.values()) {
         if (endpoint.stopDeadlineAt !== undefined && now >= endpoint.stopDeadlineAt) {
-          this.fail(new Error(`${endpoint.kind} endpoint did not stop`));
+          endpoint.checkStopDeadline(now, false);
         }
       }
     } finally {
@@ -353,8 +412,13 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   awaitingHostJoin = false;
   private logicalStop = false;
   private physicalStop = false;
+  private shutdownStop = false;
+  private stopDelivered = false;
   private stopDeadline?: NodeJS.Timeout;
+  private stopRecoveryDeadlineAt?: number;
   stopDeadlineAt?: number;
+  stopRequestWork?: { sequence: number; active: boolean };
+  finalStopDeadline = false;
 
   constructor(
     private readonly host: SharedWorkerHost,
@@ -410,6 +474,9 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
    * stop; cancellation, failure or an unknown reason keeps the physical termination boundary.
    */
   retiring(reason: WorkerRetirementReason): void {
+    if (reason === "shutdown") {
+      this.shutdownStop = true;
+    }
     if (logicalStopReasons.has(reason)) {
       this.logicalStop = true;
     } else {
@@ -417,9 +484,34 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     }
   }
 
+  isStopping(): boolean {
+    return this.stopRequested;
+  }
+
+  canDeferLogicalStop(): boolean {
+    return (
+      this.logicalStop &&
+      !this.physicalStop &&
+      !this.shutdownStop &&
+      !this.awaitingHostJoin &&
+      !this.stopDelivered
+    );
+  }
+
   markStarted(): void {
     this.started = true;
     this.emit("started");
+  }
+
+  markStopDelivered(): void {
+    if (this.executionStopped || this.stopDelivered) {
+      return;
+    }
+    const canRenewCleanupDeadline = this.canDeferLogicalStop();
+    this.stopDelivered = true;
+    if (canRenewCleanupDeadline && this.stopDeadlineAt !== undefined) {
+      this.armStopDeadline();
+    }
   }
 
   service(): void {
@@ -441,14 +533,14 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     }
     if (!this.stopRequested && !this.executionStopped) {
       this.stopRequested = true;
+      this.stopDelivered = false;
+      this.stopRequestWork = this.host.currentWork();
+      this.finalStopDeadline = false;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
+        const now = performance.now();
+        this.stopRecoveryDeadlineAt = now + ENDPOINT_STOP_MAX_WAIT_MS;
         this.host.send({ type: "stop", id: this.id });
-        this.stopDeadlineAt = performance.now() + ENDPOINT_STOP_DEADLINE_MS;
-        // The host closes the data port before acknowledging on the control port.
-        // Keep the deadline referenced until the stop settles.
-        this.stopDeadline = setTimeout(() => {
-          this.host.fail(new Error(`${this.kind} endpoint did not stop`));
-        }, ENDPOINT_STOP_DEADLINE_MS);
+        this.armStopDeadline(now);
       } else {
         this.host.fail(new Error(`${this.kind} endpoint required physical termination`));
       }
@@ -456,10 +548,46 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     return this.stopped.operation;
   }
 
+  private armStopDeadline(now = performance.now()): void {
+    clearTimeout(this.stopDeadline);
+    this.stopDeadlineAt = Math.min(
+      now + ENDPOINT_STOP_DEADLINE_MS,
+      this.stopRecoveryDeadlineAt ?? Infinity,
+    );
+    // The host closes the data port before acknowledging on the control port.
+    // Keep the deadline referenced until the stop settles.
+    this.stopDeadline = setTimeout(() => {
+      this.checkStopDeadline(performance.now(), true);
+    }, this.stopDeadlineAt - now);
+  }
+
+  checkStopDeadline(now: number, fromTimer: boolean): void {
+    if (this.executionStopped || this.stopDeadlineAt === undefined) {
+      return;
+    }
+    if (!fromTimer && now < this.stopDeadlineAt) {
+      return;
+    }
+    if (
+      this.stopRecoveryDeadlineAt !== undefined &&
+      now < this.stopRecoveryDeadlineAt &&
+      this.host.canDeferStopDeadline(this)
+    ) {
+      this.armStopDeadline(now);
+      return;
+    }
+    this.clearStopDeadline();
+    this.host.fail(new Error(`${this.kind} endpoint did not stop`));
+  }
+
   private clearStopDeadline(): void {
     clearTimeout(this.stopDeadline);
     this.stopDeadline = undefined;
     this.stopDeadlineAt = undefined;
+    this.stopRecoveryDeadlineAt = undefined;
+    this.stopDelivered = false;
+    this.stopRequestWork = undefined;
+    this.finalStopDeadline = false;
   }
 
   /** The host could not confirm physical exit; a later stop retries it. */

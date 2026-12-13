@@ -19,7 +19,7 @@ function createPage() {
       isClosed: vi.fn(() => closed),
       keyboard: { press: vi.fn(async () => {}), insertText: vi.fn(async () => {}) },
       mainFrame: vi.fn(() => mainFrame),
-      mouse: { click: vi.fn(async () => {}) },
+      mouse: { click: vi.fn(async () => {}), up: vi.fn(async () => {}) },
       on: vi.fn(events.on.bind(events)),
       off: vi.fn(events.off.bind(events)),
       url: vi.fn(() => currentUrl),
@@ -131,6 +131,28 @@ describe("executeActViaPlaywright batches", () => {
     expect(drainDownloads).toHaveBeenCalledOnce();
     expect(disposeDownloads).toHaveBeenCalledOnce();
     expect(cleanupDialogAbort).toHaveBeenCalledOnce();
+  });
+
+  it("releases a failed drag before the next action without hiding its error", async () => {
+    let pressed = false;
+    locator.dragTo.mockImplementationOnce(async () => {
+      pressed = true;
+      throw new Error("drop target disappeared");
+    });
+    page.mouse.up.mockImplementationOnce(async () => {
+      pressed = false;
+    });
+    locator.hover.mockImplementationOnce(async () => {
+      if (pressed) {
+        throw new Error("still dragging");
+      }
+    });
+
+    const result = await batch([{ kind: "drag", startRef: "1", endRef: "2" }, hover], {
+      stopOnError: false,
+    });
+
+    expect(result.results).toEqual([{ ok: false, error: "drop target disappeared" }, { ok: true }]);
   });
 
   it("does not expose pasted text when native insertion fails", async () => {

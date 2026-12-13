@@ -24,10 +24,12 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { readSystemdServiceExecStart } from "../../src/daemon/systemd-service-files.js";
 import { buildSystemdUnit } from "../../src/daemon/systemd-unit.js";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import { isPidAlive } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
@@ -3745,6 +3747,70 @@ exit ${exitCode}
       }
     },
   );
+
+  it("publishes a successful restart receipt without duplicating the private inventory", () => {
+    const workDir = tempDirs.make("openclaw-survivor-large-restart-inventory-");
+    const paths = readUpgradeSurvivorPaths(workDir);
+    mkdirSync(paths.artifactRoot);
+    const fixturePath = join(paths.artifactRoot, "restart-fixture.json");
+    const inventory = JSON.stringify({ files: ["PRIVATE_RESTART_INVENTORY".repeat(25_000)] });
+    writeFileSync(fixturePath, inventory);
+    const setup = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8").split(
+      "\nphase storage-preflight storage_preflight",
+    )[0];
+    const result = spawnDockerSnippet(
+      `${setup}
+baseline_spec=openclaw@2026.10.35
+baseline_version=2026.10.35
+candidate_version=2026.12.3
+installed_version=2026.12.3
+update_outcome=success
+restart_fixture_evidence=${shellQuote(fixturePath)}
+run_completed=1
+cleanup() { :; }
+exit 0
+`,
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: workDir,
+          OPENCLAW_STATE_DIR: workDir,
+          OPENCLAW_CONFIG_PATH: join(workDir, "absent"),
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.10.35",
+          OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND: "tarball",
+          OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+          ...paths.env,
+          OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: paths.artifactRoot,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const publicRoot = join(workDir, "public");
+    publishDiagnostics(paths.artifactRoot, publicRoot, redactSensitiveText, "passed");
+    const receipt = readFileSync(join(publicRoot, "summary.json"), "utf8");
+    expect(JSON.parse(receipt)).toMatchObject({
+      status: "passed",
+      scenario: "base",
+      updateRestartMode: "auto-auth",
+    });
+    expect(receipt).not.toContain("PRIVATE_RESTART_INVENTORY");
+    expect(readFileSync(fixturePath, "utf8")).toBe(inventory);
+
+    writeDiagnosticJson(paths.summaryJson, {
+      ...readDiagnosticJson(paths.summaryJson),
+      updateRecovery: "x".repeat(256 * 1024),
+    });
+    expect(() =>
+      publishDiagnostics(
+        paths.artifactRoot,
+        join(workDir, "oversized"),
+        redactSensitiveText,
+        "passed",
+      ),
+    ).toThrow();
+    expect(existsSync(join(workDir, "oversized", "summary.json"))).toBe(false);
+  });
 
   it.each([
     { publishedBaseline: false, scenario: "base", timeout: "" },

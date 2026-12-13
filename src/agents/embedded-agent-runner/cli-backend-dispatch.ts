@@ -243,6 +243,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     const result = await runCliAgent({
       admittedRunContext,
       sessionManager: params.sessionManager,
+      cliForkHistorySource: params.sessionForkRequest?.cliHistorySource,
       disableTrajectory: params.disableTrajectory,
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,

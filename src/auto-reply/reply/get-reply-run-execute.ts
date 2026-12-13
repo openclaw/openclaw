@@ -15,6 +15,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import {
   attachToolAllowlistIntersection,
@@ -133,6 +134,7 @@ export async function executePreparedReplyRun(
     extraSystemPromptParts,
     extraSystemPromptTurnContext,
     sourceConversationContextByMode,
+    assessedConversationContextByMode,
     sourceConversationContextPromptOffset,
     extraSystemPromptStatic,
     cliSessionBindingFacts,
@@ -144,6 +146,7 @@ export async function executePreparedReplyRun(
     shouldInjectGroupIntro,
     typingMode,
     terminalReplyExpectation,
+    groupParticipation,
   } = context;
   const {
     ctx,
@@ -325,6 +328,9 @@ export async function executePreparedReplyRun(
     ...(transportChannel ? { channel: transportChannel } : {}),
     ...(conversationRef ? { conversationRef } : {}),
     ...(transportMessageId ? { messageId: transportMessageId } : {}),
+    ...(!opts?.internalEventExecution && sessionCtx.MessageSids && sessionCtx.MessageSids.length > 1
+      ? { messageIds: sessionCtx.MessageSids }
+      : {}),
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };
@@ -461,6 +467,10 @@ export async function executePreparedReplyRun(
         ? (inheritedCronCreatorAuthorityCapability?.personalProfileId ?? personalProfileId)
         : undefined,
     ),
+    groupParticipation:
+      groupParticipation && !hasInboundAudio(sessionCtx)
+        ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
+        : undefined,
     prompt: queuedBody,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
@@ -628,6 +638,11 @@ export async function executePreparedReplyRun(
           model,
           agentId,
           sessionEntry: preparedSessionState.sessionEntry,
+          sessionModel: resolveSessionSpeedModelRef(
+            cfg,
+            preparedSessionState.sessionEntry,
+            agentId,
+          ),
         });
         return {
           fastMode: params.resolvedFastModeOverride
@@ -702,14 +717,14 @@ export async function executePreparedReplyRun(
   if (channelOwnerAuthority) {
     bindCommandOwnerAuthority(followupRun.run, channelOwnerAuthority);
   }
-  if (sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin) {
+  if (sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin || groupParticipation) {
     const sourceReplyDeliveryRuntime = createSourceReplyDeliveryRuntime({
-      origin: sourceReplyDeliveryRuntimeOptions.sourceReplyDeliveryModeOrigin,
+      origin: sourceReplyDeliveryRuntimeOptions?.sourceReplyDeliveryModeOrigin ?? "stable_policy",
       initialMode: sourceReplyDeliveryMode ?? "automatic",
       projections: [followupRun.run, ...(opts ? [opts] : [])],
       promptComponentByMode: sourceConversationContextByMode,
       promptComponentOffset: sourceConversationContextPromptOffset,
-      onModeResolved: sourceReplyDeliveryRuntimeOptions.onSourceReplyDeliveryModeResolved,
+      onModeResolved: sourceReplyDeliveryRuntimeOptions?.onSourceReplyDeliveryModeResolved,
     });
     bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
   }

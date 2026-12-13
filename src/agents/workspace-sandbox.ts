@@ -142,6 +142,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
@@ -154,6 +155,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       },
       assertCurrent,
     );
+    fullAccessConsentSessionId = entry?.fullAccessConsentSessionId;
     // A separate policy key classifies the mode; the run session's own row fixes its requirement.
     if (sandboxSessionKey !== sessionKey) {
       grant = resolveSessionSandboxGrant({
@@ -238,6 +240,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
           mode: params.permissionMode,
+          fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: params.config,
           agentId: sessionAgentId,

@@ -104,6 +104,12 @@ export function createRequesterYieldCallback(params: {
     sessionKey: params.requesterSessionKey,
     agentId: params.requesterAgentId,
   });
+  const hasRunningExec = () =>
+    listRunningSessions().some((session) => session.scopeKey === processScopeKey);
+  const listUncollectedExits = () =>
+    listFinishedSessions().filter(
+      (session) => session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
+    );
   return async (intent) => {
     // Runtime claims are observational. Check them before durable registry state
     // so a runtime failure cannot record a yield that never reaches onYield.
@@ -133,6 +139,7 @@ export function createRequesterYieldCallback(params: {
       return registryClaimed;
     }
     const completionClaimed = runtimeClaimed || registryClaimed;
+    let taskChildrenPending = false;
     if (requesterSessionKey && params.requesterTurnRunId) {
       const { claimSubagentYield } = await import("./subagents/registry/subagent-registry.js");
       const claim = await claimSubagentYield({
@@ -146,24 +153,28 @@ export function createRequesterYieldCallback(params: {
         // Exec completion cannot resume a self-paused task. An independently
         // owned runtime/child completion can, and retains its existing claim.
         hasPendingWork: () =>
-          !completionClaimed &&
-          (listRunningSessions().some((session) => session.scopeKey === processScopeKey) ||
-            listFinishedSessions().some(
-              (session) =>
-                session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
-            )),
+          !completionClaimed && (hasRunningExec() || listUncollectedExits().length > 0),
       });
       if (claim === "pending-work") {
+        const exited = hasRunningExec() ? [] : listUncollectedExits();
+        if (exited.length > 0) {
+          const { collectFinishedProcess } = await import("./bash-tools.process.js");
+          const reader = { agentId: params.requesterAgentId, sessionKey: requesterSessionKey };
+          return {
+            exitedExecs: exited.map((session) => collectFinishedProcess(session, reader)),
+          };
+        }
         return {
           error:
-            "Background exec is still running or has an uncollected result in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
+            "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
         };
       }
-      if (claim !== "nothing-pending") {
+      taskChildrenPending = claim === "task-children-pending";
+      if (claim !== "task-children-pending" && claim !== "nothing-pending") {
         return claim;
       }
     }
-    if (completionClaimed) {
+    if (completionClaimed || taskChildrenPending) {
       // Recheck at commit: a command that exited meanwhile already reported its exit.
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
@@ -171,7 +182,8 @@ export function createRequesterYieldCallback(params: {
         // The armed exit wake is this turn's continuation; report it so the runner sees it.
         return { execWakeArmed: true };
       }
-      if (runtimeClaim === true || registryClaimed) {
+      // A re-paused task turn resumes when a later child partition settles.
+      if (taskChildrenPending || runtimeClaim === true || registryClaimed) {
         return true;
       }
     }

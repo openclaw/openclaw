@@ -249,3 +249,112 @@ it.each([{ offset: 0 }, { messageId: "boundary" }])(
     expect(unbounded.bytes).toBeLessThanOrEqual(limit);
   },
 );
+
+it.each(["narrowed", "clipped", "oversized"])(
+  "keeps %s history separate from another planned conversation",
+  async (kind) => {
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    )!;
+    const observe = (name: string, details: Record<string, unknown>) =>
+      work.observe(name, { details }, false);
+    observe("sessions_list", {
+      sessions: [
+        { key: "main", updatedAt: 1046 },
+        { key: "agent:main:readable", updatedAt: 2046 },
+      ],
+      hasMore: false,
+    });
+    observe("knowledge_plan_conversations", {
+      pending: ["main", "agent:main:readable"],
+      covered: [],
+    });
+    const messages = [1, 2, 3].map((seq) => ({
+      role: "user",
+      timestamp: 1000 + seq,
+      content:
+        kind === "narrowed"
+          ? "x".repeat(40000)
+          : kind === "clipped"
+            ? "x".repeat(65000)
+            : "🦊".repeat(30000),
+      __openclaw: { id: `source-${seq}`, seq },
+    }));
+    const { tool } = historyFixture((request) => {
+      const {
+        offset = 0,
+        limit = 3,
+        sessionKey,
+      } = request.params as {
+        offset?: number;
+        limit?: number;
+        sessionKey?: string;
+      };
+      const source =
+        sessionKey === "agent:main:readable"
+          ? [{ role: "user", timestamp: 2000, content: "A separate decision." }]
+          : messages;
+      const start = Math.max(0, source.length - offset - limit);
+      return {
+        messages: source.slice(start, source.length - offset),
+        offset,
+        nextOffset: source.length - start,
+        hasMore: start > 0,
+        totalMessages: source.length,
+      };
+    });
+    const read = async (sessionKey: string, offset: number, limit = 3) => {
+      const result = await tool.execute("history", {
+        sessionKey,
+        offset,
+        limit,
+        maxChars: 64000,
+        conversationOnly: true,
+      });
+      work.observe("sessions_history", result, false);
+      return readHistoryDetails(result);
+    };
+    const first = await read("main", 0);
+    expect(() => work.publicationWindow("main", 1003)).toThrow("No complete read");
+    if (kind === "narrowed") {
+      expect(first).toMatchObject({
+        truncated: true,
+        droppedMessages: true,
+        contentTruncated: false,
+      });
+      const second = await read("main", first.nextOffset as number);
+      expect(second.hasMore).toBe(false);
+      expect(work.publicationWindow("main", 1003)).toBe(1046);
+    } else {
+      expect(first.contentTruncated).toBe(true);
+      expect((await read("main", 0, 1)).contentTruncated).toBe(true);
+      // A later terminal page must not cover the unread gap.
+      await read("main", 2, 1);
+      expect(() => work.publicationWindow("main", 1003)).toThrow("No complete read");
+      expect(work.check()).toContain("agent:main:readable");
+    }
+    await read("agent:main:readable", 0);
+    expect(work.publicationWindow("agent:main:readable", 2000)).toBe(2046);
+    if (kind !== "narrowed") {
+      // The publisher's terminal result is external I/O to this run-local guard.
+      observe("knowledge_finish_conversation", {
+        state: "published",
+        sessionKey: "agent:main:readable",
+        through: 2000,
+        items: [{ key: "checkpoint" }],
+      });
+      expect(work.check()).toContain("Some planned histories are incomplete");
+      if (kind === "clipped") {
+        observe("sessions_history", { status: "error", error: "No session found: main" });
+        expect(() => work.publicationWindow("main", 1003)).toThrow("No complete read");
+      } else {
+        observe("knowledge_plan_conversations", {
+          pending: [],
+          covered: [{ sessionKey: "main", updatedAt: 1046, through: 1003 }],
+        });
+      }
+      expect(work.check()).toBeUndefined();
+    }
+  },
+);

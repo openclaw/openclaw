@@ -1,9 +1,11 @@
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import { redactCdpErrorText } from "../cdp.helpers.js";
+import { getCurrentHistoryUrlViaCdp } from "../cdp.js";
 import { toBrowserErrorResponse } from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import { resolveBrowserNavigationPolicy } from "../navigation-policy.js";
+import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import { getPwAiModule } from "../pw-ai-module.js";
 import type { InteractionTargetOptions } from "../pw-tools-core.interactions.navigation.js";
@@ -105,6 +107,45 @@ export type RouteTabContext = {
   resolveTabUrl: (fallbackUrl?: string) => Promise<string | undefined>;
 };
 
+/** The target listing may describe a pending navigation rather than its document. */
+export async function assertRouteCurrentDocumentAllowed(
+  params: Pick<
+    RouteTabContext,
+    "profileCtx" | "tab" | "cdpPolicy" | "signal" | "assertCurrentUrlAllowed"
+  > & {
+    timeoutMs: number;
+  },
+): Promise<void> {
+  const check = params.assertCurrentUrlAllowed;
+  if (!check || getBrowserProfileCapabilities(params.profileCtx.profile).usesChromeMcp) {
+    return;
+  }
+  let url: string;
+  if (params.tab.wsUrl) {
+    url = await getCurrentHistoryUrlViaCdp({
+      wsUrl: params.tab.wsUrl,
+      lookup: params.tab.wsLookup,
+      timeoutMs: params.timeoutMs,
+      signal: params.signal,
+    });
+  } else {
+    const pw = await getPwAiModule({ mode: "strict" });
+    if (!pw) {
+      throw new Error("Could not identify the current browser document; retry.");
+    }
+    url = await pw.getCurrentHistoryUrlViaPlaywright({
+      cdpUrl: params.profileCtx.profile.cdpUrl,
+      cdpPolicy: params.cdpPolicy,
+      targetId: params.tab.targetId,
+      timeoutMs: params.timeoutMs,
+      signal: params.signal,
+    });
+  }
+  if (url !== params.tab.url) {
+    await check(url, params.signal);
+  }
+}
+
 type RouteTabPwContext = RouteTabContext & {
   pw: PwAiModule;
 };
@@ -151,6 +192,10 @@ export async function withRouteTabContext<T>(
           ...operatorPages,
         });
         const navigationPolicy = browserNavigationPolicyForProfile(params.ctx, profileCtx);
+        const cdpPolicy = resolveCdpControlPolicy(
+          profileCtx.profile,
+          params.ctx.state().resolved.ssrfPolicy,
+        );
         const assertCurrentUrlAllowed = params.enforceCurrentUrlAllowed
           ? (url: string, operationSignal = signal) =>
               assertBrowserNavigationResultAllowed({
@@ -160,6 +205,14 @@ export async function withRouteTabContext<T>(
               })
           : undefined;
         await assertCurrentUrlAllowed?.(tab.url);
+        await assertRouteCurrentDocumentAllowed({
+          profileCtx,
+          tab,
+          cdpPolicy,
+          signal,
+          assertCurrentUrlAllowed,
+          timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+        });
         if (assertCurrent) {
           await assertCurrent();
         }
@@ -167,10 +220,7 @@ export async function withRouteTabContext<T>(
           profileCtx,
           tab,
           cdpUrl: profileCtx.profile.cdpUrl,
-          cdpPolicy: resolveCdpControlPolicy(
-            profileCtx.profile,
-            params.ctx.state().resolved.ssrfPolicy,
-          ),
+          cdpPolicy,
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
           ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),

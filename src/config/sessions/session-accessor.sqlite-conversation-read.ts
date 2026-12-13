@@ -7,6 +7,7 @@ import {
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
+  isBindableConversationAddress,
   normalizeStoredConversationRef,
   selectUniqueConversationRows,
   type MappedConversationRow,
@@ -65,7 +66,7 @@ export function selectConversationRowsFromDatabase(
     // session's replies go, which is not a claim on the chat.
     query = query
       .where("c.account_id", "=", options.deliveryAddress.accountId)
-      .where("c.delivery_target", "=", options.deliveryAddress.target)
+      .where("c.delivery_target", "in", options.deliveryAddress.targets)
       .where("s.chat_type", "is not", null);
     query = options.deliveryAddress.threadId
       ? query.where("c.thread_id", "=", options.deliveryAddress.threadId)
@@ -125,7 +126,7 @@ export function selectConversationRowsFromDatabase(
       .orderBy("sn.updated_at", "desc"),
   ).rows;
   const mapConversationRow = (row: (typeof rows)[number]): MappedConversationRow | null => {
-    if (row.kind !== "direct" && row.kind !== "group" && row.kind !== "channel") {
+    if (!isBindableConversationAddress(row)) {
       return null;
     }
     const role =

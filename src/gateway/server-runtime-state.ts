@@ -335,6 +335,12 @@ export async function createGatewayHttpTransport(params: {
   const portalService = createGatewayPortalService({
     httpBindHosts,
     httpServers,
+    getGatewayIdentityHeaders: () => {
+      const trustedProxy = params.getResolvedAuth().trustedProxy;
+      return [trustedProxy?.userHeader, ...(trustedProxy?.requiredHeaders ?? [])].filter(
+        (name): name is string => Boolean(name),
+      );
+    },
     ingress: params.cfg.gateway?.portals?.ingress,
     permanent: params.cfg.gateway?.portals?.permanent,
     managedTailscale: Boolean(managedTailscaleMode),

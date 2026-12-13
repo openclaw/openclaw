@@ -1877,6 +1877,7 @@ function validatePayload(
   receipt: Receipt,
   manifest: Manifest,
   witness: SourceWitness,
+  retainedOutputs: Entry[],
 ) {
   const payload = join(root, "payload");
   const present = lstatSync(payload, { throwIfNoEntry: false });
@@ -1887,9 +1888,9 @@ function validatePayload(
   const entries = manifest.artifacts
     ? manifest.entries.filter((entry) => !artifactPath(entry.path))
     : manifest.entries;
-  const expected = new Map(entries.map((entry) => [entry.path, entry]));
+  const expected = new Map([...entries, ...retainedOutputs].map((entry) => [entry.path, entry]));
   if (
-    expected.size !== entries.length ||
+    expected.size !== entries.length + retainedOutputs.length ||
     [...expected.keys()].some((path) => !safeRelative(path))
   ) {
     throw new Error("staging manifest contains duplicate or unsafe paths");
@@ -2265,8 +2266,40 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         });
       }
     }
+    const retainedOutputs: Entry[] = [];
+    const outputFiles: FrozenSource["files"] = [];
+    const outputDirectories: string[] = [];
+    if (
+      receipt.users === "settled" &&
+      lstatSync(join(root, "payload"), { throwIfNoEntry: false })
+    ) {
+      const sealed = new Set(manifest.entries.map((entry) => entry.path));
+      const actual = inventory(join(root, "payload"), new Map(), Boolean(manifest.artifacts));
+      for (const entry of actual) {
+        if (
+          sealed.has(entry.path) ||
+          !entry.path.startsWith("source/") ||
+          entry.path.split("/").some((part) => part.toLowerCase() === ".git")
+        ) {
+          continue;
+        }
+        if (entry.kind === "directory") {
+          outputDirectories.push(entry.path.slice(7));
+        } else if (
+          entry.kind === "file" &&
+          (entry.mode === "100644" || entry.mode === "100755") &&
+          entry.blob
+        ) {
+          outputFiles.push({ path: entry.path.slice(7), mode: entry.mode, blob: entry.blob });
+        } else {
+          continue;
+        }
+        retainedOutputs.push(entry);
+      }
+    }
     const witness = await verifySourceWitness({
-      source: manifest.source,
+      source: { ...manifest.source, files: [...manifest.source.files, ...outputFiles] },
+      directories: outputDirectories,
       witness: selectedWitness!,
       payloadRoot: root,
       signal: options.signal,
@@ -2287,7 +2320,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     options.signal?.throwIfAborted();
     // Both asynchronous readers have settled. Recheck all remaining bytes and
     // authority immediately before recording disposal and removing this payload.
-    validatePayload(root, receipt, manifest, witness.witness);
+    validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
     if (manifest.artifacts) {
       verifyPreservedCrabboxArtifacts(
         source,

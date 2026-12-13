@@ -85,6 +85,11 @@ export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined
         `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
       ),
   });
+  // That work (a subagent completion wake) can reopen session MCP clients after its run
+  // retired them; their sockets would keep this one-shot process alive.
+  const { peekSessionMcpRuntimeManager } =
+    await import("../agents/agent-bundle-mcp-manager-cleanup.js");
+  await peekSessionMcpRuntimeManager()?.disposeAll();
 }
 
 /** Select one owner before domain admission and retain offline custody through resource settlement. */

@@ -116,6 +116,7 @@ vi.mock("../../agents/auth-profiles.js", () => ({
       .map(([profileId]) => profileId),
   resolveAuthProfileDisplayLabel: ({ profileId }: { profileId: string }) => profileId,
   resolveAuthProfileEligibility: resolveAuthProfileEligibilityMock,
+  isProfileInCooldown: () => false,
 }));
 
 const { buildProbeTargets } = await import("./list.probe.js");
@@ -460,6 +461,12 @@ describe("buildProbeTargets", () => {
         target("anthropic", "claude-sonnet-4-6", "profile", { profileId, label: profileId }),
       ),
     );
+    const named = await plan({
+      cfg: providerConfig(ref),
+      options: { profileIds: [ref], selectedProfileApi: "anthropic-messages" },
+    });
+    expect(named.results).toStrictEqual([]);
+    expect(named.targets.map((entry) => entry.profileId)).toStrictEqual([ref]);
   });
 
   it("probes an environment credential with the configured token auth mode", async () => {

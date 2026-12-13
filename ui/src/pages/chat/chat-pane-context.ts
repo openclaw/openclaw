@@ -17,6 +17,7 @@ import {
   type QuestionPrompt,
 } from "../../app/question-prompt.ts";
 import { loadSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionPlacementPresentation } from "../../components/session-placement-move-dialog.tsx";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
@@ -177,7 +178,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     };
     try {
       if (mode === "reclaim") {
-        const { reclaimChatPanePlacement } = await import("./chat-pane-placement.runtime.ts");
+        const { reclaimChatPanePlacement } = await retryControlUiImport(
+          () => import("./chat-pane-placement.runtime.ts"),
+        );
         return await reclaimChatPanePlacement({
           ...params,
           machineName,
@@ -186,8 +189,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           onReclaimingChange: onPendingChange,
         });
       }
-      const { changeSessionPlacement } =
-        await import("../../components/session-placement.runtime.ts");
+      const { changeSessionPlacement } = await retryControlUiImport(
+        () => import("../../components/session-placement.runtime.ts"),
+      );
       await changeSessionPlacement({
         ...params,
         mode,
@@ -249,9 +253,11 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         snapshot?.approvalQueue.filter((entry) => entry.id !== inlineApproval?.id).length ?? 0,
       onOpenPendingApprovals:
         overlays && visible
-          ? () => {
+          ? (opener: HTMLButtonElement) => {
               if (overlays.snapshot.approvalQueue.length > 0) {
-                window.dispatchEvent(new CustomEvent(SHELL_APPROVALS_OPEN_EVENT));
+                window.dispatchEvent(
+                  new CustomEvent(SHELL_APPROVALS_OPEN_EVENT, { detail: opener }),
+                );
               }
             }
           : undefined,
@@ -390,6 +396,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       // A reconnect can retain the browser client. Keep async ownership tied
       // to the logical connection, not only the transport object identity.
       this.connectionGeneration += 1;
+      if (state.chatInputRecall) {
+        state.chatInputRecall.pending = undefined;
+      }
       this.retireReplyMessages();
       this.retireHeaderSessionMutations();
       invalidateChatAvatarCache(state);
@@ -471,7 +480,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.chatLoading = isChatHistoryLoading(getChatHistoryLoadState(state));
     }
     const resumedHistory =
-      !wasConnected && state.connected ? resumePendingChatHistoryLoad(state) : undefined;
+      !wasConnected && state.connected
+        ? resumePendingChatHistoryLoad(state, !catalogRouteKey)
+        : undefined;
     if (sourceChanged) {
       retireSessionWorkspaceCheckout(state);
     }

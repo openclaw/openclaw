@@ -1,6 +1,8 @@
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe, withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS, DEFAULT_BROWSER_SNAPSHOT_TIMEOUT_MS } from "./constants.js";
+import { withPageDocumentRead } from "./pw-document-policy.js";
 import {
   filterBrowserObservations,
   type BrowserObservationPolicy,
@@ -15,14 +17,16 @@ import { withSnapshotFrameGuard } from "./pw-snapshot-page.js";
 import { awaitActionWithAbort } from "./pw-tools-core.interactions.navigation.js";
 
 /** Returns visible page text without evaluating caller-provided JavaScript. */
-export async function getPageTextViaPlaywright(opts: {
-  cdpUrl: string;
-  cdpPolicy: SsrFPolicy;
-  targetId?: string;
-  selector?: string;
-  maxChars?: number;
-  signal?: AbortSignal;
-}): Promise<{ text: string; truncated: boolean }> {
+export async function getPageTextViaPlaywright(
+  opts: CurrentDocumentPolicy & {
+    cdpUrl: string;
+    cdpPolicy: SsrFPolicy;
+    targetId?: string;
+    selector?: string;
+    maxChars?: number;
+    signal?: AbortSignal;
+  },
+): Promise<{ text: string; truncated: boolean }> {
   const maxChars = Math.min(
     opts.maxChars ?? DEFAULT_AI_SNAPSHOT_MAX_CHARS,
     DEFAULT_AI_SNAPSHOT_MAX_CHARS,
@@ -37,32 +41,37 @@ export async function getPageTextViaPlaywright(opts: {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
     // Locators re-resolve after a navigation, so text read across one belongs to another document.
-    return await withSnapshotFrameGuard({
+    return await withPageDocumentRead(
       page,
-      frame: page.mainFrame(),
-      signal,
-      run: async (assertCurrent) => {
-        let locator = page.locator(opts.selector ?? "body").first();
-        if (!opts.selector) {
-          for (const selector of ["article", "main"]) {
-            const candidate = page.locator(selector).first();
-            const count = await candidate.count();
-            signal.throwIfAborted();
-            if (count) {
-              locator = candidate;
-              break;
-            }
-          }
-        }
-        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
-        const text = await locator.innerText({
-          timeout: Math.max(1, deadline - performance.now()),
+      { ...opts, signal },
+      async () =>
+        await withSnapshotFrameGuard({
+          page,
+          frame: page.mainFrame(),
           signal,
-        });
-        assertCurrent();
-        return text;
-      },
-    });
+          run: async (assertCurrent) => {
+            let locator = page.locator(opts.selector ?? "body").first();
+            if (!opts.selector) {
+              for (const selector of ["article", "main"]) {
+                const candidate = page.locator(selector).first();
+                const count = await candidate.count();
+                signal.throwIfAborted();
+                if (count) {
+                  locator = candidate;
+                  break;
+                }
+              }
+            }
+            // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- This action reads rendered text, not hidden DOM text.
+            const text = await locator.innerText({
+              timeout: Math.max(1, deadline - performance.now()),
+              signal,
+            });
+            assertCurrent();
+            return text;
+          },
+        }),
+    );
   };
   const text = await withTimeout(awaitActionWithAbort(read(), signal), timeout, {
     createError: () => {

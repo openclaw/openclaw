@@ -493,7 +493,15 @@ export function registerBrowserAgentActRoutes(
       return jsonError(res, 400, "url is required");
     }
 
-    return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, resolveTabUrl }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      resolveTabUrl,
+      assertCurrentUrlAllowed,
+    }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         return jsonError(res, 501, EXISTING_SESSION_LIMITS.responseBody);
       }
@@ -506,6 +514,7 @@ export function registerBrowserAgentActRoutes(
         cdpPolicy,
         targetId: tab.targetId,
         signal,
+        assertCurrentUrlAllowed,
         url,
         timeoutMs,
         maxChars,

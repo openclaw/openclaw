@@ -11,6 +11,7 @@ import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import type { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
+import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import { snapshotPreflightSourceManifest } from "../state/openclaw-database-preflight.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertNodeRuntimeUpdateCompatible } from "./auto-update-compatibility.js";
@@ -48,8 +49,9 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
 vi.mock("../infra/update-runner-git-node-preflight.js", () => ({
   prepareGitCandidateNodeRuntime: mocks.nodeRuntime,
 }));
-vi.mock("../state/openclaw-database-preflight.js", () => ({
-  preflightOpenClawDatabaseSchemas: async () => ({ incompatible: [], indeterminate: [] }),
+vi.mock("../state/openclaw-database-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/openclaw-database-preflight.js")>()),
+  preflightOpenClawDatabaseSchemas: vi.fn(async () => ({ incompatible: [], indeterminate: [] })),
 }));
 
 const VERSION = nodeUpdateMetadata.version;
@@ -185,6 +187,16 @@ describe("candidate node runtime and database compatibility", () => {
   });
 
   describe("candidate node database compatibility", () => {
+    it("preserves the inspection reason while refusing an unchecked database", async () => {
+      const reason = "Directory $HOME is writable by group or others and has no sticky bit.";
+      vi.mocked(preflightOpenClawDatabaseSchemas).mockResolvedValueOnce({
+        incompatible: [],
+        indeterminate: [{ kind: "state", path: fixture.statePath, reason }],
+      });
+
+      await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
+    });
+
     it("consolidates committed state and agent WAL rows without changing their live families", async () => {
       const { DatabaseSync } = requireNodeSqlite();
       using state = new DatabaseSync(fixture.statePath);

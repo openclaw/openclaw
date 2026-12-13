@@ -87,6 +87,8 @@ export type BuildTelegramMessageContextParams = {
   allMedia: TelegramMediaRef[];
   replyMedia?: TelegramMediaRef[];
   replyChain?: TelegramReplyChainEntry[];
+  /** Hydrates a buffered reply only after context selection keeps its target. */
+  resolveBufferedReplyMedia?: (message: Message) => Promise<TelegramMediaRef | undefined>;
   promptContext?: TelegramPromptContextEntry[];
   /** Hydrates images the sender posted just before addressing the bot in a mention-gated group. */
   resolveSenderMedia?: () => Promise<

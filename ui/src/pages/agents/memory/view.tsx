@@ -336,6 +336,7 @@ function DreamingDiarySection(props: DreamingProps) {
         <DreamingRead
           on={[props.selectedAgentId, initialLoading()]}
           errorClass="dreams-diary__error"
+          onRetry={props.onRefreshDiary}
           fallback={<DiaryEmpty message={t("dreaming.diary.reloading")} />}
         >
           {(() => {
@@ -651,6 +652,7 @@ function DreamingReview(props: DreamingProps) {
               props.wikiImportInsights === null && props.wikiImportInsightsLoading,
             ]}
             errorClass="dreams-diary__error"
+            onRetry={props.onRefreshImports}
             fallback={<DiaryEmpty message={t("dreaming.wiki.loadingInsights")} />}
           >
             <ImportedInsightsContent owner={props} data={props.readImports()} />
@@ -702,6 +704,7 @@ function DreamingReview(props: DreamingProps) {
           <DreamingRead
             on={[props.selectedAgentId, props.wikiOverview === null && props.wikiOverviewLoading]}
             errorClass="dreams-diary__error"
+            onRetry={props.onRefreshWikiOverview}
             fallback={<DiaryEmpty message={t("dreaming.wiki.loadingWiki")} />}
           >
             <WikiOverviewContent owner={props} data={props.readOverview()} />

@@ -4,7 +4,8 @@ import type {
   FollowupRun,
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
-import type { GetReplyOptions } from "../../get-reply-options.types.js";
+import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -42,12 +43,18 @@ export function bindReplyOperationQueueDisposition(
   };
 }
 
-type QuietGroupRow = { line: string; senderIds: readonly string[] };
+type QuietGroupRow = {
+  line: string;
+  senderIds: readonly string[];
+  editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
+};
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender"
+  "owner" | "key" | "includesSender" | "retainQueuedRows"
 > & {
   own: QuietGroupRow[];
+  ownBlock?: string;
+  active?: { readBody: (entry: HistoryEntry) => string; close: () => void };
   spare: number;
   carried: QuietGroupRow[];
   truncated?: true;
@@ -71,6 +78,11 @@ export type InternalFollowupRun = FollowupRun & {
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   /** Concrete transport destination captured alongside the logical reply target. */
   originatingDeliveryTo?: string;
+  groupParticipation?: {
+    agentName?: string;
+    replyToText?: string;
+    promptComponentByMode?: Record<SourceReplyDeliveryMode, string>;
+  };
   /** Bounded background data expires with this turn; retries attach it only once. */
   ambientOverflowContext?: {
     entries: Array<{ sequence: number; line: string }>;

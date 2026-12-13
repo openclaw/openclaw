@@ -196,13 +196,7 @@ it("refuses the next native process while retaining sandbox stream payload admis
         {
           operatorSource: source(captured.snapshot),
           streamSandbox: makeCronStreamSandboxTarget({
-            operator: {
-              profileId: profile.id,
-              scopes: ["operator.write"],
-              assignedRole: "isolated",
-              githubLogin: null,
-              gatewayAccessGrant: null,
-            },
+            operatorSource: { kind: "gateway", snapshot: captured.snapshot },
           }),
         },
       );

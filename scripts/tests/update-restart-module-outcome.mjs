@@ -342,8 +342,8 @@ async function fixture({
     "../../infra/update-run-limits",
     // Post-update state reads and Doctor facts use their production owners,
     // including schema validation and the failure-fact redaction closure.
-    "../../../packages/terminal-core/src/ansi",
     "../../../packages/terminal-core/src/ansi-sequences",
+    "../../../packages/terminal-core/src/ansi-strip",
     "../../logging/redact-performance",
     "../../logging/redact-prefilter",
     "../../logging/redact-bounded",

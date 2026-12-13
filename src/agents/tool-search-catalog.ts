@@ -102,7 +102,11 @@ function discoveryInputSchema(entry: ToolSearchCatalogDescriptor) {
 }
 
 export function describeToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
-  const { mcp, ...descriptor } = compactToolSearchCatalogEntry(entry, {
+  const {
+    mcp,
+    input: _input,
+    ...descriptor
+  } = compactToolSearchCatalogEntry(entry, {
     fullInstructions: true,
   });
   return {
@@ -441,6 +445,11 @@ function registerToolSearchCatalog(params: {
         metadata.toolExecutionAllow.every((name, index) => name === toolExecutionAllow[index]))) &&
     (getToolSearchCatalogDescriptors(existing.entries) === publication.prepared ||
       sameCatalogDescriptors(existing.entries, entries));
+  const directOnlyToolNames = new Set(
+    [...(directTools ?? []), ...(directClientTools ?? [])].map((tool) => tool.name),
+  );
+  params.catalogRef.directOnlyToolNames = directOnlyToolNames;
+  params.catalogRef.baselineDirectOnlyToolNames = directOnlyToolNames;
   if (existing && sameRunCatalog) {
     existing.entries = entries;
     catalogMetadata.set(existing, { toolExecutionAllow, directTools, directClientTools });
@@ -675,9 +684,13 @@ export function applyToolCatalogCompaction(
   const tools = applyGatewayToolPolicy(params.tools, config, (tool, schemaChanged) =>
     bindHook(tool, schemaChanged || Boolean(getAgentToolAvailabilityBinding(tool))),
   );
-  const hasControlTool = params.enabled && tools.some((tool) => params.isVisibleControlTool(tool));
+  const controlToolNames = new Set(
+    params.enabled
+      ? tools.filter((tool) => params.isVisibleControlTool(tool)).map((tool) => tool.name)
+      : [],
+  );
   const catalogRef = params.catalogRef;
-  if (!hasControlTool || !catalogRef) {
+  if (controlToolNames.size === 0 || !catalogRef) {
     return {
       tools: params.enabled
         ? tools.filter((tool) => !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
@@ -719,6 +732,7 @@ export function applyToolCatalogCompaction(
       const directVisible =
         isDirectVisible(tool) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+          !controlToolNames.has(tool.name) &&
           classifyAgentToolSource(tool).source !== "mcp");
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
@@ -743,10 +757,6 @@ export function applyToolCatalogCompaction(
     toolExecutionAllow: params.toolExecutionAllow,
     directTools,
   });
-  catalogRef.directOnlyToolNames = new Set(
-    visible.filter((tool) => tool.catalogMode === "direct-only").map((tool) => tool.name),
-  );
-  catalogRef.baselineDirectOnlyToolNames = catalogRef.directOnlyToolNames;
   // dispatch_action executes any catalog entry, so it carries every entry's own declaration.
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {

@@ -12,6 +12,7 @@ import type { TelegramPostingRestriction } from "../channels/telegram-posting-re
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   acquireTranscriptLease,
@@ -23,6 +24,7 @@ import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
@@ -43,6 +45,7 @@ import {
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
+import { assertCronScriptToolScopes } from "./script-activation.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
@@ -141,6 +144,7 @@ export function assembleScheduledAdmissionFacts(
     toolsAllow?: readonly string[];
     /** The creator role's sandbox, when the caller read it without the resident profile catalog. */
     creatorRoleSandbox?: "required" | "none";
+    creatorActor?: SessionCreatedActor;
   },
   parentRow: ScheduledAdmissionFacts["parentRow"],
   owner: boolean | undefined,
@@ -165,7 +169,7 @@ export function assembleScheduledAdmissionFacts(
     agentSandboxMode: resolveSandboxConfigForAgent(params.cfg, params.agentId).mode,
     ...((params.creatorRoleSandbox ??
       resolveCreatorSandbox(params.cfg, {
-        actor: cronExecutionActor(params.job),
+        actor: "creatorActor" in params ? params.creatorActor : cronExecutionActor(params.job),
         openclawIdPrincipal: operatorSnapshot?.openclawIdPrincipal,
       })) === "required"
       ? { creatorRoleSandbox: "required" as const }
@@ -279,6 +283,7 @@ export async function admitScheduledOccurrence(
         // Other requesters are admitted now: run settings can predate a slot wait.
         const requesterAdmission =
           !operatorSourceRequester &&
+          !run.operatorAuthority &&
           (requester?.kind === "channel" || requester?.kind === "profile")
             ? await admitScheduledRequesterGrant(
                 await captureRuntimeConfigAsyncReader()(),
@@ -286,6 +291,12 @@ export async function admitScheduledOccurrence(
                 requester,
               )
             : undefined;
+        if (
+          requesterAdmission?.ceiling &&
+          (job.payload.kind === "script" || job.trigger !== undefined)
+        ) {
+          assertCronScriptToolScopes(requesterAdmission.ceiling, run.toolsAllow);
+        }
         const facts = assembleScheduledAdmissionFacts(
           {
             cfg: run.cfg,
@@ -296,6 +307,7 @@ export async function admitScheduledOccurrence(
             agentId: run.agentId,
             runSessionKey: run.runSessionKey,
             toolsAllow: run.toolsAllow,
+            creatorActor: await resolveCronCreatorActor(run.cfg, job, cronExecutionActor(job)),
           },
           parentRow,
           operatorSourceRequester
@@ -303,7 +315,10 @@ export async function admitScheduledOccurrence(
             : requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
-        result = buildScheduledExecutionContext(job, facts);
+        result = buildScheduledExecutionContext(
+          job,
+          run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
+        );
         if (
           result.status === "ready" &&
           (params.trigger === "cron" ||

@@ -3,6 +3,7 @@ import type { Worker } from "node:worker_threads";
 import { listAgentIds, tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   maintenancePrincipal,
   pinPrincipal,
@@ -13,6 +14,8 @@ import {
 import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
+import type { StorageOperations } from "./storage-host.js";
+import { scopeKey } from "./storage-types.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
@@ -49,6 +52,13 @@ export type Opened =
     });
 type Host = Pick<OpenClawPluginApi, "runtime">;
 const NO_GRANTS: ConversationGrants = Object.freeze({});
+type RecallOperation =
+  | "memoryCandidates"
+  | "memoryIndex"
+  | "gateIndex"
+  | "gateCandidates"
+  | "search";
+type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 
 /** Main-thread owner of store resolution (spec §5, §6). Membership comes from
  * the registry's reconciled copy of configuration; physical stores come from
@@ -63,6 +73,7 @@ export class Stores {
   private readonly fenced = new Set<string>();
   private memo?: Membership;
   private grantsMemo?: { revision: string; section: ConversationGrants };
+  private loading?: Promise<RegistrySnapshot>;
   private syncing?: Promise<void>;
   // Revisions config.current() may report until the host publishes our write.
   private readonly lagging = new Set<string>();
@@ -163,13 +174,20 @@ export class Stores {
   /** Load the registry and apply any configuration it has not reconciled.
    * Callers await this before resolving; affected agents wait, then resolve
    * against the new assignment. */
-  async ensure(): Promise<RegistrySnapshot> {
-    this.assertLive(this.epoch);
+  async ensure(signal?: AbortSignal): Promise<RegistrySnapshot> {
+    const epoch = this.epoch;
+    this.assertLive(epoch);
+    signal?.throwIfAborted();
     const firstUse = this.onFirstUse;
     this.onFirstUse = undefined;
     firstUse?.();
     if (!this.registry.current) {
-      await this.registry.load();
+      this.loading ??= this.registry.load().finally(() => {
+        this.loading = undefined;
+      });
+      await racePromiseWithAbortSignal(this.loading, signal, (aborted) => aborted.reason);
+      signal?.throwIfAborted();
+      this.assertLive(epoch);
     }
     if (this.activeChange) {
       return this.registry.current!;
@@ -184,8 +202,19 @@ export class Stores {
     this.syncing ??= this.reconcile(raw, revision).finally(() => {
       this.syncing = undefined;
     });
-    await this.syncing;
+    await racePromiseWithAbortSignal(this.syncing, signal, (aborted) => aborted.reason);
+    this.assertLive(epoch);
     return this.registry.current!;
+  }
+
+  hasCurrentRegistry(): boolean {
+    const snapshot = this.registry.current;
+    return Boolean(
+      snapshot &&
+      !this.activeChange &&
+      !snapshot.pending &&
+      snapshot.reconciled?.revision === storesRevision(readStoresSection(this.hostConfig())),
+    );
   }
   // Settle a crashed change, then adopt external edits (spec §7). The
   // persisted file is the witness: config.current() can lag a write.
@@ -312,12 +341,18 @@ export class Stores {
    * store; inspection reports its state instead (spec §5.1). */
   async open(
     resolvePrincipal: () => Principal,
-    options: { provision: boolean },
+    options: { provision: boolean; cacheOnly?: boolean },
     epoch = this.epoch,
   ): Promise<Opened> {
     // The service incarnation is captured before any await: a reload while
     // this call waits must fail it rather than let it adopt the new epoch.
-    await this.ensure();
+    if (options.cacheOnly) {
+      if (!this.hasCurrentRegistry()) {
+        throw new Error("Knowledge registry requires reconciliation.");
+      }
+    } else {
+      await this.ensure();
+    }
     this.assertLive(epoch);
     const pinned = pinPrincipal(resolvePrincipal),
       agentId = pinned.principal.agentId;
@@ -342,6 +377,7 @@ export class Stores {
     if (
       (state === "unprovisioned" || state === "initializing") &&
       options.provision &&
+      !options.cacheOnly &&
       this.agents().includes(agentId)
     ) {
       snapshot = await this.provision(binding);
@@ -429,6 +465,33 @@ export class Stores {
       },
     };
     return { runtime, access };
+  }
+  async recallRead<Op extends RecallOperation>(
+    vaultId: string,
+    op: Op,
+    caller: VaultAccess,
+    ...input: RecallInput<Op> extends undefined ? [] : [RecallInput<Op>]
+  ) {
+    caller.assertCurrent();
+    const owner = this.openMaintenance(vaultId, caller.scope);
+    return owner.runtime.read(
+      JSON.stringify([scopeKey(caller.scope), op, input]),
+      caller.assertCurrent,
+      (checkWaiters, seal) =>
+        owner.runtime.client.call(
+          op,
+          {
+            ...owner.access,
+            onWorkerCheck: seal,
+            assertCurrent() {
+              checkWaiters();
+              owner.access.assertCurrent();
+            },
+          },
+          ...input,
+        ),
+      caller.signal,
+    );
   }
   // Concurrent first uses of one binding share one provisioning attempt.
   private provision(binding: string): Promise<RegistrySnapshot> {

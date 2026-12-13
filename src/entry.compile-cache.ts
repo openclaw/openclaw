@@ -1,4 +1,4 @@
-import { getCompileCacheDir } from "node:module";
+import module from "node:module";
 import path from "node:path";
 import process from "node:process";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
@@ -56,7 +56,7 @@ export async function respawnWithoutOpenClawCompileCacheIfNeeded(params: {
       return runRespawnedChild(resolveOpenClawCliRespawn({ entryPath: params.currentFile, env }));
     }
   }
-  const compileCacheDir = getCompileCacheDir?.();
+  const compileCacheDir = module.getCompileCacheDir?.();
   const env = params.env ?? process.env;
   const argv = process.argv;
   const platform = process.platform;

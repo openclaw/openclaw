@@ -168,12 +168,12 @@ const systemBusyness = {
 };
 
 const dockedCases = [
-  ...(["right", "bottom"] as const).map((dock) => ({
-    name: `Home ${dock}`,
+  {
+    name: "Home",
     label: "Assistant sidebar",
     tag: "openclaw-assistant-panel-content",
     modulePath: "ui/src/components/assistant-panel-content-solid.tsx",
-    dock,
+    dock: "right" as const,
     frame: (page: Page) => page.locator(".assistant-panel"),
     close: (page: Page) => button(page, "Close assistant sidebar"),
     open: async (page: Page) => {
@@ -181,7 +181,7 @@ const dockedCases = [
     },
     ready: (page: Page) =>
       page.locator("openclaw-assistant-panel .agent-chat__composer-combobox textarea"),
-  })),
+  },
   systemBusyness,
 ];
 
@@ -422,18 +422,13 @@ suite.define(() => {
             const loadingBounds = await frame.boundingBox();
             expect(loadingBounds).not.toBeNull();
             if (testCase.dock) {
-              expect(loadingBounds?.[testCase.dock === "right" ? "width" : "height"]).toBe(
-                testCase.dock === "right" ? 520 : 360,
-              );
+              expect(loadingBounds?.width).toBe(400);
               await expect
                 .poll(async () => {
                   const bounds = await composer.boundingBox();
-                  if (!bounds || !loadingBounds) {
-                    return false;
-                  }
-                  return testCase.dock === "right"
-                    ? bounds.x + bounds.width <= loadingBounds.x + 1
-                    : bounds.y + bounds.height <= loadingBounds.y + 1;
+                  return Boolean(
+                    bounds && loadingBounds && bounds.x + bounds.width <= loadingBounds.x + 1,
+                  );
                 })
                 .toBe(true);
             }

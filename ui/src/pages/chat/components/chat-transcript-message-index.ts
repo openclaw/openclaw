@@ -375,16 +375,17 @@ export function projectTranscriptIndex(
   >,
   readerExpandedWork?: ReadonlySet<string>,
 ): TranscriptIndex {
+  const { currentAgentId, messageReactions, assistantName, agents, userId, userName } = props;
   const cacheKey = [
     sharedExpansion,
     getExpansionStateVersion(sharedExpansion),
     readerExpandedWork,
-    props.assistantName,
-    props.currentAgentId,
-    props.agents,
-    props.userId,
-    props.userName,
-    props.messageReactions,
+    assistantName,
+    currentAgentId,
+    agents,
+    userId,
+    userName,
+    messageReactions,
   ];
   return indexes(chain, cacheKey, (): TranscriptIndex => {
     // This derived view is pane-local; it never publishes automatic expansion.
@@ -431,13 +432,13 @@ export function projectTranscriptIndex(
       }
       // Settled items keep their identity across unrelated live-tail changes.
       // Reactions replace their map; active and continuation rows never enter this memo.
-      const revision = rowRevisions(item, [key, props.messageReactions], () => {
+      const revision = rowRevisions(item, [key, messageReactions], () => {
         const messages = groups.flatMap<unknown>((group) =>
           group.compaction
             ? [group.compaction]
             : group.messages.map(({ message }) => [
                 message && typeof message === "object" ? messageRevision(message) : message,
-                props.messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
+                messageReactions?.get(persistedMessageEntryId(message) ?? "") ?? [],
               ]),
         );
         const content = JSON.stringify(
@@ -490,6 +491,13 @@ export function projectTranscriptIndex(
       const parts = item.kind === "agent-run-frame" ? item.parts : [item];
       const groups = chatItemGroups(item);
       const firstGroup = groups.find((group) => group.role === "assistant") ?? groups[0];
+      const senderLabel = firstGroup
+        ? resolveMessageGroupSenderLabel(
+            firstGroup,
+            { assistantName, agents, userId, userName },
+            currentAgentId,
+          )
+        : "";
       const fragmentKeys = new Map<string, string>();
       if (rendered.length > 1) {
         for (const rowItem of rendered) {
@@ -513,11 +521,6 @@ export function projectTranscriptIndex(
           transcriptMessageKeys.set(part.key, item.key);
         }
         for (const group of chatItemGroups(part)) {
-          const senderLabel = resolveMessageGroupSenderLabel(
-            firstGroup ?? group,
-            props,
-            props.currentAgentId,
-          );
           const rowKey =
             item.kind === "work-group" && expandedToolCards.get(item.key)
               ? item.key + ":" + group.key

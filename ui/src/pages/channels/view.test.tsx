@@ -10,6 +10,7 @@ import { ChannelConfig, ChannelConfigActions } from "./view.config.tsx";
 import { renderChannelDetail } from "./view.detail.tsx";
 import { resolveChannelDisplayState } from "./view.shared.tsx";
 import {
+  channelSnapshot,
   renderChannelView,
   disposeChannelViews,
   createChannelsViewProps,
@@ -21,24 +22,18 @@ function createProps(snapshot: ChannelsProps["channels"]["channelsSnapshot"]): C
   return createChannelsViewProps(snapshot, emptyPairingSnapshot());
 }
 
-function channelSnapshot(
-  channels: ChannelsStatusSnapshot["channels"],
-  overrides: Partial<ChannelsStatusSnapshot> = {},
-): ChannelsStatusSnapshot {
-  return {
-    ts: 1,
-    channelOrder: Object.keys(channels),
-    channelLabels: Object.fromEntries(Object.keys(channels).map((id) => [id, id])),
-    channels,
-    channelAccounts: {},
-    channelDefaultAccountId: {},
-    ...overrides,
-  };
-}
-
 function renderHub(props: ChannelsProps) {
   const container = document.createElement("div");
   renderChannelView(ChannelsView, props, container);
+  return container;
+}
+
+function renderHubWithDetailNavigation(fixture: ChannelsProps) {
+  fixture.onShowDetail = (channel) => {
+    fixture.selectedChannel = channel;
+    renderChannelView(ChannelsView, fixture, container);
+  };
+  const container = renderHub(fixture);
   return container;
 }
 
@@ -100,18 +95,9 @@ describe("channel hub refresh actions", () => {
   });
 
   it("announces a channel status failure as an alert", () => {
-    const props = createProps({
-      ts: Date.now(),
-      channelOrder: [],
-      channelLabels: {},
-      channels: {},
-      channelAccounts: {},
-      channelDefaultAccountId: {},
-    });
+    const props = channelProps({});
     props.channels.channelsError = "Channel status unavailable";
-    const container = document.createElement("div");
-
-    renderChannelView(ChannelsView, props, container);
+    const container = renderHub(props);
 
     expect(
       Array.from(container.querySelectorAll('[role="alert"]'), (alert) => alert.textContent),
@@ -358,13 +344,7 @@ describe("channel status issues", () => {
       },
     ];
     const props = createProps(snapshot);
-    const container = document.createElement("div");
-    props.onShowDetail = (channel) => {
-      props.selectedChannel = channel;
-      renderChannelView(ChannelsView, props, container);
-    };
-
-    renderChannelView(ChannelsView, props, container);
+    const container = renderHubWithDetailNavigation(props);
 
     const discord = findChannelRow(container, "Discord");
     expect(text(discord, ".settings-status")).toBe("Needs attention");
@@ -582,7 +562,9 @@ describe("channel config access", () => {
     expect(inputs.length > 1).toBe(canAdmin);
     expect(inputs.every((input) => !input.disabled)).toBe(true);
     expect(
-      container.textContent?.includes("These settings are managed by Gateway operators."),
+      container.textContent?.includes(
+        "These settings require Gateway admin access. Ask an admin for help.",
+      ),
     ).toBe(!canAdmin);
     const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(save.disabled).toBe(!canAdmin);
@@ -852,12 +834,7 @@ describe("channel detail", () => {
             channelLabels: { [channelId]: "Custom channel" },
           },
         );
-        const container = document.createElement("div");
-        props.onShowDetail = (selected) => {
-          props.selectedChannel = selected;
-          renderChannelView(ChannelsView, props, container);
-        };
-        renderChannelView(ChannelsView, props, container);
+        const container = renderHubWithDetailNavigation(props);
         const trigger = container.querySelector<HTMLButtonElement>(
           configured ? "button.channels-item" : ".channels-item__detail",
         );

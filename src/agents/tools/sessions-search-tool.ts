@@ -4,6 +4,7 @@ import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
 } from "../../config/sessions/session-transcript-search-policy.js";
+import { sessionSearchTiming } from "../../config/sessions/session-transcript-search-timing.js";
 import {
   snippetMatchRanges,
   transcriptSearchPhrases,
@@ -67,6 +68,7 @@ async function measureSessionsSearch<T>(
   run: (gatewayCall: GatewayCaller) => Promise<T>,
 ): Promise<T> {
   const started = performance.now();
+  const timing: NonNullable<ReturnType<typeof sessionSearchTiming.getStore>> = {};
   let searchMs = 0;
   const measuredCall: GatewayCaller = async (request) => {
     const before = performance.now();
@@ -80,7 +82,7 @@ async function measureSessionsSearch<T>(
     }
   };
   try {
-    return await run(measuredCall);
+    return await sessionSearchTiming.run(timing, run, measuredCall);
   } finally {
     const elapsedMs = performance.now() - started;
     if (elapsedMs >= 5_000) {
@@ -88,6 +90,10 @@ async function measureSessionsSearch<T>(
         log.warn("slow sessions search", {
           elapsedMs: Math.round(elapsedMs),
           searchMs: Math.round(searchMs),
+          visibilityMs: Math.round(timing.visibilityMs ?? 0),
+          admissionMs: Math.round(timing.admissionMs ?? 0),
+          workerMs: Math.round(timing.workerMs ?? 0),
+          indexStatusMs: Math.round(timing.indexStatusMs ?? 0),
         });
       } catch {
         // Diagnostics cannot replace the tool result or its original error.

@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isWorkboardReadRefused } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
@@ -15,6 +16,7 @@ import {
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
 type LoadWorkboardParams = WorkboardClientContext & {
+  source?: WorkboardRefreshSource;
   force?: boolean;
   more?: boolean;
   refreshDiagnostics?: boolean;
@@ -40,6 +42,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
+    runtime.refusedClient === params.client ||
     workboardHasActiveWrites(state) ||
     (params.more && !state.nextCursor) ||
     (!params.force && !params.more && (state.loaded || state.loadAttempted))
@@ -60,6 +63,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       : result;
   }
   runtime.loadClient = client;
+  runtime.loadSource = params.source ?? (params.more ? "manual" : "initial");
   state.loadAttempted = true;
   state.loading = true;
   if (!params.preserveError) {
@@ -69,6 +73,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
   state.lastRefreshError = null;
   notifyWorkboard(params.host);
   const loadPromise: Promise<boolean> = Promise.resolve().then(async () => {
+    let method = "workboard.cards.list";
     try {
       if (params.refreshDiagnostics) {
         try {
@@ -129,6 +134,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
         includeId &&
         !cards.some((card) => card.id === includeId)
       ) {
+        method = "workboard.cards.runs";
         const extra = normalizeCardPayload(
           await client.request("workboard.cards.runs", { id: includeId }),
         );
@@ -155,6 +161,7 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       state.nextCursor = normalized.nextCursor;
       state.boards = normalized.boards;
       state.statuses = normalized.statuses;
+      delete runtime.refusedClient;
       const recoveredLoadError = runtime.loadError;
       if (recoveredLoadError !== undefined && state.error === recoveredLoadError) {
         state.error = null;
@@ -168,6 +175,9 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       return true;
     } catch (error) {
       if (runtime.loadPromise === loadPromise) {
+        if (isWorkboardReadRefused(error, method)) {
+          runtime.refusedClient = client;
+        }
         const formattedError = formatError(error);
         if (params.preserveError) {
           state.lastRefreshError = formattedError;
@@ -214,6 +224,7 @@ export async function refreshWorkboard(
   return await loadWorkboard({
     host: params.host,
     client: params.client,
+    source: params.source,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
     includeCardId: params.includeCardId,

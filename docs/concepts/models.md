@@ -124,8 +124,10 @@ Utility tasks request thinking off so their bounded output budgets go to the
 title, observer digest, or summary rather than hidden reasoning. This also
 overrides configured native Ollama `think`/`thinking` and OpenAI-compatible
 `enable_thinking` switches for these requests, without changing ordinary chat
-reasoning, other model parameters, or task timeouts. Providers that require
-reasoning still apply their supported minimum; see
+reasoning, other model parameters, or task timeouts. Reasoning models still get
+a minimal 1,024-token allowance on top of the task budget, within the model's
+output limit, because many local servers ignore the off request or cannot receive
+it. Providers that require reasoning still apply their supported minimum; see
 [Ollama thinking control](/providers/ollama/advanced).
 
 For the typed decision model class, available models, rubrics, and plugin API,
@@ -531,7 +533,7 @@ openclaw models image-fallbacks list|add|remove|clear
 openclaw models auth list|add|login|paste-api-key|paste-token|setup-token|order
 ```
 
-`openclaw models` with no subcommand is a shortcut for `models status`, which also surfaces OAuth expiry for auth-store profiles (warns within 24h by default). Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
+`openclaw models` with no subcommand is a shortcut for `models status`. Automatically renewable OAuth accounts stay healthy despite access-token expiry. A finite refresh grant warns within 24 hours of its end and requires you to sign in again by the displayed date. OAuth accounts without automatic refresh and static tokens still use their access-token expiry. Permanent refresh failures report `refresh_failed` and require you to sign in again. Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
 
 <AccordionGroup>
   <Accordion title="Scanning (OpenRouter free models)">

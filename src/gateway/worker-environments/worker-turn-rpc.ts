@@ -34,6 +34,7 @@ import { createWorkerExecApprovalRpc } from "./worker-exec-approval.js";
 import type { WorkerGatewayToolSink } from "./worker-gateway-tool-contract.js";
 import { createWorkerModelObservationRpc } from "./worker-model-observer.js";
 import { workerSessionToolErrorResult } from "./worker-session-tool-result.js";
+import { createWorkerToolAdmissionRpc } from "./worker-tool-admission.js";
 import { createWorkerComputerRpc } from "./worker-turn-computer-rpc.js";
 import { refreshWorkerGitHubBinding } from "./worker-turn-github-rpc.js";
 import type * as rpc from "./worker-turn-rpc.types.js";
@@ -45,6 +46,10 @@ import {
 
 const processTurnBinding = ({ turnClaim, credentialHash }: WorkerConnectionIdentity) =>
   turnClaim ? { turnClaim, credentialHash } : undefined;
+
+// A worker frame may name only the run that owns its authenticated connection.
+const matchesRequestRun = (identity: WorkerConnectionIdentity, request: { runId: string }) =>
+  request.runId === identity.runId;
 
 const matchesTurnBinding = (
   left: rpc.WorkerProcessTurnBinding,
@@ -432,7 +437,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
       }
       return { ok: false, details: { reason: binding.reason } };
     }
-    if (request.runId !== identity.runId) {
+    if (!matchesRequestRun(identity, request)) {
       return { ok: false, closeReason: "placement-mismatch" };
     }
     return undefined;
@@ -550,7 +555,7 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     request: WorkerInferenceStartParams | WorkerInferenceCancelParams,
     settlement = false,
   ) => {
-    if (request.sessionId !== identity.sessionId || request.runId !== identity.runId) {
+    if (request.sessionId !== identity.sessionId || !matchesRequestRun(identity, request)) {
       return { ok: false, reason: "session-not-attached" } as const;
     }
     return validateAttachedWorkerRequest(identity, request.runEpoch, {
@@ -700,24 +705,22 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
       if (placement === "invalid") {
         return "placement-mismatch" as const;
       }
-      const environmentFailure = validateWorkerConnectionIdentity({
-        store,
-        identity,
-        nowMs: now(),
-      });
-      if (
-        environmentFailure &&
-        !(environmentFailure === "credential-expired" && placement === "durable")
-      ) {
-        return environmentFailure;
-      }
-      return null;
+      const failure = validateWorkerConnectionIdentity({ store, identity, nowMs: now() });
+      return failure && !(failure === "credential-expired" && placement === "durable")
+        ? failure
+        : null;
     },
     commitTranscript,
     pushLiveEvent,
     getToolSurface: (identity: WorkerConnectionIdentity) =>
       withToolSurface(identity, (runtime) => runtime.getSurface(identity)),
     execApproval: createWorkerExecApprovalRpc(options, validateAttachedWorkerRequest),
+    admitTool: createWorkerToolAdmissionRpc(
+      options,
+      (identity, request) =>
+        matchesRequestRun(identity, request) &&
+        validateAttachedWorkerRequest(identity, identity.ownerEpoch, { kind: "session-tool" }).ok,
+    ),
     refreshGitHubBinding,
     invokeGatewayTool,
     cancelGatewayTool: (

@@ -16,6 +16,7 @@ import {
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { copyPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
+import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import {
   buildBundleMcpToolsFromCatalog,
   materializeBundleMcpToolsForRun,
@@ -40,6 +41,7 @@ import {
   expectCompleted,
   expectToolCalls,
   resultDetails,
+  resultText,
 } from "./code-mode.test-support.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
@@ -817,6 +819,39 @@ describe.each(["interactive", "headless"])("Code Mode %s MCP discovery", (mode) 
     expectToolCalls(1, native, ...targets);
     expect(denied.execute).not.toHaveBeenCalled();
   });
+});
+
+it("keeps closed-world MCP discovery clean and marks declarations with other sources", async () => {
+  const ping = { toolName: "ping", closedWorld: true } as const;
+  const home = fixtureCatalog("home", [ping]);
+  const mixed = fixtureCatalog("mixed", [ping, { toolName: "outside" }]);
+  const guide = fixtureCatalog("guide", [ping]);
+  guide.servers.guide!.instructions = "Shared guidance";
+  const targets = [home, mixed, guide].flatMap((catalog) =>
+    buildBundleMcpToolsFromCatalog({ catalog }),
+  );
+  const clean = await harness(targets).run(`
+    const [ping] = await catalog.search("MCP.mixed.ping");
+    await API.list("mcp/home.d.ts");
+    await API.read("mcp/home.d.ts");
+    await MCP.home.$api();
+    await ping.describe();
+    return [ping.description, ping];
+  `);
+  expect(resultDetails(clean)).toMatchObject({
+    status: "completed",
+    value: ["ping", { toolName: "ping" }],
+  });
+  expect(resultText(clean)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
+  for (const code of [
+    'return (await API.read("mcp/mixed.d.ts")).bytes',
+    "return (await MCP.guide.$api()).server.instructions",
+    'return (await catalog.search("MCP.guide.ping"))[0]',
+  ]) {
+    const result = await harness(targets).run(code);
+    expect(resultDetails(result).status).toBe("completed");
+    expect(resultText(result)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+  }
 });
 
 it("bounds MCP discovery and wraps remote metadata before any tool executes", async () => {

@@ -9,10 +9,10 @@ import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
-import { bindGoalContinuationExecution } from "./goal-continuation-return.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
@@ -129,9 +129,9 @@ export async function runAgentTurnWithOutcome(
   runId: string,
   run: () => Promise<AgentTurnExecutionResult>,
 ): Promise<AgentTurnExecutionResult> {
-  bindGoalContinuationExecution(runId, params.sessionKey ?? params.followupRun.run.sessionKey);
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
+  let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
@@ -141,6 +141,7 @@ export async function runAgentTurnWithOutcome(
       eventExecution.assertCurrent?.();
     }
     source.claim();
+    sourceContinuation = prepareSourceReplyContinuation(params, runId);
     const adapter = params.followupRun.controllerInput?.sourceAdapter;
     const result = await withExecRequestTurn(
       {
@@ -196,6 +197,7 @@ export async function runAgentTurnWithOutcome(
         };
       }
     }
+    await sourceContinuation?.settle(result);
     await recordAgentTurnExecutionOutcome(params, result);
     terminalRecorded = true;
     await recordSessionEventTerminalOutcome(eventExecution, runId, result, params.replyOperation);
@@ -213,6 +215,10 @@ export async function runAgentTurnWithOutcome(
     }
     throw error;
   } finally {
-    source.close();
+    try {
+      source.close();
+    } finally {
+      sourceContinuation?.close();
+    }
   }
 }

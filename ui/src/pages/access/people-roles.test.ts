@@ -17,7 +17,9 @@ it("shows config-valid but protocol-invalid roles as unavailable, never as the d
     "Research Team",
     "a".repeat(65),
   ]);
-  expect(options[0]?.description).toContain("1–64 lowercase letters");
+  expect(options[0]?.description).toBe(
+    "You can’t invite someone with this role because of its name. Choose another role, or have this role renamed in the config file to 1–64 characters (a–z, 0–9, hyphens, or underscores), starting with a letter.",
+  );
   expect(
     roleOptions([
       {

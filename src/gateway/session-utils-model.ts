@@ -299,14 +299,13 @@ export function resolveGatewaySessionThinkingProjectionInternal(
   };
 }
 
-/** A session with no selected model has no model-derived thinking or capacity facts. */
-export function resolveGatewaySessionUnconfiguredThinkingProjection(params: {
+export function resolveGatewaySessionUnconfiguredRuntimeProjection(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   entry?: SessionEntry;
   preparedAcpMeta?: SessionEntry["acp"] | null;
-}): ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal> {
+}) {
   const acpMeta = params.preparedAcpMeta ?? undefined;
   const agentRuntime = resolveCurrentSessionAgentRuntimeMetadata({
     cfg: params.cfg,
@@ -316,6 +315,14 @@ export function resolveGatewaySessionUnconfiguredThinkingProjection(params: {
     acpRuntime: acpMeta != null,
     acpBackend: acpMeta?.backend,
   });
+  return { acpMeta, agentRuntime };
+}
+
+/** A session with no selected model has no model-derived thinking or capacity facts. */
+export function resolveGatewaySessionUnconfiguredThinkingProjection(
+  params: Parameters<typeof resolveGatewaySessionUnconfiguredRuntimeProjection>[0],
+): ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal> {
+  const { acpMeta, agentRuntime } = resolveGatewaySessionUnconfiguredRuntimeProjection(params);
   const thinkingLevel = normalizeThinkLevel(params.entry?.thinkingLevel);
   return {
     acpMeta,

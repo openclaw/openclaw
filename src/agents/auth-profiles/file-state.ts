@@ -8,6 +8,8 @@ import {
 } from "../../infra/agent-database-readers.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { observeOwnedDirectory } from "../../infra/owned-directory-observation.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import {
   captureSqliteReadOnlyWorkerScope,
   readOnlyWorkerScope,
@@ -22,6 +24,7 @@ import {
 import { getSpawnBroker, runWithSpawnBroker } from "../../process/spawn-broker/context.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateDirForDatabasePath } from "../../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-maintenance-context.js";
 import type { AuthProfileStoreOwner } from "./types.js";
 
@@ -62,7 +65,23 @@ function retireDirectory(directory: string, state: DirectoryState): void {
   directories.delete(directory);
 }
 
-registerOpenClawStateDatabaseAsyncResource({ close: async () => closeAuthProfileFileState() });
+registerOpenClawStateDatabaseAsyncResource({
+  async close(identity) {
+    const root = identity && resolveOpenClawStateDirForDatabasePath(identity.canonicalPath);
+    if (!root) {
+      gatewayFileChangePublisher = undefined;
+    }
+    for (const [directory, state] of directories) {
+      if (root && !isPathInside(root, directory)) {
+        const physicalDirectory = await resolveIdentityPathViaExistingAncestor(directory);
+        if (!isPathInside(root, physicalDirectory) || directories.get(directory) !== state) {
+          continue;
+        }
+      }
+      retireDirectory(directory, state);
+    }
+  },
+});
 registerAgentDatabaseReaderCloser((candidates, retainedPaths) => {
   for (const [directory, state] of directories) {
     for (const databasePath of state.identities.keys()) {
@@ -372,11 +391,4 @@ export async function refreshAuthProfileFileState(): Promise<void> {
   await Promise.all(
     [...directories].map(([directory, state]) => refreshDirectory(directory, state)),
   );
-}
-
-function closeAuthProfileFileState(): void {
-  gatewayFileChangePublisher = undefined;
-  for (const [directory, state] of directories) {
-    retireDirectory(directory, state);
-  }
 }

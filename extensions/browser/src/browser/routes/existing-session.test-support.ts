@@ -27,6 +27,7 @@ export const existingSessionRouteState = {
 
 export function createExistingSessionAgentSharedModule() {
   return {
+    assertRouteCurrentDocumentAllowed: vi.fn(async () => {}),
     browserNavigationPolicyForProfile: vi.fn((ctx: BrowserRouteContext) =>
       withBrowserNavigationPolicy(ctx.state().resolved.ssrfPolicy),
     ),

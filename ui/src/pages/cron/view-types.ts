@@ -9,6 +9,7 @@ type OptionalViewProp =
   | "ownerOptions"
   | "toggleSavingJobId"
   | "reads"
+  | "statusError"
   | "eventSource"
   | "channelLabels"
   | "channelMeta"

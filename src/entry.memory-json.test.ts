@@ -493,6 +493,7 @@ async function prepareReleasedIndex(
     path.join(runtime, "skills"),
     process.platform === "win32" ? "junction" : "dir",
   );
+  const modelBytes = "GGUFsynthetic";
   const instance = await createOpenClawTestInstance({
     name: "doctor-llama-cpp-upgrade",
     cwd: runtime,
@@ -507,6 +508,11 @@ async function prepareReleasedIndex(
       OPENCLAW_NO_RESPAWN: "1",
       OPENCLAW_SERVICE_REPAIR_POLICY: "external",
       NODE_OPTIONS: `--import=${new URL("offline.mjs", fixture).href}`,
+      OPENCLAW_TEST_RELEASED_MODEL: JSON.stringify({
+        dist: path.join(runtime, "dist"),
+        source: legacy,
+        contents: modelBytes,
+      }),
       npm_config_offline: "true",
       GIT_ALLOW_PROTOCOL: "file",
     },
@@ -535,7 +541,7 @@ async function prepareReleasedIndex(
   } else {
     await fs.symlink(node, old);
   }
-  await fs.writeFile(modelPath, "GGUFsynthetic");
+  await fs.writeFile(modelPath, modelBytes);
   await fs.writeFile(
     preset,
     `version = 1\n\n[${slot}]\nmodel = ${modelPath}\nembedding = true\nctx-size = 2048\nubatch-size = 2048\nparallel = 1\n`,

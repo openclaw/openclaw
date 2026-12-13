@@ -131,6 +131,7 @@ suite.define(() => {
           (await gateway.waitForRequest("skills.status", { after: retryReads })).params,
         ).toEqual({
           agentId,
+          refresh: true,
         });
         expect(await retry.getAttribute("aria-busy")).toBe("true");
         expect(await retry.boundingBox()).toEqual(retryBox);

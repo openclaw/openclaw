@@ -15,6 +15,7 @@ import {
   approveDevicePairing,
   formatDevicePairingForbiddenMessage,
 } from "../../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../../infra/device-pairing-token-utils.js";
 import {
   type RevokeDeviceTokenDenyReason,
   type RotateDeviceTokenDenyReason,
@@ -242,7 +243,7 @@ function createDeviceTokenHandler(operation: "rotate" | "revoke"): GatewayReques
         {
           deviceId,
           role: entry.role,
-          ...(deliversTokenInBand ? { token: entry.token } : {}),
+          ...(deliversTokenInBand ? { token: deviceAuthTokenForWire(entry) } : {}),
           scopes: entry.scopes,
           rotatedAtMs: entry.rotatedAtMs ?? entry.createdAtMs,
           tokenDelivery: deliversTokenInBand ? "in-band" : "withheld-cross-device",

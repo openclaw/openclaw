@@ -13,6 +13,7 @@ import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-se
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
 import {
@@ -81,6 +82,27 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
   return {
     get resources() {
       return resources;
+    },
+    getCurrentUserMessages: () => {
+      const messages = resources.session?.messages;
+      if (!messages || signal.aborted) {
+        return [];
+      }
+      const last = findActiveUserMessageIndex(messages);
+      if (last < 0) {
+        return [];
+      }
+      let first = last;
+      while (first > 0 && messages[first - 1]?.role === "user") {
+        first--;
+      }
+      const inputs = messages.slice(first, last + 1);
+      const committed = resources
+        .getUserTranscriptContexts?.()
+        ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
+      return Array.from(
+        resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
+      );
     },
     reviewTranscript: () => {
       if (!resources.session || signal.aborted) {

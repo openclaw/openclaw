@@ -22,6 +22,62 @@ extension OpenClawChatView {
     }
 }
 
+extension OpenClawChatView {
+    func speechChipIsPreparing(
+        _ speech: OpenClawChatSpeechController,
+        messageID: UUID) -> Bool?
+    {
+        switch speech.phase {
+        case let .preparing(id) where id == messageID:
+            true
+        case let .speaking(id) where id == messageID:
+            false
+        default:
+            nil
+        }
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    func listCellContent(
+        _ cell: ChatAssistantListCell,
+        transcript: ChatTranscriptPresentation,
+        inputs: ChatRowPassInputs) -> some View
+    {
+        if let part = cell.part {
+            self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+        } else {
+            self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    func runPart(
+        _ part: ChatAssistantRunGroup.Part,
+        metadata: [UUID: ChatMessageMetadata],
+        inputs: ChatRowPassInputs,
+        desktopActionGroup: ChatAssistantRunGroup? = nil) -> some View
+    {
+        switch part {
+        case let .row(row):
+            let content = self.transcriptRow(
+                row,
+                metadata: metadata,
+                inputs: inputs,
+                desktopActionGroup: desktopActionGroup)
+            #if os(iOS)
+            content.chatBehaviorProbe(.row(row))
+            #else
+            content.id(row.id).chatBehaviorProbe(.row(row))
+            #endif
+        case let .tool(tool):
+            ChatToolActivityList(items: [ChatToolActivityItem(live: tool)])
+                .padding(.vertical, 4)
+        }
+    }
+}
+
 /// Row inputs read from the view model once per transcript pass, not once per row.
 struct ChatRowPassInputs {
     let contextWindowTokens: Int?
@@ -52,6 +108,15 @@ struct ChatRunStatusContent<Content: View>: View {
 }
 
 #if os(iOS)
+struct ChatTimelineChange: ViewModifier {
+    let viewModel: OpenClawChatViewModel
+    let action: (UInt64, UInt64) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.viewModel.timelineRevision, self.action)
+    }
+}
+
 /// The working line leaves with a fade, as it came in. Only when the claw alone goes: a reply that
 /// replaces live text in the same pass keeps its unanimated swap.
 struct ChatWorkingLineExit: ViewModifier {

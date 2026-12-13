@@ -26,10 +26,9 @@ describe("LaTeX", () => {
   );
 
   it("keeps math source searchable as visible text", () => {
-    const [text] = markdownVisibleTexts(
-      {},
-      "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.",
-    );
+    const {
+      texts: [text],
+    } = markdownVisibleTexts({}, "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.");
 
     expect(text).toContain("Solve x^2 today.");
     expect(text).toMatch(/\\frac\{1\}\{2\}\n+Done\./u);

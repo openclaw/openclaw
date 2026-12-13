@@ -213,7 +213,7 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}cron`);
         await editAutomation(page, job.id);
         await page.locator("#cron-name").fill("Renamed garden summary");
-        const recovery = "Choose an option before saving.";
+        const recovery = "Choose where to send results, or select “Don’t send”.";
         await page
           .locator(".cron-form-status")
           .getByRole("button", { name: `Send results: ${recovery}`, exact: true })

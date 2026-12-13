@@ -565,6 +565,59 @@ describe("oMLX setup through the inference catalog", () => {
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "saves only the selected model's explicit image input (%s) and keeps it on rediscovery",
+    async (customImageInput) => {
+      fixture([...rows, { id: "custom-chat-text", model_type: "llm", max_model_len: 32_768 }]);
+      const ctx = nonInteractiveContext();
+      ctx.opts = { customModelId: "custom-chat", customImageInput };
+      const config = await configureOmlxNonInteractive(ctx);
+      assert(config);
+      const input = customImageInput ? ["text", "image"] : ["text"];
+      expect(config.models?.providers?.omlx?.models).toEqual([
+        { id: "custom-chat", name: "custom-chat", input },
+      ]);
+      const discovered = await discoverOmlxProvider({ ...catalogContext(), config });
+      assert(discovered && "provider" in discovered);
+      expect(discovered.provider.models).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "custom-chat", input }),
+          expect.objectContaining({ id: modelId, input: ["text"] }),
+          expect.objectContaining({ id: "custom-chat-text", input: ["text"] }),
+        ]),
+      );
+      const repeat = nonInteractiveContext(config);
+      repeat.opts.customModelId = "custom-chat";
+      const repeated = await configureOmlxNonInteractive(repeat);
+      expect(repeated?.models?.providers?.omlx?.models).toEqual(
+        config.models?.providers?.omlx?.models,
+      );
+    },
+  );
+
+  it("changes only input on an authored row and preserves other models", async () => {
+    fixture();
+    const ctx = nonInteractiveContext({ models: { mode: "replace" } });
+    ctx.opts = { customModelId: "custom-chat", customImageInput: true };
+    const config = await configureOmlxNonInteractive(ctx);
+    assert(config?.models?.providers?.omlx);
+    const models = config.models.providers.omlx.models;
+    expect(models.find(({ id }) => id === "custom-chat")?.input).toEqual(["text", "image"]);
+    const selected = models.find(({ id }) => id === "custom-chat");
+    assert(selected);
+    selected.name = "My local model";
+    selected.contextWindow = 4096;
+    const reset = nonInteractiveContext(config);
+    reset.opts = { customModelId: "custom-chat", customImageInput: false };
+    const result = await configureOmlxNonInteractive(reset);
+    expect(result?.models?.providers?.omlx?.models).toEqual(
+      models.map((model) =>
+        model.id === "custom-chat" ? Object.assign({}, model, { input: ["text"] }) : model,
+      ),
+    );
+    expect(selected.input).toEqual(["text", "image"]);
+  });
+
   it.each([
     { apiKey: "existing-fixture-key", custom: false, authorization: "Bearer existing-fixture-key" },
     { apiKey: "omlx-local", custom: false, authorization: null },

@@ -7,17 +7,15 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { TypingMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { ReplyRunLifecycleAdmissionBlockedError } from "../../sessions/session-controller.contracts.js";
-import type { ReplyOperation, ReplyTurnKind } from "../../sessions/session-controller.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
 import {
   attachSessionControllerInputOperation,
@@ -28,16 +26,15 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
-import type { ReplyPayload } from "../types.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
 import { buildPreflightCompactionFailureText } from "./agent-runner-failure-reply.js";
 import { resolveQueuedReplyExecutionConfig } from "./agent-runner-utils.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
-import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
   isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
 } from "./goal-continuation.js";
+import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
@@ -52,63 +49,13 @@ import {
   prepareReplyCommandOwnerAuthority,
 } from "./reply-source-admission.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
-import type { createReplyTurnRotationEvidence } from "./reply-turn-rotation.js";
+import type {
+  AdmittedFollowupTurn,
+  PrepareReplyAgentTurnParams,
+  PreparedReplyAgentTurn,
+} from "./reply-turn-admission.types.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
-import type { TypingController } from "./typing.js";
-
-export type FollowupRunnerParams = {
-  resolveGatewayContext?: GatewayContextResolver;
-  opts?: InternalGetReplyOptions;
-  typing: TypingController;
-  typingMode: TypingMode;
-  sessionEntry?: SessionEntry;
-  sessionStore?: Record<string, SessionEntry>;
-  sessionKey?: string;
-  storePath?: string;
-  defaultModel: string;
-  toolProgressDetail?: "explain" | "raw";
-};
-
-type FollowupSessionOwner = {
-  current: () => SessionEntry | undefined;
-  publish(entry: SessionEntry | undefined): void;
-} & ({ kind: "detached" } | { kind: "session"; key: string; storePath?: string });
-
-export type AdmittedFollowupTurn = {
-  readonly runId: string;
-  queued: InternalFollowupRun;
-  operation: ReplyOperation;
-  config: OpenClawConfig;
-  session: FollowupSessionOwner;
-  sessionStore?: Record<string, SessionEntry>;
-  sendPolicy: "allow" | "deny";
-  preflightCompactionApplied: boolean;
-  preflightFailurePayload?: ReplyPayload;
-  preflightError?: Error;
-  releaseSourceAdmission?: () => Promise<void>;
-};
-
-type PrepareReplyAgentTurnParams<TConfigured> = {
-  queued: InternalFollowupRun;
-  defaults: FollowupRunnerParams;
-  kind?: ReplyTurnKind;
-  resetTriggered?: boolean;
-  routeThreadId?: string | number;
-  providedReplyOperation?: ReplyOperation;
-  rotationEvidence?: ReturnType<typeof createReplyTurnRotationEvidence>;
-  claimSource?: () => Promise<SessionControllerMailboxClaim | undefined>;
-  onOperationOwned?: (operation: ReplyOperation) => boolean | void;
-  configure?: (config: OpenClawConfig) => Promise<TConfigured> | TConfigured;
-  signalRunStart?: () => Promise<void>;
-};
-
-type PreparedReplyAgentTurn<TConfigured> =
-  | { kind: "admitted"; configured: TConfigured; turn: AdmittedFollowupTurn }
-  | {
-      kind: "skipped";
-      reason: "active-run" | "aborted" | "lifecycle-invalidated" | "goal-inactive";
-      operation?: ReplyOperation;
-    };
+import { readSourceReplyDeliveryRuntime } from "./source-reply-delivery-runtime.js";
 
 /** Claims and prepares immediate and queued turns through one admission and preflight owner. */
 export function prepareReplyAgentTurn<TConfigured>(
@@ -297,6 +244,24 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       assertAdmissionCurrent();
       run = { ...run, config };
+      if (claimQueuedFirst && run.thinkingCatalog?.length) {
+        const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+          await import("../../agents/prepared-model-catalog.js");
+        const published = getPublishedPreparedModelCatalogOwnerSnapshot({
+          config,
+          agentId: run.agentId,
+          agentDir: run.agentDir,
+        });
+        if (published) {
+          run = {
+            ...run,
+            thinkingCatalog: rebindModelCatalogThinkingPolicies(
+              run.thinkingCatalog,
+              published.readFullModelCatalog?.() ?? published.modelCatalog,
+            ),
+          };
+        }
+      }
       principalAuthority = await prepareReplySystemPrincipalAuthority({
         followupRun: { ...params.queued, run },
         sessionKey: replySessionKey,
@@ -387,7 +352,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         sessionKey: replySessionKey,
         sessionStore: params.defaults.sessionStore,
       });
-      const session: FollowupSessionOwner = {
+      const session: AdmittedFollowupTurn["session"] = {
         ...(replySessionKey
           ? { kind: "session" as const, key: replySessionKey, storePath: params.defaults.storePath }
           : { kind: "detached" as const }),
@@ -482,11 +447,25 @@ export async function prepareReplyAgentTurn<TConfigured>(
       principalAuthority = undefined;
       turn.releaseSourceAdmission = releaseSourceAdmission;
       const preflightEntry = session.current();
+      let participation: Awaited<ReturnType<typeof prepareGroupParticipation>> = undefined;
       try {
         // This same once-only preparation also guards runtime admission below.
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
-        await params.signalRunStart?.();
+        await params.signalRunStart?.(turn);
+        participation = await prepareGroupParticipation({
+          run: turn.queued,
+          operation,
+          sessionKey: replySessionKey,
+          storePath: params.defaults.storePath,
+          sessionEntry: activeEntry,
+        });
+        if (participation?.reply === false) {
+          session.publish(participation.sessionEntry);
+          queuedFollowupAdmitted = false;
+          releaseSourceAdmission = undefined;
+          return { kind: "observed", configured, turn } as const;
+        }
         if (activeEntry) {
           session.publish(activeEntry);
           activeEntry = session.current() ?? activeEntry;
@@ -515,6 +494,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
         }
       }
+      if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {
+        const { participationAssessed, ...context } = turn.queued.currentInboundContext;
+        turn.queued.currentInboundContext = { ...context, ...participationAssessed };
+      }
+      if (participation?.reply && turn.queued.groupParticipation?.promptComponentByMode) {
+        readSourceReplyDeliveryRuntime(turn.queued.run)?.selectPromptComponents(
+          turn.queued.run,
+          turn.queued.groupParticipation.promptComponentByMode,
+        );
+      }
       if (automaticSuccessor) {
         const currentEntry =
           replySessionKey && params.defaults.storePath
@@ -540,6 +529,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
+      }
+      const source = turn.queued.queuedFollowupReplyDisposition;
+      if (source?.kind === "deliver" && source.deliver.onYielded) {
+        turn.queued.queuedFollowupReplyDisposition = { ...source, sendPolicy: turn.sendPolicy };
       }
       // Only a returned turn transfers presentation cleanup to the runner.
       queuedFollowupAdmitted = false;

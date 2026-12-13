@@ -425,6 +425,7 @@ function buildMessageCutSessionEntry(
     cacheRead: undefined,
     cacheWrite: undefined,
     estimatedCostUsd: undefined,
+    promptCacheExpiresAt: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,
     totalTokensVersion: undefined,
@@ -474,11 +475,15 @@ function readMessageCutEditorFields(message: Record<string, unknown> | undefined
     return {};
   }
   const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
-  const editorAttachments = extractEditorAttachments(message.content);
-  const editorMediaRefs = extractEditorMediaRefs(message);
+  const { attachments, incomplete } = extractEditorAttachments(message.content);
+  const media = asRecord(message["__openclaw"])?.media;
+  const editorMediaRefs = extractEditorMediaRefs(media);
   return {
     ...(editorText ? { editorText } : {}),
-    ...(editorAttachments ? { editorAttachments } : {}),
+    ...(attachments.length ? { editorAttachments: attachments } : {}),
+    ...(incomplete || (Array.isArray(media) && media.length > (editorMediaRefs?.length ?? 0))
+      ? { editorAttachmentsIncomplete: true }
+      : {}),
     ...(editorMediaRefs ? { editorMediaRefs } : {}),
   };
 }
@@ -526,30 +531,38 @@ function resolveForkPrefix(
 const EDITOR_ATTACHMENT_LIMIT = 10;
 const EDITOR_ATTACHMENT_MAX_BASE64_CHARS = Math.ceil((5 * 1024 * 1024) / 3) * 4;
 
-function extractEditorAttachments(
-  content: unknown,
-): Array<{ mimeType: string; data: string }> | undefined {
-  if (!Array.isArray(content)) {
-    return undefined;
+function extractEditorAttachments(content: unknown) {
+  const attachments: Array<{ mimeType: string; data: string }> = [];
+  let incomplete = false;
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      const image = asRecord(block);
+      if (image?.type !== "image") {
+        continue;
+      }
+      if (attachments.length === EDITOR_ATTACHMENT_LIMIT) {
+        incomplete = true;
+        break;
+      }
+      if (
+        typeof image.data !== "string" ||
+        image.data.length > EDITOR_ATTACHMENT_MAX_BASE64_CHARS ||
+        !image.data.trim() ||
+        typeof image.mimeType !== "string" ||
+        !image.mimeType.startsWith("image/")
+      ) {
+        incomplete = true;
+        continue;
+      }
+      attachments.push({ mimeType: image.mimeType, data: image.data });
+    }
   }
-  const attachments = content.flatMap((block) => {
-    const record = asRecord(block);
-    return record?.type === "image" &&
-      typeof record.data === "string" &&
-      record.data.trim() &&
-      record.data.length <= EDITOR_ATTACHMENT_MAX_BASE64_CHARS &&
-      typeof record.mimeType === "string" &&
-      record.mimeType.startsWith("image/")
-      ? [{ mimeType: record.mimeType, data: record.data }]
-      : [];
-  });
-  return attachments.length > 0 ? attachments.slice(0, EDITOR_ATTACHMENT_LIMIT) : undefined;
+  return { attachments, incomplete };
 }
 
 function extractEditorMediaRefs(
-  message: Record<string, unknown>,
-): Array<{ path: string; contentType: string }> | undefined {
-  const media = asRecord(message["__openclaw"])?.media;
+  media: unknown,
+): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
@@ -565,8 +578,14 @@ function extractEditorMediaRefs(
           ? mediaUrl
           : "";
     const contentType = record?.contentType;
-    return mediaPath && typeof contentType === "string" && contentType.startsWith("image/")
-      ? [{ path: mediaPath, contentType }]
+    return mediaPath && typeof contentType === "string" && contentType.trim()
+      ? [
+          {
+            path: mediaPath,
+            contentType,
+            ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+          },
+        ]
       : [];
   });
   return refs.length > 0 ? refs : undefined;

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
 import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
@@ -59,6 +60,7 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   await writeFile(file, "The garden club meets on Monday.");
   await utimes(file, 1, 1);
   const text = "The garden club meets on Tuesday.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (text === quote ? quote : undefined);
   const saved = await f.service.remember(
     { attribution: "Owner", excerpt: text, items: [{ kind: "fact", text }] },
     f.tool,
@@ -104,6 +106,7 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(single).not.toContain(workspaceRead);
   expect(await hint(event, "read")).toBe(single);
   const prior = "The garden club meets on Monday.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (prior === quote ? quote : undefined);
   const repeated = await f.service.remember(
     { attribution: "Owner", excerpt: prior, items: [{ kind: "fact", text: prior }] },
     f.tool,
@@ -122,6 +125,25 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();
+  const passage = "Rasa designed the ferry and Ivo built its hull.";
+  f.tool.tool.resolveUserMessageExcerpt = (quote: string) =>
+    quote === passage ? passage : undefined;
+  const batch = await f.service.remember(
+    {
+      attribution: "Owner",
+      excerpt: passage,
+      items: [
+        { kind: "fact", text: "Rasa designed the ferry." },
+        { kind: "fact", text: "Ivo built the ferry hull." },
+      ],
+    },
+    f.tool,
+  );
+  const related = await hint({ ...event, prompt: "Who designed and built the ferry?" });
+  for (const item of batch.items) {
+    expect(related).toContain(item.id);
+  }
+  expect(related?.match(/"includeEvidence":true/g)).toHaveLength(1);
   const later = new Date(Date.now() + 60_000);
   await utimes(file, later, later);
   expect(await hint()).toBeUndefined();
@@ -137,12 +159,12 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       check();
       return operation();
     },
-    client: { call: async () => ({ text: `index of ${vaultId}` }) },
   };
   // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {
     async ensure() {},
     grantFor: () => undefined,
+    recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",
@@ -167,6 +189,39 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
   expect(await readMemoryIndex(stores, ctx, 1)).toBe("index of vault-own");
 });
 
+it("shares a cold registry load without keeping expired prompts or sharing private context", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Private release procedure");
+  const stores = new Stores(f.api, parsePolicy(f.api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const load = stores.registry.load.bind(stores.registry);
+  const release = Promise.withResolvers<void>();
+  const snapshots = vi.spyOn(stores.registry, "load").mockRejectedValueOnce(new Error("busy"));
+  const owner = hookContext(f);
+  const asOf = Date.now();
+  await expect(readMemoryIndex(stores, owner, asOf)).rejects.toThrow("busy");
+  snapshots.mockClear().mockImplementation(async () => {
+    await release.promise;
+    return load();
+  });
+  const controller = new AbortController();
+  const expired = readMemoryIndex(
+    stores,
+    { ...owner, hookInvocation: { signal: controller.signal, assertActive() {} } },
+    asOf,
+  ).catch((error: unknown) => error);
+  const live = readMemoryIndex(stores, owner, asOf);
+  const denied = readMemoryIndex(stores, hookContext(f, { memoryAudience: f.conversation }), asOf);
+  const reason = new Error("prompt expired");
+  controller.abort(reason);
+  const beforeRelease = await Promise.race([expired, setImmediate()]);
+  release.resolve();
+  expect(await live).toContain("Private release procedure");
+  expect(await denied).toBe("");
+  expect(snapshots).toHaveBeenCalledOnce();
+  expect(beforeRelease).toBe(reason);
+});
+
 it("a grant revoked while the store opens never releases the pinned private index", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Private page title");
@@ -182,6 +237,9 @@ it("a grant revoked while the store opens never releases the pinned private inde
   const ctx = hookContext(f, { memoryAudience: f.conversation }),
     asOf = Date.now();
   expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
+  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow("timed out");
   // Revoke exactly while the next index read opens its store.
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
@@ -194,6 +252,7 @@ it("a grant revoked while the store opens never releases the pinned private inde
     return open(...args);
   };
   expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {

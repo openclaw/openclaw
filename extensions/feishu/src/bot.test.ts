@@ -1785,7 +1785,9 @@ describe("handleFeishuMessage command authorization", () => {
         expect(transcribeRequest.ctx).toEqual(
           expect.objectContaining({
             media: [{ path: "/tmp/inbound-voice.ogg", contentType: "audio/ogg", kind: "audio" }],
+            Surface: "feishu",
             ChatType: "direct",
+            SessionKey: inboundContext().SessionKey,
           }),
         );
         expect(transcribeRequest.cfg?.channels?.feishu?.dmPolicy).toBe("open");

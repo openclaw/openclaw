@@ -1,5 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
+import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
@@ -47,6 +49,7 @@ import {
   captureResidentUserProfileAccess,
   prepareUserProfileIdentity,
   projectUserProfileDisplay,
+  readResidentUserProfileId,
   readResidentUserProfileRevision,
 } from "../state/user-profile-list.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
@@ -58,10 +61,7 @@ import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./auth.js";
-import {
-  prepareChannelOperatorAdmin,
-  prepareChannelOperatorAuthority,
-} from "./channel-operator-authority.js";
+import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
@@ -77,6 +77,7 @@ import { OperatorRefusalError } from "./operator-refusal.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
+import { isOperatorScope } from "./operator-scopes.js";
 import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
 import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.types.js";
@@ -91,6 +92,41 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+export function admitSessionPrincipalScope(
+  authority: AdmittedRunOperatorAuthority,
+  required: "operator.sessions.read" | "operator.sessions.write",
+  operation?: "activity-summary",
+): "operator.sessions.write" | undefined {
+  // Without a role, session sharing alone decides access to the owner's recap.
+  if (operation === "activity-summary" && !authority.rolePolicy) {
+    return undefined;
+  }
+  if (operatorScopeSatisfied(required, authority.scopes)) {
+    return required === "operator.sessions.write" &&
+      !operatorScopeSatisfied("operator.write", authority.scopes)
+      ? required
+      : undefined;
+  }
+  if (operation === "activity-summary") {
+    throw new OperatorRefusalError("role-denies");
+  }
+  throw new Error("Session principal has no current run authority.");
+}
+
+/** Only a definite sharing denial settles a recap. Unavailable facts can be retried. */
+export function refuseSessionPrincipalAccess(
+  error: ErrorShape,
+  operation?: "activity-summary",
+): never {
+  if (
+    operation === "activity-summary" &&
+    (error.code === ErrorCodes.FORBIDDEN || error.code === ErrorCodes.INVALID_REQUEST)
+  ) {
+    throw new OperatorRefusalError("invitation-ended");
+  }
+  throw new Error(error.message);
+}
 
 /**
  * Finish start admission against the selected row, using only the frozen requester facts. Work
@@ -157,7 +193,7 @@ type Facts = (
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
   // A session's person with no recorded source: a background turn admits only their role.
-  | { kind: "person"; snapshot: { profileId: string } }
+  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
@@ -665,7 +701,10 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         action: `start a session for agent "${facts.agentId}"`,
       });
     }
-    if (scopes.length === 0) {
+    // A local recap needs the registered owner's identity, never a grant to start a turn.
+    const recapOnly =
+      facts.kind === "person" && facts.operation === "activity-summary" && profile && !role;
+    if (scopes.length === 0 && !recapOnly) {
       throw new OperatorRefusalError("role-denies");
     }
     const originalModels =
@@ -746,55 +785,78 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
-/**
- * A source-less scheduled job's requester grant (configured owner, linked admin, or the profile
- * as a session person); the run takes only this grant. A non-admin profile under named roles also
- * returns its role ceiling. Undefined when a channel requester, or a profile without named roles,
- * is refused. Under named roles a profile refusal throws, so it fails that one occurrence with its
- * text instead of leaving the run uncapped; the next occurrence checks again.
- */
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
   requester:
-    | { kind: "channel"; requester: CronAuthenticatedChannelRequester }
+    | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
     | { kind: "profile"; profileId: string },
 ): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
-  // The human-owner preflight already refused a removed profile or an unready catalog.
   let enforced = false;
   try {
+    let facts: Extract<Facts, { kind: "person" | "recorded" }>;
     if (requester.kind === "channel") {
       const { channel, accountId, senderId } = requester.requester;
       const sender = { channelId: channel, accountId, senderId };
-      const scopes =
-        decideChannelOwnerPrincipal(config, sender)?.scopes ??
-        (await prepareChannelOperatorAdmin(config, sender))?.operatorProfile.scopes;
-      return scopes && { grant: decideTurnGrant(scopes) };
+      const owner = decideChannelOwnerPrincipal(config, sender);
+      if (owner) {
+        return { grant: decideTurnGrant(owner.scopes) };
+      }
+      enforced = true;
+      const profileId =
+        requester.profileId === GATEWAY_OWNER_PROFILE_ID ? undefined : requester.profileId;
+      const original = profileId ? await prepareUserChannelIdentityAuthority(sender) : undefined;
+      if (
+        profileId &&
+        (!original || original.linked.profileId !== readResidentUserProfileId(profileId))
+      ) {
+        throw new OperatorRefusalError("requester-access-ended");
+      }
+      const linked = await prepareChannelOperatorAuthority(
+        config,
+        profileId ? { identity: sender, prepared: original } : sender,
+      );
+      if (linked.state === "unlinked") {
+        return undefined;
+      }
+      if (linked.state === "denied") {
+        throw new OperatorRefusalError(linked.refusal);
+      }
+      facts = { kind: "recorded", snapshot: linked.operatorProfile, agentId };
+    } else {
+      const { profileId } = requester;
+      const subject = operatorRoleSubject(
+        captureResidentUserProfileAccess(profileId).readCurrentFacts(),
+      );
+      enforced = isOperatorRoleEnforcedFor(config, subject);
+      facts = { kind: "person", snapshot: { profileId }, agentId };
     }
-    const { profileId } = requester;
-    const subject = operatorRoleSubject(
-      captureResidentUserProfileAccess(profileId).readCurrentFacts(),
-    );
-    // Accepted edge: without named roles, a profile requester has always been the owner.
-    enforced = isOperatorRoleEnforcedFor(config, subject);
-    if (!enforced) {
-      return { grant: decideTurnGrant(["operator.admin"]) };
-    }
-    const facts = { kind: "person", snapshot: { profileId }, agentId } as const;
     const admitted = decideOperatorAdmission(
       facts,
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
-    const { grant, scopes } = admitted.authority;
+    const { grant, scopes, profileId } = admitted.authority;
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
-    // A non-owner person with no role has no scopes and is refused above, so no policy means owner.
-    if (!policy || grant.owner) {
+    if (grant.owner) {
       return { grant };
     }
-    const role = { sessions: policy.sessions, agents: "*" as const, scopes: policy.scopes };
+    const role = {
+      sessions: policy?.sessions ?? { others: "write" as const },
+      agents: "*" as const,
+      scopes: policy?.scopes ?? scopes.filter(isOperatorScope),
+    };
     return { grant, ceiling: { profileId, scopes, role } };
   } catch (error) {
+    if (requester.kind === "profile") {
+      if (!enforced && error instanceof OperatorRefusalError && error.refusal === "role-denies") {
+        throw new OperatorRefusalError("automation-requester-source-required", {
+          action: "run this automation",
+          cause: error,
+        });
+      }
+      throw error;
+    }
     if (enforced) {
       throw error;
     }

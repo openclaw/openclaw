@@ -90,10 +90,11 @@ export function createSessionCompactionEntry(
   fromHook?: boolean,
   metadata?: CompactionEntry["__openclaw"],
   tokensAfter?: number,
+  id = generateSessionEntryId(),
 ): CompactionEntry {
   return {
     type: "compaction",
-    id: generateSessionEntryId(),
+    id,
     parentId,
     timestamp: new Date().toISOString(),
     summary,
