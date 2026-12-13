@@ -3,7 +3,11 @@ import { BedrockClient, GetInferenceProfileCommand } from "@aws-sdk/client-bedro
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
-import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
+import {
+  createBedrockControlPlaneRequestScope,
+  loadBedrockControlPlaneSdk,
+  runBedrockControlPlaneRequest,
+} from "./control-plane.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -39,6 +43,42 @@ describe("Bedrock control-plane transport", () => {
       response.resolve("too late");
 
       await expect(request).rejects.toMatchObject({ name: "TimeoutError" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases the credential scope only when the last live deadline expires", async () => {
+    vi.useFakeTimers();
+    const holdUntilAborted = (options: { abortSignal?: AbortSignal }) =>
+      new Promise<never>((_resolve, reject) => {
+        options.abortSignal?.addEventListener(
+          "abort",
+          () => reject(options.abortSignal?.reason ?? new Error("aborted")),
+          { once: true },
+        );
+      });
+    try {
+      const scope = createBedrockControlPlaneRequestScope();
+      const foundation = runBedrockControlPlaneRequest({
+        operation: "Bedrock ListFoundationModels",
+        track: scope.track,
+        send: holdUntilAborted,
+      });
+      foundation.catch(() => {});
+      await vi.advanceTimersByTimeAsync(20_000);
+      const profiles = runBedrockControlPlaneRequest({
+        operation: "Bedrock ListInferenceProfiles",
+        track: scope.track,
+        send: holdUntilAborted,
+      });
+      profiles.catch(() => {});
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(foundation).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(scope.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(profiles).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(scope.signal.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -128,6 +168,67 @@ describe("Bedrock control-plane transport", () => {
       const requestsAtAbort = tokenRequests;
       controller.abort(reason);
       await expect(pending).rejects.toBe(reason);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(tokenRequests).toBe(requestsAtAbort);
+    } finally {
+      client.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  });
+
+  it("stops credential retries when the last list request settles canceled", async () => {
+    let tokenRequests = 0;
+    const server = createServer((request) => {
+      if (request.url === "/latest/api/token") {
+        tokenRequests += 1;
+        return;
+      }
+      request.socket.destroy();
+    });
+    const port = await listenOnLoopback(server);
+    for (const name of Object.keys(process.env).filter((key) => key.startsWith("AWS_"))) {
+      vi.stubEnv(name, undefined);
+    }
+    vi.stubEnv("AWS_PROFILE", "proof-profile");
+    vi.stubEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT", `http://127.0.0.1:${port}`);
+    const listDeadline = new AbortController();
+    const reason = new Error("list deadline expired");
+    const sdk = await loadBedrockControlPlaneSdk();
+    const scope = createBedrockControlPlaneRequestScope();
+    const client = sdk.createClient("us-east-1", scope.signal);
+    try {
+      const createCredentialProvider = client.config.credentialDefaultProvider;
+      if (!createCredentialProvider) {
+        throw new Error("control-plane client has no credential default provider");
+      }
+      const pending = createCredentialProvider({ timeout: 60_000, maxRetries: 0 })();
+      const pendingSettled = pending.catch((error: unknown) => error);
+      const listRequest = runBedrockControlPlaneRequest({
+        operation: "Bedrock ListFoundationModels",
+        signal: listDeadline.signal,
+        track: scope.track,
+        send: (options) =>
+          new Promise<never>((_resolve, reject) => {
+            options.abortSignal?.addEventListener(
+              "abort",
+              () => reject(options.abortSignal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          }),
+      });
+      listRequest.catch(() => {});
+      const waitDeadline = Date.now() + 5_000;
+      while (tokenRequests === 0 && Date.now() < waitDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const requestsAtAbort = tokenRequests;
+      listDeadline.abort(reason);
+      await expect(listRequest).rejects.toBe(reason);
+      expect(await pendingSettled).toBe(reason);
+      expect(scope.signal.aborted).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect(tokenRequests).toBe(requestsAtAbort);
     } finally {
