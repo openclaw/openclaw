@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { withPublishedDriverUpdate } from "./lib/upgrade-survivor/published-driver-update.mjs";
+import { runManagedCommand, terminateManagedChild } from "../lib/managed-child-process.mts";
+import {
+  assertPublishedDriverResidentVerification,
+  publishedDriverActivationPath,
+  withPublishedDriverUpdate,
+} from "./lib/upgrade-survivor/published-driver-update.mjs";
 
 const [baseline, archive, expectedCommit] = process.argv.slice(2);
 assert.match(baseline ?? "", /^2026\.\d+\.\d+$/u, "Pass an exact published baseline version");
@@ -12,10 +19,13 @@ const tarball = fs.realpathSync(archive);
 const buildInfo = "dist/build-info.json";
 const build = JSON.parse(execFileSync("tar", ["-xOf", tarball, "package/" + buildInfo]));
 assert.equal(build.commit, expectedCommit, "Candidate archive was built from another commit");
+assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
+assert.ok(build.buildId, "Candidate build identity is empty");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "secrets-backup-upgrade-"));
 const prefix = path.join(root, "prefix");
 const packageRoot = path.join(prefix, "lib/node_modules/openclaw");
-const cli = path.join(packageRoot, "openclaw.mjs");
+let servingPackageRoot = packageRoot;
+let cli = path.join(servingPackageRoot, "openclaw.mjs");
 const ref = (id, provider = "recovery", source = "env") => ({ source, provider, id });
 const selected = ref("RECOVERY_OPENAI_KEY");
 const other = ref("OTHER_OPENAI_KEY");
@@ -62,9 +72,80 @@ const state = (name) => {
 const backups = (config) => [".bak", ".bak.1", ".bak.2", ".bak.3", ".bak.4"].map((s) => config + s);
 const bytes = (files) => files.map((file) => fs.readFileSync(file));
 const run = (bin, args, env) =>
-  execFileSync(bin, args, { cwd: bin === cli ? packageRoot : root, env, stdio: "inherit" });
-const cliJson = (args, env) =>
-  JSON.parse(execFileSync(cli, [...args, "--json"], { cwd: packageRoot, env, encoding: "utf8" }));
+  execFileSync(bin, args, { cwd: bin === cli ? servingPackageRoot : root, env, stdio: "inherit" });
+const commandJson = (args, env) => {
+  const output = execFileSync(cli, args, {
+    cwd: servingPackageRoot,
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  return JSON.parse(output.slice(output.indexOf("{")));
+};
+const cliJson = (args, env) => commandJson([...args, "--json"], env);
+const activateResident = async (env, verify) => {
+  const listener = net.createServer();
+  const listening = once(listener, "listening");
+  listener.listen(0, "127.0.0.1");
+  await listening;
+  const { port } = listener.address();
+  const closed = once(listener, "close");
+  listener.close();
+  await closed;
+  const ready = Promise.withResolvers();
+  let child;
+  let tail = "";
+  const gatewayEnv = {
+    ...env,
+    OPENCLAW_GATEWAY_PORT: String(port),
+    OPENCLAW_GATEWAY_TOKEN: "secrets-backup-upgrade-synthetic-token",
+    OPENCLAW_SKIP_PROVIDERS: "1",
+    OPENCLAW_SKIP_CHANNELS: "1",
+    OPENCLAW_DISABLE_BONJOUR: "1",
+    NO_COLOR: "1",
+  };
+  const gateway = runManagedCommand({
+    bin: cli,
+    args: ["gateway", "run", "--bind", "loopback"],
+    cwd: servingPackageRoot,
+    env: gatewayEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeoutMs: 900_000,
+    requireProcessTreeExit: true,
+    onReady(process) {
+      child = process;
+      const output = (chunk) => {
+        tail = (tail + chunk.toString("utf8")).slice(-8192);
+        if (/\bgateway ready(?:\r?\n|$)/u.test(tail)) {
+          ready.resolve();
+        }
+      };
+      child.stdout.on("data", output);
+      child.stderr.on("data", output);
+    },
+  });
+  void gateway.then(
+    () => ready.reject(new Error("Resident Gateway exited before readiness")),
+    ready.reject,
+  );
+  try {
+    await ready.promise;
+    const url = `ws://127.0.0.1:${port}`;
+    const probe = cliJson(
+      ["gateway", "probe", "--url", url, "--token", gatewayEnv.OPENCLAW_GATEWAY_TOKEN],
+      gatewayEnv,
+    ).targets.find((target) => target.url === url);
+    assert.equal(probe?.connect.ok, true, "Resident Gateway is not reachable");
+    assert.equal(probe.server.version, build.version);
+    assert.equal(probe.server.buildId, build.buildId, "Resident Gateway serves another build");
+    verify(cliJson(["update", "status"], gatewayEnv));
+  } finally {
+    if (child) {
+      terminateManagedChild(child, "SIGTERM");
+    }
+    await gateway;
+  }
+};
 const set = (entries, env) =>
   run(
     cli,
@@ -72,7 +153,7 @@ const set = (entries, env) =>
       "config",
       "set",
       "--batch-json",
-      JSON.stringify(entries.map(([path, value]) => ({ path, value }))),
+      JSON.stringify(entries.map(([keyPath, value]) => ({ path: keyPath, value }))),
     ],
     env,
   );
@@ -124,7 +205,9 @@ try {
     main.env,
   );
   const operatorCopies = [".bak.manual", ".bak.20260808", ".bak.5"].map((s) => main.config + s);
-  for (const file of operatorCopies) fs.copyFileSync(main.config, file);
+  for (const file of operatorCopies) {
+    fs.copyFileSync(main.config, file);
+  }
   for (let generation = 1; generation <= 6; generation++) {
     set(
       [
@@ -180,7 +263,7 @@ try {
   for (let generation = 1; generation <= 5; generation++) {
     set([["gateway.port", 19000 + generation]], execState.env);
   }
-  await withPublishedDriverUpdate({
+  const update = await withPublishedDriverUpdate({
     fromVersion: baseline,
     toVersion: build.version,
     tarball,
@@ -188,10 +271,40 @@ try {
     runtime: root,
     timeoutMs: 900_000,
     extra: ["--no-restart"],
-    run: (args, env) => run(cli, args, env),
+    run: commandJson,
   });
+  const updateRun = update.run ?? update;
+  assert.equal(typeof updateRun.runId, "string", "Updater omitted its run identity");
+  const selectCandidate = (status) => {
+    const recorded = status.lastRun;
+    assert(recorded, "Update omitted its durable run");
+    assert.equal(recorded.runId, updateRun.runId, "Status read a different update run");
+    assert.equal(recorded.phase, "finished");
+    assert.equal(recorded.status, "succeeded");
+    assert.equal(recorded.after?.version, build.version);
+    const selectedRelease = status.packageReleases?.find((release) => release.selected);
+    const activation = publishedDriverActivationPath({
+      updateSteps: update.steps,
+      recordedSteps: recorded.steps,
+      selectedRelease,
+    });
+    if (activation === "resident") {
+      assertPublishedDriverResidentVerification(recorded.verification, build);
+      assert.equal(fs.realpathSync(status.update.root), selectedRelease.path);
+      servingPackageRoot = selectedRelease.path;
+    } else {
+      servingPackageRoot = fs.realpathSync(packageRoot);
+    }
+    cli = path.join(servingPackageRoot, "openclaw.mjs");
+    console.log("Published updater activation:", activation);
+  };
+  if (updateRun.status === "running" && updateRun.phase === "activating") {
+    await activateResident(main.env, selectCandidate);
+  } else {
+    selectCandidate(cliJson(["update", "status"], main.env));
+  }
   assert.deepEqual(
-    json(path.join(packageRoot, buildInfo)),
+    json(path.join(servingPackageRoot, buildInfo)),
     build,
     "Old updater installed another build",
   );
@@ -226,7 +339,9 @@ try {
     );
     unchangedSettings(original, recovered);
     assert.ok(!fs.readFileSync(managed[index], "utf8").includes(oldKey));
-    if (process.platform !== "win32") assert.equal(fs.statSync(managed[index]).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(managed[index]).mode & 0o777, 0o600);
+    }
   }
   assert.deepEqual(bytes(operatorCopies), operatorsBefore, "Apply changed operator-owned copies");
   const afterAudit = audit(main.env);
@@ -276,7 +391,7 @@ try {
     const result = spawnSync(
       cli,
       ["secrets", "apply", "--from", execPlan, "--allow-exec", ...mode],
-      { cwd: packageRoot, env: execState.env, encoding: "utf8" },
+      { cwd: servingPackageRoot, env: execState.env, encoding: "utf8" },
     );
     assert.notEqual(
       result.status,
