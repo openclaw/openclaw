@@ -765,7 +765,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                 defaultAgentId: context.cron.getDefaultAgentId(),
                 job: nextJob,
               });
-              if (definitionPatch.enabled === true && sealed && keepExecutionSource) {
+              if (definitionPatch.enabled === true && sealed && !operatorSourceCaptured) {
                 await assertCronOperatorSourceCanResume({
                   job: lockedJob,
                   context,

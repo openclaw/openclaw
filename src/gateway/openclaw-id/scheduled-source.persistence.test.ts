@@ -742,6 +742,14 @@ it("keeps an unchanged Save bound to the original ordinary pairing", async () =>
           ),
         ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
         expect(await cron.readJob(job.id)).toEqual(saved);
+        await expect(
+          dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch: { enabled: true, description: "Updated description" } },
+            { client: second.client, context, hasCurrentClientAuthority: capture.isCurrent },
+          ),
+        ).rejects.toMatchObject({ details: { code: "automation-edit-sign-in" } });
+        expect(await cron.readJob(job.id)).toEqual(saved);
         await dispatchGatewayRequestInProcess(
           "cron.update",
           { id: job.id, patch: { payload: { kind: "agentTurn", message: "Changed explicitly" } } },

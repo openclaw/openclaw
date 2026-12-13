@@ -37,8 +37,10 @@ approve it again, saving an unchanged automation will not take over its permissi
 From the authorizing account on your current approved device, choose **Edit**,
 review what the automation does, make an intentional change to its instructions,
 script, tools, or execution settings, and save. That change authorizes the revised
-task from this device. Changing only its name or timing is not new authorization.
-If you need exactly the same task, recreate the automation instead.
+task from this device. An ordinary automation’s name is also part of what is
+authorized. Changing only its display label or timing, or renaming a script copy,
+does not authorize it again. If you need exactly the same task, recreate the
+automation instead.
 
 An account listed in `commands.ownerAllowFrom` acts as the shared owner in chat,
 even when linked to a personal profile. It can pause or resume a job without
