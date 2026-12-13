@@ -31,6 +31,7 @@ import {
 import {
   applyHttpOperatorRoleScopeCeiling,
   checkAuthenticatedHttpUserProfile,
+  projectHttpDeviceOperatorAuthFields,
   type AuthenticatedHttpUserProfile,
 } from "./http-auth-user-profile.js";
 import {
@@ -44,7 +45,10 @@ import {
   bindHttpOperatorAccessAuthority,
   sendGatewayHttpAuthFailure,
 } from "./http-operator-access.js";
-import { verifyHttpOperatorDeviceToken } from "./http-operator-device-token.js";
+import {
+  verifyHttpOperatorDeviceToken,
+  type VerifiedHttpOperatorDeviceToken,
+} from "./http-operator-device-token.js";
 import {
   bindHttpResponseAuthority,
   captureHttpRequestAuthority,
@@ -82,6 +86,7 @@ export type AuthorizedGatewayHttpRequest = AuthenticatedHttpUserProfile & {
   user?: string;
   trustDeclaredOperatorScopes: boolean;
   deviceOperatorScopes?: string[];
+  operatorDeviceTokenIdentity?: VerifiedHttpOperatorDeviceToken["identity"];
   revalidate?: () => Promise<void>;
   hasCurrentClientAuthority?: () => boolean;
   controlUiPluginGrants?: ControlUiPluginTabAuthGrant[];
@@ -162,7 +167,7 @@ function resolveControlUiReadOperatorScopes(
 type HttpOperatorCredentialResult = {
   authResult: GatewayAuthResult;
   authGeneration?: string;
-  deviceOperatorScopes?: string[];
+  deviceToken?: VerifiedHttpOperatorDeviceToken;
 };
 
 async function checkHttpOperatorCredentials(
@@ -238,7 +243,7 @@ async function checkHttpOperatorCredentials(
     });
     const authGeneration = resolveSharedGatewaySessionGeneration(auth, params.trustedProxies);
     let resolvedAuthResult = authResult;
-    let deviceScopes: string[] | undefined;
+    let deviceToken: VerifiedHttpOperatorDeviceToken | undefined;
     if (
       !authResult.ok &&
       authResult.reason !== PROXY_ATTRIBUTION_REQUIRED_REASON &&
@@ -261,13 +266,13 @@ async function checkHttpOperatorCredentials(
           retryAfterMs: deviceRateCheck.retryAfterMs,
         };
       } else {
-        const verifiedScopes = await verifyHttpOperatorDeviceToken(
+        const verified = await verifyHttpOperatorDeviceToken(
           token,
           authGeneration,
           params.requiredDeviceScopes,
         );
-        if (verifiedScopes) {
-          deviceScopes = verifiedScopes;
+        if (verified) {
+          deviceToken = verified;
           limiter?.reset(clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
           resolvedAuthResult = { ok: true, method: "device-token" };
         } else {
@@ -279,7 +284,7 @@ async function checkHttpOperatorCredentials(
     return {
       authResult: resolvedAuthResult,
       authGeneration,
-      ...(deviceScopes ? { deviceOperatorScopes: deviceScopes } : {}),
+      ...(deviceToken ? { deviceToken } : {}),
     };
   };
 
@@ -351,7 +356,7 @@ export async function authorizeControlUiReadRequestOrReply(
   const bearer = getBearerToken(params.req);
   const token =
     bearer ?? (params.allowQueryToken ? readControlUiQueryToken(params.req) : undefined);
-  const { authResult, authGeneration, deviceOperatorScopes } = await checkHttpOperatorCredentials(
+  const { authResult, authGeneration, deviceToken } = await checkHttpOperatorCredentials(
     {
       ...params,
       cfg,
@@ -401,7 +406,7 @@ export async function authorizeControlUiReadRequestOrReply(
   const operatorScopes = resolveControlUiReadOperatorScopes(
     params.req,
     authMethod,
-    deviceOperatorScopes,
+    deviceToken?.scopes,
     authenticatedProfile,
   );
   const scopeAuth = authorizeOperatorScopesForMethod(
@@ -421,7 +426,7 @@ export async function authorizeControlUiReadRequestOrReply(
   );
   if (authMethod === "device-token" && token) {
     const verifyCurrentDeviceToken = () =>
-      verifyHttpOperatorDeviceToken(token, authGeneration, deviceOperatorScopes);
+      verifyHttpOperatorDeviceToken(token, authGeneration, deviceToken?.scopes);
     // Profile attribution can yield after the original credential verification.
     if (!(await verifyCurrentDeviceToken()) || !requestAuth.hasCurrentClientAuthority()) {
       if (params.replyOnFailure !== false) {
@@ -433,9 +438,9 @@ export async function authorizeControlUiReadRequestOrReply(
     const assertCurrent = requestAuth.assertCurrent;
     requestAuth.revalidate = async () => {
       assertCurrent();
-      const scopes = await verifyCurrentDeviceToken();
+      const verified = await verifyCurrentDeviceToken();
       assertCurrent();
-      if (!scopes) {
+      if (!verified) {
         sendUnauthorized(params.res);
         throw new GatewayHttpRequestAuthorityError("Unauthorized");
       }
@@ -616,7 +621,7 @@ export async function checkGatewayHttpRequestAuth(
   const cfg = params.cfg ?? getRuntimeConfig();
   const hasCurrentClientAuthority = captureHttpRequestAuthority(params);
   const token = getBearerToken(params.req);
-  const { authResult, deviceOperatorScopes }: HttpOperatorCredentialResult =
+  const { authResult, deviceToken }: HttpOperatorCredentialResult =
     allowDeviceToken || getRemoteControlUiIngressContext(params.req)
       ? await checkHttpOperatorCredentials({ ...params, cfg, token }, authorizeHttpGatewayConnect)
       : {
@@ -665,14 +670,7 @@ export async function checkGatewayHttpRequestAuth(
       // full trusted-operator surface.
       trustDeclaredOperatorScopes:
         authResult.method !== "device-token" && !usesSharedSecretGatewayMethod(authResult.method),
-      ...(deviceOperatorScopes
-        ? {
-            deviceOperatorScopes: applyHttpOperatorRoleScopeCeiling(
-              deviceOperatorScopes,
-              authenticatedProfile,
-            ),
-          }
-        : {}),
+      ...projectHttpDeviceOperatorAuthFields(deviceToken, authenticatedProfile),
       // Shared-secret authority belongs to authentication, independently of profile attribution.
       ...(usesSharedSecretGatewayMethod(authResult.method)
         ? { operatorRoleActor: { kind: "system" as const } }

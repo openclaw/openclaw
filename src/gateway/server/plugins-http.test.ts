@@ -108,6 +108,36 @@ describe("plugin HTTP route runtime scopes", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
+  it.each(["device-token", "token"] as const)(
+    "carries paired-device identity according to %s route auth without changing permissions",
+    async (authMethod) => {
+      const identity = { deviceId: "fixture-device", key: "fixture-key" };
+      const handler = vi.fn(() => {
+        const client = getPluginRuntimeGatewayRequestScope()?.client;
+        expect(client?.connect.scopes).toEqual(["operator.read"]);
+        expect(client?.connect.device).toBeUndefined();
+        expect(client?.isDeviceTokenAuth).toBeUndefined();
+        expect(client?.internal?.operatorDeviceTokenIdentity).toBe(
+          authMethod === "device-token" ? identity : undefined,
+        );
+        return true;
+      });
+      await invoke(
+        { handler },
+        {
+          gatewayAuthSatisfied: true,
+          gatewayRequestAuth: {
+            authMethod,
+            trustDeclaredOperatorScopes: false,
+            operatorDeviceTokenIdentity: identity,
+          },
+          gatewayRequestOperatorScopes: ["operator.read"],
+        },
+      );
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(["plugin", "gateway"] as const)(
     "denies write helpers for read-only %s routes",
     async (auth) => {

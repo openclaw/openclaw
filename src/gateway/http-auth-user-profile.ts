@@ -27,6 +27,7 @@ import {
   usesSharedSecretGatewayMethod,
 } from "./gateway-owner-profile.js";
 import { createAuthenticatedGitHubIdentitySync } from "./github-user-identity.js";
+import type { VerifiedHttpOperatorDeviceToken } from "./http-operator-device-token.js";
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
@@ -415,4 +416,18 @@ export function applyHttpOperatorRoleScopeCeiling(
 ): string[] {
   const allowedScopes = auth?.operatorRolePolicy?.scopes;
   return allowedScopes ? intersectOperatorScopes(scopes, allowedScopes) : scopes;
+}
+
+export function projectHttpDeviceOperatorAuthFields(
+  verified: VerifiedHttpOperatorDeviceToken | undefined,
+  profile: Pick<AuthenticatedHttpUserProfile, "operatorRolePolicy">,
+) {
+  if (!verified) {
+    return {};
+  }
+  const { scopes, identity } = verified;
+  return {
+    deviceOperatorScopes: applyHttpOperatorRoleScopeCeiling(scopes, profile),
+    ...(identity ? { operatorDeviceTokenIdentity: identity } : {}),
+  };
 }

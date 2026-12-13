@@ -86,6 +86,10 @@ it.each(["operator.admin", "operator.read"])(
         handler: async (req, res) => {
           const runtime = getPluginRuntimeGatewayRequestScope();
           const granted = runtime?.client?.connect.scopes ?? [];
+          expect(runtime?.client?.internal?.operatorDeviceTokenIdentity).toMatchObject({
+            deviceId: "browser",
+            key: expect.any(String),
+          });
           if (req.headers["content-type"] === "application/json") {
             const body = readJsonBodyWithLimit(req, { maxBytes: 1024 });
             bodyStarted.resolve();
