@@ -54,12 +54,33 @@ struct ChatInputHistory: Equatable, Sendable {
     /// absent from the transcript (notably local slash commands) remain recallable.
     /// Fresh launches use visible transcript text by contract; without web-style
     /// persistence, generated quote markup cannot be safely reverse-engineered.
-    mutating func seed(transcriptInputs: [String]) {
+    mutating func seed(transcriptInputs: [String], restoringCache: Bool = false) {
         var transcript: [String] = []
         for input in transcriptInputs {
             let text = Self.normalized(input)
             guard !text.isEmpty, transcript.last != text else { continue }
             transcript.append(text)
+        }
+
+        if restoringCache, !self.entries.isEmpty, self.pendingTranscriptEchoes.isEmpty,
+           self.entries.elementsEqual(self.transcriptSnapshot.reversed())
+        {
+            let ordered = Array(transcript.reversed())
+            var start = 0
+            var selected: Int?
+            let containsQueue = self.entries.indices.allSatisfy { index in
+                guard let match = ordered[start...].firstIndex(of: self.entries[index]) else { return false }
+                if index == self.cursor { selected = match }
+                start = match + 1
+                return true
+            }
+            if containsQueue {
+                self.entries = ordered
+                self.cursor = selected
+                self.enforceLimit()
+                self.transcriptSnapshot = transcript
+                return
+            }
         }
 
         let delta = self.hasSeededTranscript
@@ -293,7 +314,7 @@ extension OpenClawChatViewModel {
         }
     }
 
-    func seedInputHistory(from messages: [OpenClawChatMessage]) {
+    func seedInputHistory(from messages: [OpenClawChatMessage], restoringCache: Bool = false) {
         let transcriptInputs = messages.compactMap { message -> String? in
             guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" else {
                 return nil
@@ -305,7 +326,8 @@ extension OpenClawChatViewModel {
             return text
         }
         let key = self.visibleComposerKey
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(transcriptInputs: transcriptInputs)
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
+            transcriptInputs: transcriptInputs, restoringCache: restoringCache)
     }
 
     func noteComposerInputChanged() {

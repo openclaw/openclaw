@@ -86,7 +86,9 @@ extension OpenClawChatViewModel {
         var sessionRoutingContract: String?
     }
 
-    func replaceMessages(_ messages: [OpenClawChatMessage], narrationSettled: Bool = false) {
+    func replaceMessages(
+        _ messages: [OpenClawChatMessage], narrationSettled: Bool = false, restoringCache: Bool = false)
+    {
         // Do not publish a narration mutation for an unchanged history response.
         var narration = self.narration
         let reconciled = narration.reconcile(messages, settled: narrationSettled)
@@ -94,7 +96,7 @@ extension OpenClawChatViewModel {
         guard self.messages != reconciled.messages || reconciled.changed else { return }
         self.retireStreamingSource(for: reconciled.messages)
         self.messages = reconciled.messages
-        self.seedInputHistory(from: reconciled.messages)
+        self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
         self.flushPendingStreamingAssistantDisplay()
         self.markTimelineChanged()
     }
@@ -320,14 +322,32 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session), self.canPaintCachedTranscript else { return }
         var restored = cached
         for pending in self.messages {
-            if let key = pending.idempotencyKey, let index = cached.firstIndex(where: { $0.idempotencyKey == key }) {
-                restored[index] = Self.adoptingCanonicalMessage(cached[index], over: pending)
+            if let key = pending.idempotencyKey,
+               let index = cached.firstIndex(where: { $0.role.lowercased() == "user" && $0.idempotencyKey == key })
+            {
+                restored[index] = Self.cachedMessage(cached[index], pending: pending, visibleID: pending.id)
             } else {
                 restored.append(pending)
             }
         }
-        self.replaceMessages(restored)
+        self.replaceMessages(restored, restoringCache: true)
         self.isShowingCachedTranscript = true
+    }
+
+    static func cachedMessage(
+        _ cached: OpenClawChatMessage, pending: OpenClawChatMessage, visibleID: UUID) -> OpenClawChatMessage
+    {
+        var restored = Self.adoptingCanonicalMessage(cached, over: pending)
+        restored.id = visibleID
+        let photos = pending.content.filter { $0.mediaKind == .image }
+        guard !photos.isEmpty else { return restored }
+        let indices = restored.content.indices.filter { restored.content[$0].mediaKind == .image }
+        for (index, photo) in zip(indices, photos)
+            where OpenClawChatInboundMedia.canonicalSource(restored.content[index].url) == nil
+        {
+            restored.content[index] = photo
+        }
+        return restored
     }
 
     static func transcriptCacheAgentID(sessionKey: String, agentID: String?) -> String? {
