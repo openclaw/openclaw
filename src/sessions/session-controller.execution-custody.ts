@@ -26,9 +26,6 @@ export function createReplyOperationExecutionCustody() {
         }
       };
     },
-    get held(): boolean {
-      return retained > 0;
-    },
     completeWhenReleased(complete: () => void) {
       if (!completed) {
         pending ??= complete;
