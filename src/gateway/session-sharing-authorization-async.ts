@@ -4,7 +4,6 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/sc
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
-import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
 import {
   retainPreparedSessionSharingFacts,
   projectSessionSharingEntry,
@@ -21,7 +20,6 @@ import {
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
-import { resolveMissingOperatorScope } from "../shared/operator-scope-compat.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
 import {
@@ -33,9 +31,15 @@ import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.j
 import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
-import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
+import {
+  admitSessionPrincipalScope,
+  decideOperatorAdmission,
+  prepareOperatorAdmission,
+  refuseSessionPrincipalAccess,
+} from "./operator-admission.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
+import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -77,7 +81,6 @@ import {
   resolveTalkSessionTargetInput,
 } from "./session-sharing-target-input.js";
 import { resolveSessionMutationAuthorization } from "./session-sharing.js";
-import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 
 type SessionPrincipalRunParams = {
@@ -87,6 +90,7 @@ type SessionPrincipalRunParams = {
   sessionKey: string;
   sessionId: string;
   storePath?: string;
+  operation?: "activity-summary";
   /** System turns retain the session's principal, rather than an explicit input sender. */
   sessionPrincipal?: true;
   /** Restart continuations retain a recorded original source when one exists. */
@@ -109,8 +113,9 @@ export async function prepareSessionSystemTurnAuthority(
     "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
     operatorSource?: QueuedOperatorRecoverySource;
+    requiredQueuedStartScope?: "operator.write";
   },
-) {
+): Promise<(RestoredGatewayOperatorAuthority & { assertCurrent?: () => void }) | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(
     {
       agentId: params.agentId,
@@ -128,6 +133,7 @@ export async function prepareSessionSystemTurnAuthority(
     ? await restoreGatewayQueuedOperatorRecovery({
         agentId: params.agentId,
         source: params.operatorSource,
+        requiredQueuedStartScope: params.requiredQueuedStartScope,
         context: params.context,
         assertCurrent: () => params.assertCurrent?.(),
       })
@@ -166,6 +172,7 @@ export async function prepareSessionPrincipalRunAuthority(
 ): Promise<
   RestoredGatewayOperatorAuthority & {
     assertCurrent: () => void;
+    storePath: string;
     participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   }
 > {
@@ -174,6 +181,7 @@ export async function prepareSessionPrincipalRunAuthority(
   let admitted = params.restored;
   let identity: PreparedUserProfileIdentity | undefined;
   let sharing: ReturnType<typeof resolveSessionMutationAuthorization>["authorization"];
+  let storePath: string | undefined;
   const release = () => {
     sharing?.release?.();
     admitted?.release();
@@ -181,7 +189,9 @@ export async function prepareSessionPrincipalRunAuthority(
   };
   try {
     const assertCurrent = () => params.assertCurrent?.();
-    if (!admitted && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+    // Recaps start as the owner, independently of the last recorded sender.
+    const recap = params.operation === "activity-summary";
+    if (!admitted && !recap && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
       const subject = operatorRoleSubject(identity.readCurrentProfile());
       admitted = await restoreSessionOperatorSource({
@@ -197,10 +207,11 @@ export async function prepareSessionPrincipalRunAuthority(
         assertCurrent,
       });
     }
-    const recordedSource = admitted !== undefined;
+    const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
       const facts = {
         kind: "person",
+        operation: params.operation,
         snapshot: { profileId: params.profileId },
         agentId: params.agentId,
       } as const;
@@ -222,9 +233,11 @@ export async function prepareSessionPrincipalRunAuthority(
       throw new Error("Participation source does not match its original target.");
     }
     const requiredScope = ceiling ? "operator.sessions.read" : "operator.sessions.write";
-    if (resolveMissingOperatorScope([requiredScope], scopes) !== null) {
-      throw new Error("Session principal has no current run authority.");
-    }
+    const sessionScope = admitSessionPrincipalScope(
+      admitted.authority,
+      requiredScope,
+      params.operation,
+    );
     // A policy adapter identifies the resolved person without manufacturing a transport grant.
     const client: GatewayClient = {
       connect: {
@@ -253,12 +266,7 @@ export async function prepareSessionPrincipalRunAuthority(
       context: params.context,
       method: "chat.send",
       ...(ceiling ? { participationRequired: true as const } : {}),
-      sessionScope:
-        recordedSource &&
-        !ceiling &&
-        resolveMissingOperatorScope(["operator.write"], scopes) !== null
-          ? "operator.sessions.write"
-          : undefined,
+      sessionScope: bindSessionScope ? sessionScope : undefined,
       requestParams: { agentId: params.agentId, sessionKey: params.sessionKey },
       assertInvocationCurrent: assertPrincipalCurrent,
       assertPrincipalTargetCurrent: (target) => {
@@ -266,7 +274,7 @@ export async function prepareSessionPrincipalRunAuthority(
         if (
           !target ||
           target.agentId !== params.agentId ||
-          target.entry.archivedAt !== undefined ||
+          (target.entry.archivedAt !== undefined && !recap) ||
           (delegatedTarget && !target.entry.delegatedOperatorSource) ||
           (origin &&
             !matchesSessionParticipationSource(
@@ -282,11 +290,12 @@ export async function prepareSessionPrincipalRunAuthority(
         ) {
           throw new Error("Session is unavailable for this principal.");
         }
+        storePath = target.readSource?.path ?? target.storePath;
       },
     });
     sharing = resolved.authorization;
     if (resolved.error) {
-      throw new Error(resolved.error.message);
+      refuseSessionPrincipalAccess(resolved.error, params.operation);
     }
     if (
       !sharing ||
@@ -303,10 +312,17 @@ export async function prepareSessionPrincipalRunAuthority(
       { synchronousCheck: true },
     );
     assertAccessCurrent();
+    if (!storePath) {
+      throw new Error("Session is unavailable for this principal.");
+    }
+    if (recap) {
+      admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
+    }
     return {
       ...admitted,
       release,
       assertCurrent: assertAccessCurrent,
+      storePath,
       participationCeiling: sharing.participationCeiling,
     };
   } catch (error) {
@@ -432,25 +448,10 @@ export async function resolveSessionMutationAuthorizationAsync(
       (!roleProfile || aliases?.has(roleProfile)) &&
       (targets.length === 0 ||
         (resident &&
-          !cfg.session?.store &&
           targets.every(({ sessionKey, agentId }) => {
             const owner = resolveRequestedSessionAgentId(cfg, sessionKey, agentId, "read");
-            if (!owner.ok) {
-              return false;
-            }
-            const { canonicalKey } = resolveSessionStoreIdentity({
-              cfg,
-              sessionKey,
-              agentId: owner.agentId,
-            });
             return (
-              canonicalKey === sessionKey &&
-              collectCanonicalSessionLookupKeys({
-                agentId: owner.agentId,
-                canonicalKey,
-                mainKey: cfg.session?.mainKey,
-                requestedKey: sessionKey,
-              }).length === 1 &&
+              owner.ok &&
               resident.exactSharingTarget(cfg, { key: sessionKey, agentId: owner.agentId }) !==
                 undefined
             );

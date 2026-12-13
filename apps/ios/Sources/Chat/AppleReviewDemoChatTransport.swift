@@ -638,6 +638,9 @@ actor LocalFixtureChatStore {
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia
         }
+        if let tiles = try ResourceTileFixture.history() {
+            historyWireMessages = tiles
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             historyActivity = try JSONDecoder().decode([OpenClawChatHistoryActivity].self, from: Data(
                 #"[{"messageId":"reaction-call","items":[]}]"#.utf8))

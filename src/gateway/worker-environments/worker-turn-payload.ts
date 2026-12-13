@@ -583,6 +583,10 @@ export async function finalizeWorkerTurnResult(
     ...params.modelRef,
     assistant: lastAssistant,
   });
+  const toolResults = workerMessages.filter(
+    (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
+      message.role === "toolResult",
+  );
   const result: EmbeddedAgentRunResult = {
     ...(reply.text || reply.mediaUrl || reply.mediaUrls?.length ? { payloads: [reply] } : {}),
     meta: {
@@ -599,6 +603,14 @@ export async function finalizeWorkerTurnResult(
       finalAssistantVisibleText: rawText === undefined ? undefined : text,
       finalAssistantRawText: rawText,
       terminalReply: preparedReply.terminalReply,
+      ...(toolResults.length
+        ? {
+            toolSummary: {
+              calls: toolResults.length,
+              tools: [...new Set(toolResults.map((message) => message.toolName))],
+            },
+          }
+        : {}),
     },
   };
   assertResultCurrent();

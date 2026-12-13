@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { opendir as fsOpendir, readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import * as os from "node:os";
@@ -18,6 +19,7 @@ import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { openSkillReadRoot, type SkillReadPath } from "../../../skills/runtime/resource-root.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
+import { memoryReadSourceCapture } from "../../knowledge-memory-scribe.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -516,6 +518,10 @@ function createReadToolDefinitionInternal(
             let note: string | undefined;
             let buffer: Buffer;
             let capturedText: ReadTextCapture | undefined;
+            const sourceCapture = memoryReadSourceCapture.getStore();
+            let capture: ((version: string, sha256?: string) => void) | undefined;
+            let version: string | undefined;
+            let sha256: string | undefined;
             try {
               // Share write/edit ordering through capture, retaining only a bounded
               // text snapshot before releasing the path queue for rendering.
@@ -551,6 +557,7 @@ function createReadToolDefinitionInternal(
                     !skillRoot && ops === defaultReadOperations,
                   );
                   assertFileToolNotAborted(signal);
+                  capture = sourceCapture?.forPath(resolved.absolutePath);
                   return {
                     ...resolved,
                     ...(ops === defaultReadOperations
@@ -565,6 +572,7 @@ function createReadToolDefinitionInternal(
                                 ? undefined
                                 : normalizePositiveLimit(limit, DEFAULT_MAX_LINES),
                             maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
+                            verifySource: capture !== undefined,
                           },
                           signal,
                         )
@@ -576,7 +584,7 @@ function createReadToolDefinitionInternal(
                 },
                 signal,
               );
-              ({ absolutePath, note, buffer, text: capturedText } = snapshot);
+              ({ absolutePath, note, buffer, text: capturedText, version, sha256 } = snapshot);
             } catch (error) {
               if (
                 signal?.aborted ||
@@ -711,6 +719,13 @@ function createReadToolDefinitionInternal(
                     outputText += page.text.slice(textDetails.content.length);
                   }
                 }
+              }
+              if (capture && (textDetails || totalFileLines === 0)) {
+                if (!version) {
+                  sha256 = createHash("sha256").update(buffer).digest("hex");
+                  version = sha256;
+                }
+                capture(version, sha256);
               }
               if (textDetails) {
                 // A full-fit selection can still have a continuation and borrow the decoded file.

@@ -96,7 +96,7 @@ const usageMessageFields = [
 ] as const;
 
 /** Read accounting fields from a large record without expanding opaque JSON bodies. */
-export function readLargeUsageCostTranscriptRecord(json: string) {
+export function readLargeUsageCostTranscriptRecord(json: string, includeTools = true) {
   const root = scanJsonObjectFields(json, usageEventFields);
   if (!root.valid || json.includes("\0")) {
     // The lexical scanner has a nesting limit and permits SQLite's trailing NUL.
@@ -125,7 +125,7 @@ export function readLargeUsageCostTranscriptRecord(json: string) {
     projected.details = readFields(scanJsonObjectFields(details.text, ["toolName"]).last);
   }
   const usage = parseUsageCostTranscriptRecord(event, (visit) => {
-    if (content?.kind !== "array") {
+    if (!includeTools || content?.kind !== "array") {
       return;
     }
     scanJsonObjectFields(content.text, [], (text) => {

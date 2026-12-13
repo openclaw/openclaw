@@ -824,7 +824,6 @@ async function performPreparedGatewaySessionReset({
               ...buildResetWorkspaceFields(currentEntry, params, preparedLifecycle),
               ...creationStamp,
               delivery: currentEntry?.delivery,
-              pendingDeliveryNotice: currentEntry?.pendingDeliveryNotice,
               groupId: currentEntry?.groupId,
               subject: currentEntry?.subject,
               groupChannel: currentEntry?.groupChannel,

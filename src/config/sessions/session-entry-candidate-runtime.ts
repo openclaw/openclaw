@@ -9,7 +9,6 @@ import type {
 } from "./session-accessor.types.js";
 import { readSessionEntriesFromStoreInWorker } from "./session-entry-read-runtime.js";
 
-/** Resolve ordered candidates through the session owner without synchronous discovery. */
 export async function resolveSessionEntryCandidateTargetForRuntime(
   scope: SessionEntryCandidateAccessScope,
 ): Promise<ResolvedSessionEntryCandidateTarget | null> {

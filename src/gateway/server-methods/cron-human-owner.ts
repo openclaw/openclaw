@@ -162,16 +162,16 @@ export function assertHumanCronExecutionAccess(
 }
 
 /** Retargeting uses the same agent ceiling and session access as an interactive run. */
-export async function prepareHumanCronTargetAccess(
+export async function assertHumanCronTargetAccess(
   client: GatewayClient | null,
-  getConfig: () => OpenClawConfig,
+  cfg: OpenClawConfig,
   previous: CronJob,
   next: CronStoredJob,
   defaultAgentId?: string,
   newExecution = false,
-): Promise<{ assertCurrent: () => void; release: () => void } | undefined> {
+): Promise<void> {
   if (!isDirectCronOwnerClient(client) || client?.connect?.scopes?.includes("operator.admin")) {
-    return undefined;
+    return;
   }
   if (
     !newExecution &&
@@ -179,9 +179,8 @@ export async function prepareHumanCronTargetAccess(
     previous.sessionKey === next.sessionKey &&
     previous.sessionTarget === next.sessionTarget
   ) {
-    return undefined;
+    return;
   }
-  const cfg = getConfig();
   const agentId = resolveCronJobEffectiveAgentId(next, defaultAgentId);
   const sessionKey =
     next.sessionTarget === "main"
@@ -194,64 +193,46 @@ export async function prepareHumanCronTargetAccess(
     sessionKey,
     ...(newExecution ? [next.sourceConversation?.sessionKey, next.owner?.sessionKey] : []),
   ]);
-  const targets: {
-    key: string;
-    agentId: string;
-    facts: SessionFactsRead<PreparedSessionSourceFacts>;
-  }[] = [];
-  const release = () => {
-    for (const target of targets) {
-      target.facts.release();
-    }
-  };
+  const reads: SessionFactsRead<PreparedSessionSourceFacts>[] = [];
   try {
+    const allowed = authorizeGatewaySessionCreation({ cfg, client, agentId });
+    if (allowed) {
+      throw new TypeError(allowed.message);
+    }
     for (const key of keys) {
       if (!key) {
         continue;
       }
       const targetAgent = parseAgentSessionKey(key)?.agentId ?? agentId;
-      targets.push({
-        key,
+      const facts = await prepareSessionMutationFacts({
+        cfg,
         agentId: targetAgent,
-        facts: await prepareSessionMutationFacts({
-          cfg,
-          agentId: targetAgent,
-          sessionKey: key,
-          allowMissing: true,
-        }),
+        sessionKey: key,
+        allowMissing: true,
       });
+      reads.push(facts);
+      const current = facts.readCurrent(cfg);
+      const projected = prepareProjectedSessionSharing({
+        cfg,
+        client,
+        profiles,
+        isMember: (_target, id) => current.membership.has(id),
+      });
+      const error = authorizePreparedSessionMutation(
+        { cfg, client, agentId: targetAgent, sessionKey: key },
+        current,
+        {
+          policy: projected.policy,
+          aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
+        },
+      );
+      if (error) {
+        throw new TypeError(error.message);
+      }
     }
-    const assertCurrent = () => {
-      const currentConfig = getConfig();
-      const allowed = authorizeGatewaySessionCreation({ cfg: currentConfig, client, agentId });
-      if (allowed) {
-        throw new TypeError(allowed.message);
-      }
-      for (const target of targets) {
-        const current = target.facts.readCurrent(currentConfig);
-        const projected = prepareProjectedSessionSharing({
-          cfg: currentConfig,
-          client,
-          profiles,
-          isMember: (_target, id) => current.membership.has(id),
-        });
-        const error = authorizePreparedSessionMutation(
-          { cfg: currentConfig, client, agentId: target.agentId, sessionKey: target.key },
-          current,
-          {
-            policy: projected.policy,
-            aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
-          },
-        );
-        if (error) {
-          throw new TypeError(error.message);
-        }
-      }
-    };
-    assertCurrent();
-    return { assertCurrent, release };
-  } catch (error) {
-    release();
-    throw error;
+  } finally {
+    for (const facts of reads) {
+      facts.release();
+    }
   }
 }

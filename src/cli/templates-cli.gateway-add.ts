@@ -21,7 +21,6 @@ import { promptYesNo } from "./prompt.js";
 import { emitTemplateFailure } from "./templates-cli-output.js";
 import type { TemplatesAddOptions } from "./templates-cli.js";
 
-/** The running owner reviews and installs the selected source, retaining its consent contract. */
 export async function runTemplatesAddThroughOwner(
   sourcePath: string,
   opts: TemplatesAddOptions,
@@ -41,7 +40,6 @@ export async function runTemplatesAddThroughOwner(
       query: sourcePath,
       limit: 100,
     });
-    // An exact package name wins; `@publisher/slug` also names that publisher's unscoped package.
     const exact = catalog.entries.filter((entry) => entry.packageName === sourcePath);
     const matches =
       exact.length > 0

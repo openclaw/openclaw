@@ -1,10 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  evaluateWorkflow,
+  readWorkflow,
+  requiredWorkflowStep,
+  type WorkflowStep,
+} from "./ci-workflow.test-support.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
 const HELPER = resolve("scripts/docker/shared-image-artifact.sh");
@@ -16,6 +22,7 @@ const ARTIFACT_ID = "789";
 const ARTIFACT_NAME = "docker-e2e-shared-images-release-aabbccddeeff-123456-2";
 const ARTIFACT_RUN_ATTEMPT = "2";
 const ARTIFACT_RUN_ID = "123456";
+const CRON_REQUESTER_IMAGE = `openclaw-cron-requester-browser:${"e".repeat(64)}`;
 const IMAGE_REFS = ["openclaw-docker-e2e-bare:pkg-test", "openclaw-docker-e2e-functional:pkg-test"];
 
 function imageId(ref: string): string {
@@ -24,7 +31,9 @@ function imageId(ref: string): string {
 
 // Docker config IDs are fixture data; the production archive digest stays independently checked.
 const imageIds = Object.fromEntries(
-  IMAGE_REFS.flatMap((ref) => [ref, `mismatch:${ref}`]).map((ref) => [ref, imageId(ref)]),
+  [...IMAGE_REFS, CRON_REQUESTER_IMAGE]
+    .flatMap((ref) => [ref, `mismatch:${ref}`])
+    .map((ref) => [ref, imageId(ref)]),
 );
 
 function runHelper(
@@ -264,6 +273,126 @@ function expectRejectedLoad(
 }
 
 describe("shared Docker image artifacts", () => {
+  it("prevents shared image preparation from writing Actions caches", () => {
+    const job = readWorkflow(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml").jobs
+      .prepare_docker_e2e_image;
+    expect(job["cache-mode"]).toBe("read");
+  });
+
+  it("requires the browser image only for executing cron requester lanes", () => {
+    const steps: WorkflowStep[] = readWorkflow(
+      ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+    ).jobs.prepare_docker_e2e_image.steps;
+    const command = expectDefined(
+      requiredWorkflowStep(steps, "Plan Docker E2E images").run,
+      "image planning command",
+    );
+    for (const [lanes, prepareOnly, expected] of [
+      ["onboard", "false", "0"],
+      ["published-upgrade-survivor", "false", "1"],
+      ["", "false", "1"],
+      ["", "true", "1"],
+    ] as const) {
+      const root = temps.make("openclaw-cron-requester-image-plan-");
+      symlinkSync(resolve("."), join(root, ".release-harness"), "dir");
+      const output = join(root, "output");
+      const result = spawnSync("bash", ["-ec", command], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          LANES: lanes,
+          PREPARE_ONLY: prepareOnly,
+          INCLUDE_RELEASE_PATH_SUITES: "true",
+          INCLUDE_OPENWEBUI: "false",
+          RELEASE_TEST_PROFILE: "full",
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.12.7",
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: "openclaw@2026.12.7",
+          OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: "cron-requester-admission",
+          GITHUB_OUTPUT: output,
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain(`needs_cron_requester_image=${expected}\n`);
+    }
+  });
+
+  it("rejects unsupported cron requester image sources before preparation", () => {
+    const steps: WorkflowStep[] = readWorkflow(
+      ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+    ).jobs.prepare_docker_e2e_image.steps;
+    const refusal = requiredWorkflowStep(steps, "Validate cron requester image source");
+    expect(steps.indexOf(refusal)).toBeLessThan(
+      steps.indexOf(requiredWorkflowStep(steps, "Build full release candidate request")),
+    );
+    for (const [selected, policy, artifact, prepareOnly, rejected] of [
+      ["1", "no-push-artifact", "", false, false],
+      ["1", "existing-only", "", false, true],
+      ["1", "no-push-artifact", "123", false, true],
+      ["1", "no-push-artifact", "", true, true],
+      ["0", "existing-only", "123", true, false],
+    ] as const) {
+      expect(
+        evaluateWorkflow(`\${{ ${refusal.if} }}`, {
+          inputs: {
+            shared_image_policy: policy,
+            shared_image_artifact_id: artifact,
+            prepare_only: prepareOnly,
+          },
+          steps: { plan: { outputs: { needs_cron_requester_image: selected } } },
+        }),
+      ).toBe(rejected);
+    }
+    const result = spawnSync("bash", ["-ec", expectDefined(refusal.run, "refusal command")], {
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("requires a freshly prepared no-push image artifact");
+  });
+
+  it("transports the selected cron requester image through the strict archive owner", () => {
+    const workflow = readFileSync(
+      resolve(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml"),
+      "utf8",
+    );
+    const expectedRefs = [...IMAGE_REFS, CRON_REQUESTER_IMAGE];
+    for (const marker of [
+      "run: &docker_e2e_image_load_run |",
+      "- name: Pack Docker E2E image artifact",
+    ]) {
+      const section = workflow.slice(workflow.indexOf(marker));
+      const arrays = expectDefined(
+        section.match(/ {10}images=\(\)[\s\S]*?(?= {10}OPENCLAW_SHARED_IMAGE_)/)?.[0],
+        "image archive reference array",
+      );
+      const result = spawnSync("bash", ["-ec", `${arrays}\nprintf '%s\\n' "\${images[@]}"`], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          BARE_IMAGE: IMAGE_REFS[0],
+          FUNCTIONAL_IMAGE: IMAGE_REFS[1],
+          CRON_REQUESTER_IMAGE,
+          NEEDS_BARE_IMAGE: "1",
+          NEEDS_FUNCTIONAL_IMAGE: "1",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split("\n")).toEqual(expectedRefs);
+    }
+    const fixture = createFixture();
+    const packed = runHelper(fixture, "pack", fixture.env, expectedRefs);
+    expect(packed.status, packed.stderr).toBe(0);
+    const loaded = runHelper(fixture, "load", expectedArchiveEnv(fixture), expectedRefs);
+    expect(loaded.status, loaded.stderr).toBe(0);
+    expectRejectedLoad(fixture, expectedArchiveEnv(fixture), "image count", IMAGE_REFS);
+    expectRejectedLoad(
+      fixture,
+      expectedArchiveEnv(fixture),
+      "image ref 0",
+      expectedRefs.toReversed(),
+    );
+  });
+
   it.each(["2", "3"])("propagates expiry verification for producer attempt %s", (attempt) => {
     const fixture = createFixture();
     const harnessScripts = join(fixture.root, ".release-harness/scripts/docker");

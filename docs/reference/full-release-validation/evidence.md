@@ -44,6 +44,14 @@ unchanged registry state; final writers retain trust, approval, content, and rea
 checks. Pre-fanout budgeting cannot prevent later job/attempt growth exceeding final
 artifact limits: fail sealing, never truncate evidence.
 
+## Changelog-only reuse
+
+`split-changelog-release-v1` requires a successful direct-root Code parent:
+`.evidenceReuse == null`, `.directRoot == true`, and every child’s
+`sourceParentRunId` must equal the Code parent run ID. A waiver reseal or a parent
+that reused evidence cannot seed this policy. Per-child reuse is exact-target
+only; it does not carry children across Code and Release SHAs.
+
 ## Stable-qualified beta to final
 
 A regular prerelease such as `2026.11.24-beta.2` can supply product evidence for
@@ -151,6 +159,10 @@ workflow changes still use the normal tooling-change process. Keep authorization
 and detailed diagnostics in the release handoff, not the ledger or public docs;
 Q branches in a public repository are public, not private storage. Main contains
 an empty ledger; actual grants belong only on the selected release Q branch.
+For nonpublishing extended-stable plugin npm preflight, a pinned `release-ci/*`
+ref may run at a Q descended from the exact canonical candidate when the only
+tree change from C is a modification to the waiver ledger. This exception does
+not apply to trusted-publisher preflight or npm publication.
 Missing or malformed Q ledgers, failed authentication, and transport errors remain
 blocking. There is no fallback to historical grants from main or another revision.
 
@@ -172,11 +184,14 @@ step narrowing uses authenticated attempt evidence, not a rewritten receipt.
 
 Child receipts record execution at their producer Q, not at the current Q. With
 `reuse_evidence=true`, eligible raw successful or failed child receipts may be
-reused across Q after authenticating the producer and reevaluating the raw results
-under current Q grants. Preserve original producer Q, run/attempt, candidate,
-inputs, artifact digests, and raw conclusions. A prior accepted verdict is not a
-substitute for reevaluation: removing or narrowing a grant can make retained
-failures blocking again.
+reused across Q after authenticating the producer and evaluating the receipt's
+sealed job results under current Q grants. For frozen receipts without step
+metadata, a step-scoped grant can use the recorded attempt to authenticate the
+step for that exact job. Reuse does not reconstruct the rest of the workload.
+The decision uses the accepted selection from the execution plan without
+revalidating its receipt. A prior accepted verdict is not a substitute for
+reevaluation: removing or narrowing a grant can make retained failures blocking
+again.
 
 Accepted receipts return before another unwaived child is dispatched. A waiver
 does not create a receipt or turn an old failed parent green. A new parent must
@@ -264,13 +279,16 @@ It cannot change unwaived coverage. A whole-child grant does not require a recei
    Release Prepare workflow at trusted P with `operation=admit-qualification`.
    Retain the successful admission run ID. The policy transport ref in this
    request is a locator only; do not create it or dispatch validation at it.
-3. Pass both pins to receipt recovery:
+3. Pass the admission run ID to receipt recovery. It reads policy Q from the
+   admission receipt, not from the SHA that ran the Release Prepare workflow.
 
    ```bash
    pnpm frv recover --run <original> --workflow-sha <P> \
-     --policy-sha <policy-Q> --policy-admission-run <admission-run> \
+     --policy-admission-run <admission-run> \
      --request-file <private-request-path>
    ```
+
+   Optionally pass `--policy-sha <policy-Q>` to require an exact match.
 
 Recovery and publisher verification both authenticate the separate admission and
 reevaluate the original raw jobs against exactly that ledger.

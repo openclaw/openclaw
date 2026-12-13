@@ -78,9 +78,7 @@ export function resolveRuntimeWorkerArgv(url: URL, execPath = process.execPath):
 /** Self-hosted embedded entries use the image dispatcher; transferred scripts use Bun's runner. */
 export function resolveRuntimeWorkerEnv(url: URL, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (isEmbeddedStandaloneModule(url.href)) {
-    const embeddedEnv = { ...env };
-    delete embeddedEnv.BUN_BE_BUN;
-    return embeddedEnv;
+    return { ...env, BUN_BE_BUN: "0" };
   }
   return resolveRuntimeScriptEnv(env);
 }

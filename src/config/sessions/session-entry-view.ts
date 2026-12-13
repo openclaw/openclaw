@@ -8,7 +8,6 @@ type EntryView = Partial<Omit<SessionEntry, "lifecycleRevision" | "archivedAt">>
     archivedAt?: number | null;
   };
 
-/** A detached read precondition, not an address or a live transcript writer lease. */
 export function captureSessionEntryView(
   entry: EntryView | undefined,
   fields: readonly (keyof EntryView)[],
@@ -27,7 +26,6 @@ export function captureSessionEntryView(
   });
 }
 
-/** Serialize an exact detached row precondition for a session mutation RPC. */
 export function sessionEntryViewPrecondition(
   entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
 ) {
@@ -37,8 +35,16 @@ export function sessionEntryViewPrecondition(
   };
 }
 
-/** Select a held failure only for the transcript it belongs to. Detached history reads use
- * the event itself as their view token and compare it again before publishing. */
+export function validateSessionPurgePrecondition(request: {
+  expectedSessionId?: string | null;
+  deleteTranscript?: boolean;
+}) {
+  if (!request.expectedSessionId?.trim() || request.deleteTranscript !== undefined) {
+    return "Permanent purge requires an exact expectedSessionId and cannot be combined with deleteTranscript.";
+  }
+  return undefined;
+}
+
 export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(
   event: T | undefined,
   sessionId: string | undefined,

@@ -14,7 +14,10 @@ import { isStrictAffirmativeValue } from "./lib/arg-utils.mts";
 import {
   hashControlUiTranslationText,
   loadControlUiTranslationMemory,
-  materializeControlUiLocaleCatalog,
+  materializePreparedControlUiLocaleCatalog,
+  parseControlUiTranslationMemory,
+  prepareControlUiCatalogSource,
+  type PreparedControlUiCatalogSource,
 } from "./lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES, controlUiLanguageLabel } from "./lib/control-ui-i18n-config.ts";
 import {
@@ -282,14 +285,6 @@ function assertPlaceholderParity(
       .filter(Boolean)
       .join("\n"),
   );
-}
-
-async function loadMeta(filePath: string): Promise<LocaleMeta | null> {
-  if (!existsSync(filePath)) {
-    return null;
-  }
-  const raw = await readFile(filePath, "utf8");
-  return JSON.parse(raw) as LocaleMeta;
 }
 
 function buildSystemPrompt(targetLocale: string): string {
@@ -696,7 +691,6 @@ export async function translateNativeEntries(
     throw new Error("native app translation requires OPENAI_API_KEY or ANTHROPIC_API_KEY");
   }
   const pending = entries.map((entry) => ({
-    cacheKey: cacheKey(entry.id, hashControlUiTranslationText(entry.source), targetLocale),
     key: entry.id,
     text: entry.source,
     textHash: hashControlUiTranslationText(entry.source),
@@ -748,7 +742,7 @@ export function assertNoControlUiFallbacks(
 
 type LocaleCatalog = {
   id: string;
-  sourceFlat: ReadonlyMap<string, string>;
+  source: PreparedControlUiCatalogSource;
   sourceHash: string;
   assetsDir: string;
   sourcePath: string;
@@ -769,14 +763,19 @@ async function syncLocale(
 ) {
   const localeLabel = `${catalog.id}:${formatLocaleLabel(entry.locale, context)}`;
   const localeStartedAt = Date.now();
-  const { sourceFlat, sourceHash, assetsDir } = catalog;
-  const tm = loadControlUiTranslationMemory(tmPath(entry, assetsDir));
-  const existingMap = materializeControlUiLocaleCatalog(sourceFlat, tm);
+  const { source, sourceHash, assetsDir } = catalog;
+  const sourceFlat = source.textByKey;
+  const memoryFile = tmPath(entry, assetsDir);
+  const metaFile = metaPath(entry, assetsDir);
+  const currentTm = existsSync(memoryFile) ? await readFile(memoryFile, "utf8") : "";
+  const tm = parseControlUiTranslationMemory(currentTm);
+  const existingMap = materializePreparedControlUiLocaleCatalog(source, tm);
   const existingFlat = flattenTranslations(existingMap);
   // Placeholder changes invalidate the old translation even when the key stays
   // stable. Treat it as pending so the locale bot can repair source-only PRs.
   const reusableExistingFlat = filterPlaceholderCompatibleTranslations(sourceFlat, existingFlat);
-  const previousMeta = await loadMeta(metaPath(entry, assetsDir));
+  const currentMeta = existsSync(metaFile) ? await readFile(metaFile, "utf8") : null;
+  const previousMeta: LocaleMeta | null = currentMeta === null ? null : JSON.parse(currentMeta);
   const allowTranslate = options.allowTranslate;
   const plan = createControlUiLocaleSyncPlan({
     allowTranslate,
@@ -787,7 +786,7 @@ async function syncLocale(
     sourcePath: catalog.authored ? catalog.sourcePath : `ui/src/i18n/locales/${entry.fileName}`,
     force: options.force,
     refreshKeys: options.refreshKeys,
-    hashText: hashControlUiTranslationText,
+    hashText: source.hashText,
     previousMeta,
     sourceFlat,
     sourceHash,
@@ -872,22 +871,15 @@ async function syncLocale(
   const expectedMeta = artifacts.meta;
   const expectedTm = artifacts.translationMemory;
 
-  const currentMeta = existsSync(metaPath(entry, assetsDir))
-    ? await readFile(metaPath(entry, assetsDir), "utf8")
-    : "";
-  const currentTm = existsSync(tmPath(entry, assetsDir))
-    ? await readFile(tmPath(entry, assetsDir), "utf8")
-    : "";
-
   const changed = currentMeta !== expectedMeta || currentTm !== expectedTm;
 
   if (changed && !options.checkOnly && options.write) {
     await mkdir(assetsDir, { recursive: true });
-    await writeFile(metaPath(entry, assetsDir), expectedMeta, "utf8");
-    if (expectedTm) {
-      await writeFile(tmPath(entry, assetsDir), expectedTm, "utf8");
-    } else if (existsSync(tmPath(entry, assetsDir))) {
-      await writeFile(tmPath(entry, assetsDir), "", "utf8");
+    if (currentMeta !== expectedMeta) {
+      await writeFile(metaFile, expectedMeta, "utf8");
+    }
+    if (currentTm !== expectedTm) {
+      await writeFile(memoryFile, expectedTm, "utf8");
     }
   }
 
@@ -939,14 +931,16 @@ async function main() {
   const catalogs: LocaleCatalog[] = [
     {
       id: "core",
-      sourceFlat: flattenTranslations(loadControlUiSourceCatalog()),
+      source: prepareControlUiCatalogSource(flattenTranslations(loadControlUiSourceCatalog())),
       sourceHash: sha256(await readControlUiSourceCatalog()),
       assetsDir: I18N_ASSETS_DIR,
       sourcePath: "ui/src/i18n/locales/en.ts",
     },
     ...plugins.map((plugin) => ({
       id: plugin.id,
-      sourceFlat: flattenControlUiCatalog(plugin.source, `${plugin.id}:en`),
+      source: prepareControlUiCatalogSource(
+        flattenControlUiCatalog(plugin.source, `${plugin.id}:en`),
+      ),
       sourceHash: sha256(JSON.stringify(plugin.source)),
       sourcePath: `${plugin.browserRoot}/i18n/locales/en.ts`,
       assetsDir: path.join(ROOT, plugin.browserRoot, "i18n/.i18n"),
@@ -955,7 +949,7 @@ async function main() {
     })),
   ];
   for (const key of args.refreshKeys) {
-    if (!catalogs.some((catalog) => catalog.sourceFlat.has(key))) {
+    if (!catalogs.some((catalog) => catalog.source.textByKey.has(key))) {
       throw new Error(`unknown refresh key: ${key}`);
     }
   }
@@ -966,7 +960,9 @@ async function main() {
   );
   const outcomes: SyncOutcome[] = [];
   for (const catalog of catalogs) {
-    const refreshKeys = new Set([...args.refreshKeys].filter((key) => catalog.sourceFlat.has(key)));
+    const refreshKeys = new Set(
+      [...args.refreshKeys].filter((key) => catalog.source.textByKey.has(key)),
+    );
     if (args.refreshKeys.size > 0 && refreshKeys.size === 0) {
       continue;
     }
@@ -991,7 +987,7 @@ async function main() {
     }
     // Only the aggregate run owns translated.json; workers emit disjoint memory patches.
     const result = materializeControlUiPluginTranslations(
-      catalog.sourceFlat,
+      catalog.source,
       catalog.authored,
       new Map(
         entries.map((entry) => [

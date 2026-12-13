@@ -27,7 +27,7 @@ export function isRelativeAssistantMediaReference(url: string): boolean {
   return Boolean(trimmed) && !RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE.test(trimmed);
 }
 
-type InlineMediaMatch = MarkdownImageMatch & { fileLink?: true };
+type InlineMediaMatch = MarkdownImageMatch & { fileLink?: true; keep?: boolean };
 
 type ParsedMediaOutputSegment =
   | {
@@ -295,8 +295,15 @@ function unwrapQuoted(value: string): string | undefined {
   return trimmed.slice(1, -1).trim();
 }
 
-function cleanLineText(text: string): string {
-  return text.replace(/[ \t]{2,}/g, " ").trim();
+function cleanLineText(
+  text: string,
+  verbatim: readonly (readonly [number, number])[] = [],
+): string {
+  return text
+    .replace(/[ \t]{2,}/g, (gap, offset: number) =>
+      verbatim.some(([start, end]) => offset >= start && offset < end) ? gap : " ",
+    )
+    .trim();
 }
 
 const MAX_MARKDOWN_IMAGE_LINE_LENGTH = 20_000;
@@ -389,7 +396,7 @@ export function splitMediaOutput(
   const extractMediaDirectives = options.extractMediaDirectives !== false;
   const mayContainMediaToken = extractMediaDirectives && /media:/i.test(trimmedRaw);
   const mayContainInlineMedia =
-    extractInlineMedia && (trimmedRaw.includes("![") || /file:/i.test(trimmedRaw));
+    extractInlineMedia && (trimmedRaw.includes("![") || /file:|sandbox:\//i.test(trimmedRaw));
   const mayContainAudioTag = trimmedRaw.includes("[[");
   if (!mayContainMediaToken && !mayContainInlineMedia && !mayContainAudioTag) {
     return { text: trimmedRaw };
@@ -433,7 +440,7 @@ export function splitMediaOutput(
     lines.some(
       (line) =>
         line.length <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
-        (line.includes("![") || /file:/i.test(line)),
+        (line.includes("![") || /file:|sandbox:\//i.test(line)),
     )
       ? inlineExtraction.scan(trimmedRaw)
       : [];
@@ -506,6 +513,8 @@ export function splitMediaOutput(
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
       const extractedMedia: MarkdownImageMatch[] = [];
+      const segmentVerbatim: [number, number][] = [];
+      const visibleVerbatim: [number, number][] = [];
       let cursor = 0;
 
       for (const mediaMatch of lineMedia) {
@@ -516,18 +525,20 @@ export function splitMediaOutput(
         const target = normalizeMediaSource(mediaMatch.destination.trim());
         const selectedTarget = markdownImageAllowlist?.get(target);
         if (
-          (mediaMatch.fileLink && isValidMedia(mediaMatch.destination, { allowSpaces: true })) ||
-          selectedTarget ||
-          (!markdownImageAllowlist && hasHttpUrlPrefix(target) && isValidMedia(target))
+          !mediaMatch.keep &&
+          ((mediaMatch.fileLink && isValidMedia(mediaMatch.destination, { allowSpaces: true })) ||
+            selectedTarget ||
+            (!markdownImageAllowlist && hasHttpUrlPrefix(target) && isValidMedia(target)))
         ) {
           extractedMedia.push(mediaMatch);
           const beforeText = preserveTrailingWhitespace
             ? segmentPieces.join("")
-            : cleanLineText(segmentPieces.join(""));
+            : cleanLineText(segmentPieces.join(""), segmentVerbatim);
           if (beforeText.trim()) {
             pushTextSegment(beforeText);
           }
           segmentPieces.length = 0;
+          segmentVerbatim.length = 0;
           const mediaTarget = mediaMatch.fileLink
             ? mediaMatch.destination
             : (selectedTarget ?? target);
@@ -535,6 +546,12 @@ export function splitMediaOutput(
           segments.push({ type: "media", url: mediaTarget });
         } else {
           const original = line.slice(mediaMatch.start, mediaMatch.end);
+          if (mediaMatch.keep) {
+            const segmentStart = segmentPieces.join("").length;
+            const visibleStart = visiblePieces.join("").length;
+            segmentVerbatim.push([segmentStart, segmentStart + original.length]);
+            visibleVerbatim.push([visibleStart, visibleStart + original.length]);
+          }
           segmentPieces.push(original);
           visiblePieces.push(original);
         }
@@ -551,14 +568,14 @@ export function splitMediaOutput(
         visiblePieces.push(after);
         const trailingText = preserveTrailingWhitespace
           ? segmentPieces.join("")
-          : cleanLineText(segmentPieces.join(""));
+          : cleanLineText(segmentPieces.join(""), segmentVerbatim);
         if (trailingText.trim()) {
           pushTextSegment(trailingText);
         }
         // Prepared projection cleans only gaps attached to removed attachments, preserving all other source.
         const cleanedLine = preserveTrailingWhitespace
           ? removeMarkdownImageSpans(line, extractedMedia)
-          : cleanLineText(visiblePieces.join(""));
+          : cleanLineText(visiblePieces.join(""), visibleVerbatim);
         if (preserveTrailingWhitespace || cleanedLine) {
           keepLine(cleanedLine);
         }

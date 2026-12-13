@@ -17,7 +17,6 @@ export function resolvePluginConfigEnablement(params: {
   if (!manifest?.configSchema) {
     return { mode: "ready" };
   }
-  // Settings live under the canonical lowercase policy key, not the manifest spelling.
   const settings = normalizePluginsConfig(params.config.plugins).entries[
     normalizePluginId(params.pluginId)
   ]?.config;
@@ -32,8 +31,6 @@ export function resolvePluginConfigEnablement(params: {
   if (result.ok) {
     return { mode: "ready" };
   }
-  // A malformed schema cannot be repaired by supplying config. Only a valid schema
-  // rejecting absent config represents setup that the operator can complete.
   if (!hasConfig && !result.schemaError) {
     return { mode: "missing" };
   }

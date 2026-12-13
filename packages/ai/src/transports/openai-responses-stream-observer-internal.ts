@@ -18,8 +18,6 @@ const STRING_DELTA_EVENTS = new Set([
 ]);
 
 export function adaptResponsesStreamEvent(rawEvent: unknown): OpenAIResponsesStreamEvent {
-  // Guarded HTTP turns a unary JSON body into one SSE data event. Reuse the
-  // terminal consumer for Responses snapshots instead of projecting a second answer.
   const event =
     isRecord(rawEvent) &&
     rawEvent.type === undefined &&

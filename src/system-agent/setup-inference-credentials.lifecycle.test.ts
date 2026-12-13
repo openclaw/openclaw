@@ -138,6 +138,81 @@ describe("setup inference credential provider lifetime", () => {
     });
   });
 
+  it("lets a declined provider setup reach the wizard as a cancel", async () => {
+    await withOpenClawTestState({ label: "setup-provider-declined" }, async (state) => {
+      const id = "declined-setup";
+      const pluginDir = state.path(id);
+      const pluginPath = path.relative(state.stateDir, pluginDir);
+      await state.writeJson(`${pluginPath}/package.json`, {
+        name: `@example/${id}`,
+        version: "1.0.0",
+        type: "commonjs",
+        openclaw: { extensions: ["./index.cjs"], setupEntry: "./index.cjs" },
+      });
+      await state.writeJson(`${pluginPath}/openclaw.plugin.json`, {
+        id,
+        providers: [id],
+        configSchema: { type: "object", properties: {} },
+        setup: { requiresRuntime: true, providers: [{ id }] },
+        providerAuthChoices: [
+          {
+            provider: id,
+            method: "local",
+            choiceId: id,
+            choiceLabel: "Declined setup",
+            appGuidedDiscovery: true,
+          },
+        ],
+      });
+      await state.writeText(
+        `${pluginPath}/index.cjs`,
+        `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+          api.registerProvider({ id: ${JSON.stringify(id)}, label: "Declined setup", auth: [{
+            id: "local", label: "Local", kind: "custom", wizard: { choiceId: ${JSON.stringify(id)} },
+            async run(ctx) {
+              await ctx.prompter.confirm({ message: "Install?" });
+              return { profiles: [] };
+            },
+          }] });
+        } };`,
+      );
+      const cfg: OpenClawConfig = {
+        plugins: {
+          allow: [id],
+          load: { paths: [pluginDir] },
+          entries: { [id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      };
+      await state.writeConfig(cfg);
+      const work = stageProviderAuthCandidate(
+        {
+          cfg,
+          snapshot: await readConfigFileSnapshot(),
+          routeAgentId: "main",
+          workspace: state.workspaceDir,
+          agentDir: state.agentDir(),
+          effects: { credentialsSaved: false, configPersisted: false },
+          beforePersistentEffect: async () => {},
+          params: {
+            kind: "provider-auth",
+            authChoice: id,
+            surface: "gateway",
+            runtime: createNonExitingRuntime(),
+            isRemoteProviderAuth: true,
+            prompter: createWizardPrompter({
+              confirm: async () => {
+                throw new WizardCancelledError();
+              },
+            }),
+          },
+        },
+        true,
+      );
+      await expect(work).rejects.toBeInstanceOf(WizardCancelledError);
+    });
+  });
+
   it.each([
     { flow: "managed wizard", profileCase: "matching-last" },
     { flow: "managed wizard", profileCase: "missing-match" },

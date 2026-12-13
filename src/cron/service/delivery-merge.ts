@@ -15,8 +15,8 @@ import type {
 export function clearRetargetedCronDeliveryAccount(
   delivery: CronDelivery | CronFailureAlert | false | undefined,
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
-  before: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
-  after: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
+  before: Pick<CronDelivery, "channel"> | null,
+  after: Pick<CronDelivery, "channel"> | null,
 ): boolean {
   if (
     delivery &&
@@ -24,9 +24,9 @@ export function clearRetargetedCronDeliveryAccount(
     patch &&
     !("accountId" in patch) &&
     ("channel" in patch || "to" in patch) &&
-    before?.mode === "announce" &&
-    after?.mode === "announce" &&
+    before?.channel &&
     before.channel !== "last" &&
+    after?.channel &&
     after.channel !== "last" &&
     before.channel !== after.channel
   ) {
@@ -82,8 +82,6 @@ export function mergeCronDelivery(
     const previousMode = next.mode;
     next.mode = patch.mode;
     if (previousMode !== next.mode && (previousMode === "webhook" || next.mode === "webhook")) {
-      // `to` has different meaning for channel targets and webhook URLs; clear
-      // it when crossing that boundary so stale destinations do not leak.
       next.to = undefined;
     }
     if (next.mode === "webhook") {
@@ -197,7 +195,6 @@ export function mergeCronDelivery(
     next.completionDestination === undefined &&
     next.failureDestination === undefined
   ) {
-    // Clearing an absent override must preserve implicit detached-job delivery.
     return undefined;
   }
 

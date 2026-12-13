@@ -418,7 +418,7 @@ try {
   projection = await projections.createSessionRowProjection({ cfg, modelCatalog: catalog });
   await projection.ensureMaterialized();
   await projection.prepareSelection({ metadataOnly: false, includeCatalog: true });
-  const identities = await lists.prepareSessionSearchIdentityNames(projection, {}, true);
+  const identities = await lists.prepareSessionSearchIdentityNames(projection, {});
   const shapeRows = projection.selectEntries({ sortBy: null });
   const shape = {
     rows: shapeRows.length,

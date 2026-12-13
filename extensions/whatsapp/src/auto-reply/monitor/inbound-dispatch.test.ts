@@ -1,8 +1,11 @@
+import { createReadStream } from "node:fs";
 import { createStatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import {
   buildChannelInboundEventContext,
   createChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
+import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
@@ -173,6 +176,19 @@ beforeEach(() => {
 });
 
 describe("prepared WhatsApp inbound boundary", () => {
+  it("carries the display dimensions of a received EXIF portrait into the turn", async () => {
+    await withTempHome(async () => {
+      const photo = new URL("./fixtures/portrait-exif-6.jpg", import.meta.url);
+      const saved = await saveMediaStream(createReadStream(photo), "image/jpeg", "inbound");
+      const { ctxPayload } = await prepare({
+        msg: message({
+          payload: { media: { path: saved.path, type: "image/jpeg", kind: "image" } },
+        }),
+      });
+      expect(ctxPayload.media).toMatchObject([{ width: 296, height: 640 }]);
+    });
+  });
+
   it("projects portable group facts and self identity without transport callbacks", async () => {
     const command = { kind: "text-slash", body: "/status", authorized: false } as const;
     const msg = message({

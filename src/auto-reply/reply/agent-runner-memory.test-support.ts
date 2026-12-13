@@ -179,6 +179,8 @@ export function createMemoryRunEntryMockImplementation(deps: {
       run: (provider: string, model: string, options: Parameters<ModelFallbackParams["run"]>[2]) =>
         params.runCandidate(provider, model, {
           agentHarnessRuntimeOverride: params.harness.resolveRuntimeOverride(provider, model),
+          route: { kind: "embedded" },
+          plan: {} as never,
           assistantErrorTranscript,
           classifyResult: () => undefined,
           allowTransientCooldownProbe: options.allowTransientCooldownProbe,

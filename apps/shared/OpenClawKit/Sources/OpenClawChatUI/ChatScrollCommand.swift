@@ -19,27 +19,30 @@ func chatReaderInitialRestorePolicy() -> ChatReaderInitialRestorePolicy {
     #endif
 }
 
-func chatReaderUserTransition(
+func chatReaderUserTransition<IDs: BidirectionalCollection<UUID>>(
     previousID: UUID?,
-    visibleIDs: [UUID]) -> ChatReaderUserTransition
+    visibleIDs: IDs,
+    startsTurn: (IDs.Index) -> Bool = { _ in true }) -> ChatReaderUserTransition
 {
-    let latestID = visibleIDs.last
-    if let previousID, !visibleIDs.contains(previousID) {
+    guard let latest = visibleIDs.indices.last(where: startsTurn) else {
+        return previousID == nil ? .unchanged : .removed(latestRemainingID: nil)
+    }
+    let latestID = visibleIDs[latest]
+    guard previousID != latestID else { return .unchanged }
+    if let previousID,
+       !visibleIDs.indices[..<latest].reversed().contains(where: { visibleIDs[$0] == previousID && startsTurn($0) })
+    {
         return .removed(latestRemainingID: latestID)
     }
-    if let latestID, latestID != previousID {
-        return .added(latestID)
-    }
-    return .unchanged
+    return .added(latestID)
 }
 
 func chatReaderHasNewerContent(
     after messageID: UUID,
-    visibleIDs: [UUID],
+    visibleIDs: some BidirectionalCollection<UUID>,
     hasTransientContent: Bool) -> Bool
 {
-    guard let messageIndex = visibleIDs.firstIndex(of: messageID) else { return false }
-    return messageIndex < visibleIDs.index(before: visibleIDs.endIndex) || hasTransientContent
+    visibleIDs.indices.dropLast(hasTransientContent ? 0 : 1).reversed().contains { visibleIDs[$0] == messageID }
 }
 
 /// `hasNewerContentBelow` is derived structurally (a later message or streaming text exists),

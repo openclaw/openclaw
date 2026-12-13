@@ -38,7 +38,6 @@ it.each([
 ] as const)(
   "sizes the history lane from the %s engine installed after import",
   async (engine, expected) => {
-    // Boot imports the lane before it resolves configuration and installs the engine.
     const { historyLane, transcriptSearchLane } =
       await import("./session-transcript-worker-resources.js");
     const { installDatabaseEngineSelection } =
