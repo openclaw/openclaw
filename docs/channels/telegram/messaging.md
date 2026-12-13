@@ -296,7 +296,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
   <Accordion title="Limits and CLI targets">
     - `channels.telegram.textChunkLimit` default 4000; `streaming.chunkMode="newline"` prefers paragraph boundaries (blank lines) before length splitting.
-    - `channels.telegram.mediaMaxMb` (default 100) caps inbound and outbound media size.
+    - `channels.telegram.mediaMaxMb` caps inbound and outbound media size. When it is not set, outbound media uses 100 MB and downloads use the cloud Bot API's 20 MB `getFile` limit, or 100 MB with a custom `apiRoot`. `agents.defaults.mediaMaxMb` also applies to downloads. On the cloud Bot API, a value above 20 MB does not raise the download limit.
     - Inbound albums in one chat or topic reach the agent in arrival order, and an album waiting behind an earlier one keeps its delivery claim alive while the earlier album is still being processed.
     - When an inbound attachment cannot be downloaded and the message proceeds to the agent, its body includes a `[media unavailable: ...]` notice. Oversize notices include the effective size limit; partial albums include the failed and total attachment counts. This also applies to admitted channel posts, even when their separate chat warning is suppressed.
     - automatic group context uses `channels.telegram.historyLimit` or `messages.groupChat.historyLimit` (default 50); `0` disables the automatic window, not retained history.

@@ -269,10 +269,7 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
-    var legacySessions: [OpenClawChatSessionEntry] = [] {
-        didSet { self.sessionRosterIndex = nil }
-    }
-
+    var legacySessions: [OpenClawChatSessionEntry] = []
     @ObservationIgnored var sessionRosterIndex: ChatSessionRosterIndex?
     var rosterClock = OpenClawChatSessionSnooze.RosterClock()
 
@@ -645,7 +642,8 @@ public final class OpenClawChatViewModel {
 
     @ObservationIgnored
     var completedHistoryRefresh: (
-        request: HistoryRequest,
+        id: UInt64,
+        sharingKey: HistoryRequest.SharingKey,
         policy: HistoryRefreshPolicy,
         result: RunHistoryRefreshResult)?
 
@@ -1195,6 +1193,9 @@ extension OpenClawChatViewModel {
                 res = try await self.transport.listSessions(
                     limit: limit, search: nil, archived: false, agentID: session.deliveryAgentID)
             } catch {
+                guard self.isCurrentSession(session), metadataGeneration == self.sessionMetadataGeneration else {
+                    return
+                }
                 if self.outbox != nil, self.healthOK, !self.hasCurrentSessionMetadata {
                     applyTransportHealth(false)
                 }
@@ -1450,7 +1451,7 @@ extension OpenClawChatViewModel {
         self.clearProgressCard()
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
-        self.liveRunStateByRunID.removeAll()
+        self.clearLiveRunStates()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

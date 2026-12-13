@@ -201,6 +201,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         let decoder = JSONDecoder()
         var discarded = 0
         let decoded: [Value] = try rows.compactMap { row in
+            try Task.checkCancellation()
             let payload: Data = row["payload_json"]
             if let value = try? decoder.decode(type, from: payload) { return value }
             let rowID: Int64 = row["rowid"]
@@ -287,12 +288,20 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     VALUES (?, ?, ?)
                     ON CONFLICT(gateway_id, agent_id)
                     DO UPDATE SET last_used_at = excluded.last_used_at
+                    WHERE EXISTS (
+                        SELECT 1 FROM cached_session_rosters AS other
+                        WHERE other.gateway_id = excluded.gateway_id AND other.agent_id != excluded.agent_id
+                            AND other.last_used_at >= cached_session_rosters.last_used_at
+                    )
                     """,
                     arguments: [gatewayID, normalizedAgentID, Date().timeIntervalSince1970])
                 try Self.writeSessionRows(rows, gatewayID: gatewayID, agentID: normalizedAgentID, in: db)
                 if let sidebarJSON {
                     try db.execute(
-                        sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
+                        sql: """
+                        UPDATE cached_session_rosters SET sidebar_json = ?1
+                        WHERE gateway_id = ?2 AND agent_id = ?3 AND sidebar_json IS NOT ?1
+                        """,
                         arguments: [sidebarJSON, gatewayID, normalizedAgentID])
                 }
                 try db.execute(

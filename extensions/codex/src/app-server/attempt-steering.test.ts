@@ -51,7 +51,8 @@ function tracked(queue: Queue, text: string, debounceMs = 0) {
   return { accepted, pending: queue.queue(text, { debounceMs, onQueueAccepted: accepted }) };
 }
 const prepareMessage: QueueParams["prepareMessage"] = async (text, options) => ({
-  input: buildCodexUserInput(text, options.images),
+  buildInput: () =>
+    buildCodexUserInput(options.currentInboundContext?.text ?? text, options.images),
   message: {
     role: "user",
     content: [{ type: "text", text }, ...(options.images ?? [])],
@@ -305,11 +306,13 @@ describe("Codex app-server steering queue", () => {
     "rechecks authority before physical overload retry: mixed=%s",
     async (mixed) => {
       let sourceCurrent = true;
+      const context = { text: "independent" };
       let count = 0;
       const harness = createClientHarness({
         onWrite: (line, send) => {
           const request = JSON.parse(line);
           if (++count === 1) {
+            context.text = "edited after the first write";
             sourceCurrent = false;
             send({ id: request.id, error: { code: -32001, message: "overloaded" } });
           } else {
@@ -325,7 +328,9 @@ describe("Codex app-server steering queue", () => {
           }
         }),
       );
-      const sibling = mixed ? queue.queue("independent", { debounceMs: 5 }, () => {}) : undefined;
+      const sibling = mixed
+        ? queue.queue("follow-up", { debounceMs: 5, currentInboundContext: context })
+        : undefined;
       let later: ReturnType<typeof queue.queue> | undefined;
       try {
         await vi.advanceTimersByTimeAsync(1_000);
@@ -420,7 +425,12 @@ describe("Codex app-server steering queue", () => {
   registerCodexSteeringConfirmationCases({ createQueue, createReplyHarness });
 
   it("batches ordered text and images under one correlated user-message id", async () => {
-    const request = vi.fn(async () => turn);
+    const request = vi.fn(
+      async (_method: string, _params: unknown, options: { assertCurrent(): void }) => {
+        options.assertCurrent();
+        return turn;
+      },
+    );
     const queue = createQueue({ request });
 
     const options = { debounceMs: 5, images: [image] };

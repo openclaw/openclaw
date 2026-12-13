@@ -262,6 +262,26 @@ struct ChatViewModelReactionsTests {
         #expect(access.methods?.contains("session.reactions.set") == true)
     }
 
+    @Test func `empty reaction summaries do not track unrelated history`() async throws {
+        let fixture = ReactionViewModelFixture(transport: .init())
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let reply = try #require(model.messages.last)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.appendMessage(.init(role: "user", content: [], timestamp: nil))
+        #expect(!changed.withLock { $0 })
+        model.handleTransportEvent(.sessionReaction(self.event(
+            messageID: "reply", reactions: [self.summary("👍", identity: "other")])))
+        #expect(changed.withLock { $0 })
+    }
+
     @Test func `reaction events only invalidate readers of the changed message`() async throws {
         let initial = self.summary("👍", identity: "someone")
         let fixture = ReactionViewModelFixture(transport: .init(initial: [initial]))
