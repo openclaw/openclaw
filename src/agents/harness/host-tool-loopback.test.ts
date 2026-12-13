@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 const state = vi.hoisted(() => ({
   capture: undefined as
@@ -166,6 +167,7 @@ const untrustedMemoryResult = () =>
   attachInternalToolResultContentSource({ content: [] }, "untrusted-memory");
 
 const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
+const CONTROLS = ["tool_search", "tool_describe", "dispatch_action"];
 
 type Loopback = { headers: Readonly<Record<string, string>> };
 const grantOf = ({ headers }: Loopback) => ({
@@ -180,6 +182,7 @@ async function open(
   attemptOverrides = {},
   signal?: AbortSignal,
   nativeTools?: readonly string[],
+  config: OpenClawConfig = {},
 ) {
   const loopback = await openHarnessToolLoopback({
     attempt: {
@@ -191,7 +194,7 @@ async function open(
       senderId: null,
       ...attemptOverrides,
     } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
-    config: {},
+    config,
     assertActive: () => {},
     signal,
     questionAnswerAuthority: QUESTION_AUTHORITY as never,
@@ -239,7 +242,7 @@ describe("openHarnessToolLoopback", () => {
     expect(bearer).toMatch(/^[0-9a-f]{64}$/u);
     expect(first.loopback.url).toBe("http://127.0.0.1:4321/mcp");
     expect(first.loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(first.loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(first.loopback.toolNames).toEqual([...CONTROLS, "message", "web_fetch"]);
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(resolveGrant(first.loopback)).toBeDefined();
     await first.loopback.close();
@@ -288,7 +291,22 @@ describe("openHarnessToolLoopback", () => {
       excludedTools: ["sessions_yield"],
     });
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
-    expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(loopback.toolNames).toEqual([...CONTROLS, "message", "web_fetch"]);
+  });
+
+  it("mints the turn's Tool Search controls unless the operator turned Tool Search off", async () => {
+    const { loopback } = await open();
+    expect(state.grantContext?.toolSurfacePresentation).toMatchObject({
+      toolSearch: { enabled: true, mode: "tools" },
+      codeMode: { enabled: false },
+    });
+    await loopback.close();
+
+    const direct = await open({ excludedTools: ["sessions_yield"] }, {}, undefined, undefined, {
+      tools: { toolSearch: false },
+    });
+    expect(state.grantContext?.toolSurfacePresentation).toBeUndefined();
+    expect(direct.loopback.toolNames).toEqual(["message", "web_fetch"]);
   });
 
   it.each([

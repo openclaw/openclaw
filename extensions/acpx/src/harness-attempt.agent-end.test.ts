@@ -186,13 +186,14 @@ async function runAttempt(
   input: AgentHarnessAttemptParamsV2,
   runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
+  agent = "fixture",
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
-      agent: "fixture",
-      harnessId: "acp-fixture",
+      agent,
+      harnessId: `acp-${agent}`,
       label: "Fixture ACP",
       command,
       generationSignal: new AbortController().signal,
@@ -558,6 +559,18 @@ it("offers no tool server to an agent that does not advertise HTTP MCP", async (
       }),
     ],
   ]);
+});
+
+it("gives Antigravity the turn's tool server although it does not advertise HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  toolsMock.open.mockResolvedValueOnce(loopback("agy"));
+  const runtime = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  const result = await runAttempt(withTools(), runtime, ["agy", "acp"], "antigravity");
+  expect(result.terminal.kind).toBe("ok");
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+  });
 });
 
 it("finishes a pending prompt successfully when the host confirms a final source reply", async () => {

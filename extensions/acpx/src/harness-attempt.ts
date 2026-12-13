@@ -82,6 +82,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
+const UNADVERTISED_HTTP_MCP_AGENTS = new Set(["antigravity"]);
 
 function buildReplayMessages(entries: SessionEntry[], previousIndex: number, currentId?: string) {
   const replay = entries.slice(previousIndex + 1).filter((entry) => entry.id !== currentId);
@@ -305,7 +306,9 @@ export async function runAcpHarnessAttempt(params: {
     });
     let handle = await runtime.ensureSession(target());
     assertActive();
-    const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
+    const supportsToolAttachment =
+      UNADVERTISED_HTTP_MCP_AGENTS.has(params.agent) ||
+      (await runtime.advertisesHttpMcp({ handle }));
     if (
       (!supportsToolAttachment && mcpServers) ||
       (expected && supportsToolAttachment !== expected.supportsToolAttachment)

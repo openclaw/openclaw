@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   getAdmittedRunDelegatedAuthority,
   type AdmittedRunContext,
@@ -112,6 +113,11 @@ export type McpLoopbackRequestContext = {
   /** Host-minted search exclusion; independent of coding-tool authority in toolsAllow. */
   webSearchDisabled?: true;
   excludedToolNames?: string[];
+  /**
+   * Host-minted for clients that call only listed tools: the loopback lists the turn's
+   * Tool Search controls and dispatches catalog tools through the same execution gate.
+   */
+  toolSurfacePresentation?: AgentToolSurfacePresentation;
   /** Host-bound tool scope, such as a phone consult's active call; never read from headers. */
   toolBindings?: Readonly<Record<string, unknown>>;
   nativeSpawnToolAllowlist?: string[];

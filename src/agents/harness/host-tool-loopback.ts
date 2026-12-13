@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   activateMcpLoopbackClientGrantCapture,
@@ -49,6 +50,8 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
+import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { resolveAgentQuestionAnswerAuthority } from "./host-private-capabilities.js";
@@ -176,6 +179,22 @@ export async function openHarnessToolLoopback(params: {
   const excluded = [...(excludedTools ?? []), ...(attempt.disableMessageTool ? ["message"] : [])];
   if (excluded.length) {
     context.excludedToolNames = excluded;
+  }
+  const toolSurfacePresentation = prepareAgentToolSurfacePresentation({
+    config,
+    agentId,
+    sessionKey: attempt.sessionKey,
+    forceDirectMessageTool: messageToolOwnsVisibleReply(attempt),
+    modelProvider: attempt.provider,
+    modelId: attempt.modelId,
+    codeModeOverride: false,
+    toolsEnabled: true,
+    isRawModelRun: false,
+    toolsAllow: attempt.toolsAllow,
+    trigger: attempt.trigger,
+  });
+  if (toolSurfacePresentation.toolSearch.enabled) {
+    context.toolSurfacePresentation = toolSurfacePresentation;
   }
   if (hostOwnedTools === undefined && params.nativeTools) {
     context.nativeSpawnToolAllowlist = applyEmbeddedAttemptToolsAllow(
@@ -379,7 +398,10 @@ export async function openHarnessToolLoopback(params: {
       clearMcpLoopbackToolCallCapture(captureKey);
       throw new Error("Harness MCP grant is no longer valid for this Gateway runtime");
     }
-    const toolNames = buildMcpToolSchema(tools).map((tool) => tool.name);
+    const toolNames = [
+      ...(context.toolSurfacePresentation ? TOOL_SEARCH_CONTROL_TOOL_NAMES : []),
+      ...buildMcpToolSchema(tools).map((tool) => tool.name),
+    ];
     const turnCleanup = cleanup;
     const bundleMcpCleanup = loopbackBundleMcp?.takeCleanup();
     let closed: Promise<HarnessToolLoopbackFacts> | undefined;
