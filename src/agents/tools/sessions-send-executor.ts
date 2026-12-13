@@ -361,8 +361,6 @@ export async function executeSessionsSend(
   const replyTimeoutMs = timeoutSeconds === 0 ? 30_000 : timeoutMs;
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const sameSession = requesterSessionKey === resolvedKey && targetAgentId === requesterAgentId;
-  // Fire-and-forget self-send remains a channel-delivery path. A synchronous
-  // self-send would wait behind its own active session lane until timeout.
   if (timeoutSeconds !== 0 && sameSession) {
     return sendFailure(
       "error",
@@ -413,7 +411,6 @@ export async function executeSessionsSend(
     );
   }
   const expectedSessionId = opts?.expectedTargetSessionId ?? access.expectedSessionId;
-  // A durable parent's binding is not temporary, but explicit invocation ceilings remain.
   const persistentChildAccess =
     access.basis === "parent-lineage" && opts?.expectedTargetSessionId === undefined;
   if (mode === "notify" && expectedSessionId && !persistentChildAccess) {
@@ -441,7 +438,6 @@ export async function executeSessionsSend(
           runId,
         );
       }
-      // Cron script payloads use :trigger and share the run requester's no-detached-reply contract.
       const isIsolatedCronRequester =
         isCronRunSessionKey(requesterSessionKey) ||
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
@@ -515,7 +511,6 @@ export async function executeSessionsSend(
           assertAccessCurrent: access.assertCurrent,
           signal: opts?.signal,
           callGateway: sendGatewayCall,
-          // Main aliases bypass the explicit-key missing-session probe.
           ensureTarget:
             visibleSession.missing ||
             (allowMissingKey && (sessionKey === "main" || sessionKey === mainKey))
@@ -575,7 +570,6 @@ export async function executeSessionsSend(
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
         });
-        // Unsupervised sessions (no completion owner) keep ordinary recipient turns.
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
           return await recordSessionsSendForRequester({
             cfg,
@@ -630,9 +624,6 @@ export async function executeSessionsSend(
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
-          // A parent's guidance belongs in its busy child's current run; a queued turn would
-          // start after that run finished and redo its work. Other targets join an active run
-          // only on a zero-wait send: explicit steer, or a default send to a run-scoped target.
           allowActiveRunQueueDelivery: !sameSession && (timeoutSeconds === 0 || ownChild),
           expectedSessionId,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
