@@ -57,6 +57,8 @@ export type AgentRuntimeIdentity = {
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   /** Host-prepared tool posture; absent or false never bypasses operator approval. */
   fullPermission?: boolean;
+  /** Signed wire fact: the caller explicitly consented to session-wide Full Access. Never inferred. */
+  sessionFullAccessConsent?: true;
   approvalOwnerPluginId?: string;
   nodeInvokeToolCallId?: string;
   approvalRequesterProfileId?: string;
@@ -255,6 +257,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   operationalRunInstance: operationalRunInstanceSchema,
   delegatedAuthority: delegatedAuthoritySchema,
   fullPermission: z.literal(true).optional(),
+  sessionFullAccessConsent: z.literal(true).optional(),
   approvalOwnerPluginId: z.string().optional().catch(undefined),
   nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
   executionIdentity: z.unknown().optional(),
@@ -440,6 +443,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       operationalRunInstance,
       delegatedAuthority,
       ...(raw.fullPermission === true ? { fullPermission: true as const } : {}),
+      ...(raw.sessionFullAccessConsent === true ? { sessionFullAccessConsent: true as const } : {}),
       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
       ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
       ...(turnSourceChannel ? { turnSourceChannel } : {}),
@@ -477,12 +481,14 @@ export type AgentRuntimeIdentityTokenParams = Omit<
   | "cronSelfManagementContext"
   | "approvalRequesterProfileId"
   | "fullPermission"
+  | "sessionFullAccessConsent"
 > & {
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   cronSelfManagementJobId?: string;
   executionLineageHandoffId?: string;
   automaticChangePolicyHandoffId?: string;
   fullPermission?: boolean;
+  sessionFullAccessConsent?: true;
   workerTurnClaim?: WorkerSessionTurnClaim;
   approvalAuthority?: AgentRunDelegatedAuthority;
 };
@@ -589,6 +595,9 @@ function prepareAgentRuntimeIdentityTokenPayload(
     },
     delegatedAuthority,
     ...(params.fullPermission === true ? { fullPermission: true as const } : {}),
+    ...(params.sessionFullAccessConsent === true
+      ? { sessionFullAccessConsent: true as const }
+      : {}),
     ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
     ...(normalizeOptionalString(params.approvalOwnerPluginId)
       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }

@@ -140,6 +140,13 @@ export async function prepareDelegatedSystemAgentApproval(params: {
   const templateGateway = getSystemAgentTemplateGateway();
   const callerIdentity = getGatewayToolCallerIdentity();
   const trustedAgentRuntime = callerIdentity ? undefined : params.trustedAgentRuntime;
+  // Explicit session Full Access is advance consent only when the caller's identity
+  // carries it: in-process callers assert it directly, and a signed wire handoff
+  // carries the fact the verification step admitted. Absence never means consent.
+  const signedSessionFullAccessConsent =
+    callerIdentity !== undefined
+      ? callerIdentity.sessionFullAccessConsent === true
+      : trustedAgentRuntime?.sessionFullAccessConsent === true;
   // Automatic application must re-assert live policy at decision time. An in-process
   // caller carries the closure on its admitted run identity; a signed wire Full Access
   // grant redeems the host-owned closure attached during verification. Neither one is
@@ -295,7 +302,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         const retainWriteReport = (result: typeof reply) => ({
           ...result,
           text:
-            pluginCapabilityContinuation && callerIdentity?.sessionFullAccessConsent
+            pluginCapabilityContinuation && signedSessionFullAccessConsent
               ? result.text
               : `${reply.text}\n\n${result.text}`,
         });
@@ -325,7 +332,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       const policyReason = describeDelegatedChangePolicyApproval(
         proposal.operation,
         selectLiveRuntimeConfig(),
-        automatic && callerIdentity?.sessionFullAccessConsent === true,
+        automatic && signedSessionFullAccessConsent,
       );
       if (policyReason) {
         automatic = false;
@@ -337,7 +344,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           summary: "Automatically approved an OpenClaw change",
           details: {
             decision: "allow-once",
-            source: callerIdentity?.sessionFullAccessConsent ? "session-full" : "delegation",
+            source: signedSessionFullAccessConsent ? "session-full" : "delegation",
             proposalHash: proposal.hash,
             agentId: params.delegation.agentId,
             sessionKey: params.delegation.sessionKey,

@@ -348,6 +348,11 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
       ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
       approvalAuthority,
       fullPermission: params.method === "openclaw.chat" && identity.fullPermission === true,
+      // Only the chat handoff needs explicit consent; a general Full Access grant is
+      // not advance consent for session-wide operations.
+      ...(params.method === "openclaw.chat" && identity.sessionFullAccessConsent === true
+        ? { sessionFullAccessConsent: true as const }
+        : {}),
       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
       ...(automaticChangePolicyHandoff
         ? { automaticChangePolicyHandoffId: automaticChangePolicyHandoff.id }
