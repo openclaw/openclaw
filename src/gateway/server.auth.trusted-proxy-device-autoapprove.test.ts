@@ -1490,6 +1490,157 @@ test("keeps another person's personal node out of a non-admin pairing manager's 
   expect(kept?.nodeSurface?.displayName).not.toBe("Taken over");
 });
 
+test("gives a personal node's owner no pairing reach over another person's operator grant", async () => {
+  await closeSharedProxyGateway();
+  const { identityPath, identity } = await prepareAutoApproval(
+    [...READ_WRITE, "operator.pairing"],
+    {
+      allowUsers: ["owner@example.com"],
+      roles: {
+        default: "member",
+        definitions: {
+          member: {
+            scopes: ["operator.read", "operator.write"],
+            agents: "*",
+            sessions: { others: "none" },
+          },
+          manager: {
+            scopes: ["operator.read", "operator.pairing"],
+            agents: "*",
+            sessions: { others: "none" },
+          },
+        },
+      },
+    },
+  );
+  const port = await sharedProxyPort();
+  const native = { ...NATIVE_UI_CLIENT, id: GATEWAY_CLIENT_IDS.IOS_APP, platform: "iOS" };
+  const headers: Record<string, string> = {
+    ...trustedProxyHeaders(),
+    "x-forwarded-user": "owner@example.com",
+  };
+  delete headers.origin;
+  await withBrowserWs(port, headers, async (owner) => {
+    expect(
+      (
+        await connectReq(owner, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: READ_WRITE,
+          deviceIdentityPath: identityPath,
+        })
+      ).ok,
+    ).toBe(true);
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "node",
+      scopes: [],
+    });
+    expect(
+      (
+        await rpcReq(owner, "device.pair.approvePersonal", {
+          requestId: pending.request.requestId,
+        })
+      ).ok,
+    ).toBe(true);
+  });
+  const ownerProfile = (await getPairedDevice(identity.deviceId))?.tokens?.node?.person?.profileId;
+  expect(ownerProfile).toEqual(expect.any(String));
+  const control = loadOrCreateDeviceIdentity({ path: deviceIdentityPath("shared-control") });
+  for (const role of ["node", "operator"]) {
+    const request = await requestDevicePairing({
+      deviceId: control.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(control.publicKeyPem),
+      role,
+      scopes: role === "operator" ? READ : [],
+    });
+    await approveDevicePairing(request.request.requestId, {
+      callerScopes: ["operator.admin", ...READ],
+    });
+  }
+  const bob = await ensureCanonicalUserProfileForEmail("bob@example.com");
+  const bobGrant = {
+    profileId: bob.id,
+    deviceScopes: READ,
+    authPolicy: captureGatewayAuthPolicy(loadConfig(), {
+      role: "operator",
+      authMethod: "trusted-proxy",
+      verifiedIdentity: "bob@example.com",
+    }),
+  };
+  const devices = [identity.deviceId, control.deviceId];
+  for (const deviceId of devices) {
+    expect(
+      await ensureDeviceToken({ deviceId, role: "operator", scopes: READ, person: bobGrant }),
+    ).not.toBeNull();
+  }
+  const bobToken = async (deviceId: string) => (await getPairedDevice(deviceId))?.tokens?.operator;
+  const enrolled = await getPairedDevice(identity.deviceId);
+  expect(enrolled?.tokens?.node?.person).toStrictEqual({ profileId: ownerProfile });
+  expect(enrolled?.tokens?.operator?.person?.profileId).toBe(bob.id);
+  expect((await getPairedDevice(control.deviceId))?.tokens?.node?.person).toBeUndefined();
+  const bobTokenBefore = (await bobToken(identity.deviceId))?.token;
+
+  const mutations = (deviceId: string): Array<[string, Record<string, unknown>]> => [
+    ["node.rename", { nodeId: deviceId, displayName: "Renamed" }],
+    ["device.pair.rename", { deviceId, label: "Renamed" }],
+    ["device.token.rotate", { deviceId, role: "operator", scopes: READ }],
+    ["device.token.revoke", { deviceId, role: "operator" }],
+    ["node.pair.remove", { nodeId: deviceId }],
+    ["device.pair.remove", { deviceId }],
+  ];
+  await withBrowserWs(port, headers, async (member) => {
+    expect(
+      (
+        await connectReq(member, {
+          skipDefaultAuth: true,
+          client: native,
+          scopes: READ_WRITE,
+          deviceIdentityPath: deviceIdentityPath("owner-member"),
+        })
+      ).ok,
+    ).toBe(true);
+    for (const [method, params] of mutations(identity.deviceId)) {
+      expect(await rpcReq(member, method, params), method).toMatchObject({
+        ok: false,
+        error: { code: "FORBIDDEN", message: "missing scope: operator.pairing" },
+      });
+    }
+  });
+  const afterMember = await bobToken(identity.deviceId);
+  expect(afterMember?.token).toBe(bobTokenBefore);
+  expect(afterMember?.revokedAtMs).toBeUndefined();
+  expect(afterMember?.person?.profileId).toBe(bob.id);
+
+  await setCanonicalUserProfileRole(ownerProfile!, "manager");
+  await withBrowserWs(port, headers, async (manager) => {
+    expect(
+      await connectReq(manager, {
+        skipDefaultAuth: true,
+        client: native,
+        scopes: ["operator.read", "operator.pairing"],
+        deviceIdentityPath: deviceIdentityPath("owner-manager"),
+      }),
+    ).toMatchObject({
+      ok: true,
+      payload: { auth: { scopes: ["operator.pairing", "operator.read"] } },
+    });
+    const shared = new Map(mutations(control.deviceId));
+    const outcomes: string[] = [];
+    for (const [method, params] of mutations(identity.deviceId)) {
+      const ownedResult = await rpcReq(manager, method, params);
+      const sharedResult = await rpcReq(manager, method, shared.get(method));
+      expect(
+        { ok: ownedResult.ok, error: ownedResult.error },
+        `${method} with node ownership`,
+      ).toStrictEqual({ ok: sharedResult.ok, error: sharedResult.error });
+      outcomes.push(ownedResult.ok ? "ok" : String(ownedResult.error?.message));
+    }
+    expect(outcomes).toEqual(["unknown nodeId", "ok", "ok", "ok", "ok", "ok"]);
+  });
+});
+
 test("keeps a personal node with its owner after the owner's profile is merged", async () => {
   await closeSharedProxyGateway();
   const roles: GatewayConfig["roles"] = {
