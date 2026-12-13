@@ -561,48 +561,41 @@ export function createChatPaneSessionActionCallbacks(params: {
   };
   const readAccess = () => {
     const snapshot = params.getSnapshot();
-    const hasLocalRun = Boolean(state.chatRunId);
     const session = selectedChatSessionRow(state);
-    // An invitation caps broad operator scopes. A child confirmation names one run.
-    const invited = invitedSessionAccess(session);
-    const child = session?.classification === "subagent" || isSubagentSessionKey(sessionKey);
-    const exact = hasLocalRun && (child || invited === "send");
-    const access = readChatSessionActionAccess(snapshot, exact, {
+    // The child confirmation and Send invitations target only the displayed run.
+    const invited = invitedSessionAccess(session) === "send";
+    const exact =
+      invited || session?.classification === "subagent" || isSubagentSessionKey(sessionKey);
+    const access = readChatSessionActionAccess(snapshot, Boolean(runId) && exact, {
       session,
-      runId: exact ? runId : undefined,
+      runId,
     });
     const sessionStop = !exact && access.abort.allowed;
-    if (invited === "send" && !hasLocalRun) {
-      access.abort = {
-        allowed: false,
-        requiredScope: "operator.write",
-        cause: "session-not-owned",
-        reason: t("sessionsView.actionRequiresOwnership"),
-      };
-    } else if (!exact && !sessionStop && hasLocalRun) {
+    if (!exact && runId && !sessionStop) {
       access.abort = readChatSessionActionAccess(snapshot, true, { session, runId }).abort;
     }
     // Offline Stop captures intent only. The pane retires runs on client
     // replacement; replay checks the original client and current action access.
     if (
       snapshot.client &&
-      hasLocalRun &&
+      runId &&
       recoveryScope &&
       !access.abort.allowed &&
       access.abort.cause === "disconnected"
     ) {
       access.abort = { allowed: true, requiredScope: "operator.write" };
     }
-    return { ...access, abort: { ...access.abort, sessionStop } };
+    return { ...access, sessionStop, canStop: (!invited || runId) && access.abort.allowed };
   };
   const access = readAccess();
-  const requireCurrent = (action: SessionAction): boolean => {
-    const current = readAccess()[action];
-    if (current.allowed) {
-      return true;
+  const requireCurrent = (action: SessionAction) => {
+    const current = readAccess();
+    const grant = current[action];
+    if (grant.allowed) {
+      return current;
     }
-    params.onDenied(current.reason);
-    return false;
+    params.onDenied(grant.reason);
+    return undefined;
   };
   return {
     onQueueCopy: (id) =>
@@ -611,18 +604,13 @@ export function createChatPaneSessionActionCallbacks(params: {
         inputId: id.slice("pending-input:".length),
       }),
     onAbort:
-      params.sessionParticipationBlocked || !access.abort.allowed
+      params.sessionParticipationBlocked || !access.canStop
         ? undefined
         : () => {
-            if (!ownsActionTarget()) {
-              return;
+            const current = ownsActionTarget() && requireCurrent("abort");
+            if (current && current.canStop) {
+              params.onAbort(current.sessionStop ? "session" : undefined);
             }
-            const current = readAccess().abort;
-            if (!current.allowed) {
-              params.onDenied(current.reason);
-              return;
-            }
-            params.onAbort(current.sessionStop ? "session" : undefined);
           },
     onCompact:
       !params.sessionParticipationBlocked &&
