@@ -122,7 +122,6 @@ describe("followup queue overflow summary context", () => {
       });
     }
     await q.drain();
-    // Room events drain individually, so each overflowed one runs as itself with its framing.
     expect(
       q.calls.map((run) => [run.prompt, run.currentInboundEventKind, run.currentInboundContext]),
     ).toEqual([

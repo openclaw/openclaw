@@ -698,7 +698,6 @@ it("refuses the turn once when the role leaves the agent no model", async () => 
     scopes: ["operator.write"],
     modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/unlisted"] } }),
   });
-  // A refusal settles the channel input; a plain error would leave it for redelivery.
   await expect(
     selectSession(cfg, "openai", "gpt-4o", makeEntry({ updatedAt: 1 }), { operatorAuthority }),
   ).rejects.toThrow(new OperatorRefusalError("role-denies"));
