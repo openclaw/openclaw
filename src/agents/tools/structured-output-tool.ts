@@ -166,6 +166,8 @@ function isNonMatchingUnionBranchEntry(
   return false;
 }
 
+const DIRECT_UNION_TYPE_PATH = /\/(?:anyOf|oneOf)\/\d+$/u;
+
 function prioritizeValidationErrors(
   errorEntries: readonly DetailedJsonSchemaValidationError[],
   evaluatedValue: unknown,
@@ -177,7 +179,11 @@ function prioritizeValidationErrors(
   const rejectedBranchPaths: RejectedTypeBranch[] = [];
   for (const entry of errorEntries) {
     const raw = entry.rawError;
-    if (raw?.keyword === "type" && typeof raw.schemaPath === "string") {
+    if (
+      raw?.keyword === "type" &&
+      typeof raw.schemaPath === "string" &&
+      DIRECT_UNION_TYPE_PATH.test(raw.schemaPath)
+    ) {
       rejectedBranchPaths.push({
         schemaPath: raw.schemaPath,
         instancePath: raw.instancePath ?? "",

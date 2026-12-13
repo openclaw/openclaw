@@ -335,6 +335,49 @@ describe("structured_output", () => {
     });
   });
 
+  it("keeps the matching branch's field type error within the error limit", async () => {
+    const schema = {
+      anyOf: [
+        { type: "null" },
+        { type: "boolean" },
+        { type: "array" },
+        {
+          type: "object",
+          properties: { summary: { type: "number" } },
+          required: ["summary"],
+        },
+      ],
+    };
+    const invalid = { summary: "bad" };
+    const directTool = createStructuredOutputTool({ runId: `${runId}-direct-type`, schema });
+    const encodedTool = createStructuredOutputTool({ runId: `${runId}-encoded-type`, schema });
+    let directFirstError = "";
+    let encodedFirstError = "";
+    try {
+      await directTool.execute("first", { result: invalid });
+    } catch (error) {
+      directFirstError = String(error);
+    }
+    try {
+      await encodedTool.execute("first", { result: JSON.stringify(invalid) });
+    } catch (error) {
+      encodedFirstError = String(error);
+    }
+    expect(directFirstError).toContain("summary: must be number");
+    expect(encodedFirstError).toBe(directFirstError);
+
+    const directRetry = await directTool.execute("retry", { result: invalid });
+    const encodedRetry = await encodedTool.execute("retry", { result: JSON.stringify(invalid) });
+    expectRejected(directRetry);
+    expectRejected(encodedRetry);
+    expect(encodedRetry.details).toEqual(directRetry.details);
+    expect((encodedRetry.details as { schemaError?: string }).schemaError).toContain(
+      "summary: must be number",
+    );
+    consume(`${runId}-direct-type`);
+    consume(`${runId}-encoded-type`);
+  });
+
   it.each([{ result: ["one", "two"] }, { result: '["one","two"]' }])(
     "accepts arrays (%j)",
     async ({ result }) => {
