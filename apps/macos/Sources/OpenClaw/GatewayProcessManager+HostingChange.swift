@@ -169,6 +169,7 @@ extension GatewayProcessManager {
         expectedService: ManagedNodeGatewayMigration.ServiceCustody,
         preservedRuntime: BundledRuntime? = nil) async throws -> BundledRuntimeUpdateResult
     {
+        struct PassiveRepairDeferred: Error {}
         let change = HostingChange(manager: self, service: expectedService)
         change.runtime = preservedRuntime ?? runtime
         let environment = try self.appHostedEnvironment(
@@ -186,7 +187,11 @@ extension GatewayProcessManager {
                 prepare: { try await self.checkHostingChange(change, requiresActive: true) },
                 isAuthorized: { !self.isTerminating && self.desiredActive && !AppStateStore.shared.isPaused },
                 replace: { admit in
-                    try await self.stopHostingChange(change, admission: admit)
+                    try await self.stopHostingChange(change) {
+                        // Stop clears external custody; check after its awaited checks and before admitting rollback.
+                        if source == .recovery, self.defersPassiveBundledRuntimeRepair { throw PassiveRepairDeferred() }
+                        try admit()
+                    }
                     let output = try await CLIInstaller.repairBundledGateway(
                         runtime: runtime,
                         environment: environment,
@@ -225,6 +230,8 @@ extension GatewayProcessManager {
                     try await self.verifyHostingChange(change)
                     if change.recoveryActivation != nil { change.recoveryHealthy = true }
                 }))
+        } catch is PassiveRepairDeferred {
+            return .init(activation: .deferred, generation: change.generation, source: source)
         } catch {
             change.recoveryFailure = error.localizedDescription
             if error is CLIInstaller.DoctorProcessesUnsettled {

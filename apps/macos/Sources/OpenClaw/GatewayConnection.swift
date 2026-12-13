@@ -531,6 +531,28 @@ actor GatewayConnection: Observable {
         return try await self.configure(endpoint: refreshed, shutdownGeneration: shutdownGeneration)
     }
 
+    /// Readiness owns the retry. Hand it the repaired client's route without opening a socket.
+    func renewedReadinessRoute(
+        after error: GatewayTLSValidationError,
+        ifCurrentRoute route: Route) async throws -> Route
+    {
+        let shutdownGeneration = self.shutdownGeneration
+        guard let replacement = try await self.renewLearnedPin(
+            after: error.failure, route: route, shutdownGeneration: shutdownGeneration)
+        else { throw error }
+
+        let endpoint = try await self.currentEndpoint()
+        try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        try Task.checkCancellation()
+        guard let connection = self.configuredConnection, connection.client === replacement,
+              connection.matches(endpoint: endpoint, shutdownGeneration: shutdownGeneration)
+        else { throw CancellationError() }
+        return Route(
+            endpoint: connection.endpoint,
+            generation: self.routeGeneration,
+            activationBindingKey: connection.activationBindingKey)
+    }
+
     /// Automatic reconnects have no request to retry: renew through the same owner
     /// checks, then reconnect only the replacement socket.
     private func renewLearnedPinAfterReconnectFailure(
