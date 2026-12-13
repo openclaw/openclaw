@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/account-resolution";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { normalizeStringEntries } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveTwitchToken } from "./token.js";
 import type { TwitchAccountConfig } from "./types.js";
 import { isAccountConfigured } from "./utils/twitch.js";
@@ -25,7 +26,7 @@ export function resolveTwitchGroupAccess(account: TwitchAccountConfig) {
 export const twitchSecurity = {
   resolveOpenGroupAccess: ({ account }) => {
     const { allowFrom } = resolveTwitchGroupAccess(account);
-    if (allowFrom !== undefined && !allowFrom.includes("*")) {
+    if (allowFrom !== undefined && !normalizeStringEntries(allowFrom).includes("*")) {
       return null;
     }
     return {
