@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../../../packages/gateway-protocol/src/schema/sessions-viewer-presence.js";
+import { CHAT_SEND_SESSION_KEY_MAX_LENGTH } from "../../../packages/gateway-protocol/src/session-limits.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 
@@ -139,6 +140,22 @@ describe("sessions.subscribe", () => {
     await subscribe({ eventSessionKeys: ["agent:work:one"], limit: 1 });
     expect(sessionsListHandler.mock.calls.at(-1)?.[0].params).toEqual({ limit: 1 });
     expect(client.eventSessionKeys).toEqual(new Set(["agent:work:one"]));
+    const atLimit = "agent:main:fixture".padEnd(CHAT_SEND_SESSION_KEY_MAX_LENGTH, "a");
+    expectReply(
+      await subscribe({ eventSessionKeys: [atLimit] }),
+      true,
+      { subscribed: true },
+      undefined,
+    );
+    expectError(
+      await subscribe({
+        eventSessionKeys: ["agent:main:new", `${atLimit}a`],
+        includeMessageBodies: false,
+      }),
+      "INVALID_REQUEST",
+    );
+    expect(client.eventSessionKeys).toEqual(new Set([atLimit]));
+    expect(client.includeSessionMessageBodies).toBe(true);
   });
   it("registers events before projecting an atomic bootstrap roster", async () => {
     const respond = await request("sessions.subscribe", { limit: 1, ownerFirst: true });

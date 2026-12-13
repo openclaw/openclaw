@@ -11,6 +11,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as modelPresentation from "./operator-model-presentation.js";
 import { createSessionLifecyclePublisher } from "./server-chat-lifecycle-publication.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
+import { MAX_BUFFERED_BYTES } from "./server-constants.js";
 import {
   initializeSessionReadContext,
   listSessions,
@@ -119,6 +120,8 @@ it("preserves shared ancestor references across staggered roster reads and first
         }
       }
       const [watchParent, idle, watchChild] = peers;
+      const nextIdleSeq = frameFor(idle!).seq! + 1;
+      idle!.client.socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
       Object.assign(watchParent!.client, { eventSessionKeys: new Set([parent]) });
       Object.assign(idle!.client, { eventSessionKeys: new Set() });
       Object.assign(watchChild!.client, { eventSessionKeys: new Set([child]) });
@@ -130,6 +133,7 @@ it("preserves shared ancestor references across staggered roster reads and first
         "sessions.changed",
         { sessionKey: child, phase: "model", ts: 100 },
         recipients,
+        { dropIfSlow: true },
       );
       expect(frameFor(watchParent!).payload).toEqual({ reason: "update", ts: 100 });
       expect(idle!.send).not.toHaveBeenCalled();
@@ -145,9 +149,12 @@ it("preserves shared ancestor references across staggered roster reads and first
         event: "session.message",
         payload: { sessionKey: child },
       });
+      expect(idle!.client.socket.close).not.toHaveBeenCalled();
+      idle!.client.socket.bufferedAmount = 0;
       publish();
       expect(frameFor(idle!)).toMatchObject({
         event: "sessions.changed",
+        seq: nextIdleSeq,
         payload: { reason: "send" },
       });
     } finally {

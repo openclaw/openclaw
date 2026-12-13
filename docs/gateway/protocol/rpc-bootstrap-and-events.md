@@ -24,8 +24,9 @@ event subscription.
 
 If hello advertises `session-roster-event-demand-v1`, clients can pass
 `eventSessionKeys` to `sessions.subscribe` to replace this connection's demand for
-background turn activity. Use up to 4,096 agent-qualified keys (including
-`agent:<id>:global` for an agent's global session). An empty array means no
+background turn activity. Use up to 4,096 agent-qualified keys of up to 512 characters
+each (including `agent:<id>:global` for an agent's global session). An invalid
+request leaves the previous subscription unchanged. An empty array means no
 roster demand; omitting the field restores global roster delivery, except when
 changing only `includeMessageBodies`. A filter-only request returns the ordinary
 acknowledgment. Reconnects must declare their demand again. Keep the broad

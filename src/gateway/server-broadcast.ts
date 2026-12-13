@@ -373,8 +373,7 @@ export function createGatewayBroadcaster(params: {
         projectSession = params.prepareSessionEventProjection?.(event, payload, {
           sessionKeys,
           agentId,
-          singleRecipient:
-            (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
+          singleRecipient: (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
           ...(opts?.prepareSessionProjection
             ? { prepareSessionProjection: opts.prepareSessionProjection }
             : {}),
@@ -649,8 +648,7 @@ export function createGatewayBroadcaster(params: {
         // Headers precede source hooks and reads performed while preparing projection.
         const fields = getFrameFields();
         const deferred = canDeferSourcePayload();
-        let payloadFragment: FramePayload =
-          presencePayload || deferred ? "" : getDeliveryPayload();
+        let payloadFragment: FramePayload = presencePayload || deferred ? "" : getDeliveryPayload();
         const project = getSessionProjection();
         if (presencePayload) {
           projectPresence ??= createPresenceBroadcast(
