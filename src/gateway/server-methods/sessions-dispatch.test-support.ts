@@ -112,7 +112,6 @@ vi.mock("../session-utils.js", async (importOriginal) => {
         })();
         sessionTargets.set(target, prepared);
       }
-      // Workspace admission retains the real worker's publication and physical source.
       return actual.resolveGatewaySessionStoreTargetInWorker({
         ...params,
         cfg: { ...params.cfg, session: { ...params.cfg.session, store: await prepared } },
@@ -178,7 +177,6 @@ type DispatchSessionEntry = Pick<
 >;
 
 export function makeSessionTarget(entry?: DispatchSessionEntry) {
-  // Avoid inheriting a Codex harness registered by a sibling test.
   const store: Record<string, DispatchSessionEntry> = {};
   if (entry) {
     store[dispatchTestSessionKey] = {
@@ -235,8 +233,6 @@ export function makeDispatchTestContext(
         },
       },
     }),
-    // Dispatch replies project runner state through the canonical fenced
-    // reader; the default stub mirrors the placement's bound device as live.
     workerPlacementRunnerAvailabilityReader: {
       read: (placement: { state?: string; environmentId?: string | null }) => {
         if (placement.state !== "active" && placement.state !== "draining") {

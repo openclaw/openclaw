@@ -3,12 +3,10 @@ import { describe, expect, it } from "vitest";
 import { SystemAgentChatResultSchema } from "./schema/openclaw.js";
 import type { WizardStep } from "./schema/wizard.js";
 
-// Preserve wizard fields that the card-shaped question projection drops.
 describe("SystemAgentChatResultSchema", () => {
   const validate = Compile(SystemAgentChatResultSchema);
   const base = { sessionId: "chat-1", reply: "Bot token", action: "none" };
   const steps: Array<Omit<WizardStep, "id" | "message">> = [
-    // Chat strips secret prefills; wizard.start/next may still carry them.
     { type: "text", placeholder: "123:abc", sensitive: true },
     { type: "text", initialValue: "openclaw-bot" },
     {
@@ -28,7 +26,6 @@ describe("SystemAgentChatResultSchema", () => {
       initialValue: ["alerts"],
     },
     { type: "confirm", initialValue: false },
-    // Notes are auto-answered in chat, but still shipped by wizard methods.
     {
       type: "note",
       title: "Sign in",

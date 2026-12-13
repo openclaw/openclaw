@@ -32,7 +32,6 @@ export function toArtifactSummary(artifact: ArtifactRecord): ArtifactSummary {
   return summary;
 }
 
-/** Filesystem availability is current; it never enters the transcript metadata cache. */
 export async function resolveArtifactAvailability(
   artifact: ArtifactRecord,
 ): Promise<ArtifactRecord> {
@@ -74,7 +73,6 @@ export function resolveBlockDownload(
   localPath?: string;
   mimeType?: string;
   sizeBytes?: number;
-  /** Decoded size measured from the inline payload itself, ignoring declared metadata. */
   payloadSizeBytes?: number;
 } {
   const data = readStringValue(block.data)?.trim();

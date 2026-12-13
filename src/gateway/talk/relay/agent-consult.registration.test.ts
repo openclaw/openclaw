@@ -132,7 +132,6 @@ it.for([
       admittedRunIds = [...relay.activeAgentRuns.keys()];
       throw failure;
     };
-    // Fail at the actual preparation boundary; registration and its resource owners stay real.
     const preparation =
       phase === "workspace"
         ? vi

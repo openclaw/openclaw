@@ -21,7 +21,6 @@ import type { SessionTranscriptReadScope } from "./session-transcript-readers.js
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
 function managedImageReadEnv(stateDir: string) {
-  // Store discovery also expands home-relative paths and observes external supervision.
   return {
     OPENCLAW_STATE_DIR: stateDir,
     OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
@@ -154,7 +153,6 @@ export function prepareManagedImageRetentionRead(params: {
   };
 }
 
-/** Serving keeps discovery and physical readers alive through response publication. */
 export async function withManagedImageSessionRead<T>(
   params: {
     cfg: OpenClawConfig;

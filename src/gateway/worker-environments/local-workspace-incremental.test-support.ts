@@ -95,7 +95,6 @@ export async function proveWorkerOwnedIncrementalWorkspace(owner: LocalWorkspace
       }
     }
   })();
-  // Drain both owners on failure before the fixture can delete its workspace.
   await Promise.allSettled([synchronizing, reading]);
   await synchronizing;
   await reading;
@@ -121,7 +120,6 @@ export async function proveIncrementalWorkspaceEdits(owner: LocalWorkspaceOwner)
   await synchronize(owner);
   const previous = (await readLocalWorkspaceProjection(owner.worktree.id))!.baseline_ref;
   const before = await fs.stat(path.join(projection, "source.txt"));
-  // Size and mtime are identical; ctime must invalidate the persisted hash.
   await writeText(projection, "source.txt", "modified\n");
   await fs.utimes(path.join(projection, "source.txt"), before.atime, before.mtime);
   await fs.rename(path.join(projection, "rename.txt"), path.join(projection, "renamed.txt"));
@@ -166,7 +164,6 @@ export async function proveHostAdmittedBuildInputs(owner: LocalWorkspaceOwner) {
   const cache = ".artifacts/build-all-cache/other/outputs/generated.js";
   await fs.mkdir(path.dirname(path.join(projection, cache)), { recursive: true });
   await writeText(projection, cache, "disposable cache\n");
-  // The guest's independent index cannot turn generated outputs into host-admitted inputs.
   await requireGit(projection, ["add", "--force", "--", cache]);
   if (process.platform !== "win32" && process.getuid?.() !== 0) {
     await fs.chmod(path.join(projection, cache), 0);
@@ -361,7 +358,6 @@ export async function proveSandboxMutationCheckpoints(owner: LocalWorkspaceOwner
   expect.soft(scans).toEqual(["canonical"]);
   scans.length = 0;
 
-  // Guest writes do not advance the database revision: the next caller must capture them.
   await writeText(projection.workspaceDir, "source.txt", "fresh guest edit\n");
   await patch.execute("nested-patch", {
     input: "*** Begin Patch\n*** Add File: patched/nested/file.txt\n+patched\n*** End Patch",

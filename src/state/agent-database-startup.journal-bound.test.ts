@@ -44,7 +44,6 @@ vi.mock("./agent-database-admission.js", async (importOriginal) => {
       (refusal, cause, options) => {
         const previous = actual.listAgentDatabaseAdmissionRefusals(options);
         actual.failPendingAgentDatabase(refusal, cause, options);
-        // Observe recorded verdicts; repeating an already-recorded refusal is idempotent.
         if (
           actual
             .listAgentDatabaseAdmissionRefusals(options)
@@ -118,7 +117,6 @@ async function prepareAgents(
         publishAgent: options.publishAgent ?? (async () => {}),
       });
       await options.afterActivation?.();
-      // Four attempts, including jitter, finish before the progress interval fires.
       await vi.advanceTimersByTimeAsync(10_000);
       await admission.pendingPreparation;
       await options.afterPreparation?.();
@@ -208,7 +206,6 @@ it("prepares more than 128 agents without overflowing state-read admission", asy
     active += 1;
     maxActive = Math.max(maxActive, active);
     try {
-      // Every read in one admission burst overlaps until the next microtask.
       await Promise.resolve();
       return "absent";
     } finally {

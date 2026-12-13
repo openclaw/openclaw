@@ -67,7 +67,11 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
-vi.mock("../../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: service.audit,
 }));
 vi.mock("../../daemon/runtime-paths.js", () => ({
@@ -192,7 +196,6 @@ it.each([
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
   vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
-    // The handshake identifies the serving build even without health-RPC scope.
     reachable: false,
     gatewayVersion: fixture.phase || fixture.name === "unknown build" ? null : "0.0.1",
     gatewayBuildId: "resident-build",
@@ -316,25 +319,40 @@ it.each([
 
 it.each([
   { json: false, failure: null },
+  { json: false, failure: "read" },
   { json: true, failure: "read" },
   { json: true, failure: "audit" },
+  { json: false, failure: "unmanaged" },
 ])("service facts (JSON: $json, failure: $failure)", async ({ json, failure }) => {
   const drift = [{ message: "Service.KillMode: missing; installer expects mixed." }];
   service.readCommand.mockResolvedValue({ programArguments: ["/fixture/gateway"] });
   service.audit.mockResolvedValue({ ok: true, issues: [], definitionDrift: drift });
   if (failure === "read") {
     service.readCommand.mockRejectedValue(new Error("Service manager unavailable"));
-  } else if (failure === "audit") {
+  } else if (failure !== null) {
     service.audit.mockResolvedValue({
       ok: true,
       issues: [],
       definitionDriftError: "Service definition inspection failed: unit unreadable",
+      ...(failure === "unmanaged" ? { definitionUnmanaged: true } : {}),
     });
   }
 
   await updateStatus({ json });
 
-  if (failure) {
+  if (failure === "unmanaged") {
+    expect(outputText()).not.toContain("inspection failed");
+  } else if (failure === "read" && !json) {
+    expect(outputText().split("Service manager unavailable")).toHaveLength(2);
+  } else if (failure === "read") {
+    expect(jsonResult()).not.toHaveProperty("serviceDefinition");
+    expect(jsonResult()).toMatchObject({
+      availability: expect.any(Object),
+      inspectionErrors: [
+        { section: "service command", message: expect.stringContaining("unavailable") },
+      ],
+    });
+  } else if (failure === "audit") {
     expect(jsonResult()).toMatchObject({
       availability: expect.any(Object),
       serviceDefinition: {
@@ -470,7 +488,6 @@ it.each([true, false])(
     const admissionKey = "openclaw.sqliteNativeRuntimeAdmission";
     const inheritedAdmission = workerThreads.getEnvironmentData(admissionKey);
     onTestFinished(() => workerThreads.setEnvironmentData(admissionKey, inheritedAdmission));
-    // Module resets retain worker admission; force this fixture to observe its unsafe library.
     workerThreads.setEnvironmentData(admissionKey, undefined);
     vi.resetModules();
     const sqlitePrototype: {
@@ -512,8 +529,6 @@ it.each([true, false])(
         throw error;
       }
     }).toThrow("SQLite support is unavailable or unsafe");
-    // The host SQLite spy cannot cross threads; deliver the same runtime refusal
-    // through the async read owner without replacing status or diagnostic logic.
     workerRead.mockRejectedValue(nativeFailure);
     await expect(command.updateStatusCommand({ json })).resolves.toBeUndefined();
     if (json) {

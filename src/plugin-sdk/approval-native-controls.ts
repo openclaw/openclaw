@@ -4,7 +4,6 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 
 type NativeApprovalBinding = { token: string; expiresAtMs: number };
 
-/** Own one plugin's process-local native controls through resolution and card updates. */
 export function createNativeApprovalControlRegistry<
   TBinding extends NativeApprovalBinding,
 >(params: { releaseClaimOnLookupExpiry: boolean; onComplete?: (binding: TBinding) => void }) {
@@ -42,7 +41,6 @@ export function createNativeApprovalControlRegistry<
       }
       bindings.delete(binding.token);
       bindings.set(binding.token, binding);
-      // Eviction removes the binding while an awaited resolver still owns its claim.
       pruneMapToMaxSize(bindings, 1024);
       return true;
     },
@@ -80,7 +78,6 @@ export function createNativeApprovalControlRegistry<
       resolving.add(token);
       let result: TResult;
       try {
-        // The claim covers both Gateway resolution and the terminal card update.
         result = await resolveAndUpdate(binding);
       } catch (error) {
         if (isApprovalNotFoundError(error)) {

@@ -10,7 +10,6 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
 );

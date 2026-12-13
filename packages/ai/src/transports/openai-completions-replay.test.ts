@@ -436,10 +436,6 @@ describe("buildOpenAICompletionsParams sanitizes reasoning replay fields", () =>
     }
   });
 
-  // OpenCode Zen exposes DeepSeek V4 with a `-free`
-  // tier suffix that does not change the upstream replay contract. Without
-  // matching the base id we stripped reasoning_content from the follow-up
-  // request and DeepSeek rejected the assistant turn with HTTP 400.
   it.each([
     [
       "OpenCode Zen DeepSeek V4 Flash Free",

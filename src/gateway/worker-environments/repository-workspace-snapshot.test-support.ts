@@ -32,8 +32,6 @@ import {
 } from "./worker-turn-launcher.test-support.js";
 import { requireWorkspaceResultGit } from "./workspace-result-git.js";
 
-// Configured pairing/build metadata and a local origin are synthetic. Environment
-// admission, native dispatch, HTTP uploads and durable artifact owners are real.
 export async function openRepositoryCaptureTransport(
   wire: Awaited<ReturnType<typeof openDiskCleanupTransport>>,
   retained = false,
@@ -163,8 +161,6 @@ export async function openRepositoryCaptureTransport(
     beforeBundle: async () => {},
     build,
   };
-  // Provider observation and runtime installation are explicit synthetic boundaries.
-  // ensureRetainedRunning, its writer/replay owner and the native file transport are real.
   let revision = 0;
   const provider = createProvider({
     id: "fixture",

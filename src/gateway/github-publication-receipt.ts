@@ -36,7 +36,6 @@ export function checkSharedWorktreeReceipt(row: GitHubPublicationRow): void {
   }
 }
 
-/** A malformed terminal row must not project as a new, pending publication. */
 export function assertReadableSharedGitHubPublication(
   row: Parameters<typeof projectGitHubPublicationResult>[0],
 ): void {

@@ -238,8 +238,6 @@ it("keeps live reads on admitted descriptors through symlink swaps and partial w
       await fs.unlink(nested);
       await fs.rename(`${nested}-original`, nested);
     }
-    // A live view has normal concurrent-reader semantics, not snapshot semantics.
-    // Write only the first half after descriptor admission; neither read may freeze the writer.
     const file = path.join(projection, "README.md");
     await fs.writeFile(file, "aaaaaaaa");
     let wrote = false;

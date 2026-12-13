@@ -3,16 +3,12 @@ import { listSubagentRunsForRequester } from "../agents/subagents/registry/subag
 import { isCompetingSessionControllerWorkActive } from "../sessions/session-controller.context.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Work that must settle before a conversation's workspace changes; undefined when idle. */
 export function describeSessionWorkspaceBlocker(params: {
   context: Pick<GatewayRequestContext, "terminalSessions">;
   target: { agentId: string; sessionKey: string; storePath: string };
   sessionId: string;
 }): string | undefined {
   const identities = [params.target.sessionKey, params.sessionId];
-  // A handoff holds queued follow-ups; only competing execution blocks the change.
-  // An exited, finalized process cannot compete, and its output stays readable
-  // through process log, so an unread result (including a requested stop) is not busy.
   const process = listExecSessionsForCancellation().find(
     (candidate) =>
       candidate.agentId === params.target.agentId &&

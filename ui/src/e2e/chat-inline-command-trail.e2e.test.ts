@@ -651,10 +651,14 @@ suite.define(() => {
           sessionInfo: { ...row, hasActiveRun: false, activeRunIds: [], status: "killed" },
           inFlightRun: null,
         });
-        await gateway.setMethodResponse("chat.abort", { ok: true, aborted: true, runIds: [runId] });
+        await gateway.setMethodResponse("sessions.abort", {
+          ok: true,
+          status: "aborted",
+          abortedRunId: runId,
+        });
         await stop.click();
-        const abort = await gateway.waitForRequest("chat.abort");
-        expect(abort.params).toEqual({ sessionKey, runId, userInitiated: true });
+        const abort = await gateway.waitForRequest("sessions.abort");
+        expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
         await stop.waitFor({ state: "detached" });
         expect(await pane.locator(".chat-tool-row--running").count()).toBe(0);
         await running.getByText("interrupted", { exact: true }).waitFor();

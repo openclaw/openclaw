@@ -10,7 +10,6 @@ import {
   selectActivitySummaryBatch,
 } from "./session-activity-summary-batch.js";
 
-/** Complete linear context already has the worker's stored byte lengths and active path. */
 export function readActivitySummaryBatchFromReplica(
   params: SessionActivitySummaryBatchInput,
 ): SessionActivitySummaryBatchResult {
@@ -44,7 +43,6 @@ export function readActivitySummaryBatchFromReplica(
         ),
       readPage: (start, count, includeEarlier = false) => {
         const end = start + count;
-        // Replica sizes include the JSONL newline; SQL classifies payload bytes alone.
         const hasOversizedMessages = messages
           .slice(includeEarlier ? 0 : start, end)
           .some(

@@ -202,7 +202,6 @@ async function scanWindowsStartupEntries(
           if (!hasErrnoCode(error, "ENOENT") || performance.now() >= deadline) {
             throw error;
           }
-          // Windows also reports ENOENT when a path traverses a non-directory.
           const ancestor = await findExistingAncestor(directory);
           if (
             !ancestor ||
@@ -383,8 +382,6 @@ async function scanGatewayServices(
       }
       for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
         const label = `${name}.service`;
-        // The unit and its managed backup are one cleanup target. Report the
-        // backup separately only when it is the remaining orphaned artifact.
         if (userServices.some((service) => service.label === label)) {
           continue;
         }
@@ -480,7 +477,6 @@ async function scanGatewayServices(
     if (!opts.deep) {
       return inventory;
     }
-    // Load Windows-only launchers before starting the native inventory deadline.
     const [{ readScheduledTaskCommand, resolveTaskName }, { listScheduledTasks }] =
       await Promise.all([import("./schtasks-layout.js"), import("./schtasks-state-probe.js")]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
@@ -605,7 +601,6 @@ async function scanGatewayServices(
             recordDeadline();
             break;
           }
-          // Native liveness alone does not make a foreign task an OpenClaw owner.
           if (knownTask || recognizableLauncher) {
             errors.push({
               source: name,
@@ -615,8 +610,6 @@ async function scanGatewayServices(
           continue;
         }
       }
-      // The recovery executable has no gateway argv, so command markers skip it.
-      // Canonical and profile tasks stay with their existing owner.
       let missingRecoveryLauncher: string | undefined;
       if (!marker && !selected && !isOpenClawGatewayTaskName(name)) {
         const recovery = await classifyWindowsRecoveryTask(task.actions, { deadline });
@@ -689,7 +682,6 @@ export async function findExtraGatewayServices(
   };
 }
 
-/** Complete managed selectors are discovery facts, not native lifecycle authority. */
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {

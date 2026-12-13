@@ -24,14 +24,8 @@ import {
 } from "./control-ui-session-prs-landing.js";
 import { parseGitHubRemoteUrl } from "./github-remote.js";
 
-/** Bound PR-list fanout for checkouts that track one branch on several forks. */
 const MAX_FORK_HEAD_CANDIDATES = 3;
 
-/**
- * Alternate-fork discovery covers one named branch on several forks. Detached
- * and default-branch checkouts never discover alternate fork heads, so their
- * remote-tracking refs are not fork-head inputs.
- */
 function canDiscoverAlternateForkHeads(
   branch: string | null,
   defaultBranch: string | undefined,
@@ -39,7 +33,6 @@ function canDiscoverAlternateForkHeads(
   return branch !== null && branch !== "HEAD" && branch !== defaultBranch;
 }
 
-/** Observe only this checkout's refs; snapshot publication does not change PR facts. */
 export async function readCheckoutGitRevision(
   {
     root,
@@ -116,16 +109,12 @@ export async function readCheckoutGitRevision(
             checkout,
           )
         : [];
-    // Context discovery resolves the branch on every remote, so remote-tracking
-    // ref presence is an input even when no tip is read. Detached and
-    // default-branch checkouts never discover alternate fork heads.
     const trackingRemotes =
       scope === "context" && canDiscoverAlternateForkHeads(selectedBranch, defaultBranchName)
         ? readGitBranchTrackingRemotes(checkout.refsBase, selectedBranch)
         : null;
     return {
       key: JSON.stringify([
-        // Context exposes branch names and remote configuration, not commit IDs.
         scope !== "context" ? checkout : { branch: checkout.branch, refsBase: checkout.refsBase },
         defaultRef,
         [...tips],
@@ -183,7 +172,6 @@ function readDefaultRef(head: ReturnType<typeof readCheckoutHead>): string | nul
     ];
     const values = readGitRefs(head.refsBase, [target, ...aliases]);
     const value = values.get(target);
-    // Symbolic chains and ambiguous names retain Git's resolution/shortening semantics.
     return (value === null || /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/iu.test(value ?? "")) &&
       !fs
         .lstatSync(nodePath.join(head.refsBase, target), { throwIfNoEntry: false })
@@ -197,11 +185,6 @@ function readDefaultRef(head: ReturnType<typeof readCheckoutHead>): string | nul
   }
 }
 
-/**
- * Resolve head candidates from local refs, not push configuration: contributors keep
- * upstream as origin, fetch their branch from a fork remote, and often have no
- * `pushRemote`, `remote.pushDefault`, or resolvable `@{push}`.
- */
 async function readForkHeadCandidates(
   root: string,
   {
@@ -225,7 +208,6 @@ async function readForkHeadCandidates(
   try {
     remotes = readGitBranchTrackingRemotes(head.refsBase, branch);
   } catch {
-    // Unreadable ref metadata degrades to origin-only discovery, not a failed context.
     return candidates;
   }
   for (const remote of remotes) {
@@ -236,7 +218,6 @@ async function readForkHeadCandidates(
       continue;
     }
     const url = await gitOutput(root, ["remote", "get-url", remote]);
-    // The remote is only a candidate: the PR lookup verifies its head repository.
     const fork = url ? parseGitHubRemoteUrl(url, remoteHost) : null;
     if (!fork) {
       continue;
@@ -251,16 +232,9 @@ async function readForkHeadCandidates(
   return candidates;
 }
 
-// Git's creation entry: "<old> <new> <ident> <seconds> <zone>\tbranch: Created from <start>".
 const BRANCH_CREATED_REFLOG =
   /^[0-9a-f]+ [0-9a-f]+ [^\n\t]*> (\d+) [+-]\d{4}\tbranch: Created from (\S+)\n/u;
 
-/**
- * Managed worktrees mint `openclaw/<name>` from the default branch, and retired
- * names are reused. Only a branch Git created from the default branch is new
- * work; other start points (HEAD, FETCH_HEAD, a remote branch) may adopt an
- * existing PR. Missing, rewritten, or expired reflogs leave discovery unfiltered.
- */
 function readBranchStartedAt(
   refsBase: string,
   branch: string,
@@ -334,21 +308,15 @@ export async function readCheckoutGitContext(
 const SHORTSTAT_FILES = /(\d+) files? changed/;
 const SHORTSTAT_INSERTIONS = /(\d+) insertion/;
 const SHORTSTAT_DELETIONS = /(\d+) deletion/;
-// Matches sessions-diff's untracked scan bound; stats degrade to an
-// undercount past it instead of stalling the request.
 const MAX_UNTRACKED_STAT_FILES = 100;
-// Oversized untracked files count 0 lines instead of being read; the row's
-// stats are an approximation, not a patch surface.
 const MAX_UNTRACKED_STAT_BYTES = 512 * 1024;
 
-/** Count lines without a subprocess per file; hardlinked content only exposes a count. */
 async function untrackedFileAdditions(root: string, filePath: string): Promise<number> {
   try {
     const { buffer: body } = await readRegularFile({
       filePath: nodePath.resolve(root, filePath),
       maxBytes: MAX_UNTRACKED_STAT_BYTES,
     });
-    // Binary files count 0 lines, mirroring git's shortstat behavior.
     if (body.length === 0 || body.subarray(0, 8192).includes(0)) {
       return 0;
     }
@@ -356,10 +324,8 @@ async function untrackedFileAdditions(root: string, filePath: string): Promise<n
     for (let index = body.indexOf(10); index !== -1; index = body.indexOf(10, index + 1)) {
       lines += 1;
     }
-    // A trailing fragment without a newline is still a line git would add.
     return body[body.length - 1] === 10 ? lines : lines + 1;
   } catch {
-    // Unreadable paths just do not count toward the size.
     return 0;
   }
 }
@@ -371,7 +337,6 @@ async function untrackedStats(root: string): Promise<{ additions: number; files:
     "--exclude-standard",
     "-z",
   ]);
-  // NUL-delimited filenames retain leading whitespace, unlike scalar Git output.
   const output = listing?.code === 0 ? listing.stdout : "";
   let additions = 0;
   let files = 0;
@@ -386,20 +351,12 @@ async function untrackedStats(root: string): Promise<{ additions: number; files:
   return { additions, files };
 }
 
-/**
- * Working-tree diff counts vs an explicit base, untracked files included:
- * the size the PR would have if the current work were committed and pushed;
- * changedFiles decides row visibility for unpushed branches. Unlike bare
- * `git diff`, this also counts unmerged (conflict) paths.
- */
 async function diffStatsAgainst(
   root: string,
   base: string,
   refreshIndex: boolean,
 ): Promise<{ additions: number; deletions: number; changedFiles: number } | null> {
   try {
-    // Git's shortstat prefetch scans every promisor pack on a missing blob, even
-    // with lazy fetching disabled. Admit only locally available diff inputs.
     const inventory = await runPullRequestGit(root, [
       "-c",
       "diff.autoRefreshIndex=false",
@@ -435,9 +392,6 @@ async function diffStatsAgainst(
         return null;
       }
     }
-    // Checkout-configurable diff drivers must never execute in the Gateway
-    // process (same guard as sessions-diff).
-    // Managed checkouts own their index; user checkouts keep read-only stat data.
     const result = await runPullRequestGit(root, [
       "-c",
       `diff.autoRefreshIndex=${refreshIndex}`,
@@ -450,7 +404,6 @@ async function diffStatsAgainst(
     if (result.code !== 0) {
       return null;
     }
-    // Empty output means an empty diff, not a failure.
     const summary = result.stdout.trim();
     const untracked = await untrackedStats(root);
     return {

@@ -12,7 +12,6 @@ import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { toolsEffectiveInventoryMocks as inventoryMocks } from "./tools-effective.test-support.js";
 const { toolsEffectiveHandlers, testing } = await import("./tools-effective.js");
 
-// Fixed inventory I/O; router admission, sharing and response projection are real.
 const privateDetail = "/private/runtime/mcp-launch --private-option";
 const githubSummary = "GitHub actions in this preview: inspect_pr.";
 const inventory: ToolsEffectiveResult = {
@@ -150,7 +149,6 @@ test("scoped tool previews preserve useful identities while withholding diagnost
     expect(payload).not.toHaveProperty("toolAccess");
     expect(payload.notices).toEqual([CODEX_GITHUB_PREVIEW_UNAVAILABLE_NOTICE]);
     expect(JSON.stringify(payload)).not.toContain(privateDetail);
-    // Projection must not mutate the cached inventory used by broader readers.
     reader.connect.scopes = ["operator.read"];
     const broad = request();
     await broad.pending;

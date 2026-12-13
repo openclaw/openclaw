@@ -135,7 +135,6 @@ it(
               filename: "proof.txt",
               contentType: "text/plain",
               ...(selected.name === "dry-run" ? { dryRun: true } : {}),
-              // Keep a follow-up request open so cancellation happens after delivery.
               ...(selected.name === "cancel" ? { final: false } : {}),
             }),
           };
@@ -179,7 +178,6 @@ it(
               },
             },
           },
-          // This provider scripts direct message calls to prove publication, not discovery.
           tools: { profile: "messaging", toolSearch: false },
           plugins: {
             allow: ["openai"],

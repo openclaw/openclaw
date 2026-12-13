@@ -2062,7 +2062,11 @@ async function closeProviderModelPicker(page: Page) {
   const search = host.locator(".picker-select__search");
   if (await search.isVisible()) {
     await search.press("Escape");
-    await search.waitFor({ state: "hidden" });
+    await page.waitForFunction((selector) => {
+      const picker = document.querySelector(selector);
+      const input = picker?.querySelector<HTMLInputElement>(".picker-select__search");
+      return !input?.checkVisibility() || (input.value === "" && input === document.activeElement);
+    }, providerModelPickerSelector);
   }
   if ((await host.locator(".picker-select__trigger").getAttribute("aria-expanded")) === "true") {
     await page.keyboard.press("Escape");

@@ -38,7 +38,6 @@ vi.mock("../../state/user-preferences.js", () => ({
   setCanonicalUserPreferences: vi.fn(),
 }));
 vi.mock("../session-sharing.js", async () => ({
-  // The real Web Push handler has no session target; leave its request guards intact.
   resolveSessionMutationAuthorization: vi.fn(() => ({ error: null })),
   SessionMutationAuthorizationChangedError: (
     await import("../session-mutation-authorization-error.js")

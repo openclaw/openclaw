@@ -1,4 +1,3 @@
-// Plugin SDK tests cover the live-discovery unknown-model gate.
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import { makeConfiguredModel } from "../agents/test-helpers/provider-model-fixture.js";
@@ -28,9 +27,6 @@ const rows = [
 ];
 
 describe("live discovery unknown-model gate", () => {
-  // Shapes from real listings (OpenAI, Vercel, DeepInfra, Venice, LiteLLM, Together, NVIDIA)
-  // with synthetic ids. `inference` stays absent for shown rows: unknown is not false. Weak
-  // evidence only demotes a row to unlikely chat; declared non-chat rows get `chat: false`.
   it.each([
     {
       name: "OpenAI bare rows are unknown; a non-text family id is only unlikely chat",
@@ -156,7 +152,6 @@ describe("live discovery unknown-model gate", () => {
       seen.push(id);
       return false;
     });
-    // The manifest-published row bypasses the gate entirely and survives.
     expect(models).toEqual([fallback.models[0]]);
     expect(seen).toEqual(["brand-new-model"]);
   });

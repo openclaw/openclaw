@@ -114,7 +114,6 @@ describe("plugin release cohort package reconciliation", () => {
     const remaining = [
       { pluginId: "introduced", installPath: "/plugins/introduced", reason: "missing-package-dir" },
     ];
-    // A valid empty index makes the old path fail on unwanted discovery, not a mock error.
     loadIndex.mockReturnValue(installedIndex({}));
     update.mockResolvedValue(updateResult(updatedConfig));
     missingPayloads.mockResolvedValueOnce([]).mockResolvedValueOnce(remaining);
@@ -304,7 +303,6 @@ describe("plugin release cohort package reconciliation", () => {
       { pluginId: "legacy", installPath: "/plugins/legacy", reason: "missing-package-json" },
     ]);
     update.mockResolvedValue(repair).mockImplementationOnce(async () => {
-      // Revoke after repair returns but before the awaiting cohort continues.
       queueMicrotask(() => {
         current = false;
       });

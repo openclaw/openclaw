@@ -233,6 +233,18 @@ describe("follow-up delivery channel boundary", () => {
       expect(observed).toHaveBeenCalledTimes(visible ? 1 : 0);
     },
   );
+  it.each(["tool", "block", "final"] as const)(
+    "reports terminal evidence for routed %s delivery",
+    async (kind) => {
+      channelState.outcomes = ["delivered"];
+      const observed = vi.fn();
+      await sendToOrigin(createTurn("slack"), [{ text: "visible" }], {
+        kind,
+        onObservedReplyDelivery: observed,
+      });
+      expect(observed).toHaveBeenCalledExactlyOnceWith(kind === "final");
+    },
+  );
   it.each([
     { offered: "kept", adopted: true },
     { offered: "declined", adopted: false },
@@ -594,7 +606,6 @@ describe("follow-up delivery channel boundary", () => {
     slack.threading = {
       resolveReplyTransport: ({ threadId, replyToId, replyToIsExplicit }) => {
         const inheritedThread = threadId == null ? undefined : String(threadId);
-        // First-mode can clear replyToId; Slack still falls back to the inherited thread.
         return {
           threadId: null,
           replyToId:

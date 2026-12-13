@@ -26,7 +26,6 @@ export function retainSessionRowView(
     views.set(signature, [view]);
     return;
   }
-  // A live shared row can outlast many distinct child visibility combinations.
   if (variants.length === MAX_SESSION_ROW_AUDIENCES) {
     variants.shift();
   }
@@ -102,7 +101,6 @@ export function unlistedSessionRowEncodingBytes(
   return bytes;
 }
 
-/** Retained comparison witnesses follow the projection lifecycle, independently of readers. */
 export function prepareSessionRowPublicationView(
   projection: PublicationProjection,
 ): PublicationView {
@@ -137,18 +135,14 @@ export function prepareSessionRowPublicationView(
         if (change.factsChanged === false) {
           return;
         }
-        // Unaffected immutable vectors remain comparison witnesses after selection retires.
         retained.revision = undefined;
         retained.lists.invalidateSelections();
       });
       projection.onFactsChange((change) => {
         retained.factsRevision++;
-        // Facts can change without retiring the view (for example, broad run activity).
-        // Keep its comparison history; selection/config/identity resets still retire the view.
         retained.lists.invalidateRows(change.kind === "reset" ? undefined : change.key);
       });
     } else {
-      // Exact row publications cannot mask a preceding profile/configuration invalidation.
       if (publication.cfg !== cfg || publication.identityRevision !== identityRevision) {
         if (publication.lists.hasRowBaselines()) {
           emitTrustedDiagnosticEvent({
@@ -158,7 +152,6 @@ export function prepareSessionRowPublicationView(
         }
         publication.lists.clear();
       } else if (publication.revision !== undefined && publication.revision !== revision) {
-        // A new selection cannot make frozen, previously served rows unsafe to compare.
         publication.lists.invalidateSelections();
       }
       publication.revision = revision;

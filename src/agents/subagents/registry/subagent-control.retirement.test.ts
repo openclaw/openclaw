@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   runSubagentStateWorkerOperation as runWorker,
@@ -170,7 +169,6 @@ it.each([
       controller,
       runs: [ancestor],
       beforeKill: async () => {
-        // Real reconciliation retires the held ancestor while partial persistence awaits.
         clock.mockReturnValue(now + RETIRE_AFTER);
         let retirementRejected = false;
         if (transition === "retirement write rollback") {
@@ -306,8 +304,6 @@ it.each([
         });
   try {
     await entered.promise;
-    // Independent canonical termination during the drain, followed by modeled
-    // reconciliation ageing. A fresh provisional kill must still retain its row.
     expect(await terminate({ runId: ancestor.runId, suppressTaskDelivery: true })).toBe(1);
     expect(subagentRuns.get(ancestor.runId)?.killReconciliation?.killedAt).toBe(now);
     clock.mockReturnValue(now + RETIRE_AFTER);
