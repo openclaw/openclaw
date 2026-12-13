@@ -7,7 +7,7 @@ import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcr
 
 export type RoomHandoffReceipt = {
   requestId?: string;
-  post: "not_attempted" | "confirmed" | "rejected" | "queued" | "unknown";
+  post: "not_attempted" | "confirmed" | "rejected" | "unknown";
   turn: "not_started" | "accepted" | "unknown";
   final:
     | "not_started"
@@ -32,8 +32,6 @@ function recordedPost(record: ConversationDeliveryRecord): RoomHandoffReceipt["p
     case "suppressed":
     case "rejected":
       return "rejected";
-    case "queued":
-      return "queued";
     default:
       return "unknown";
   }
@@ -75,7 +73,7 @@ export async function observeRoomHandoff(params: {
       turn: "not_started",
       final: "not_started",
       reason: "post_not_confirmed",
-      ...(post === "unknown" || post === "queued" ? { nextStep: uncertainPostNextStep } : {}),
+      ...(post === "unknown" ? { nextStep: uncertainPostNextStep } : {}),
     };
   }
   const input = await readSessionSubmittedInput(

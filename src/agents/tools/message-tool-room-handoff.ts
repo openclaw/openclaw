@@ -360,11 +360,9 @@ export async function executeRoomHandoff(params: {
         receipt.post =
           sent.status === "sent"
             ? "confirmed"
-            : sent.status === "queued"
-              ? "queued"
-              : sent.status === "suppressed"
-                ? "rejected"
-                : "unknown";
+            : sent.status === "suppressed"
+              ? "rejected"
+              : "unknown";
         if (receipt.post !== "confirmed") {
           phase = receipt.post === "rejected" ? "post_rejected" : "post_unconfirmed";
           throw new Error("No confirmed room post.");
