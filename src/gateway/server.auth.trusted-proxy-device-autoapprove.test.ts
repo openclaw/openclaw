@@ -1383,7 +1383,8 @@ test("publishes personal node presence and roster rows only to its owner and adm
           expect(await roster(owner)).toBe(true);
           expect(await roster(admin)).toBe(true);
           expect(await roster(other)).toBe(false);
-          expect(seen.ownerRoster.some(rosterNode)).toBe(true);
+          await vi.waitFor(() => expect(seen.ownerRoster.some(rosterNode)).toBe(true));
+          expect((await rpcReq(other, "system-presence", {})).ok).toBe(true);
           expect(seen.otherRoster.some(rosterNode)).toBe(false);
           await withBrowserWs(port, headersFor("other@example.com"), async (late) => {
             const hello = await connectReq(late, {
