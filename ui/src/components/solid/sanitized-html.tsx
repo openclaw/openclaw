@@ -1,6 +1,5 @@
 import { dynamic, type JSX } from "@solidjs/web";
 
-/** Only accepts HTML escaped or sanitized by the caller's content owner. */
 export function SanitizedHtml(props: {
   html: string;
   tag?: "article" | "code" | "div" | "pre";

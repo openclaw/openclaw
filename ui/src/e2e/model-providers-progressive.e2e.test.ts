@@ -96,7 +96,6 @@ suite.define(() => {
           await gateway.setMethodResponse("models.list", partial);
           await gateway.emitGatewayEvent("chat.metadata.changed", {});
         }
-        // Provider details explain the gap; catalog feedback keeps discovery retryable.
         await expect
           .poll(() =>
             settings.locator('[data-provider-id="broken"] .model-providers__head').textContent(),
@@ -151,7 +150,6 @@ suite.define(() => {
         await gateway.setMethodResponse("models.list", recovered);
         await gateway.deferNext("models.list", { refresh: true });
         const refreshes = (await gateway.getRequests("models.list", { refresh: true })).length;
-        // Provider access refresh retries discovery for the failing provider.
         await settings.getByRole("button", { name: "Refresh", exact: true }).click();
         await gateway.waitForRequest("models.list", { after: refreshes, match: { refresh: true } });
         await trigger.click();
@@ -313,8 +311,6 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: "appearance" });
           await page.locator('a[href="/settings/model-providers"]').first().click();
         }
-        // Appearance can start a prepared-only read before navigation. Release the
-        // held catalog only after the Models page has admitted its own projection.
         const routeCatalogRequests = async () =>
           (await gateway.getRequests("models.list")).filter(
             (request) => asNullableRecord(request.params)?.preparedOnly !== true,
@@ -473,7 +469,6 @@ suite.define(() => {
           if (moduleState === "cached") {
             await page.locator('[data-provider-id="openai"]').waitFor();
           }
-          // Prewarming also warms the rail's auth cache; only the other cases hold auth.
           if (moduleState !== "prewarmed") {
             expect(await gateway.getRequests("usage.status")).toHaveLength(previousLoads);
             await gateway.resolveDeferred("models.authStatus");

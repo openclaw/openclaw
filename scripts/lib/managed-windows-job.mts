@@ -55,7 +55,6 @@ export type WindowsJobControlMessage = { job: string | undefined } & (
     >)
 );
 
-/** One retained kernel Job owns the launcher and every command descendant. */
 export function spawnWindowsJobChild(
   command: string,
   args: string[],
@@ -70,7 +69,6 @@ export function spawnWindowsJobChild(
     return undefined;
   }
   if (!isSupported()) {
-    // Portable archives and installations without the native module still spawn normally.
     return undefined;
   }
   const configuredStdio = options.stdio;
@@ -126,7 +124,6 @@ export function spawnWindowsJobChild(
           return;
         }
         nativeJob.terminate(1);
-        // The helper may still be starting outside the Job, but has not received user code.
         if (!admitted) {
           child?.kill("SIGKILL");
         }
@@ -156,12 +153,10 @@ export function spawnWindowsJobChild(
     clearTimeout(observationTimer);
     let outcome: WindowsJobExtinction;
     try {
-      // An empty Job before launcher admission is not proof of completed ownership.
       if (!exited || job.inspect().length !== 0) {
         if (stopDeadline !== undefined && performance.now() >= stopDeadline) {
           throw new Error("Windows Job descendant extinction deadline expired");
         }
-        // Exit/close wake the observer immediately; only surviving members or cancellation poll.
         if (exited || stopDeadline !== undefined) {
           observationTimer = setTimeout(observeExtinction, 25);
         }
@@ -172,9 +167,7 @@ export function spawnWindowsJobChild(
     } catch (error) {
       try {
         job.close();
-      } catch {
-        // Preserve the observation failure; never certify a failed native close.
-      }
+      } catch {}
       outcome = {
         status: "uncertain",
         reason: "job-observation-failed",
@@ -186,7 +179,6 @@ export function spawnWindowsJobChild(
   }
   try {
     const { stdio: _stdio, signal: _signal, ...commandOptions } = options;
-    // Match spawn's synchronous input snapshot across the asynchronous Job admission.
     const commandEnv = { ...(options.env ?? process.env) };
     const launch: WindowsJobLaunch = {
       command,
@@ -203,7 +195,6 @@ export function spawnWindowsJobChild(
     }
     const launched = spawn(process.execPath, [fileURLToPath(launcher), name], {
       cwd: launch.options.cwd,
-      // Windows environment keys are case-insensitive. Preloads belong inside the Job.
       env: Object.fromEntries(
         Object.entries(commandEnv).filter(([key]) => key.toUpperCase() !== "NODE_OPTIONS"),
       ),
@@ -217,9 +208,7 @@ export function spawnWindowsJobChild(
       ready.reject(error);
       try {
         job.stop();
-      } catch {
-        // Certification retains the deadline and reports native cleanup failure as uncertainty.
-      }
+      } catch {}
     };
     launched.on("error", fail);
     launched.once("exit", () => {
@@ -283,9 +272,7 @@ export function spawnWindowsJobChild(
   } catch (error) {
     try {
       job.close();
-    } catch {
-      // Preserve the setup failure so optional containment cannot block the command.
-    }
+    } catch {}
     throw error;
   }
 }

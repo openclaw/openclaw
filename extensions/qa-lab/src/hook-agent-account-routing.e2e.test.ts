@@ -77,7 +77,7 @@ async function startHookAccountFixture() {
 
 describe("hook agent account routing product proof", () => {
   let fixture: Awaited<ReturnType<typeof startHookAccountFixture>>;
-  const waitOutbound = (count: number, accountId: string, id: string, text: string) =>
+  const waitOutbound = (count: number, accountId: string, id: string, marker: string) =>
     vi.waitFor(
       () => {
         const outbound = fixture.outbound();
@@ -85,7 +85,7 @@ describe("hook agent account routing product proof", () => {
         expect(outbound.at(-1)).toMatchObject({
           accountId,
           conversation: { id, kind: "direct" },
-          text,
+          text: `[Hook]\n${marker}`,
         });
       },
       { interval: 50, timeout: 60_000 },
@@ -139,7 +139,7 @@ describe("hook agent account routing product proof", () => {
 
       expect(response.json).toMatchObject({ ok: true, runId: expect.any(String) });
 
-      await waitOutbound(outboundCountBefore + 1, "work", "hook-recipient", `[Hook]\n${MARKER}`);
+      await waitOutbound(outboundCountBefore + 1, "work", "hook-recipient", MARKER);
       await sleep(500);
 
       const outbound = fixture.outbound();
@@ -158,7 +158,7 @@ describe("hook agent account routing product proof", () => {
         outboundCountBefore + 2,
         "default",
         "hook-default-recipient",
-        `[Hook]\n${DEFAULT_MARKER}`,
+        DEFAULT_MARKER,
       );
     },
   );

@@ -1,4 +1,3 @@
-
 .connection-metric,
 .connection-activity .gateway-vital:not(.connection-ping__trend) {
   display: grid;

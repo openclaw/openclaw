@@ -7,7 +7,6 @@ import {
 } from "../infra/runtime-process-url.js";
 import { runtimeNeedsTypeScriptLoader } from "../infra/runtime-worker-url.js";
 
-/** Give fixture workers the same filenames as a sealed deployment without replacing its resolver. */
 export async function writeSealedRuntimeProcessFixture(
   directory: string,
   group: Parameters<typeof createSealedRuntimeProcessEntrypoints>[0],

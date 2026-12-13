@@ -143,8 +143,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           ...(sdkHost
             ? [
                 `process.env.OPENCLAW_DEV_SOURCE_ROOT = ${JSON.stringify(sdkHost)};`,
-                // A built checkout also carries dist/extensions; the witness proves the
-                // source policy transform against the selected host's SDK graph.
                 `process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = ${JSON.stringify(path.resolve("extensions"))};`,
               ]
             : []),
@@ -168,8 +166,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           "  try { frame = JSON.parse(chunk.toString()); } catch {}",
           '  if (frame?.type === "result") {',
           "    const preparedTurn = readSdkWitness();",
-          // Prepared worker turns do not need local policy discovery. Exercise the
-          // native SDK graph separately through an explicit policy request.
           `    resolveThinkingDefaultForModel(${JSON.stringify({
             provider: launch.assignment.modelRef.provider,
             model: launch.assignment.modelRef.model,
@@ -192,7 +188,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
           `writeFileSync(${JSON.stringify(path.join(workspaceDir, "runtime.pid"))}, String(process.pid));`,
           ...(crashed === "anchor"
             ? [
-                // A normal exception exit would conceal a failed supervisor-lifetime signal.
                 'process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));',
               ]
             : []),
@@ -209,8 +204,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
         placementGeneration: 1,
       } satisfies NodeWorkerLaunchInput;
       let capacity = { total: 1, available: 0 };
-      // After anchor loss, ps stalls past its census timeout. Lifetime cleanup must
-      // reach the exec relays without waiting for a process census.
       const censusBin = path.join(workspaceDir, "census-bin");
       const censusStalled = path.join(workspaceDir, "census-stalled");
       await mkdir(censusBin);
@@ -378,7 +371,6 @@ export function registerWorkerBackgroundExecLifecycleTests({
               pendingCleanupObserved: crashed === "anchor",
             });
             if (nativeAnchorLoss) {
-              // Known PID death is not the lost wait owner's descendant-extinction certificate.
               expect(inspectNodeWorkerProcessIdentity(runtime!)).toBe("dead");
               expect(inspectNodeWorkerProcessIdentity(command!)).toBe("dead");
             }
@@ -572,8 +564,6 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         if (!address || typeof address === "string") {
           throw new Error("background completion server did not allocate a TCP port");
         }
-        // An explicit response also releases a child that starts after the turn finishes.
-        // Filesystem watch notifications can be lost while this shared machine is busy.
         await writeFile(
           path.join(workspaceDir, "finish-on-release.cjs"),
           `require('node:http').get('http://127.0.0.1:${address.port}', response => response.pipe(process.stdout));`,
