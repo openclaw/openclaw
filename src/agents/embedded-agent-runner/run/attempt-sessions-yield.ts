@@ -1,4 +1,5 @@
 import type { AssistantMessage, AssistantMessageEventStreamLike } from "../../../llm/types.js";
+import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { SessionManager } from "../../sessions/index.js";
 import { buildUsageWithNoCost } from "../../stream-message-shared.js";
@@ -34,6 +35,10 @@ export function createYieldAbortedResponse(model: {
 // (packages/agent-core/src/turn-interruption.ts); code keys the runner's
 // own yield checks in attempt.ts and attempt-stream.ts.
 export const SESSIONS_YIELD_ABORT_REASON = { code: "sessions_yield", turnHandoff: true } as const;
+
+export function isAcceptedTurnHandoff(reason: unknown): boolean {
+  return reason === SESSIONS_YIELD_ABORT_REASON || readToolTurnHandoff(reason) !== undefined;
+}
 
 export function isSessionsYieldAbortError(err: unknown): boolean {
   return isRunnerAbortError(err) && err instanceof Error && isSessionsYieldAbortReason(err.cause);
