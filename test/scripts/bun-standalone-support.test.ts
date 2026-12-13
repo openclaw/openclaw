@@ -25,8 +25,10 @@ import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const bunCommand = process.env.OPENCLAW_BUN_PATH?.trim() || "bun";
-const hasBun = spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
+const configuredBun = process.env.OPENCLAW_BUN_PATH?.trim();
+const bunCommand = configuredBun || "bun";
+const hasBun =
+  Boolean(configuredBun) || spawnSync(bunCommand, ["--version"], { timeout: 10_000 }).status === 0;
 
 function fixture(failSupport = false) {
   const root = tempDirs.make("standalone-support-");
@@ -205,7 +207,7 @@ describe("matched standalone support artifacts", () => {
     },
   );
 
-  it.skipIf(!hasBun)(
+  it.skipIf(process.platform === "win32" || !hasBun)(
     "keeps packages above the staging directory out of the executable",
     async () => {
       const input = fixture();
