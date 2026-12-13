@@ -118,7 +118,6 @@ export function loadGatewayTestConfig(): OpenClawConfig {
 }
 
 export function writeGatewayTestConfig(configPath: string, config: Record<string, unknown>) {
-  // Atomic writes must not broaden an existing private fixture parent under the ambient umask.
   return writeJsonAtomic(configPath, config, {
     durable: false,
     trailingNewline: true,
@@ -126,7 +125,6 @@ export function writeGatewayTestConfig(configPath: string, config: Record<string
   });
 }
 
-/** Creates gateway-test overrides without importing the facade that re-exports mocked IO. */
 export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): GatewayConfigOverrides {
   const readConfigFileSnapshot = async (): Promise<ConfigFileSnapshot> => {
     const configPath = resolveConfigPath();
@@ -256,7 +254,6 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
   };
 }
 
-/** Writes raw HTTP fixture config without applying runtime snapshots or defaults. */
 export async function writeGatewayConfig(config: Record<string, unknown>) {
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   if (!configPath) {

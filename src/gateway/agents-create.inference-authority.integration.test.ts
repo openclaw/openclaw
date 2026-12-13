@@ -33,7 +33,6 @@ const observation = vi.hoisted(() => ({
   detachedChatResponse: (_options: GatewayRequestHandlerOptions, _ok: boolean) => {},
 }));
 
-// Keep the real watcher and observe its synchronous invalidation of the old config.
 vi.mock("./config-reload.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./config-reload.js")>();
   return {
@@ -51,7 +50,6 @@ vi.mock("./config-reload.js", async (importOriginal) => {
   };
 });
 
-// A revoked socket can lose its reply; retain original exports and join the real handler.
 vi.mock(
   "./server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js",
   async (importOriginal) => {
@@ -73,8 +71,6 @@ vi.mock(
   },
 );
 
-// Pause only the detached onboarding entry point; the real chat owner still
-// performs admission and every provider-facing effect after the gate releases.
 vi.mock("./server-methods/chat-send-handler.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./server-methods/chat-send-handler.js")>();
   return {
@@ -130,7 +126,6 @@ it(
         createServer((request, response) => {
           const work = (async () => {
             for await (const chunk of request) {
-              // Drain without retaining prompts or credentials.
               void chunk;
             }
             requests.push({ method: request.method, url: request.url });
@@ -249,7 +244,6 @@ it(
             observation.settled = (options) => {
               creationContext = options.context;
             };
-            // Capture the live request context without bypassing WebSocket dispatch.
             await client.request("agents.list", {});
             observation.settled = () => {};
             observation.configCandidateObserved = () => candidateObserved.resolve();
@@ -268,8 +262,6 @@ it(
                   Object.hasOwn(record.authoredConfig.agents.entries, "bot-allowed")
                 ) {
                   heldPublishedWrite = true;
-                  // The file is already published, but the writer has not sent its receipt.
-                  // Let the real watcher invalidate preparation before post-write checks run.
                   await withinTest(candidateObserved.promise, signal);
                   expect(creationContext?.isConfigReloadSettled()).toBe(false);
                 }

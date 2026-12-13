@@ -199,7 +199,6 @@ async function runSchedulingFixture(
     }
     throw new Error(`unexpected fixture Gateway method: ${method}`);
   });
-  // Gateway responses are inputs to the YAML verifier, not scheduler/authority product proof.
   const pending = runLoadedScenarioFlow(
     kind === "authority"
       ? "cron-model-created-explicit-authority"
@@ -239,7 +238,6 @@ async function runSchedulingFixture(
       },
     },
   );
-  // Observe rejection before advancing timers, then propagate it unchanged.
   void pending.catch(() => {});
   await vi.runAllTimersAsync();
   return { result: await pending, restarted, removed, historyReads };

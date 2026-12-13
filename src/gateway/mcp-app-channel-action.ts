@@ -5,7 +5,6 @@ import type { MessagePresentation } from "../interactive/payload.js";
 import { createMcpAppStandaloneTicket } from "./mcp-app-standalone.js";
 import { getTailscalePublishedOrigin } from "./tailscale-published-origin.js";
 
-/** Mint one short-lived launch action only after the final reply route is known. */
 export function materializeMcpAppChannelPresentation(params: {
   sessionKey: string;
   view: McpAppChannelView;

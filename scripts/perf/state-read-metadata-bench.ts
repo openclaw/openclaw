@@ -1,17 +1,3 @@
-/**
- * Warm ACP metadata owner benchmark over 10,000 synthetic SQLite rows.
- * Run alternating baseline/candidate processes with identical arguments:
- *   node --expose-gc --import ./scripts/tsx.mjs \
- *     scripts/perf/state-read-metadata-bench.ts --iterations 2000
- * --owner <module path> selects a prepared owner revision. --allocations runs
- * collected-object sampling instead of the untraced CPU pass; never compare
- * sampled timings. --direct selects the standalone metadata reader used by
- * shared session facts; the default includes per-request metadata preparation.
- * Each request selects 500 entries with their canonical key from 10k rows.
- * Admission and statements are warm; this excludes cold schema inspection,
- * worker transport, Gateway scheduling, and model turns. Forced GC occurs only
- * outside measured work. Retention is whole-isolate heap, not row-only memory.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

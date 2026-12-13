@@ -1,4 +1,3 @@
-// Tests for SQLite number normalization.
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { coerceRequiredSqliteNumber, normalizeSqliteNumber } from "./sqlite-number.js";

@@ -8,7 +8,6 @@ import type { GoogleContinuationOptions } from "./transport-stream-types.js";
 const REPLAY_TYPE = "google.generate_content.continuation";
 const MAX_TOKEN_BYTES = 16 * 1024;
 
-/** Bind post-policy generation input before adding the transport-owned replay token. */
 export function finalizeGoogleContinuationRequest(
   payload: unknown,
   params: Omit<Parameters<typeof prepareGoogleContinuation>[0], "requestBody" | "headers"> & {
@@ -37,7 +36,6 @@ export function finalizeGoogleContinuationRequest(
   if (continuation.token) {
     request.continuationToken = continuation.token;
   }
-  // Policy has finished: reject oversize wire input without dropping more media.
   assertGoogleRequestSize(Buffer.byteLength(JSON.stringify(request), "utf8"));
   return { request, continuation };
 }
@@ -60,7 +58,6 @@ export function prepareGoogleContinuation(params: {
   options?: GoogleContinuationOptions;
 }) {
   const { model, options } = params;
-  // Attribution request IDs change per hop; every authority-bearing header stays bound.
   const headers = Object.entries(params.headers)
     .map(([name, value]) => [name.toLowerCase(), value] as const)
     .filter(([name]) => name !== "x-request-id")
@@ -108,7 +105,6 @@ export function prepareGoogleContinuation(params: {
           if (!isToken(candidate.continuationToken)) {
             invalid = true;
           } else if (candidate.finishReason != null) {
-            // Intermediate checkpoints carry content, but only CONTINUATION owns replay.
             if (
               candidate.finishReason !== "CONTINUATION" ||
               (token !== undefined && token !== candidate.continuationToken)
@@ -128,8 +124,6 @@ export function prepareGoogleContinuation(params: {
         }
         yield chunk;
       }
-      // The proxy acknowledges original-grant ownership only at HTTP EOF. This receipt
-      // prevents accidental cross-context replay; the Worker still authorizes every hop.
       if (token && !invalid && output.stopReason === "length") {
         output.providerReplay = {
           v: 1,

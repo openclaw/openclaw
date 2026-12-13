@@ -309,7 +309,6 @@ describe("managed worktree pending slots", () => {
         ),
         signal,
       );
-      // A zero-wait contender makes the old global lease fail directly, without a timing race.
       await stateLease.withOpenClawStateLeaseAsync(
         { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
         captureWorktreeRunEndContext(env),
@@ -564,7 +563,6 @@ describe("managed worktree pending slots", () => {
       let clock = 0;
       vi.spyOn(performance, "now").mockImplementation(() => clock);
       vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
-        // The actual acquisition loop must wait with global allocation available.
         await stateLease.withOpenClawStateLeaseAsync(
           { scope: WORKTREE_CREATE_LEASE_SCOPE, key: "capacity", leaseMs: 60_000, waitMs: 0 },
           captureWorktreeRunEndContext(env),
@@ -592,7 +590,6 @@ describe("managed worktree pending slots", () => {
         }
       } finally {
         release.resolve();
-        // The source holder shares cancellation for this fixture and must drain too.
         await Promise.allSettled([holder]);
       }
       expect(await service.listRegistryRecords()).toEqual([]);
@@ -617,7 +614,6 @@ describe("managed worktree pending slots", () => {
       );
       expect(await readPendingWorktrees(env)).toHaveLength(1);
       releaseAllocation = await holdLease(WORKTREE_CREATE_LEASE_SCOPE, "capacity");
-      // An occupied allocation lane must not delay the count-neutral pending → live transaction.
       vi.spyOn(backoff, "sleepWithAbort").mockRejectedValue(
         new Error("Publication waited for the unrelated allocation holder"),
       );
@@ -663,7 +659,6 @@ describe("managed worktree pending slots", () => {
         ),
         signal,
       );
-      // A native clone may temporarily replace .git; pending custody still owns the whole path.
       const markerPath = path.join(checkoutPath, ".git");
       const marker = await fs.readFile(markerPath);
       await fs.unlink(markerPath);
@@ -678,7 +673,6 @@ describe("managed worktree pending slots", () => {
       } finally {
         await fs.writeFile(markerPath, marker);
       }
-      // Clone replacement can also leave no directory; GC must retain its fingerprint parent.
       const replacingPath = path.join(env.OPENCLAW_STATE_DIR!, "materializing-checkout");
       await fs.rename(checkoutPath, replacingPath);
       try {
@@ -796,7 +790,6 @@ describe("managed worktree pending slots", () => {
           waiting.resolve();
         }
         const operation = acquire(options, context, run);
-        // Let the queued owner enter after custody ends, before any outer rollback can repair it.
         return initial
           ? operation.catch(async (error: unknown) => {
               await retrySettled.promise;

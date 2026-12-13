@@ -19,7 +19,6 @@ const memoryRuntime = vi.hoisted(() => ({ available: true }));
 
 vi.mock("../plugins/memory-runtime.js", async (importActual) => ({
   ...(await importActual<typeof import("../plugins/memory-runtime.js")>()),
-  // Stand in for the host classifier: stored provenance, absent records stay eligible.
   classifyActiveMemoryWorkspacePaths: async (params: {
     workspaceDir: string;
     relativePaths: string[];
@@ -93,7 +92,6 @@ it("reports untrusted root memory files with the last recorded write", async () 
       observedAt: Date.parse("2026-10-25T17:00:00.000Z"),
       sessionKey: "agent:main:quarantining",
     });
-    // An owner write keeps the ratchet at untrusted and replaces time and session.
     await writeTracked({
       workspaceDir,
       relativePath: "MEMORY.md",
@@ -123,7 +121,6 @@ it("reports untrusted root memory files with the last recorded write", async () 
         message,
       }),
     ]);
-    // The Gateway warning points operators at plain `openclaw doctor`, so the summary must show it.
     const { runtime, logs } = createCapturingTestRuntime();
     const ctx = { runtime, healthFindings: [] };
     renderStructuredHealthFindings(ctx, findings);
@@ -176,7 +173,6 @@ it("does not report files that bootstrap keeps", async () => {
       sessionKey: "agent:main:quarantining",
     });
     await fs.rm(path.join(workspaceDir, "USER.md"));
-    // Without a memory runtime the bootstrap gate injects files regardless of stored provenance.
     memoryRuntime.available = false;
 
     await expect(collectMemoryProvenanceExclusionFindings(cfg)).resolves.toEqual([]);

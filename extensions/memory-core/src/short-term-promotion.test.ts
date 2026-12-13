@@ -1,4 +1,3 @@
-// Memory Core tests cover short term promotion plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -130,6 +129,10 @@ function recallStoreEntryFixture(
     conceptTags: [],
     ...params,
   };
+}
+
+function recordPhase(workspaceDir: string, phase: "light" | "rem", key: string, nowMs: number) {
+  return recordDreamingPhaseSignals({ workspaceDir, phase, keys: [key], nowMs });
 }
 
 function groundedCandidateFixture(
@@ -738,18 +741,8 @@ describe("short-term promotion", () => {
       const ranked = await rankAllCandidates(workspaceDir, { nowMs });
       candidateKey = requireCandidateKey(ranked[0], "ranked daily");
 
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "light",
-        keys: [candidateKey],
-        nowMs,
-      });
-      await recordDreamingPhaseSignals({
-        workspaceDir,
-        phase: "rem",
-        keys: [candidateKey],
-        nowMs: nowMs + 60_000,
-      });
+      await recordPhase(workspaceDir, "light", candidateKey, nowMs);
+      await recordPhase(workspaceDir, "rem", candidateKey, nowMs + 60_000);
 
       if (index < 2) {
         const beforeThreshold = await rankShortTermPromotionCandidates({
@@ -841,7 +834,6 @@ describe("short-term promotion", () => {
         signalCount: 2,
       });
       expect(ranked[0]?.key).toMatch(/^memory:claim:/u);
-      // The claim keeps its first citation rather than the later signal's file.
       expect(ranked[0]?.path).toBe("memory/2026-04-01.md");
       expect(ranked[0]?.startLine).toBe(3);
     });
@@ -868,24 +860,9 @@ describe("short-term promotion", () => {
       "pending candidate",
     );
 
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "light",
-      keys: [staleKey],
-      nowMs: nowMs - 60_000,
-    });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [staleKey],
-      nowMs,
-    });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "light",
-      keys: [pendingKey],
-      nowMs: nowMs + 60_000,
-    });
+    await recordPhase(workspaceDir, "light", staleKey, nowMs - 60_000);
+    await recordPhase(workspaceDir, "rem", staleKey, nowMs);
+    await recordPhase(workspaceDir, "light", pendingKey, nowMs + 60_000);
 
     await expect(readLightStagedKeys({ workspaceDir, nowMs: nowMs + 120_000 })).resolves.toEqual(
       new Set([pendingKey]),
@@ -1093,7 +1070,7 @@ describe("short-term promotion", () => {
       "boosted baseline",
     );
     for (const phase of ["light", "rem", "rem", "light"] as const) {
-      await recordDreamingPhaseSignals({ workspaceDir, phase, keys: [boostedKey], nowMs });
+      await recordPhase(workspaceDir, phase, boostedKey, nowMs);
     }
 
     const ranked = await rankAllCandidates(workspaceDir, { nowMs });
@@ -1126,21 +1103,11 @@ describe("short-term promotion", () => {
     });
     const key = requireCandidateKey(rankedBaseline[0], "ranked baseline");
 
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [key],
-      nowMs: Date.parse("2026-02-01T10:00:00.000Z"),
-    });
+    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-02-01T10:00:00.000Z"));
     const staleSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
-    await recordDreamingPhaseSignals({
-      workspaceDir,
-      phase: "rem",
-      keys: [key],
-      nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
-    });
+    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-04-05T10:00:00.000Z"));
     const freshSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
@@ -1436,29 +1403,17 @@ describe("short-term promotion", () => {
   });
 
   it("does not promote rehydrated candidates whose relocated range covers a managed dreaming fence marker line (#80613)", async (workspaceDir) => {
-    // Daily note: human content + a managed Light Sleep block. The relevant
-    // surface is the marker lines (5 and 8), not the fenced content between
-    // them. The existing fence-overlap guard already blocks ranges between
-    // the markers; this test exercises the residual edge case where the
-    // relocated range covers a marker line itself.
     await writeDailyMemoryNote(workspaceDir, "2026-05-18", [
-      "## Plan", // 1
-      "- Plan switches use exRule, not abConfig", // 2
-      "", // 3
-      "## Light Sleep", // 4
-      "<!-- openclaw:dreaming:light:start -->", // 5
-      "- Candidate: staged dream", // 6
-      "  - confidence: 0.95", // 7
-      "<!-- openclaw:dreaming:light:end -->", // 8
+      "## Plan",
+      "- Plan switches use exRule, not abConfig",
+      "",
+      "## Light Sleep",
+      "<!-- openclaw:dreaming:light:start -->",
+      "- Candidate: staged dream",
+      "  - confidence: 0.95",
+      "<!-- openclaw:dreaming:light:end -->",
     ]);
 
-    // Stored recall snippet equals the marker text exactly, so relocate's
-    // exact-match path resolves to (5, 5) with the marker as its snippet.
-    // The contamination predicate does not flag bare marker text (no
-    // Candidate/Reflections + confidence + evidence + status: staged +
-    // recalls signature), so the only line of defense is the fence-overlap
-    // guard. Pre-patch the guard returns false for a marker-only range and
-    // the marker text leaks into MEMORY.md; post-patch the range is rejected.
     await recordMemoryRecalls(workspaceDir, "marker-line edge case", [
       {
         path: "memory/2026-05-18.md",
@@ -2438,7 +2393,6 @@ describe("short-term promotion", () => {
       acquiredAt: Date.now() - 120_000,
     });
     const originalIsPidDefinitelyDead = processRuntime.isPidDefinitelyDead;
-    // Keep SQLite's platform and coordinator identity native while probing the synthetic owner.
     vi.spyOn(processRuntime, "isPidDefinitelyDead").mockImplementation(
       (pid) => pid === ownerPid || originalIsPidDefinitelyDead(pid),
     );

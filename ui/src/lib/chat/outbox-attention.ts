@@ -7,7 +7,6 @@ import {
 import { listStoredChatOutboxes } from "./outbox-store-projection.ts";
 import type { ChatComposerScope } from "./outbox-store.ts";
 
-/** Read-only view of the existing tab/Gateway outbox; it does not claim a personal owner. */
 export function listChatOutboxAttention(host: ChatComposerScope) {
   if (!readOfflineStorageScope(host)) {
     return [];

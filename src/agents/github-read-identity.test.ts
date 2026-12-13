@@ -436,7 +436,6 @@ describe("prepared GitHub read authority", () => {
     const options = readOptions();
     const readers = Array.from({ length: 15 }, () => prepareRead(options));
     await entered.promise;
-    // Let all admitted callers reach the shared pending native read.
     await Promise.resolve();
     expect(run).toHaveBeenCalledOnce();
     clearGitHubCredentialVerificationCache();
@@ -656,7 +655,6 @@ describe("prepared GitHub read authority", () => {
       if (argv[2] !== "status") {
         return commandResult("", 1);
       }
-      // gh reports GH_HOST as an errored account even without stored credentials.
       const hosts = env.GH_HOST ? { [env.GH_HOST]: [{ state: "error" }] } : {};
       return commandResult(JSON.stringify({ hosts }));
     });

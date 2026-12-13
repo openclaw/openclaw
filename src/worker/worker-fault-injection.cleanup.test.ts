@@ -62,7 +62,6 @@ it("joins owned agent resources before removal without closing sibling databases
     ];
 
     closing = harness.close();
-    // A missing drain settles close first, so the regression fails without a timer.
     const first = await Promise.race([
       entered.promise.then(() => "draining"),
       closing.then(

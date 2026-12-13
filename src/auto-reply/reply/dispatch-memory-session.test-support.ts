@@ -22,7 +22,6 @@ afterEach(async () => {
   }
 });
 
-/** Dispatch uses fixed transport fixtures while the real actor owns delivery settlement. */
 export async function createDispatchMemorySession(entry: InternalSessionEntry) {
   const scope = dispatchMemorySessionScope;
   const owner = createMemorySessionActorOwner({ agentId: scope.agentId, path: scope.storePath });

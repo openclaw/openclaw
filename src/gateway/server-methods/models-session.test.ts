@@ -207,7 +207,6 @@ async function duringCatalog(
     return f.snapshot;
   };
   if (beforeCatalog) {
-    // A catalog preparation is drained by database close; hold before admitting it.
     f.context.readPreparedModelsList = async () => {
       await read();
       return undefined;
@@ -382,7 +381,6 @@ it.each([
       retryAfterMs: 0,
     });
     if (closedStorePath) {
-      // Synchronous revocation precedes the async resource owner's settlement.
       await closeOpenClawAgentDatabaseByPathAsync(closedStorePath);
     }
   }

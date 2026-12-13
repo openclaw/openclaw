@@ -6,8 +6,6 @@ type CallbackQueryAnswer = {
   pending: boolean;
   retainUntilDispatch: boolean;
 };
-// Consuming an answer must not stop coalescing in-flight requests. Only new rows
-// retain settled answers: duplicate admissions may be tombstones that never dispatch.
 const telegramCallbackQueryAnswers = new WeakMap<object, Map<string, CallbackQueryAnswer>>();
 
 export function startTelegramCallbackQueryAnswer(

@@ -192,7 +192,6 @@ describe("diagnostic support export", () => {
     for (const key of Object.keys(sanitizedNumbers)) {
       expect(key).toMatch(/^<identifier#\d+>$/u);
     }
-    // Distinct identifiers and a literal placeholder must retain separate entries.
     expect(Object.values(sanitizedNumbers)).toEqual(
       expect.arrayContaining(identifiers.map((_, index) => ({ port: 19000 + index }))),
     );
@@ -810,7 +809,6 @@ describe("diagnostic support export", () => {
     expect(combined).toContain("Attach this zip to the bug report");
   });
 
-  // Windows normalizes trailing whitespace in both directory and file names.
   it.skipIf(process.platform === "win32")(
     "preserves a quoted output directory name instead of trimming its whitespace",
     async () => {
@@ -818,7 +816,6 @@ describe("diagnostic support export", () => {
       fs.mkdirSync(quotedDir);
       const result = await writeDiagnosticSupportExport({ outputPath: quotedDir });
 
-      // beforeEach freezes the clock at 2026-04-22T12:00:01.000Z.
       const expectedName = `openclaw-diagnostics-2026-04-22T12-00-01-000Z-${process.pid}.zip`;
       expect(result.path).toBe(path.join(quotedDir, expectedName));
       expect(fs.existsSync(path.join(quotedDir, expectedName))).toBe(true);

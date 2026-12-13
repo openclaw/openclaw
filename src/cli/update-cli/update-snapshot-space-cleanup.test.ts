@@ -29,7 +29,6 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
   fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{}\n");
-  // The later success supersedes the earlier capture; its own copy stays protected.
   [superseded, latest] = writeSucceededUpdateCopies(stateDir, [
     Date.UTC(2026, 9, 1),
     Date.UTC(2026, 9, 2),
@@ -62,7 +61,6 @@ function terminal(interactive: boolean) {
   }
 }
 
-/** Space is short until the superseded copy is gone, as on a full disk. */
 function spaceCheck(shortfall: "refusal" | "skipped-image" = "refusal") {
   const step = (short: boolean): UpdateStepResult => ({
     name: "snapshot-space-preflight",

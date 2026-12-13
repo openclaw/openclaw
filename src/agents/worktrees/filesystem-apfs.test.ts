@@ -83,7 +83,6 @@ describe.skipIf(process.platform !== "darwin")("APFS worktree filesystem", () =>
       let finished = false;
       const abort = new AbortController();
       vi.spyOn(filesystem, "copy").mockImplementation(async (sourcePath, targetPath) => {
-        // Model an admitted bulk operation that can no longer be interrupted.
         const pending = copy(sourcePath, targetPath, { commitGuard: () => {} });
         authority.revoke();
         if (reason === "abort") {

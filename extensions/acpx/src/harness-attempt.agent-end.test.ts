@@ -70,6 +70,12 @@ vi.mock("./agy-contained.js", async (importOriginal) => {
   return { ...actual, prepareAgyContainedLaunch: containedMock.prepare };
 });
 
+const nativeLaunchMock = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock("./native-cli-launch.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./native-cli-launch.js")>();
+  return { ...actual, resolveNativeCliLaunch: nativeLaunchMock.resolve };
+});
+
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -89,6 +95,13 @@ beforeEach(async () => {
     command: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
     cwd: "/contained/cwd",
   });
+  nativeLaunchMock.resolve
+    .mockReset()
+    .mockImplementation((agentId: string) =>
+      agentId === "antigravity"
+        ? { argv: ["agy", "acp"], signInCommand: [], updateCommand: [] }
+        : undefined,
+    );
   toolsMock.open.mockReset().mockImplementation(async () => loopback());
   toolsMock.close.mockReset().mockResolvedValue(undefined);
   sessionMock.openModelContext.mockReset();
@@ -186,13 +199,14 @@ async function runAttempt(
   input: AgentHarnessAttemptParamsV2,
   runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
+  agent = "fixture",
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
-      agent: "fixture",
-      harnessId: "acp-fixture",
+      agent,
+      harnessId: `acp-${agent}`,
       label: "Fixture ACP",
       command,
       generationSignal: new AbortController().signal,
@@ -485,7 +499,7 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledTimes(1);
 });
 
-function failedToolStream(final?: string) {
+function failedToolStream(final?: string, terminalStatus: "completed" | "cancelled" = "completed") {
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
       await params.onOutputEvent({
@@ -497,23 +511,32 @@ function failedToolStream(final?: string) {
       if (final) {
         await params.onOutputEvent({ type: "text_delta", stream: "output", text: final });
       }
-      return { sawOutput: true, terminalStatus: "completed" };
+      return { sawOutput: true, terminalStatus };
     },
   );
 }
 
-it.each([undefined, "NO_REPLY"])(
-  "still explains a failed tool when the only send was a progress post (final %s)",
-  async (final) => {
+it.each([
+  { final: undefined, trigger: "user", terminalStatus: "completed", explained: true },
+  { final: "NO_REPLY", trigger: "cron", terminalStatus: "completed", explained: true },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "cancelled", explained: true },
+  { final: "NO_REPLY", trigger: "user", terminalStatus: "completed", explained: false },
+] as const)(
+  "explains a failed tool after a progress post unless a completed interactive turn chose silence (final $final, trigger $trigger, $terminalStatus)",
+  async ({ final, trigger, terminalStatus, explained }) => {
     toolsMock.close.mockResolvedValue({ didSendViaMessagingTool: true });
-    failedToolStream(final);
-    await runToolsTurn();
+    failedToolStream(final, terminalStatus);
+    const result = await runToolsTurn(makeInput({ trigger }));
     const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
       [{ message: { content: Array<{ text?: string }> } }]
     >;
-    expect(calls.at(-1)?.[0].message.content.at(-1)?.text).toContain(
-      "reported a failed tool operation",
-    );
+    const text = calls.at(-1)?.[0].message.content.at(-1)?.text;
+    if (explained) {
+      expect(text).toContain("reported a failed tool operation");
+    } else {
+      expect(text).toBe("NO_REPLY");
+      expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    }
   },
 );
 
@@ -558,6 +581,80 @@ it("offers no tool server to an agent that does not advertise HTTP MCP", async (
       }),
     ],
   ]);
+});
+
+it.each(["claude", "codex", "gemini"])(
+  "attaches the turn's tool server to %s only when it advertises HTTP MCP",
+  async (agent) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+    expect((await runAttempt(withTools(), silent, [agent], agent)).terminal.kind).toBe("ok");
+    expect(toolsMock.open).not.toHaveBeenCalled();
+    expect(silent.ensureSession.mock.calls.at(-1)?.[0]).not.toMatchObject({
+      bridgeSession: { mcpServers: [expect.anything()] },
+    });
+
+    toolsMock.open.mockResolvedValueOnce(loopback(agent));
+    const advertising = toolsRuntime();
+    expect((await runAttempt(withTools(), advertising, [agent], agent)).terminal.kind).toBe("ok");
+    expect(toolsMock.open).toHaveBeenCalledTimes(1);
+    expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+      bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+    });
+  },
+);
+
+it.each([
+  [["message", "read"], true],
+  [["read"], false],
+])(
+  "offers message delivery from the authorized tools behind the catalog controls (%j)",
+  async (targetToolNames, available) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({
+      ...loopback(),
+      toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+      targetToolNames,
+    });
+    expect((await runToolsTurn()).terminal.kind).toBe("ok");
+    const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(promptText.includes("`send`: `target` + `message`")).toBe(available);
+  },
+);
+
+it("gives the native Antigravity launch the turn's tool server although it does not advertise HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  toolsMock.open.mockResolvedValueOnce(loopback("agy"));
+  const runtime = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  const result = await runAttempt(withTools(), runtime, ["agy", "acp"], "antigravity");
+  expect(result.terminal.kind).toBe("ok");
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+  });
+});
+
+it("attaches the turn's tool server to a replacement Antigravity command only when it advertises HTTP MCP", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const replacement = ["other-acp", "serve"];
+  const silent = Object.assign(makeRuntime(), { close: vi.fn(async () => {}) });
+  expect((await runAttempt(withTools(), silent, replacement, "antigravity")).terminal.kind).toBe(
+    "ok",
+  );
+  expect(toolsMock.open).not.toHaveBeenCalled();
+  expect(silent.ensureSession.mock.calls.at(-1)?.[0]).not.toMatchObject({
+    bridgeSession: { mcpServers: [expect.anything()] },
+  });
+
+  toolsMock.open.mockResolvedValueOnce(loopback("replacement"));
+  const advertising = toolsRuntime();
+  expect(
+    (await runAttempt(withTools(), advertising, replacement, "antigravity")).terminal.kind,
+  ).toBe("ok");
+  expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
+    bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
+  });
 });
 
 it("finishes a pending prompt successfully when the host confirms a final source reply", async () => {
@@ -955,8 +1052,6 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
         }),
     );
 
-    // The attempt arms its deadline before async bootstrap; inject the clock and
-    // only advance it once the consumer has attached its abort listener.
     vi.useFakeTimers();
     try {
       const attempt = runAttempt(makeInput({ timeoutMs: 30 }));
@@ -1461,6 +1556,52 @@ describe("runAcpHarnessAttempt contained turns", () => {
       { outcome: "allow_once" },
     ]);
     expect(requestApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["accepts a matching", ["read", "message"], "ok"],
+    ["refuses a narrower", ["read"], "failed"],
+  ])(
+    "%s prompt-hook restriction by the callable tools behind the catalog controls, not an unavailable widget",
+    async (_label, toolsAllow, kind) => {
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_prompt_build", handler: () => ({ toolsAllow }) },
+        ]),
+      );
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      toolsMock.open.mockResolvedValueOnce({
+        ...loopback(),
+        toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+        targetToolNames: ["read", "message"],
+      });
+      const result = await runContained(
+        makeInput({ pluginHarnessToolPolicyRestricted: true }),
+        containedRuntime(["default"]),
+      );
+      expect(result.terminal.kind).toBe(kind);
+    },
+  );
+
+  it("refuses a prompt-hook restriction it cannot check behind the catalog controls", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["read", "message"] }) },
+      ]),
+    );
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({
+      ...loopback(),
+      toolNames: ["tool_search", "tool_describe", "dispatch_action", "read", "message"],
+    });
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringContaining("prompt-hook") }),
+    });
   });
 
   it("fails before the prompt when Antigravity will not leave auto mode", async () => {

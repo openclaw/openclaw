@@ -91,7 +91,6 @@ const slashCommandFixtures = vi.hoisted(() => {
           value: `period-${index + 1}`,
           label: `Period ${index + 1}`,
         })),
-        // The emoji straddles Slack's 75-character plain-text limit.
         { value: "emoji-overflow", label: `${"a".repeat(74)}😀 emojioverflow` },
       ],
     }),
@@ -151,8 +150,6 @@ vi.mock("openclaw/plugin-sdk/command-auth-native", async () => {
       (args[0] === "agentstatus"
         ? actual.findCommandByNativeName("status", undefined, args[2])
         : undefined) ??
-      // Plugin discovery can recursively load Slack while this test is importing
-      // its monitor. The built-in command definitions are the behavior under test.
       actual.findCommandByNativeName(args[0], undefined, args[2]),
     listNativeCommandSpecsForConfig: (
       ...args: Parameters<typeof actual.listNativeCommandSpecsForConfig>

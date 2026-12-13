@@ -245,7 +245,6 @@ describe("native hook relay CLI", () => {
         expect(signal.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
         expect(signal.aborted).toBe(true);
-        // Cancellation is not settlement: no terminal output until cleanup joins.
         expect(stderr.text()).toBe("");
         response.resolve({ stdout: "late-response", stderr: "", exitCode: 0 });
         expect(await pending).toBe(0);
@@ -269,7 +268,6 @@ describe("native hook relay CLI", () => {
     const pending = run(
       { event: "pre_tool_use", timeout: "25" },
       {
-        // Codex's timeout includes process startup, which used most of this budget.
         processAgeMs: 20,
         invokeBridge: ({ signal }) => {
           if (!signal) {

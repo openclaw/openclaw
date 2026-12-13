@@ -53,7 +53,6 @@ describe("fetchZaiUsage", () => {
   });
 
   it("preserves the documented quota reset timestamps in usage reports", async () => {
-    // https://github.com/zai-org/ZCode/blob/aac4755666d09fdcd70272fcf063c077a639015f/docs/bigmodel-coding-plan-usage-quota.md
     const result = await quota(
       [tokens(1, 3, 5, 1_778_753_640_304), limit("TIME_LIMIT", 0, 5, 1, 1_781_345_721_976)],
       { level: "lite" },
@@ -99,7 +98,6 @@ describe("fetchZaiUsage", () => {
         [5, "mo"],
         [6, "w"],
       ] as const;
-      // One response can mix representations between rows and within one row.
       const rows = periods.flatMap(([unit, suffix]) =>
         Array.from({ length: 8 }, (_, mask) => {
           state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;

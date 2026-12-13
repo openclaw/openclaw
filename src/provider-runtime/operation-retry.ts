@@ -18,10 +18,6 @@ export type TransientProviderRetryParams = {
 };
 
 export type TransientProviderRetryOptions = {
-  /**
-   * Total executions, including the first call.
-   * attempts: 2 means one initial call plus one retry.
-   */
   attempts: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
@@ -67,8 +63,6 @@ function readErrorStatus(error: unknown): number | undefined {
   return undefined;
 }
 
-// Provider reads get one bounded retry for negative DNS responses. Gateway
-// waits exclude ENOTFOUND because their configured gateway address needs repair.
 const PROVIDER_RETRYABLE_DNS_ERROR_CODE_RE = /\bENOTFOUND\b/i;
 
 function hasProviderRetryableNetworkCode(value: string): boolean {
@@ -91,11 +85,6 @@ function hasTransientNetworkOrTimeoutSignal(error: unknown, message: string): bo
   );
 }
 
-/**
- * Canonical transient HTTP status predicate for provider operations.
- * Shared by structured-error classification and the guarded POST gate so
- * these paths cannot drift.
- */
 export function isTransientProviderHttpStatus(status: number): boolean {
   return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }

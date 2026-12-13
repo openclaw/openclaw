@@ -48,7 +48,6 @@ function captureCalls(owner) {
   return captures;
 }
 
-/** The compiled image already owns bundled bytes; editable plugins retain their capture owner. */
 export function createStandaloneArtifactAdapter({ runtimeRoot, embeddedPaths, parse }) {
   if (!Object.keys(embeddedPaths).some((entry) => entry.startsWith("dist/extensions/"))) {
     throw new Error("Standalone artifacts require embedded bundled plugin entries");

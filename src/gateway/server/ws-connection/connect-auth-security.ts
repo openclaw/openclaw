@@ -1,4 +1,3 @@
-// Gateway WebSocket authentication security events keep identifiers redacted.
 import { sha256HexPrefixCore } from "../../../infra/crypto-digest.js";
 import {
   emitTrustedSecurityEvent,

@@ -17,7 +17,6 @@ import {
 } from "../agents/embedded-agent-helpers/bootstrap.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-// Every warning uses the same locale; silent checks never need a formatter.
 let integerFormatter: Intl.NumberFormat | undefined;
 
 function formatInt(value: number): string {
@@ -124,7 +123,6 @@ export async function noteBootstrapFileSize(cfg: OpenClawConfig) {
       `Total bootstrap raw chars (before truncation): ${formatInt(analysis.totals.rawChars)}.`,
     );
 
-    // Report USER.md's fixed cap separately from tunable per-file limits.
     const perFileWarnings = [
       ...analysis.truncatedFiles.filter((file) => file.causes.includes("per-file-limit")),
       ...analysis.nearLimitFiles,

@@ -87,7 +87,6 @@ suite.define(() => {
           const held = page.locator('.chat-send-status[data-send-state="held"]');
           await expectBrowser(held).toContainText("Needs review");
           await expectBrowser(button(held, "Discard")).toBeVisible();
-          // Enlarged text must keep recovery controls in bounds as virtual rows change.
           await page.addStyleTag({ content: ".chat-send-status { font-size: 24px; }" });
           for (const theme of ["light", "dark"]) {
             await gateway.setOnline(false);
@@ -112,7 +111,6 @@ suite.define(() => {
                 expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
               }
             }
-            // Retry requires a live connection; reconnect after measuring offline recovery.
             await gateway.setOnline(true);
             await scrollChatThreadToTop(page);
             const failed = page.locator('.chat-send-status[data-send-state="failed"]');

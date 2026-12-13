@@ -166,7 +166,6 @@ export async function syncMemoryWikiUnsafeLocalSources(
             isPathInside(configuredPath, entry.sourcePath),
           )
         ) {
-          // An unreadable configured scope remains authoritative; pruning would lose human notes.
           activeKeys.add(syncKey);
         }
       }

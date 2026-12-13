@@ -1,4 +1,3 @@
-// Declaration paths are shared metadata; only the runner imports their build values.
 export const nativeSchtasksIntegrationEnabled =
   process.platform === "win32" && process.env.CI_WINDOWS_SCHTASKS_INTEGRATION === "1";
 
@@ -16,7 +15,6 @@ export const rootRuntimeProcessDeclarationEntries = {
 
 export const runtimeProcessDeclarationEntries = {
   ...rootRuntimeProcessDeclarationEntries,
-  // Codex is package-owned and excluded from the root runtime bundle.
   "extensions/codex/catalog-page-worker-entrypoint":
     "extensions/codex/catalog-page-worker-entrypoint.ts",
   "extensions/codex/session-history-worker-entrypoint":

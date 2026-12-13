@@ -68,7 +68,6 @@ import type { GatewayRequestContext, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
-// Known presentation labels only. Never project arbitrary provider or token metadata.
 const PROFILE_PLAN_LABELS = new Map([
   ["free", "Free"],
   ["plus", "Plus"],
@@ -82,10 +81,6 @@ const PROFILE_PLAN_LABELS = new Map([
 
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
 
-/**
- * A provider's auth methods from the loaded plugin registry; a status read never
- * loads a plugin to find its account actions.
- */
 function listLoadedAuthMethods(provider: string): readonly ProviderAuthMethod[] {
   const registry =
     getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
@@ -100,7 +95,6 @@ function projectOAuthAccountActions(
   provider: string,
 ): ModelAuthStatusProvider["oauthAccountActions"] {
   const methods = listLoadedAuthMethods(provider);
-  // Disconnect and the manage link may come from different auth methods.
   const revoking = methods.find((method) => method.revoke);
   const managing = methods.find(
     (method) =>
@@ -166,8 +160,6 @@ function readLogoutProfileSelection(params: Record<string, unknown>): LogoutProf
   return { ok: true, profileIds: normalizeUniqueStringEntries(params.profileIds) };
 }
 
-// UI expiry fields are emitted only when both timestamp and remaining duration
-// are valid, keeping profile/provider expiry shapes all-or-nothing.
 function buildExpiry(
   remainingMs: number | undefined,
   expiresAt: number | undefined,
@@ -197,15 +189,6 @@ function aggregateProfileStatus(
   return { status: status ?? "static", expiresAt, remainingMs };
 }
 
-/**
- * Aggregate the effective refreshable credential status for the dashboard.
- * OAuth remains authoritative when present; token credentials are the
- * supported fallback after an OAuth-to-token migration. Explicit auth-order
- * exclusions remain authoritative through `effectiveProfiles`.
- *
- * `expectsOAuth` keeps an API-key-only provider `missing` after config switches
- * to OAuth but login has not completed.
- */
 export function aggregateRefreshableAuthStatus(
   prov: AuthProviderHealth,
   now: number = Date.now(),
@@ -247,7 +230,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    // The save writes credentials and can widen the model allowlist: both need live requester authority.
     const requestAuthority = readGatewayRequestMutationAuthority(options);
     let assertCurrent: () => void = requestAuthority.assertCurrent;
     if (expectedOwnerId !== undefined) {
@@ -277,7 +259,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
     const provider = normalizeProviderId(params.provider);
     await respondUnavailableOnThrow(respond, async () => {
       const config = context.getRuntimeConfig();
-      // CLI-only target semantics must not load the model-command runtime during Gateway startup.
       const scope =
         expectedOwnerId !== undefined
           ? {
@@ -394,7 +375,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        // The saved sign-in stays until the provider confirms the grant is gone.
         try {
           await revokeGrant({
             profileId,
@@ -420,11 +400,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         ...(apiKeyOnly ? { apiKeyProvider: provider } : {}),
         ...(!apiKeyOnly && !selection.profileIds ? { provider } : {}),
       });
-      // A provider-wide abort would terminate runs using credentials this
-      // logout preserved (other profiles, tokens, or the config API key). Abort
-      // entries do not carry the profile id, so a targeted logout cannot scope
-      // the abort and instead leaves in-flight runs to fail on their next
-      // request; only a full-provider logout revokes everything and aborts.
       const { runIds: abortedRunIds } =
         selection.profileIds || apiKeyOnly
           ? { runIds: [] as string[] }
@@ -463,7 +438,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         return;
       }
       if (refreshRequested) {
-        // Refresh into the transient prepared owner; mutations alone clear warmed auth state.
         await refreshRuntimeAuthProfileStoreSources();
         await refreshActiveProviderAuthRuntimeSnapshot();
         cfg = context.getRuntimeConfig();
@@ -482,8 +456,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           })
         : await readPreparedCatalog(context, scope.agentId);
       if (!preparedSnapshot) {
-        // A lifecycle replacement may temporarily withdraw this owner. Status must not
-        // rediscover credentials or turn missing preparation into a connection failure.
         const result: ModelAuthStatusResult = {
           ts: now,
           providers: [],
@@ -750,8 +722,6 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               : undefined,
         });
       }
-      // Native login has no saved profile. Project the already-prepared display facts;
-      // a status read must never probe a CLI or manufacture a removable account.
       for (const [provider, mode] of Object.entries(preparedSnapshot.authModes)) {
         if (typeof mode !== "object" || !mode.display) {
           continue;
