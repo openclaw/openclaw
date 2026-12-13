@@ -163,13 +163,21 @@ export function openSessionWorkspaceFile(
 ) {
   const document = target.relativeTo;
   const source = document?.sessionFileSource;
-  const path = (document?.absolutePath ?? document?.path)?.replaceAll("\\", "/");
-  let requestPath = path ? path.slice(0, path.lastIndexOf("/") + 1) + target.path : target.path;
+  const documentPath = document?.absolutePath ?? document?.path;
+  const rootRelative = Boolean(
+    document && !document.root && documentPath && !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(documentPath),
+  );
+  const path = rootRelative ? documentPath : documentPath?.replaceAll("\\", "/");
+  const folder = path ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+  let requestPath = folder + target.path;
   if (document && !document.root) {
     // Repository readers accept root-relative paths, not host paths or in-root dot segments.
     // Keep leading .. segments intact so the native reader still rejects an escape.
     const parts: string[] = [];
-    for (const part of requestPath.replaceAll("\\", "/").split("/")) {
+    const segments = rootRelative
+      ? [...folder.split("/"), ...target.path.replaceAll("\\", "/").split("/")]
+      : requestPath.replaceAll("\\", "/").split("/");
+    for (const part of segments) {
       if (!part || part === ".") {
         continue;
       }

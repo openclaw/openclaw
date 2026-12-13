@@ -320,6 +320,41 @@ describe("session workspace file reference resolution", () => {
     },
   );
 
+  it("follows a relative link inside a literal backslash folder of a rootless document", async () => {
+    const source = { workspaceId: "device-folder", root: null, fileRoot: null };
+    const files: Record<string, string> = {
+      "./docs\\archive/index.md": "[Report](report.md)",
+      "./docs\\archive/report.md": "# Literal folder report",
+      "./docs/archive/report.md": "# Nested folder report",
+    };
+    const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
+      const content = files[path];
+      if (content === undefined) {
+        throw missingFileError();
+      }
+      return {
+        sessionKey,
+        source,
+        file: textFile(path.slice(2), content, { workspacePath: path }),
+      };
+    });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile }));
+    await openSessionWorkspaceFile(state, { path: "./docs\\archive/index.md" });
+    const document = await loadedSidebarContent(state);
+    if (document.kind !== "file") {
+      throw new Error("expected the source Markdown document");
+    }
+
+    await openSessionWorkspaceFile(state, { path: "report.md", relativeTo: document });
+
+    expect(getFile).toHaveBeenLastCalledWith(
+      "agent:main:current",
+      "./docs\\archive/report.md",
+      expect.anything(),
+    );
+    expect((await loadedSidebarContent(state)).rawText).toBe("# Literal folder report");
+  });
+
   it.each<{ label: string; browser: SearchEntries }>([
     {
       label: "several files share the name",
