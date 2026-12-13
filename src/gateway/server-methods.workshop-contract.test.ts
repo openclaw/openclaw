@@ -76,7 +76,6 @@ beforeEach(async () => {
     ),
   };
   await state.writeConfig(config);
-  // The skills.workshop.* methods belong to the bundled skill-workshop plugin.
   await shareCoreWithWorkshopPluginForTest();
   registry = loadOpenClawPlugins({ config, cache: false, activate: true });
   root = path.join(state.agentDir("ops"), "workshop-skills");
@@ -182,7 +181,6 @@ describe("Workshop through Gateway authorization and dispatch", () => {
   });
 
   it("lists and reads on-disk drafts for operator.read, and applies or discards them for admin only", async () => {
-    // Drafts are plain directories under .drafts/; Doctor writes this same shape.
     const drafted = skill.replace(
       "Keep the signed receipt.",
       "Keep and attach the signed receipt.",
