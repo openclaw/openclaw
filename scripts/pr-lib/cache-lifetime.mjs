@@ -4,18 +4,21 @@ import {
   existsSync,
   closeSync,
   constants,
+  copyFileSync,
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
@@ -325,19 +328,50 @@ function transaction(context, operation, initialize = false) {
   }
 }
 
+function verifyJournalOwner(path, cacheIdentity, file) {
+  const scratch = mkdtempSync(join(tmpdir(), "openclaw-pr-ledger-check-"));
+  try {
+    const snapshot = join(scratch, ledgerName);
+    copyFileSync(path, snapshot, constants.COPYFILE_FICLONE);
+    const journal = snapshot + "-journal";
+    copyFileSync(path + "-journal", journal, constants.COPYFILE_FICLONE);
+    const fd = openSync(journal, constants.O_RDONLY);
+    try {
+      const trailer = Buffer.alloc(8);
+      const size = fstatSync(fd).size;
+      if (
+        size >= 16 &&
+        (readSync(fd, trailer, 0, 8, size - 8) !== 8 ||
+          trailer.equals(Buffer.from("d9d505f920a163d7", "hex")))
+      ) {
+        throw new Error("Cannot recover a PR dependency super-journal privately");
+      }
+    } finally {
+      closeSync(fd);
+    }
+    const db = new DatabaseSync(snapshot, { allowExtension: false, timeout: 0 });
+    try {
+      db.exec("PRAGMA trusted_schema=OFF");
+      assertLedgerOwner({ db, cacheIdentity, file });
+    } catch (cause) {
+      throw new Error(
+        "PR dependency admission requires a journal-free ledger for an unverified owner",
+        { cause },
+      );
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 function openLedger(cache, cacheIdentity, create, { readOnly = false, recovery, newAnchor }) {
   const path = join(cache, ledgerName);
   // Opening a hot journal could repair the database before the sealed preimage
   // is checked. Explicit identity recovery never adopts unfinished SQL work.
-  if (
-    (recovery || newAnchor) &&
-    readdirSync(cache).some((name) => name.startsWith(`${ledgerName}-`))
-  ) {
-    throw new Error(
-      recovery
-        ? "PR dependency recovery requires a journal-free ledger"
-        : "PR dependency admission requires a journal-free ledger",
-    );
+  if (recovery && readdirSync(cache).some((name) => name.startsWith(`${ledgerName}-`))) {
+    throw new Error("PR dependency recovery requires a journal-free ledger");
   }
   const fd = openSync(
     path,
@@ -349,6 +383,10 @@ function openLedger(cache, cacheIdentity, create, { readOnly = false, recovery, 
   try {
     const file = physicalFile(path);
     assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    if (!create && !readOnly && existsSync(path + "-journal")) {
+      verifyJournalOwner(path, cacheIdentity, file);
+      assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    }
     db = new DatabaseSync(path, { timeout: 0, allowExtension: false, readOnly });
     assertLedgerFiles(cache, cacheIdentity, path, file, fd);
     if (create) {
@@ -1253,12 +1291,16 @@ export function privateDependencyDonor(root, destination) {
 }
 
 export function collectUnusedDependencyCaches(lock, current = "") {
+  return collectUnused(lock, current, 4);
+}
+
+function collectUnused(lock, current, limit) {
   const context = ledger(lock);
   // Retained workflow versions call this export directly, without the wrapper sweep.
   if (deferCacheCollection === "1") {
     return [];
   }
-  let budget = 4;
+  let budget = limit;
   const pending = context.db
     .prepare("SELECT * FROM pending_lifetimes")
     .all()
@@ -1823,9 +1865,18 @@ export function sweepDependencyCaches() {
   if (!lstatSync(cache, { throwIfNoEntry: false })) {
     return;
   }
-  const retired = withDependencyCacheLock(cache, (lock) => collectUnusedDependencyCaches(lock));
-  for (const path of retired) {
-    rmSync(path, { recursive: true, force: true });
+  const sibling = isolatedCache(cache);
+  const caches =
+    cache !== sibling && lstatSync(sibling, { throwIfNoEntry: false }) ? [cache, sibling] : [cache];
+  for (const existing of caches) {
+    const retired = withCacheOwner(
+      existing,
+      (lock) => collectUnused(lock, "", 4 / caches.length),
+      false,
+    );
+    for (const path of retired) {
+      rmSync(path, { recursive: true, force: true });
+    }
   }
 }
 

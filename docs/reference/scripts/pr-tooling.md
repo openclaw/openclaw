@@ -587,6 +587,13 @@ numbers, inodes, owners, and modes. A device-number change can make ordinary
 commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
 
+An installed checkout whose complete wrapper inventory matches the authenticated
+workflow can run in place. For an eligible new review there,
+`OPENCLAW_PR_DEFER_CACHE_COLLECTION=1 scripts/pr review-init <PR>` skips only
+opportunistic collection. If the wrapper needs materialization, that setting
+does not skip lifetime registration. `scripts/pr workspace <PR>` reports paths;
+it does not qualify dependencies or prove that the command will run in place.
+
 A new materialized operation can still start when only the recorded device of
 both the cache directory and its database differs. The invoking wrapper must
 support isolation, and the selected workflow and authenticated bootstrap must
@@ -599,12 +606,18 @@ transition. It reports the retained `v3` path and registers the new operation in
 its sibling `v3-isolated`. FD 7 binds that operation to its own ledger, locks,
 installation holds and collection. The two generations cannot supply each other’s
 packages. The first frozen installation may need extra time and disk space.
-A journal, mismatched inode, unsafe path or invalid second owner stops admission;
-there is no third generation.
+A journal on an unverified ledger, mismatched inode, unsafe path or invalid
+second owner stops admission; there is no third generation. After an interrupted
+write, the helper checks the committed owner by rolling back a private copy
+before allowing SQLite to recover a matching ledger. No copy is needed for a
+journal-free admission.
 
 Recovery and explicit hold release still target `v3`. After verified recovery,
-new operations use `v3` again. Existing isolated leases keep their own generation;
-recovery does not drain or delete it. Never remove either directory manually.
+new operations use `v3` again. Existing isolated leases keep their own
+generation. Ordinary collection then checks both verified ledgers under
+separate locks, sharing the four-removal limit. It retires abandoned isolated
+resources, not live leases or the namespace itself. Recovery does not perform
+this cleanup. Never remove either directory manually.
 
 After independently inspecting the complete cache and accepting its current
 identity, an operator can adopt only its device numbers:
