@@ -61,7 +61,6 @@ type PreparedCliBundleMcpConfig = {
     captureKey: string,
     env: Record<string, string> | undefined,
   ) => Promise<{ env?: Record<string, string>; cleanup?: () => Promise<void> }>;
-  /** Per-attempt user-scope MCP settings for CLIs that ignore a non-root system settings file. */
   prepareUserSettingsAttempt?: (
     params: GeminiUserSettingsAttemptParams,
   ) => Promise<{ env: Record<string, string>; cleanup: () => Promise<void> } | undefined>;

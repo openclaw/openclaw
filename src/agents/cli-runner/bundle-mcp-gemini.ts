@@ -47,7 +47,6 @@ async function writeGeminiSettings(
 const GEMINI_USER_SCOPE_MCP_MIN_VERSION = "0.60.0";
 
 export type GeminiUserSettingsAttemptParams = {
-  /** Env returned by the backend's own run preparation, not inherited process env. */
   backendPreparedEnv: Record<string, string> | undefined;
   resolvePackageVersion: () => Promise<string | undefined>;
   captureKey?: string;
@@ -87,8 +86,6 @@ async function linkDirectoryEntries(source: string, target: string, skip: string
   );
 }
 
-// Entries the CLI created or replaced in the attempt home move back to the staged
-// home, so state such as the project registry outlives the attempt.
 async function keepAttemptEntries(attempt: string, source: string, skip: string): Promise<void> {
   const entries = await fs.readdir(attempt, { withFileTypes: true }).catch((error: unknown) => {
     if (extractErrorCode(error) === "ENOENT") {
@@ -111,9 +108,6 @@ async function keepAttemptEntries(attempt: string, source: string, skip: string)
   }
 }
 
-// The attempt home links every entry of the staged home except the user settings
-// file, so sessions, resume and credentials stay in the staged home while each
-// attempt keeps its own capture key.
 async function stageGeminiAttemptHome(sourceHome: string, settings: Record<string, unknown>) {
   const sourceGeminiDir = path.join(sourceHome, ".gemini");
   await Promise.all(
@@ -121,8 +115,6 @@ async function stageGeminiAttemptHome(sourceHome: string, settings: Record<strin
       fs.mkdir(path.join(sourceGeminiDir, name), { recursive: true, mode: 0o700 }),
     ),
   );
-  // A sibling of the staged home stays on its filesystem, so entries kept on cleanup
-  // move with a rename instead of crossing volumes.
   const root = await fs.mkdtemp(
     path.join(path.dirname(sourceHome), `.${path.basename(sourceHome)}-attempt-`),
   );
@@ -154,10 +146,7 @@ async function stageGeminiAttemptHome(sourceHome: string, settings: Record<strin
   }
 }
 
-// Gemini CLI 0.60.0 and later skip a system settings file that is not owned by root,
-// so a non-root POSIX run in a home its backend staged also needs OpenClaw's MCP
-// entries in user scope. Only OpenClaw-owned keys are projected; Windows, root,
-// older CLIs and homes the backend did not stage keep the system settings file alone.
+// Gemini CLI 0.60.0 and later skip a system settings file that is not owned by root.
 async function prepareGeminiUserSettingsAttempt(
   owned: Record<string, unknown>,
   params: GeminiUserSettingsAttemptParams,
