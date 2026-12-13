@@ -73,8 +73,6 @@ export async function admitSessionShellCall(params: {
       "The shell command was not started because its restart receipt could not be saved.",
     );
   }
-  // The detached approval owner outlives the tool call. Its private capability can
-  // append one terminal observation only while this incarnation still holds that receipt.
   let observationKey: string | undefined;
   return {
     ...receipt,
@@ -118,7 +116,6 @@ export async function admitSessionShellCall(params: {
           ],
         });
       } catch (error) {
-        // Follow-up delivery remains independent. Without an accepted observation, recovery pauses.
         createSubsystemLogger("agents/exec-approval").warn(
           `Could not record the deferred shell outcome: ${String(error)}`,
         );

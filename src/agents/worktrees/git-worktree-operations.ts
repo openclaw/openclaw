@@ -82,10 +82,6 @@ export type GitWorktreeOperations = {
     input: { repoRoot: string; baseRef: string; targetRef: string; replacementRefBase?: string };
     output: { targetBytes: number; changedBytes: number; requiresFullCheckout: boolean };
   };
-  "worktree.directory-size": {
-    input: { root: string };
-    output: number;
-  };
   "worktree.cleanup-inspection": {
     input:
       | { kind: "nested-repository"; checkoutPath: string }

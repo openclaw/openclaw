@@ -4,7 +4,7 @@ import { createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import {
   forgetInstantThreadPage,
   retainInstantThreadRestore,
@@ -52,10 +52,7 @@ function retainedDraft() {
   return { auth, data: restored, page, input };
 }
 
-afterEach(() => {
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 it("does not subscribe a discarded native draft to document visibility", () => {
   const subscribe = vi.spyOn(document, "addEventListener");

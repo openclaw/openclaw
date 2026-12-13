@@ -11,6 +11,7 @@ import {
   sessionsResult,
 } from "./session-capability.test-support.ts";
 import type { SessionRowEventListener } from "./session-capability.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const frame = (event: string, payload: unknown, seq?: number): GatewayEventFrame => ({
   type: "event",
@@ -413,14 +414,12 @@ describe("session row observations", () => {
         updatedAt: 200,
       };
       let listed: GatewaySessionRow[] = [];
-      const request = vi.fn(async (method: string) => {
-        if (method === "sessions.list") {
-          return sessionsResult(listed, 200);
-        }
-        throw new Error(`Unexpected Gateway request: ${method}`);
-      });
-      const { gateway, emitEvent } = createGatewayHarness(createTestGatewayClient(request));
-      const sessions = createTestSessionCapability(gateway);
+      const { sessions, emitEvent } = sessionRpcHarness(
+        {
+          "sessions.list": () => sessionsResult(listed, 200),
+        },
+        createTestGatewayClient,
+      );
       const query = { agentId: "main", search: "child", limit: 1 };
       const managed =
         source === "managed" ? sessions.observeList(query, () => undefined) : undefined;

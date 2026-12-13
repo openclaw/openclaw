@@ -10,7 +10,6 @@ import { resolveSessionEventTerminalOutcome } from "../auto-reply/reply/session-
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import type { CronRunErrorClassification } from "./types.js";
 
-/** Reconcile a run result or thrown failure with controller-owned terminal facts. */
 export function resolveCronAgentTerminalOutcome(params: {
   phase: "end" | "error";
   data?: Parameters<typeof buildAgentRunTerminalOutcomeFromLifecycleEvent>[0]["data"];
@@ -39,11 +38,9 @@ export function resolveCronAgentTerminalOutcome(params: {
     : terminalOutcome;
 }
 
-/** Cron policy consumes settled run facts; display text cannot turn them into retries. */
 export function resolveCronAgentErrorClassification(
   terminal: AgentRunTerminalOutcome,
   reason?: FailoverReason,
-  /** An owned setup refusal applies only to failures, never cancellation or timeout. */
   failureClassification?: CronRunErrorClassification,
 ): CronRunErrorClassification | undefined {
   if (terminal.stopReason === "auth-revoked" && terminal.reason !== "hard_timeout") {
@@ -62,13 +59,11 @@ export function resolveCronAgentErrorClassification(
     case "blocked":
     case "abandoned":
     case "failed":
-      // An unknown run failure does not invalidate the automation's operator source.
       return failureClassification ?? { kind: "reason", reason: reason ?? "unknown" };
   }
   return terminal.reason satisfies never;
 }
 
-/** Resolve one cron-owned classification before falling back to provider error inference. */
 export function resolveCronRunErrorReason(
   error: unknown,
   provider?: string,
@@ -80,9 +75,6 @@ export function resolveCronRunErrorReason(
   if (classification?.kind === "reason") {
     return classification.reason;
   }
-  // Text-only failures without a model provider have no provider provenance.
-  // In particular, heartbeat delivery errors can contain generic HTTP 5xx
-  // wording that the model failover classifier would otherwise call a timeout.
   if (!provider?.trim()) {
     return undefined;
   }

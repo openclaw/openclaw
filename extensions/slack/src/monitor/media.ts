@@ -19,6 +19,7 @@ import {
   type FetchLike,
   captureChannelReadAuthority,
   fetchWithRuntimeDispatcher,
+  MediaFetchError,
   saveRemoteMedia,
   slackMediaLog,
   unlinkIfExists,
@@ -231,6 +232,7 @@ async function downloadSlackMediaFile(
   const label = saved.fileName ?? params.file.name;
   return {
     path: saved.path,
+    size: saved.size,
     ...(contentType ? { contentType } : {}),
     ...(label ? { fileName: label } : {}),
     placeholder: `[Slack file: ${formatSlackFileReference({ ...params.file, name: label })}]`,
@@ -252,12 +254,21 @@ function resolveForwardedAttachmentImageUrl(
   }
 }
 
+/** The reason to report when a download failed only because the file is over the media limit. */
+function resolveOverLimitReason(error: unknown, overLimitReason: string | undefined) {
+  return error instanceof MediaFetchError && error.code === "max_bytes"
+    ? overLimitReason
+    : undefined;
+}
+
 export async function resolveSlackMedia(params: {
   files?: SlackFile[];
   client?: SlackWebClient;
   isRefreshedFileAllowed?: (file: SlackFile) => boolean;
   token: string;
   maxBytes: number;
+  /** Unavailable-file reason for a file over `maxBytes`; names the limit and how to raise it. */
+  overLimitReason?: string;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -317,6 +328,11 @@ export async function resolveSlackMedia(params: {
         try {
           return await downloadSlackMediaFile({ ...params, file, url, govSlack });
         } catch (error) {
+          const overLimit = resolveOverLimitReason(error, params.overLimitReason);
+          if (overLimit) {
+            reason = overLimit;
+            break;
+          }
           // Download errors can contain URLs and response bodies; redact before bounding
           // the text shared by diagnostics and model context, even with log redaction off.
           reason = redactToolPayloadText(formatErrorMessage(error))
@@ -352,6 +368,7 @@ export async function resolveSlackAttachmentContent(params: {
   client?: SlackWebClient;
   token: string;
   maxBytes: number;
+  overLimitReason?: string;
   readIdleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
@@ -454,11 +471,16 @@ export async function resolveSlackAttachmentContent(params: {
               const label = saved.fileName ?? "forwarded image";
               attachmentMedia.push({
                 path: saved.path,
+                size: saved.size,
                 contentType: saved.contentType,
                 ...(saved.fileName ? { fileName: saved.fileName } : {}),
                 placeholder: `[Forwarded image: ${label}]`,
               });
-            } catch {
+            } catch (error) {
+              const overLimit = resolveOverLimitReason(error, params.overLimitReason);
+              if (overLimit) {
+                textBlocks.push(`[Forwarded image unavailable (${overLimit})]`);
+              }
               unavailableMediaCount += 1;
               slackMediaLog.warn("slack: forwarded image unavailable");
             }

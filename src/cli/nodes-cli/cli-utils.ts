@@ -10,7 +10,6 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import type { NodesRpcOpts } from "./types.js";
 
-/** Return color helpers that degrade to plain text in non-rich terminals. */
 export function getNodesTheme() {
   const rich = isRich();
   const color = (fn: (value: string) => string) => (value: string) => (rich ? fn(value) : value);
@@ -34,7 +33,6 @@ export function formatConnectionFlagReminder(opts: NodesRpcOpts): string | null 
     : null;
 }
 
-/** Run a node CLI action with standard failure text and authorization hints. */
 export function runNodesCommand(label: string, action: () => Promise<void>) {
   return runCommandWithRuntime(defaultRuntime, action, (err) => {
     const message = formatErrorMessage(err);
@@ -58,7 +56,6 @@ export function runNodesCommand(label: string, action: () => Promise<void>) {
   });
 }
 
-/** Ctrl+C owns the exit of an inventory read; node operations keep their response custody. */
 export function runNodesReadCommand(
   label: string,
   action: (signal?: AbortSignal) => Promise<void>,

@@ -12,6 +12,7 @@ import {
   decodeAcpxRuntimeHandleState,
   type AcpSessionRecord,
   type AcpAgentRegistry,
+  type AcpPermissionHandler,
   type AcpRuntimeDoctorReport,
   type AcpRuntimeEvent,
   type AcpRuntimeOptions,
@@ -45,6 +46,11 @@ import {
   withAcpxSessionOptions,
   withOpenClawModelRef,
 } from "./model-ref.js";
+import {
+  hasAgentWarning,
+  resolveAcpPermissionRequest,
+  type AcpTurnApprovals,
+} from "./permission-approval.js";
 import {
   ACPX_PROBE_LEASE_SESSION_KEY,
   hashAcpxProcessCommand,
@@ -409,6 +415,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
   private readonly launchLeaseScope = new AsyncLocalStorage<AcpxLaunchLeaseContext | undefined>();
   private readonly cwd: string;
+  private readonly permissionMode: AcpRuntimeOptions["permissionMode"];
   private readonly idleWorkers = new Map<
     string,
     { handle: OpenClawRuntimeHandle; generation: AcpxGeneration; timer: NodeJS.Timeout }
@@ -426,6 +433,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     this.managedToolsMcpBridgeEnabled =
       this.pluginToolsMcpBridgeEnabled || this.openclawToolsMcpBridgeEnabled;
     this.cwd = options.cwd;
+    this.permissionMode = options.permissionMode;
     this.sessionStore = createResetAwareSessionStore(options.sessionStore, {
       gatewayInstanceId: this.gatewayInstanceId,
       leaseStore: this.processLeaseStore,
@@ -1222,6 +1230,30 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     }
   }
 
+  private createApprovalPermissionHandler(
+    approvals: AcpTurnApprovals,
+    input: OpenClawRuntimeTurnInput,
+  ): AcpPermissionHandler | undefined {
+    if (this.permissionMode === "approve-all" || this.permissionMode === "deny-all") {
+      return undefined;
+    }
+    return async (request, context) => {
+      if (
+        (request.inferredKind === "read" || request.inferredKind === "search") &&
+        !hasAgentWarning(request)
+      ) {
+        return undefined;
+      }
+      return await resolveAcpPermissionRequest({
+        approvals,
+        label: "ACP agent",
+        request,
+        signal: input.signal ? AbortSignal.any([input.signal, context.signal]) : context.signal,
+        onUnresolved: "fallback",
+      });
+    };
+  }
+
   startTurn(input: OpenClawRuntimeTurnInput): CompleteAcpRuntimeTurn {
     const withTurnDiagnostics = <T>(command: AcpxAgentCommand | undefined, run: () => Promise<T>) =>
       this.withCodexWrapperDiagnostics({
@@ -1239,11 +1271,19 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           withTurnDiagnostics(command, async () => {
             const recordId =
               snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource;
-            const request = toAcpxResourceInput(input);
+            const { host, ...turnInput } = input;
+            const request = toAcpxResourceInput(turnInput);
             const release = this.generationRegistry.retainGenerationOperation(generation, recordId);
             let turn: ReturnType<typeof delegate.startTurn>;
             try {
-              turn = delegate.startTurn({ ...request, timeoutMs: 0 });
+              const onPermissionRequest =
+                input.onPermissionRequest ??
+                (host?.approvals && this.createApprovalPermissionHandler(host.approvals, input));
+              turn = delegate.startTurn({
+                ...request,
+                ...(onPermissionRequest ? { onPermissionRequest } : {}),
+                timeoutMs: 0,
+              });
             } catch (error) {
               scope.onRecordSaved = undefined;
               release();

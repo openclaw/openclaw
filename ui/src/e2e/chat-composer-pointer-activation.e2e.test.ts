@@ -116,7 +116,7 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     if (touch) {
       await expectComposerFocus(page);
     }
-    const runId = await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
+    await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
     const stop = page.getByRole("button", { name: "Stop", exact: true });
     await expect.poll(() => stop.isVisible()).toBe(true);
     await textarea.focus();
@@ -127,8 +127,8 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     if (touch) {
       await expectComposerFocus(page);
     }
-    const abortRequest = await gateway.waitForRequest("chat.abort");
-    expect(abortRequest.params).toMatchObject({ runId, sessionKey: "agent:main:main" });
+    const abortRequest = await gateway.waitForRequest("sessions.abort");
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     if (touch) {
       await expect.poll(() => stop.count()).toBe(0);
     } else {
@@ -259,12 +259,12 @@ suite.define(() => {
         })
         .toBe(true);
       await keyboardSend.press("Enter");
-      const runId = await streamReply(gateway);
+      await streamReply(gateway);
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.focus();
       await stop.press("Space");
-      const abortRequest = await gateway.waitForRequest("chat.abort");
-      expect(abortRequest.params).toMatchObject({ runId, sessionKey: "agent:main:main" });
+      const abortRequest = await gateway.waitForRequest("sessions.abort");
+      expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     });
   });
 

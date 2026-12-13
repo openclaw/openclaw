@@ -12,7 +12,6 @@ export function canTransportSystemPrompt(backend: CliBackendConfig): boolean {
   );
 }
 
-/** Refresh first-only and live CLI prompts when personal context changes or disappears. */
 export function resolveCliBootstrapPromptHash(params: {
   baseHash?: string;
   bootstrapMode: BootstrapMode;

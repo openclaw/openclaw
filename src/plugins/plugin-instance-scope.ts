@@ -32,7 +32,6 @@ export type PluginInstanceConsumerState = {
   kind: "work" | "custody";
 };
 
-/** Runtime consumers retain capabilities, never the concrete loader implementation. */
 export interface PluginInstanceHandle extends PluginInvocationInstance, PluginInstanceExecution {
   readonly disposing: boolean;
   readonly acceptingCalls: boolean;
@@ -101,7 +100,6 @@ export type PluginInstanceOwner = {
   | { revoked: false; registry: PluginRegistry }
   | { revoked: true; registry: PluginRegistry | undefined }
 );
-// SDK source transforms and native core chunks must observe the same exact owner.
 export const pluginInstanceState = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInstanceState"),
   () => ({
@@ -115,13 +113,10 @@ export const pluginInvocationContext = resolveGlobalSingleton(
   () => new AsyncLocalStorage<PluginInvocationContext>(),
 );
 
-/** Host-owned work admits a fresh plugin call without inheriting a finished turn's lease. */
 export function runOutsidePluginInvocationScope<T>(run: () => T): T {
   return pluginInvocationContext.exit(() => pluginInstanceInvocation.exit(run));
 }
 
-/** Compatibility query for callers holding a published plugin invocation context. */
-/** A refused host caller may await replacement, but never if the reload may be awaiting it. */
 export function createPluginInstanceCallRefusal(
   pluginId: string,
   accepting: boolean,
@@ -144,7 +139,6 @@ export function currentPluginWorkHoldsPendingReplacement(): boolean {
   );
 }
 
-/** Enumerate only live invocation/consumer holds, never a plugin-id match. */
 export function currentPluginWorkPendingReplacements(): readonly Pick<
   PluginInvocationInstance,
   "pluginId"
@@ -168,20 +162,12 @@ export function resolvePluginInstanceOwner(record: PluginRecord, registry: Plugi
   return owner;
 }
 
-/** Record and resource keys resolve the same owner through adoption and failed registration. */
 export function getPluginInstanceOwner(
   instance: PluginInstanceResource,
 ): PluginInstanceOwner | undefined {
   return pluginInstanceState.records.get(instance);
 }
 
-/**
- * Checks the exact invocation authority currently carrying plugin runtime scope.
- *
- * A plugin ID is stable across replacement, so it cannot fence delayed work by
- * itself. The invocation token and instance lifecycle together identify the
- * still-admitted instance that may read prepared capability inputs.
- */
 export function hasCurrentPluginInstanceAuthority(pluginId: string): boolean {
   const current = pluginInstanceInvocation.getStore();
   // SAFETY: PluginInstance is the only producer of this private invocation scope.
@@ -194,11 +180,6 @@ export function hasCurrentPluginInstanceAuthority(pluginId: string): boolean {
   );
 }
 
-/**
- * Captures the plugin instance carrying runtime scope for a multi-step effect: its registry
- * record (manifest facts) and a guard that throws once that instance is replaced, revoked,
- * or disposed, or when called from another instance's scope. Undefined outside a plugin call.
- */
 export function captureCurrentPluginInstanceAuthority():
   | { record: PluginRecord; assertCurrent: () => void }
   | undefined {
@@ -223,19 +204,16 @@ export function captureCurrentPluginInstanceAuthority():
   };
 }
 
-/** Direct SDK registrars retain the same owner as registrations made through api. */
 export function wrapCurrentPluginInstance<T>(value: T, host?: (value: T) => T): T {
   const owner = pluginInstanceInvocation.getStore()?.instance;
   return owner ? owner.wrap(value) : host ? host(value) : value;
 }
 
-/** Teardown admission comes from the host owner, never a plugin method name. */
 export function runPluginCleanup<T>(value: object, run: () => T): T {
   const instance = pluginInstanceState.values.get(value);
   return instance ? instance.runCleanup(run) : run();
 }
 
-/** Named SDK slots share only within the exact managed plugin instance. */
 export function getPluginInstanceRuntimeSlot(
   key: string | symbol,
 ): { runtime: unknown } | undefined {
@@ -254,17 +232,12 @@ export function getPluginInstance(record: PluginRecord): PluginInstanceHandle | 
   return pluginInstanceState.records.get(record)?.instance;
 }
 
-/**
- * Digest of a live instance's captured plugin generation source. Core-bundled plugins load
- * host-owned modules and have none; `getPluginInstanceCodeIdentity` covers both.
- */
 export function getPluginInstanceSourceDigest(record: PluginRecord): string | undefined {
   return getPluginInstanceIncarnation(record)
     ? pluginInstanceState.records.get(record)?.instance?.sourceDigest
     : undefined;
 }
 
-/** Process-local exact-instance identity, preserved by adoption, never reconstructed on reload. */
 export function getPluginInstanceIncarnation(record: PluginRecord): string | undefined {
   const owner = pluginInstanceState.records.get(record);
   if (
@@ -278,12 +251,10 @@ export function getPluginInstanceIncarnation(record: PluginRecord): string | und
   return (owner.incarnationId ??= randomUUID());
 }
 
-/** Exact owner of a callable public view; never inferred from a plugin id or path. */
 export function getPluginValueInstance(value: object): PluginInstanceHandle | undefined {
   return pluginInstanceState.values.get(value);
 }
 
-/** Only a view's creating instance may restore the original passed back to it. */
 export function getPluginOriginalValue(
   value: object,
   instance: PluginInstanceHandle,
@@ -291,7 +262,6 @@ export function getPluginOriginalValue(
   return pluginInstanceState.values.getOriginal(value, instance);
 }
 
-/** The caller must have created this object; foreign plugin objects remain unmodified. */
 export function setPluginOriginalValue(
   value: object,
   original: object,
@@ -300,7 +270,6 @@ export function setPluginOriginalValue(
   pluginInstanceState.values.setOriginal(value, original, instance);
 }
 
-/** Host consumers retain the exact stream owner until their terminal work settles. */
 export function runPluginStreamConsumer<T>(stream: object, consume: () => T): T {
   const instance = getPluginValueInstance(stream);
   return instance ? instance.runConsumer(consume) : consume();

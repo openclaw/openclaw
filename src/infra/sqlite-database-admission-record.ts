@@ -39,7 +39,6 @@ const decodedValue = Symbol.for("openclaw.sqliteDatabaseAdmission.decodedValue")
 
 export type AdmissionFactValue = {
   value: unknown;
-  // Structured cloning drops symbol properties, so each receiver admits the wire value once.
   [decodedValue]?: { value: unknown };
 };
 
@@ -74,7 +73,6 @@ export type StagedAdmissionFact = AdmissionFactValue &
   };
 export type ScopedWriteRevision = {
   identity: string;
-  // Revision, retirement, and active effect pins share custody across admission snapshots.
   state: Int32Array<SharedArrayBuffer>;
 };
 
@@ -83,10 +81,8 @@ const scopeRetention = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteDatabaseWriteScopeRetention"),
   () => new WeakMap<Map<string, ScopedWriteRevision>, { bytes: number; retired: Set<string> }>(),
 );
-// Account for UTF-16 keys plus the UUID, shared cell, and map/snapshot entries.
 const writeScopeBytes = (key: string) => key.length * 2 + 256;
 
-/** Idle receipts cache freshness; active effect guards retain their exact shared cells. */
 export function retainSqliteDatabaseWriteScope(
   record: Admission,
   key: string,
@@ -108,7 +104,6 @@ export function retainSqliteDatabaseWriteScope(
   pruneSqliteDatabaseWriteScopes(record);
 }
 
-/** Active effect scopes may exceed the idle budget until their final release. */
 export function pruneSqliteDatabaseWriteScopes(record: Admission): boolean {
   const retention = scopeRetention.get(record.writeScopes)!;
   if (retention.bytes <= MAX_WRITE_SCOPE_BYTES) {
@@ -116,13 +111,11 @@ export function pruneSqliteDatabaseWriteScopes(record: Admission): boolean {
   }
   let changed = false;
   for (const [oldest, value] of record.writeScopes) {
-    // Claim an unpinned cell before another isolate can retain it for an effect.
     const pins = Atomics.compareExchange(value.state, 2, 0, -1);
     if (pins > 0 && Atomics.load(value.state, 1) === 0) {
       continue;
     }
     Atomics.store(value.state, 1, 1);
-    // A writer missing this cell must fence receipts registered after its dispatch.
     advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
     record.writeScopes.delete(oldest);
     retention.bytes -= writeScopeBytes(oldest);
@@ -137,7 +130,6 @@ export function pruneSqliteDatabaseWriteScopes(record: Admission): boolean {
 
 export type Admission = {
   descriptor: number;
-  // Workers started after a package swap can inherit a single-descriptor host's records.
   racingDescriptor?: SqliteAdmissionDescriptors["racingDescriptor"];
   identity: string;
   physicalIdentity: DatabaseFileIdentity;
@@ -145,15 +137,11 @@ export type Admission = {
   descriptorOwner: number;
   generationId: string;
   generation: SharedArrayBuffer;
-  /** Bounded, process-local diagnostics only; never consulted for admission. */
   writerDiagnostic: Int32Array<SharedArrayBuffer>;
-  /** First-load diagnostic, shared with workers without rereading the seal. */
   cleanCloseRefusal?: SqliteCleanCloseSealRefusal;
-  /** Last complete host snapshot; relays preserve this value without advancing it. */
   hostRevision?: number;
   writeScopes: Map<string, ScopedWriteRevision>;
   writeScopeRevision: number;
-  /** Each worker shares its handle count and unsettled native-write count. */
   references: ReadonlyMap<number, SharedArrayBuffer>;
   facts: ReadonlyMap<string, AdmissionFact>;
 };
@@ -166,9 +154,7 @@ export type SqliteDatabaseAdmissionKey<T> = {
   name: string;
   read(this: void, value: unknown): T | undefined;
   schemaDependent?: boolean;
-  /** Physical validation and owner-published decisions survive ordinary native close. */
   lifetime?: "process";
-  /** Physical cache facts can be recaptured locally; their transport never gates a live connection. */
   writer?: "host" | "connection";
 };
 export type SqliteDatabaseAdmissionLocation = { identity: string; canonicalPath: string };
@@ -179,7 +165,6 @@ export type SqliteDatabaseAdmissionExchange = (
   observedLocation?: SqliteDatabaseAdmissionLocation,
 ) => SqliteDatabaseAdmissions;
 
-/** Internal typed publications need no decoder; public/custom keys retain their read contract. */
 export type SqliteDatabaseFactKey<T> = Omit<SqliteDatabaseAdmissionKey<T>, "read"> & {
   read?: SqliteDatabaseAdmissionKey<T>["read"];
 };
@@ -240,7 +225,6 @@ export function publishSqliteDatabaseFact(
     return false;
   }
   if (key.writer === "host") {
-    // Missing-key consumers must stop reusing absence before the postimage replaces it.
     advanceSqliteDatabaseGeneration(record, "hostRevision");
   }
   const previous = record.facts.get(key.name);
@@ -265,7 +249,6 @@ export function revokeSqliteDatabaseAdmissionFacts(record: Admission | undefined
   if (!record) {
     return;
   }
-  // Corruption can follow native close; shared cells also revoke retained physical facts.
   for (const fact of record.facts.values()) {
     Atomics.store(new Int32Array(fact.current), 0, 0);
   }
@@ -273,7 +256,6 @@ export function revokeSqliteDatabaseAdmissionFacts(record: Admission | undefined
   advanceSqliteDatabaseGeneration(record, "factRevision");
 }
 
-// Bucket snapshots bound copy-on-write work without retaining a history of revisions.
 const EMPTY_WRITE_SCOPE_BUCKETS = Array.from(
   { length: 128 },
   () => new Map<string, ScopedWriteRevision>(),
@@ -412,7 +394,6 @@ export class SqliteDatabaseAdmissionRegistry {
     if (custody) {
       custody.facts = facts;
     }
-    // Row facts and receipts retire; shared-owner physical facts can stay with descriptor custody.
     Atomics.compareExchange(
       new Int32Array(record.generation),
       SqliteDatabaseGenerationSlot.retired,
@@ -429,9 +410,7 @@ export class SqliteDatabaseAdmissionRegistry {
       if (!references) {
         continue;
       }
-      // A terminated worker cannot run the transaction's diagnostic finally.
       Atomics.compareExchange(record.writerDiagnostic, 1, owner + 1, 0);
-      // Zero permits a live worker to reopen; negative cells cannot be revived by old snapshots.
       Atomics.store(new Int32Array(references), 0, -1);
       this.retireUnreferenced(record);
       changedRecords.set(record, undefined);
@@ -491,7 +470,6 @@ export class SqliteDatabaseAdmissionRegistry {
     return custody;
   }
 
-  /** Physical custody survives cancellation without publishing native authority. */
   retainDescriptorCustody(
     location: string,
     descriptor: number,
@@ -501,7 +479,6 @@ export class SqliteDatabaseAdmissionRegistry {
     const existing = this.getDescriptorCustody(identity);
     if (existing) {
       if (existing.descriptor !== descriptor) {
-        // Async preparation is serialized. Only the first synchronous lookup can race it.
         const slot = existing.racingDescriptor;
         const previous = Atomics.compareExchange(slot, 0, EMPTY_DESCRIPTOR, descriptor);
         if (previous !== EMPTY_DESCRIPTOR && previous !== descriptor) {
@@ -557,14 +534,12 @@ export class SqliteDatabaseAdmissionRegistry {
       ),
     };
     this.records.set(record.identity, record);
-    // The first descriptor and custody object remain canonical across generations.
     retained.location = location;
     retained.facts = new Map();
     this.publish(record);
     return record;
   }
 
-  /** Only the joined lifecycle owner may release a retained descriptor. */
   retireDescriptor(identity: string, options: { requireSoleDescriptor?: boolean }): boolean {
     const record = this.records.get(identity);
     const owner = this.descriptors.get(identity) ?? record;
@@ -640,7 +615,6 @@ export class SqliteDatabaseAdmissionRegistry {
         previous?.writeScopes,
         keys ?? (sweep ? undefined : NO_SCOPE_KEYS),
       );
-      // Keyed publications can acknowledge a revision without sweeping remote retirements.
       if (sweep) {
         this.scopeSweeps.set(current, scopeRevision);
       }
@@ -719,7 +693,6 @@ export class SqliteDatabaseAdmissionRegistry {
     if (!cursor) {
       return records.map((record) => record.snapshot);
     }
-    // A scoped reply cannot acknowledge snapshots belonging to other databases.
     if (!identities) {
       cursor.revision = this.revision;
     }
@@ -730,8 +703,6 @@ export class SqliteDatabaseAdmissionRegistry {
         return [];
       }
       cursor.records.set(owner, record);
-      // One cursor follows one ordered receiver. Shared cells already carry revocation;
-      // resend only replaced entries, not every session's buffer after each publication.
       return [
         previous
           ? {
@@ -794,7 +765,6 @@ export class SqliteDatabaseAdmissionRegistry {
         this.observeLocation(incoming.location, incoming.identity);
         changed = true;
       } else if (record.generationId !== incoming.generationId) {
-        // Only the host creates a generation; unrelated revocation cells cannot certify its facts.
         continue;
       }
       if (!record.cleanCloseRefusal && incoming.cleanCloseRefusal) {
@@ -817,7 +787,6 @@ export class SqliteDatabaseAdmissionRegistry {
           if (Atomics.load(revision.state, 1) !== 0) {
             continue;
           }
-          // The host selects one shared incarnation for concurrent discoveries of the same key.
           const previous = record.writeScopes.get(key);
           if (
             previous?.identity === revision.identity ||
@@ -827,7 +796,6 @@ export class SqliteDatabaseAdmissionRegistry {
           }
           if (threadId === 0) {
             const previousRevision = advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
-            // The keyed publication covers this addition, never an unseen peer's retirement.
             if (this.scopeSweeps.get(record) === previousRevision) {
               this.scopeSweeps.set(record, (previousRevision + 1) | 0);
             }
@@ -857,7 +825,6 @@ export class SqliteDatabaseAdmissionRegistry {
         record.hostRevision = incoming.hostRevision;
         changed = true;
       }
-      // Only the host has every borrower's reference cell; worker snapshots can omit later peers.
       this.retireUnreferenced(record);
       if (
         changed ||
@@ -866,7 +833,6 @@ export class SqliteDatabaseAdmissionRegistry {
         scopeKeys ||
         isSqliteDatabaseAdmissionRetired(record)
       ) {
-        // Reuse the admitted snapshot; only imported cells need keyed publication.
         (changedRecords ??= new Map()).set(record, scopeKeys);
       }
     }

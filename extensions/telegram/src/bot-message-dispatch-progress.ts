@@ -104,6 +104,7 @@ export function createProgressState(
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: progressCompositor.previewToolProgressEnabled,
           richMessages: config.richMessages,
+          silent: config.streamMode === "progress",
           maxLines: resolveChannelProgressDraftMaxLines(config.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(config.telegramCfg),
         }),
@@ -247,6 +248,7 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
         renderTelegramProgressDraftPreview(options.snapshot, {
           toolProgress: compositor.previewToolProgressEnabled,
           richMessages: turn.richMessages,
+          silent: turn.streamMode === "progress",
           maxLines: resolveChannelProgressDraftMaxLines(turn.telegramCfg),
           maxLineChars: resolveChannelProgressDraftMaxLineChars(turn.telegramCfg),
         }),

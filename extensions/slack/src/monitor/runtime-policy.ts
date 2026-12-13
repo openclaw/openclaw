@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/allow-from";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeMainKey } from "openclaw/plugin-sdk/routing";
@@ -97,6 +98,8 @@ export function resolveSlackMonitorPolicy(
     threadInheritParent: slack.thread?.inheritParent ?? false,
     textLimit: resolveTextChunkLimit(cfg, "slack", accountId, { fallbackLimit: SLACK_TEXT_LIMIT }),
     typingReaction: slack.typingReaction?.trim() ?? "",
+    mediaMaxBytes: (slack.mediaMaxMb ?? 20) * 1024 * 1024,
+    mediaLimit: resolveChannelMediaLimit({ cfg, channel: "slack", accountId }),
   };
 }
 

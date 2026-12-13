@@ -23,7 +23,6 @@ export type SessionBranchSummaryReadRequest = {
   sessionKey: string;
   previous?: SessionBranchSummarySnapshot;
 };
-// The host retains compact summaries across read-worker retirement.
 const sessionBranchCache = new Map<string, SessionBranchCacheEntry>();
 
 function sessionBranchCacheKey(databasePath: string, sessionKey: string): string {
@@ -82,7 +81,6 @@ export function cacheSessionBranchSummaries(
   sessionBranchCache.set(cacheKey, {
     ...snapshot,
     writeToken,
-    // A write during the read must not certify an older snapshot with a newer scoped token.
     scopedWriteToken:
       readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken
         ? scopedWriteToken

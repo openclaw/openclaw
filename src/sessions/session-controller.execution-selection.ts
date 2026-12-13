@@ -41,7 +41,6 @@ type ExecutionSelectionRun = {
   authProfileIdSource?: "auto" | "user" | "user-link";
 };
 
-/** Gateway input has admitted session/config facts before a new execution is assembled. */
 export function captureReplySessionExecutionSelection(params: {
   config: OpenClawConfig | undefined;
   agentId: string | undefined;
@@ -76,7 +75,6 @@ export function captureReplySessionExecutionSelection(params: {
               source: sessionEntry.modelOverrideSource,
             }
           : undefined,
-      // Credential rotation has no bearing on the selected execution. Explicit pins do.
       authProfile: explicitAuth
         ? { id: sessionEntry?.authProfileOverride, source: authSource }
         : undefined,
@@ -96,7 +94,6 @@ export function captureReplySessionExecutionSelection(params: {
   });
 }
 
-/** Capture from the admitted producer, never from a later steering-time store read. */
 export function captureReplyExecutionSelection(params: {
   run: ExecutionSelectionRun;
   sessionEntry: Partial<ExecutionSelectionEntry> | undefined;
@@ -120,7 +117,6 @@ export function captureReplyExecutionSelection(params: {
   };
 }
 
-/** Private, immutable-by-capture input to the existing authority owner's join check. */
 export type ReplyExecutionSelection = ReturnType<typeof captureReplyExecutionSelection>;
 export type ReplyIncomingExecutionSelection =
   | ReplyExecutionSelection

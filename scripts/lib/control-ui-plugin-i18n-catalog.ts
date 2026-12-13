@@ -6,14 +6,15 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { controlUiSource } from "../../src/plugins/package-manifest.ts";
 import { collectSourceCheckoutPluginBuildEntries } from "./bundled-plugin-build-entries.mjs";
 import {
-  materializeControlUiLocaleCatalog,
+  materializePreparedControlUiLocaleCatalog,
   mergeControlUiTranslationMaps,
+  type PreparedControlUiCatalogSource,
   setControlUiCatalogValue,
 } from "./control-ui-i18n-catalog-values.ts";
 import {
   flattenTranslations,
   type TranslationMap,
-  type TranslationMemoryEntry,
+  type TranslationMemoryRow,
 } from "./control-ui-i18n-sync-plan.ts";
 
 /** Authoring inputs stay separate from the core catalog consumed by Vite. */
@@ -75,9 +76,9 @@ export async function loadControlUiPluginCatalogs(repoRoot: string) {
 
 /** The aggregate writer fills absent keys only; locale workers own disjoint memory files. */
 export function materializeControlUiPluginTranslations(
-  sourceFlat: ReadonlyMap<string, string>,
+  source: PreparedControlUiCatalogSource,
   authored: Readonly<Record<string, TranslationMap>>,
-  memories: ReadonlyMap<string, ReadonlyMap<string, TranslationMemoryEntry>>,
+  memories: ReadonlyMap<string, ReadonlyMap<string, TranslationMemoryRow>>,
 ) {
   const translations = { ...authored };
   const missing: string[] = [];
@@ -85,8 +86,10 @@ export function materializeControlUiPluginTranslations(
   for (const [locale, memory] of memories) {
     const catalog = mergeControlUiTranslationMaps(authored[locale] ?? {});
     const authoredFlat = flattenTranslations(catalog);
-    const materialized = flattenTranslations(materializeControlUiLocaleCatalog(sourceFlat, memory));
-    for (const key of sourceFlat.keys()) {
+    const materialized = flattenTranslations(
+      materializePreparedControlUiLocaleCatalog(source, memory),
+    );
+    for (const key of source.textByKey.keys()) {
       if (authoredFlat.has(key)) {
         continue;
       }

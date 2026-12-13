@@ -1,4 +1,3 @@
-// Plugin install plan tests cover install planning for local, registry, and bundled plugins.
 import fs from "node:fs";
 import path from "node:path";
 import { installedPluginRoot } from "openclaw/plugin-sdk/test-fixtures";

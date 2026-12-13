@@ -101,7 +101,11 @@ export function createUsagePage(context: ApplicationContext) {
       const sessionKey =
         manual && usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
       return Promise.all([
-        sessions && loadUsage(sessionKey),
+        sessions &&
+          loadUsage({
+            refreshSessionKey: sessionKey,
+            refresh: manual && manualRefreshPending() ? "manual" : "automatic",
+          }),
         provider && providerUsage.load(),
       ]).then(() => undefined);
     },
@@ -142,7 +146,7 @@ export function createUsagePage(context: ApplicationContext) {
       }: {
         client: GatewayBrowserClient;
         query: SessionUsageQuery;
-        refreshSessionKey: string | undefined;
+        refreshSessionKey?: string;
       },
       { signal },
     ) => {
@@ -409,17 +413,41 @@ export function createUsagePage(context: ApplicationContext) {
 
   const canReadUsage = () => hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null);
 
-  function loadUsage(refreshSessionKey?: string, querySubmission = false): Promise<void> {
+  function loadUsage({
+    refreshSessionKey,
+    querySubmission = false,
+    refresh,
+  }: {
+    refreshSessionKey?: string;
+    querySubmission?: boolean;
+    refresh?: "manual" | "automatic";
+  } = {}): Promise<void> {
     const client = gateway.client;
     if (!client || !gateway.connected || !canReadUsage()) {
       refreshPolicy.markLoadDeferred();
       return Promise.resolve();
     }
-    // Filter changes must supersede active work; the request fences the old result
-    // so it cannot publish under the newly rendered query controls.
+    const query = currentQuery();
+    const pending = usageRequest.pending ? usageRequest.read : null;
+    if (
+      pending &&
+      refresh !== "manual" &&
+      latestUsageRead &&
+      isCurrentQuery(latestUsageRead.query, "all", query)
+    ) {
+      return pending.then(() => undefined);
+    }
+    if (
+      !refresh &&
+      usageSnapshot?.result &&
+      isCurrentQuery(usageSnapshot.query, "all", query) &&
+      !usageCacheIncomplete()
+    ) {
+      usageRequest.reset();
+      return Promise.resolve();
+    }
     routeDataEnabled = false;
     usageError = null;
-    const query = currentQuery();
     latestUsageRead = { query, querySubmission };
     return usageRequest.run({ client, query, refreshSessionKey });
   }
@@ -462,7 +490,7 @@ export function createUsagePage(context: ApplicationContext) {
     dateRead = Promise.withResolvers<PageReadResult>();
     timers.dateDebounceTimer = window.setTimeout(() => {
       clearDebounce("dateDebounceTimer");
-      void refreshPolicy.request("manual");
+      void loadUsage();
     }, 400);
   }
 
@@ -552,7 +580,10 @@ export function createUsagePage(context: ApplicationContext) {
     }
     setFilters({ query: filters.queryDraft });
     usageOffset = 0;
-    void loadUsage(undefined, true);
+    void loadUsage({
+      querySubmission: true,
+      refresh: usageError === null ? undefined : "automatic",
+    });
   }
 
   function read() {
@@ -617,9 +648,17 @@ export function createUsagePage(context: ApplicationContext) {
           onScopeChange: (
             scope: Partial<Pick<UsageFilterState, "scope" | "creatorKey" | "timeZone">>,
           ) => {
+            const next = { ...filters, ...scope };
+            if (
+              next.scope === filters.scope &&
+              next.creatorKey === filters.creatorKey &&
+              next.timeZone === filters.timeZone
+            ) {
+              return;
+            }
             setFilters(scope);
             clearSelectionsAndDetails();
-            void refreshPolicy.request("manual");
+            void loadUsage();
           },
           onRefresh: refreshUsageManually,
           onToggleHeaderPinned: () => {
@@ -729,6 +768,7 @@ export function createUsagePage(context: ApplicationContext) {
     clearDebounce("queryDebounceTimer");
     refreshPolicy.dispose();
     usageRequest.reset();
+    providerUsage.cancel();
     details.cancel();
     usageExportRequest.reset();
     gateway.dispose();
