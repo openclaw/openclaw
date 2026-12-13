@@ -598,6 +598,12 @@ actor LocalFixtureChatStore {
             : ScreenshotFixtureMode.toolFailuresEnabled
             ? ToolActivityFixtures.toolFailures()
             : JSONDecoder().decode([AnyCodable].self, from: JSONEncoder().encode(historyMessages))
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-outcomes-fixture") {
+            historyWireMessages = try ToolActivityFixtures.activityOutcomes()
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-command-group-fixture") {
+            historyWireMessages = try ToolActivityFixtures.commandGroup()
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-image-review-tools-fixture") {
             historyWireMessages = try ToolActivityFixtures.imageReview()
         }
@@ -621,6 +627,9 @@ actor LocalFixtureChatStore {
         }
         historyWireMessages += self.importedToolRows
         var historyActivity = try self.importedToolRows.isEmpty ? nil : Self.importedHistoryActivity()
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-outcomes-fixture") {
+            historyActivity = try ToolActivityFixtures.outcomeStatuses()
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-step-labels-fixture") {
             historyActivity = try ToolActivityFixtures.stepLabels()
         }
