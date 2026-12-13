@@ -125,6 +125,8 @@ export type ResolveExecDefaultsParams = {
   scope?: { kind: "defaults" };
   sandboxAvailable?: boolean;
   elevatedRequested?: boolean;
+  /** A derived grant cannot use session Full access to bypass configured approvals. */
+  allowSessionFullAccess?: boolean;
 };
 
 export type ResolvedExecDefaults = {
@@ -179,12 +181,11 @@ export function prepareExecDefaults(
   // Sandboxes enforce isolation themselves; their implicit deny is not a participant file ceiling.
   const defaultSecurity =
     resolved.effectiveHost === "sandbox" && !params.participationCeiling ? "deny" : "full";
-  const sessionPermissionPolicy = params.sessionEntry?.permissionMode
-    ? resolveSessionPermissionExecPolicy(
-        { mode: params.sessionEntry.permissionMode },
-        params.execOverrides,
-      )
-    : undefined;
+  const sessionMode = params.sessionEntry?.permissionMode;
+  const sessionPermissionPolicy =
+    sessionMode && (sessionMode !== "full" || params.allowSessionFullAccess !== false)
+      ? resolveSessionPermissionExecPolicy({ mode: sessionMode }, params.execOverrides)
+      : undefined;
   // Full sessions bypass host floors only while effective security remains full;
   // ask-only tightening still applies without restoring those floors.
   const bypassHostApprovalFloors =

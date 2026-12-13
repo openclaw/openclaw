@@ -393,11 +393,6 @@ export function resolveEffectiveToolPolicy(params: {
     profiles,
     globalPolicy: pickSandboxToolPolicy(globalTools),
     globalProviderPolicy: pickSandboxToolPolicy(providerPolicy),
-    ...([providerPolicy?.exec?.mode, agentProviderPolicy?.exec?.mode].some(
-      (mode) => mode !== undefined && mode !== "full",
-    )
-      ? { modelExecRestricted: true as const }
-      : {}),
     agentPolicy,
     agentProviderPolicy: pickSandboxToolPolicy(agentProviderPolicy),
     profile,

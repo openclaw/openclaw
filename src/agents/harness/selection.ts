@@ -49,7 +49,6 @@ import {
   assertAgentHarnessExecutionEnvironment,
   describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
-  isUnrestrictedNativeToolPolicy,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
   type ResolvedPluginHarnessToolPolicies,
@@ -291,24 +290,26 @@ export async function runAgentHarnessAttempt(
     ? "human-and-question-permission"
     : resolveAgentHarnessQueueInputAdapter(harness);
   const nativeOwnsModel = nativeSessionRuntime?.auth === "native";
+  const consentModel = nativeOwnsModel ? nativeSessionRuntime.modelRef : undefined;
   const nativeModelPolicySupported = harness.nativeModelPolicySupport === "exact";
   assertHarnessModelPolicySupport(harness, params);
   let nativePermissionsConsented = false;
-  let allowDefaultConsent = true;
-  const readConsent = (live = false) =>
-    assertAgentHarnessExecutionEnvironment(
-      harness,
-      params,
-      allowDefaultConsent,
-      live
-        ? { config: readRuntimeConfig(), provider: params.provider, modelId: params.modelId }
-        : undefined,
-    );
-  const prepareConsent = async (policies?: ResolvedPluginHarnessToolPolicies) => {
-    allowDefaultConsent = !policies || isUnrestrictedNativeToolPolicy(policies);
-    nativePermissionsConsented = await readConsent();
-    return nativePermissionsConsented;
-  };
+  const readConsent = (
+    input: Parameters<typeof assertAgentHarnessExecutionEnvironment>[1],
+    config: typeof params.config,
+    check: {
+      preparedPolicies?: ResolvedPluginHarnessToolPolicies;
+      handedOffSafeDenies?: readonly string[];
+    },
+  ) =>
+    assertAgentHarnessExecutionEnvironment(harness, input, {
+      ...check,
+      route: {
+        config,
+        provider: consentModel?.provider ?? input.provider,
+        modelId: consentModel?.model ?? input.modelId,
+      },
+    });
   const runPreparedAttempt = async (
     prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
   ) => {
@@ -348,7 +349,9 @@ export async function runAgentHarnessAttempt(
           if (harness.executionEnvironment === "host-only") {
             // Prepared turns can outlive agent consent; the live config owner
             // must still authorize native work after all asynchronous setup.
-            const currentConsent = await readConsent(true);
+            const currentConsent = await readConsent(attempt, readRuntimeConfig(), {
+              handedOffSafeDenies: attempt.pluginHarnessToolPolicySafeDeniedTools ?? [],
+            });
             if (nativePermissionsConsented && !currentConsent) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
@@ -453,6 +456,14 @@ export async function runAgentHarnessAttempt(
     selection.builtIn,
     selection.ownerPluginId,
   );
+  const prepareConsent = async (preparedPolicies?: ResolvedPluginHarnessToolPolicies) => {
+    nativePermissionsConsented = await readConsent(
+      pluginAttempt.params,
+      pluginAttempt.params.config,
+      { preparedPolicies },
+    );
+    return nativePermissionsConsented;
+  };
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
   try {

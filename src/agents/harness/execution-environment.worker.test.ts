@@ -88,6 +88,102 @@ it("evaluates agent-scoped remembered consent each turn without copying it into 
   });
 });
 
+type ExecBoundary = {
+  name: string;
+  entry?: Parameters<typeof createSession>[2];
+  tools?: OpenClawConfig["tools"];
+  agentTools?: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string]["tools"];
+  hostApproval?: boolean;
+  expected: boolean | "sandbox" | "remote";
+};
+
+it.each<ExecBoundary>([
+  { name: "read-only session", entry: { permissionMode: "read-only" }, expected: false },
+  { name: "guarded session", entry: { permissionMode: "guarded" }, expected: false },
+  { name: "stored sandbox placement", entry: { execHost: "sandbox" }, expected: "sandbox" },
+  {
+    name: "stored node placement",
+    entry: { execHost: "node", execNode: "test-node" },
+    expected: "remote",
+  },
+  { name: "global inline approval", tools: { exec: { strictInlineEval: true } }, expected: false },
+  {
+    name: "agent inline approval",
+    agentTools: { exec: { strictInlineEval: true } },
+    expected: false,
+  },
+  {
+    name: "agent inline override",
+    tools: { exec: { strictInlineEval: true } },
+    agentTools: { exec: { strictInlineEval: false } },
+    expected: true,
+  },
+  {
+    name: "model overrides provider in one map",
+    tools: {
+      byProvider: {
+        fixture: { exec: { mode: "deny" } },
+        "fixture/selected": { exec: { mode: "full" } },
+      },
+    },
+    expected: true,
+  },
+  {
+    name: "agent provider still caps global model",
+    tools: { byProvider: { "fixture/selected": { exec: { mode: "full" } } } },
+    agentTools: { byProvider: { fixture: { exec: { mode: "deny" } } } },
+    expected: false,
+  },
+  { name: "node binding without node placement", entry: { execNode: "test-node" }, expected: true },
+  {
+    name: "model entry without exec replaces provider in one map",
+    tools: { byProvider: { fixture: { exec: { mode: "deny" } }, "fixture/selected": {} } },
+    expected: true,
+  },
+  { name: "global exec denial", tools: { exec: { security: "deny" } }, expected: false },
+  { name: "host approvals", hostApproval: true, expected: false },
+  {
+    name: "stored Full is not fleet permission to bypass host approvals",
+    entry: { permissionMode: "full" },
+    hostApproval: true,
+    expected: false,
+  },
+])(
+  "checks inherited exec against $name",
+  async ({ entry: stored, tools, agentTools, hostApproval, expected }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const config: OpenClawConfig = {
+        agents: {
+          defaults: { nativeRuntimeConsent: [harness.id] },
+          entries: { main: { tools: agentTools } },
+        },
+        tools,
+      };
+      setRuntimeConfigSnapshot(config);
+      const { params } = await createSession("exec-boundary", config, {
+        permissionMode: undefined,
+        sandboxMode: undefined,
+        ...stored,
+      });
+      if (hostApproval) {
+        saveExecApprovals({ version: 1, agents: { main: { ask: "always" } } });
+      }
+      const run = check({
+        ...params,
+        permissionMode: undefined,
+        senderIsOwner: true,
+        provider: "fixture",
+        modelId: "selected",
+      });
+      if (typeof expected === "boolean") {
+        await run.resolves.toBe(expected);
+      } else {
+        await run.rejects.toThrow(expected === "remote" ? /remote execution/ : /sandbox/);
+      }
+    });
+  },
+);
+
 it("keeps model-selected worker consent within the active owner's native policy", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const model = { provider: "fixture", modelId: "selected" };
@@ -124,9 +220,6 @@ it("keeps model-selected worker consent within the active owner's native policy"
       }),
     ).toBeUndefined();
     await withoutMainThreadSql(() => check(owner).resolves.toBe(true));
-    await expect(assertAgentHarnessExecutionEnvironment(harness, owner, false)).resolves.toBe(
-      false,
-    );
     await check({
       ...owner,
       config: { ...config, tools: { fs: { workspaceOnly: true } } },

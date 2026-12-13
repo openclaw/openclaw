@@ -235,6 +235,10 @@ it("classifies an inherited owner preference without waiving session policy", as
   const cfg: OpenClawConfig = { agents: { defaults: { nativeRuntimeConsent: [harness.id] } } };
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     expect(classify(cfg)).toBeUndefined();
+    expect(classify({ ...cfg, tools: { exec: { security: "deny" } } })).toBeUndefined();
+    expect(classify({ ...cfg, tools: { exec: { host: "node" } } })?.reason).toBe(
+      "remote-execution",
+    );
     expect(classify({ ...cfg, ...denyExec })?.reason).toBe("tool-policy");
     expect(classify({ ...cfg, ...denyExec }, true)).toBeUndefined();
     expect(classify({ ...cfg, tools: { fs: { workspaceOnly: true } } })?.reason).toBe(

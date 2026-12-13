@@ -1,15 +1,22 @@
 import { createRuntimeConfigReader, selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
-import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
+import {
+  prepareExecApprovalsCurrentRead,
+  loadExecApprovalsReadOnlyAsync,
+} from "../infra/exec-approvals-store.js";
 import { loadExecApprovals } from "../infra/exec-approvals.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
-import { prepareExecDefaults } from "./exec-defaults.js";
+import {
+  prepareExecDefaults,
+  resolvePreparedExecDefaultsAsync,
+  type ResolveExecDefaultsParams,
+} from "./exec-defaults.js";
 import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
-import { resolveModelExecCeilings } from "./lazy-exec-tool.js";
+import { resolveExecToolConfig, resolveModelExecCeilings } from "./lazy-exec-tool.js";
 import {
   resolveSandboxRuntimeStatus,
   withSandboxRuntimeStatusInWorker,
@@ -20,13 +27,17 @@ import type { PreparedToolConstruction } from "./tool-construction-preparation.j
 /** Final exec policy for one tool assembly; the turn model's `byProvider` ceiling binds last. */
 export function projectAgentToolsExecPolicy(params: {
   options?: InternalCodingToolsOptions;
-  execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
+  execConfig?: Parameters<typeof projectEffectiveExecPolicy>[0]["base"] & {
+    strictInlineEval?: boolean;
+  };
   agentId?: string;
   model: { provider?: string; id?: string };
 }) {
   const { options } = params;
+  const execConfig =
+    params.execConfig ?? resolveExecToolConfig({ cfg: options?.config, agentId: params.agentId });
   const policy = projectEffectiveExecPolicy({
-    base: params.execConfig,
+    base: execConfig,
     overrides: options?.exec,
     permissionPolicy: options?.sessionPermissionPolicy,
     participationCeiling: options?.pluginExecutionAuthority?.participationCeiling,
@@ -46,7 +57,46 @@ export function projectAgentToolsExecPolicy(params: {
       permissionMode: options?.sessionPermissionPolicy?.mode,
       fullAccessConsentSessionId: options?.sessionPermissionPolicy?.fullAccessConsentSessionId,
     }) !== undefined;
-  return { ...policy, sessionFullAccessConsent };
+  return {
+    ...policy,
+    strictInlineEval: options?.exec?.strictInlineEval ?? execConfig.strictInlineEval,
+    sessionFullAccessConsent,
+  };
+}
+
+export async function canInheritUnrestrictedHostExec(
+  params: ResolveExecDefaultsParams & {
+    model: { provider?: string; id?: string };
+    scheduledToolPolicy?: InternalCodingToolsOptions["scheduledToolPolicy"];
+  },
+  sandbox: ReturnType<typeof resolveSandboxRuntimeStatus>,
+): Promise<boolean> {
+  const policy = projectAgentToolsExecPolicy({
+    options: {
+      config: params.cfg,
+      exec: params.execOverrides,
+      scheduledToolPolicy: params.scheduledToolPolicy,
+    },
+    agentId: params.agentId,
+    model: params.model,
+  });
+  if (policy.strictInlineEval) {
+    return false;
+  }
+  const resolved = await resolvePreparedExecDefaultsAsync(
+    prepareExecDefaults(
+      {
+        ...params,
+        execOverrides: { ...params.execOverrides, ...policy },
+        allowSessionFullAccess: false,
+      },
+      sandbox,
+    ),
+    loadExecApprovalsReadOnlyAsync,
+  );
+  return (
+    resolved.effectiveHost === "gateway" && resolved.security === "full" && resolved.ask === "off"
+  );
 }
 
 type BrowserLoopbackParams = {
