@@ -211,6 +211,7 @@ function scanEntryForOwner(params: {
   owner: DoctorSessionRouteStateOwner;
   route: DoctorSessionRouteState;
   effectivePrimary?: ModelRef;
+  hasChannelOverride: boolean;
   staleAutoFallback: boolean;
 }): DoctorSessionRouteEntryScan {
   if (params.entry.modelSelectionLocked === true) {
@@ -272,6 +273,9 @@ function scanEntryForOwner(params: {
           params.entry.modelOverrideFallbackOriginModel,
         ),
       });
+      if (params.hasChannelOverride && activeFallback && !params.staleAutoFallback) {
+        return {};
+      }
       if (activeFallback || !params.route.modelPolicy?.allows(directOverride)) {
         addReason(reasons, "auto model override");
       }
@@ -338,7 +342,7 @@ function resolveSessionPrimaryForDoctor(params: {
   sessionKey: string;
   entry: SessionEntry & Record<string, unknown>;
   route: DoctorSessionRouteState;
-}): ModelRef | undefined {
+}): { primary: ModelRef | undefined; fromChannelOverride: boolean } {
   if (params.cfg.channels?.modelByChannel) {
     const origin = sessionDeliveryOrigin(params.entry);
     const channelOverride = resolveChannelModelOverride({
@@ -355,16 +359,19 @@ function resolveSessionPrimaryForDoctor(params: {
       directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
     });
     if (channelOverride) {
-      return resolveModelRefWithConfiguredAliases({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        raw: channelOverride.model,
-        defaultProvider: params.route.defaultProvider,
-        allowPluginNormalization: false,
-      })?.ref;
+      return {
+        primary: resolveModelRefWithConfiguredAliases({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          raw: channelOverride.model,
+          defaultProvider: params.route.defaultProvider,
+          allowPluginNormalization: false,
+        })?.ref,
+        fromChannelOverride: true,
+      };
     }
   }
-  return params.route.primary;
+  return { primary: params.route.primary, fromChannelOverride: false };
 }
 
 function hasStaleAutoFallbackPin(
@@ -454,13 +461,14 @@ export function createPluginSessionStateDoctorScanner(params: {
         });
         routeByAgentId.set(agentId, route);
       }
-      const effectivePrimary = resolveSessionPrimaryForDoctor({
-        cfg: params.cfg,
-        agentId,
-        sessionKey: key,
-        entry,
-        route,
-      });
+      const { primary: effectivePrimary, fromChannelOverride: hasChannelOverride } =
+        resolveSessionPrimaryForDoctor({
+          cfg: params.cfg,
+          agentId,
+          sessionKey: key,
+          entry,
+          route,
+        });
       const staleAutoFallback = hasStaleAutoFallbackPin(entry, effectivePrimary);
       let hasOwnerAutoModelRepair = false;
       let hasOwnerManualReview = false;
@@ -490,6 +498,7 @@ export function createPluginSessionStateDoctorScanner(params: {
             owner,
             route,
             effectivePrimary,
+            hasChannelOverride,
             staleAutoFallback,
           });
           if (scan.repair?.reasons.includes("auto model override")) {

@@ -671,6 +671,16 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
   });
+  const markedAutoChannelOllamaMatching = entry({
+    sessionId: "session-channel-ollama-marked-auto",
+    channel: "discord",
+    groupId: "chan-ollama",
+    providerOverride: "openai",
+    modelOverride: "gpt-fallback",
+    modelOverrideSource: "auto",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+  });
   const lockedAuto = entry({
     sessionId: "session-locked-auto",
     providerOverride: "openai",
@@ -688,6 +698,7 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
       "agent:main:sourceless": sourcelessStale,
       "agent:main:channel-openai-auth": sourcelessChannelOpenAiAutoAuth,
       "agent:main:channel-ollama-matching": sourcelessChannelOllamaMatching,
+      "agent:main:channel-ollama-marked-auto": markedAutoChannelOllamaMatching,
       "agent:main:locked-auto": lockedAuto,
     },
   });
@@ -699,6 +710,7 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
   expect(explicitWarning).not.toContain("agent:main:sourceless");
   expect(explicitWarning).not.toContain("agent:main:channel-openai-auth");
   expect(explicitWarning).not.toContain("agent:main:locked-auto");
+  expect(result.warnings.join("\n")).not.toContain("agent:main:channel-ollama-marked-auto");
   expect(result.warnings.join("\n")).not.toContain("agent:main:locked-auto");
   expect(result.changes).toContain(
     "- Cleared stale automatic fallback session routing state for 2 sessions.",
@@ -725,6 +737,11 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
   });
   const { updatedAt: _omitMatching, ...expectedMatching } = sourcelessChannelOllamaMatching;
   expect(result.store["agent:main:channel-ollama-matching"]).toMatchObject(expectedMatching);
+  const { updatedAt: _omitMarkedMatching, ...expectedMarkedMatching } =
+    markedAutoChannelOllamaMatching;
+  expect(result.store["agent:main:channel-ollama-marked-auto"]).toMatchObject(
+    expectedMarkedMatching,
+  );
   const { updatedAt: _omitLocked, ...expectedLocked } = lockedAuto;
   expect(result.store["agent:main:locked-auto"]).toMatchObject(expectedLocked);
 });
