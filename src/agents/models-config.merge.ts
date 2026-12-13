@@ -174,9 +174,14 @@ export function mergeProviderModels(
         ? implicitModel
         : undefined;
 
+    const authorsRoute =
+      explicitModel.api !== undefined ||
+      explicitModel.baseUrl !== undefined ||
+      explicit.api !== undefined ||
+      explicit.baseUrl !== undefined;
     const {
-      api: _api,
-      baseUrl: _baseUrl,
+      api: discoveredApi,
+      baseUrl: discoveredBaseUrl,
       headers: _headers,
       maxTokensSource: _maxTokensSource,
       parameterCount: _parameterCount,
@@ -188,6 +193,8 @@ export function mergeProviderModels(
       {},
       implicitMetadata,
       explicitModel,
+      authorsRoute || discoveredApi === undefined ? {} : { api: discoveredApi },
+      authorsRoute || discoveredBaseUrl === undefined ? {} : { baseUrl: discoveredBaseUrl },
       {
         input,
         cost,
