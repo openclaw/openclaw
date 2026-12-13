@@ -71,10 +71,11 @@ describe("People error copy", () => {
     );
   });
 
-  it("explains a committed invitation whose sign-in publication is pending", () => {
-    expect(peopleError(refusal("invite_publication_pending"), "update", unchanged).message).toBe(
-      "The invitation was saved, but the sign-in service has not accepted it yet. Retry to make the same link ready. If it stays pending, ask the Gateway operator to check or upgrade the configured OpenClaw ID issuer.",
-    );
+  it("keeps issuer guidance in the details of a saved invitation", () => {
+    const error = peopleError({ code: "invite_publication_pending" }, "update", unchanged);
+    expect(error.message).toContain("same link");
+    expect(error.message).not.toMatch(/issuer|Gateway|operator/i);
+    expect(error.diagnostic).toContain("OpenClaw ID issuer");
   });
 
   it("preserves invitation-duration details without prescribing removal", () => {

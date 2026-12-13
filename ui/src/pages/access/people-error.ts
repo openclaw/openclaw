@@ -33,7 +33,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
   invite_publication_pending:
-    "The invitation was saved, but the sign-in service has not accepted it yet. Retry to make the same link ready. If it stays pending, ask the Gateway operator to check or upgrade the configured OpenClaw ID issuer.",
+    "Your invitation was saved, but the link isn’t ready yet. Select Retry to finish setting up the same link.",
   invite_registration_unconfirmed:
     "Could not confirm whether the invitation was saved. Retry to recover the same link.",
   invite_used:
@@ -84,7 +84,11 @@ function diagnosticText(
   redact: (text: string) => string,
 ): string {
   const message = typeof error === "string" ? error : (stringField(error, "message") ?? "");
-  const raw = [code, message].filter(Boolean).join(": ");
+  const detail =
+    code === "invite_publication_pending" && !message
+      ? "Check that the configured OpenClaw ID issuer supports invitation links. Upgrade it if needed."
+      : message;
+  const raw = [code, detail].filter(Boolean).join(": ");
   const safe = redact(
     raw
       .replace(/\b(?:https?|wss?):\/\/[^\s<>"'`]+/gi, "[redacted URL]")
