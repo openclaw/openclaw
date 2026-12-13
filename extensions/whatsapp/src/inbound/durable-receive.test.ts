@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deserializeWhatsAppDurableInboundMessage,
   serializeWhatsAppDurableInboundMessage,
+  WhatsAppIngressPermanentError,
 } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
@@ -101,6 +102,29 @@ describe("WhatsApp durable receive", () => {
     expect(
       (await queue.listPending({ limit: "all" })).some((row) => row.id === eventId("msg-1")),
     ).toBe(true);
+  });
+  it("discards only the group checkpoint on permanent failure", async () => {
+    const id = eventId("ask");
+    const metadata = { trace: "keep", groupHistory: undefined };
+    await queue.enqueue(id, payload("ask"), { metadata, receivedAt: 42, laneKey: JID });
+    const active = monitor(async (_, { groupHistory }) => {
+      await groupHistory!.capture("group", {
+        entries: [{ senderIds: ["alice"], sender: "Alice", parts: [{ body: "Thursday" }] }],
+      });
+      expect((await queue.listClaims())[0]?.metadata?.groupHistoryIngressIds).toEqual([id]);
+      throw new WhatsAppIngressPermanentError("invalid-payload", "bad event");
+    });
+    await active.waitForIdle();
+    const [failed] = await queue.listFailed!();
+    expect(failed).toMatchObject({
+      id,
+      payload: payload("ask"),
+      laneKey: JID,
+      receivedAt: 42,
+      reason: "invalid-payload",
+      message: "bad event",
+    });
+    expect(failed?.metadata).toEqual({ trace: "keep" });
   });
   it("retains individual same-lane claims until idempotent adoption", async () => {
     const ids = ["msg-4a", "msg-4b"] as const;
