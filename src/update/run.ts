@@ -207,6 +207,7 @@ export async function prepareUpdate(params: {
         owner = await readGitPinInstallation(params.runningRoot, env);
         const version = owner ? owner.version : params.runningVersion;
         if (!pin.yes && gitPinDowngradeRisk(version, target.version) !== false) {
+          await recordPhase("requested", { before: { version } });
           const controller = new AbortController();
           const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
           const decision = await requestUpdateDowngradeConfirmation({
