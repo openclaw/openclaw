@@ -64,7 +64,12 @@ export function createWhatsAppInboundMessageDebouncer(options: {
 }) {
   const pendingKeys = new Map<
     string,
-    { count: number; senderKey: string; expected?: Set<string> }
+    {
+      count: number;
+      senderKey: string;
+      expected?: Set<string>;
+      backlog?: { id: string; receiveOrder: number }[];
+    }
   >();
   const activeFlushes = new Set<Promise<void>>();
   const workWaiters = new Set<() => void>();
@@ -356,20 +361,26 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       if (ids && history && replayId) {
         if (!batch.expected) {
           batch.expected = new Set<string>();
-          const backlog = message.receiveOrder
-            ? await input.turnAdoptionLifecycle?.readLaneBacklog?.()
-            : undefined;
-          for (const row of backlog ?? []) {
-            if (
+          const backlog =
+            typeof message.receiveOrder === "number"
+              ? await input.turnAdoptionLifecycle?.readLaneBacklog?.()
+              : undefined;
+          batch.backlog = (backlog ?? [])
+            .flatMap((row) =>
               isRecord(row.metadata) &&
               Array.isArray(row.metadata.groupHistoryIngressIds) &&
               isRecord(row.payload) &&
-              typeof row.payload.receiveOrder === "number" &&
-              row.payload.receiveOrder < (message.receiveOrder ?? 0)
-            ) {
-              batch.expected.add(row.id);
-            }
-          }
+              typeof row.payload.receiveOrder === "number"
+                ? [{ id: row.id, receiveOrder: row.payload.receiveOrder }]
+                : [],
+            )
+            .toSorted((a, b) => b.receiveOrder - a.receiveOrder);
+        }
+        while (
+          batch.backlog?.length &&
+          batch.backlog.at(-1)!.receiveOrder < (message.receiveOrder ?? 0)
+        ) {
+          batch.expected.add(batch.backlog.pop()!.id);
         }
         batch.expected.add(history.ingressId);
         for (const id of ids) {

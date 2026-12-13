@@ -209,21 +209,33 @@ describe("WhatsApp durable receive", () => {
   });
   it.each([
     {
-      scenario: "interleaved claims at the same millisecond",
-      batches: [["a1", "a2"], ["b"]],
+      scenario: "three interleaved turns at the same millisecond",
+      batches: [["A1", "A2"], ["B"], ["C2"]],
       tied: true,
-      live: ["a1\na2", "b"],
-      replay: ["a1\na2", "b"],
+      checkpoint: true,
+      live: ["A1\nA2", "B", "C2"],
+      replay: ["A1\nA2", "B", "C2"],
     },
     {
       scenario: "a quiet correction beside an unrelated question",
       batches: [["ask"], ["b", "Friday"], ["Saturday"]],
       tied: false,
+      checkpoint: true,
       live: ["ask", "Friday", "b", "Saturday"],
       replay: ["ask", "b"],
     },
-  ])("replays only the queued turns after $scenario", async ({ batches, tied, live, replay }) => {
+    {
+      scenario: "older payloads without checkpoint metadata",
+      batches: [["legacy1", "legacy2"]],
+      tied: false,
+      checkpoint: false,
+      live: ["legacy1\nlegacy2"],
+      replay: ["legacy1\nlegacy2"],
+    },
+  ])("replays only the queued turns after $scenario", async (scenario) => {
+    const { batches, tied, checkpoint, live, replay } = scenario;
     const bodies: string[] = [];
+    const recoveredIds: string[] = [];
     const onError = vi.fn();
     let recovering = false;
     const debouncer = createWhatsAppInboundMessageDebouncer({
@@ -235,13 +247,18 @@ describe("WhatsApp durable receive", () => {
         bodies.push(msg.payload.body);
         if (!recovering && !msg.event.isEdit) {
           const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
-          await lifecycle.groupHistory!.capture("group", { entries: [] });
+          if (checkpoint) {
+            await lifecycle.groupHistory!.capture("group", { entries: [] });
+          }
           lifecycle.onDeferred();
         }
       },
     });
     const dispatch: Parameters<typeof monitor>[0] = async (inbound, lifecycle) => {
       const id = transportId(inbound);
+      if (recovering) {
+        recoveredIds.push(id);
+      }
       const isEdit = id === "Friday" || id === "Saturday";
       await debouncer.enqueue({
         ...createTestWebInboundMessage({
@@ -261,20 +278,33 @@ describe("WhatsApp durable receive", () => {
       for (const id of batch) {
         const receivedAt = tied ? 1 : receiveOrder + 1;
         await active.admit(
-          { message: message(id), receivedAt, receiveOrder: receiveOrder++ },
+          { message: message(id), receivedAt, receiveOrder: checkpoint ? receiveOrder : undefined },
           { receivedAt },
         );
+        receiveOrder++;
       }
       await active.waitForIdle();
       await debouncer.drain();
     }
     expect(bodies.splice(0)).toEqual(live);
     await active.stop();
+    queue = createQueue();
+    if (!checkpoint) {
+      const claims = await queue.listClaims();
+      expect(claims).toHaveLength(2);
+      for (const row of claims) {
+        expect(row.payload.receiveOrder).toBeUndefined();
+        expect(row.metadata?.groupHistoryIngressIds).toBeUndefined();
+      }
+    }
     recovering = true;
     active = monitor(dispatch);
     await active.waitForIdle();
     await debouncer.drain();
     expect(onError).not.toHaveBeenCalled();
+    if (tied) {
+      expect(recoveredIds).toEqual(["A1", "C2", "A2", "B"]);
+    }
     expect(bodies).toEqual(replay);
     await completed(batches.flat());
   });
