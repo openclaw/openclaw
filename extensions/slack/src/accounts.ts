@@ -48,8 +48,6 @@ export function resolveSlackOperationToken(
   operation: "read" | "write",
 ): string | undefined {
   if (account.identity === "user") {
-    // User identity acts as the authorizing human through the xoxp user token;
-    // the companion Slack app carries events through the selected transport.
     return normalizeOptionalString(account.userToken);
   }
   const userToken = normalizeOptionalString(account.userToken);

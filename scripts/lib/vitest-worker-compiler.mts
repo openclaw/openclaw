@@ -1,4 +1,3 @@
-// Native Node/Bun entry: the invocation parent never imports this compiler graph.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -86,7 +85,6 @@ async function compileVitestWorkerArtifacts(
   }
   const { collectRuntimeImportClosure } = await import("./runtime-import-closure.mts");
   const { readNativeTypeScriptConfig } = await import("./native-typescript-config.mts");
-  // Keep input capture conservative across presets; only the emitted graphs differ.
   const compilerInputs = collectRuntimeImportClosure(
     root,
     [
@@ -100,7 +98,6 @@ async function compileVitestWorkerArtifacts(
     cwd: root,
     configFileName: "tsconfig.json",
   });
-  // The native child owns the compiler module graph for this one preparation.
   const { build }: typeof import("tsdown") = require("tsdown");
   const inputs: Record<string, string> = {};
   const outputs: Record<string, string> = {};
@@ -127,13 +124,7 @@ async function compileVitestWorkerArtifacts(
       onProgress?.();
     }
   };
-  for (const name of [
-    ...configFiles,
-    "package.json",
-    "pnpm-lock.yaml",
-    // Pin compiler, lifetime, and source-versus-compiled selection code, including lazy platforms.
-    ...compilerInputs,
-  ]) {
+  for (const name of [...configFiles, "package.json", "pnpm-lock.yaml", ...compilerInputs]) {
     recordInput(path.resolve(root, name));
   }
   const entry: Record<string, string> =
@@ -189,7 +180,6 @@ async function compileVitestWorkerArtifacts(
         name: "openclaw:worker-build-inputs",
         load(id) {
           recordInput(id);
-          // Keep schema loading in this callback instead of crossing into JS twice per input.
           return schemaPlugin.load.handler.call(
             {
               addWatchFile: (file) => {
@@ -204,7 +194,6 @@ async function compileVitestWorkerArtifacts(
           for (const input of Object.keys(inputs)) {
             let packageDirectory = path.dirname(input);
             while (packageDirectory.startsWith(root)) {
-              // A visited ancestor already contributed its nearest package manifest.
               if (packageDirectories.has(packageDirectory)) {
                 break;
               }
@@ -240,7 +229,6 @@ async function compileVitestWorkerArtifacts(
       path.normalize(fs.realpathSync(path.join(root, workerEntry.sourceModulePath))),
     ),
   );
-  // The private handoff fixture also loads configured plugins from the source host.
   sourceHostWorkerEntries.add(
     path.normalize(fs.realpathSync(path.join(root, "src/cli/daemon-cli.ts"))),
   );
@@ -255,7 +243,6 @@ async function compileVitestWorkerArtifacts(
       path.join(root, "src/cli/update-cli/update-command-service-drain.ts"),
       "cli/update-cli/update-command-service-drain.js",
     ],
-    // Doctor fixtures disable passive observation without replacing discovery or repair.
     [
       path.join(root, "src/infra/owned-directory-observation.ts"),
       "infra/owned-directory-observation.js",
@@ -276,7 +263,6 @@ async function compileVitestWorkerArtifacts(
     deps: {
       alwaysBundle:
         preset === "tooling" ? shouldBundleWorkerDependency : shouldBundleRuntimeDependency,
-      // Installed tooling resolves native bindings and assets from its own package directory.
       neverBundle: [/^(?:vitest|vite|tsdown|rolldown|esbuild|typescript)(?:\/|$)/u],
     },
     logLevel: "warn",
@@ -290,8 +276,6 @@ async function compileVitestWorkerArtifacts(
           ) {
             return "";
           }
-          // These private workers inspect source-host plugins. Their native SDK
-          // imports need the same TypeScript loader as the source worker entry.
           const loader = require.resolve("tsx/esm");
           recordInput(loader);
           return `import ${JSON.stringify(pathToFileURL(loader).href)};`;
@@ -314,7 +298,6 @@ async function compileVitestWorkerArtifacts(
             if (preset !== "full") {
               return null;
             }
-            // Preserve the broadcast fixture's exact native command substitution.
             if (
               importer &&
               path.normalize(importer) === path.join(root, "src/cli/program/register.message.ts") &&
@@ -334,7 +317,6 @@ async function compileVitestWorkerArtifacts(
       {
         name: "openclaw:fixture-module-boundary",
         resolveId: {
-          // Keep normalization aliases: the target component can come from either operand.
           filter: [
             {
               kind: "include",
@@ -402,7 +384,6 @@ async function compileVitestWorkerArtifacts(
           ) {
             return null;
           }
-          // Native snapshot fixtures patch this same package instance before loading the worker.
           const dependency = createRequire(importer).resolve(id);
           recordInput(dependency);
           return { id: pathToFileURL(dependency).href, external: "absolute" };
@@ -414,7 +395,6 @@ async function compileVitestWorkerArtifacts(
           if (id !== "@lancedb/lancedb" || !importer) {
             return null;
           }
-          // Keep native package loading in the plugin's installed dependency scope.
           const dependency = createRequire(importer).resolve(id);
           recordInput(dependency);
           return { id: pathToFileURL(dependency).href, external: "absolute" };
@@ -430,8 +410,6 @@ async function compileVitestWorkerArtifacts(
           if (source !== path.join(root, "extensions/discord/src/voice/sdk-runtime.ts")) {
             return null;
           }
-          // This small native TypeScript module uses createRequire(import.meta.url)
-          // to resolve Discord's own voice dependency; shared chunks lose that owner.
           recordInput(source);
           return { id: pathToFileURL(source).href, external: "absolute" };
         },
@@ -488,8 +466,6 @@ async function compileVitestWorkerArtifacts(
         outDir,
         clean: false,
         logLevel: config.logLevel,
-        // Keep the invocation's loader boundaries while recording the binary
-        // input and output alongside its sealed JavaScript consumers.
         plugins: [
           createFsSafeWindowsHelperAssetPlugin(root, undefined, recordInput),
           config.plugins,
@@ -502,17 +478,14 @@ async function compileVitestWorkerArtifacts(
     const fixtureBoundaries = new Set(preservedSources.map((source) => path.join(root, source)));
     await build({
       ...config,
-      // Array entries honor root; object entries infer src/ and break import.meta paths.
       entry: preservedSources,
       outDir: path.join(outDir, "legacy-finalizer"),
       root,
-      // Load hooks forward the complete original namespaces through query imports.
       unbundle: true,
       deps: { ...config.deps, alwaysBundle: shouldBundleWorkerDependency },
       treeshake: false,
       inputOptions: { preserveEntrySignatures: "strict" },
       outputOptions: { entryFileNames: "[name].js", chunkFileNames: "[name].js" },
-      // Hooked owners must stay in this single preserved graph.
       plugins: [
         {
           name: "openclaw:fixture-module-boundaries",
@@ -526,7 +499,6 @@ async function compileVitestWorkerArtifacts(
             if (!fixtureBoundaries.has(source)) {
               return null;
             }
-            // Keep hookable barrels intact instead of redirecting imports to their leaf owners.
             return {
               id: pathToFileURL(
                 path.join(
@@ -544,7 +516,6 @@ async function compileVitestWorkerArtifacts(
     });
     reportPhase("preserved fixture modules compiled");
   };
-  // Serial preparation measured about 3 GiB RSS; leave headroom for both graphs.
   if (preset === "runtime") {
     await compileShared();
   } else if (
@@ -553,8 +524,6 @@ async function compileVitestWorkerArtifacts(
     !isCiLikeEnv(process.env) &&
     process.availableMemory() >= 8 * 1024 ** 3
   ) {
-    // CI cache opt-in must not also enable the larger overlapping compiler graphs.
-    // These outputs occupy separate subtrees. Join both writers even if one fails.
     const completed = await Promise.allSettled([compileShared(), compilePreservedModules()]);
     const failed = completed.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") {
@@ -583,7 +552,6 @@ async function compileVitestWorkerArtifacts(
     inputs[source] ??= hash;
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.writeFileSync(destination, contents, { flag: "wx" });
-    // Output paths stay relative to dist, including package-root runtime assets.
     outputs[path.relative(outDir, destination).replaceAll("\\", "/")] = hash;
   }
   const manifest = await prepareVitestWorkerManifest(directory, inputs, outputs, started, {
@@ -628,8 +596,6 @@ async function prepareVitestWorkerManifest(
     durationMs: performance.now() - started,
     ...(cacheSignature ? { cacheSignature } : {}),
   };
-  // Restoration verified these bytes before transferring exclusive ownership.
-  // The borrower boundary still verifies the refreshed manifest before lending.
   if (!restored) {
     await verifyVitestWorkerArtifacts(directory, manifest, { onVerified: onProgress });
   }

@@ -265,7 +265,6 @@ describe("chat pane assistant identity snapshots", () => {
       const nextClient = replace ? createGatewayBrowserClientFixture() : client;
       for (const phase of ["reconnecting", "connected"] as const) {
         pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client: nextClient, phase });
-        // Only an unscoped name remains a fallback across Gateways.
         expect(state).toMatchObject({
           assistantName: expected,
           assistantAvatar: replace ? null : "⚓",
@@ -705,7 +704,6 @@ describe("chat pane message cuts", () => {
       } else if (change === "reconnect") {
         state.connectionEpoch = ++pane.connectionGeneration;
       } else {
-        // A -> B -> A retains A's component, session key, and connection.
         pane.presented = false;
         pane.presented = true;
       }

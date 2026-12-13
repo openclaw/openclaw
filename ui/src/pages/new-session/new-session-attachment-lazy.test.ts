@@ -67,7 +67,6 @@ afterEach(async () => {
 
 it("keeps the draft usable through a cold preview retry and retires it before the import settles", async () => {
   const isStaleChunkImportError = staleChunkReload.isStaleChunkImportError;
-  // Vitest wraps rejected mock imports; browsers deliver the original import error.
   vi.spyOn(staleChunkReload, "isStaleChunkImportError").mockImplementation((error) =>
     isStaleChunkImportError(
       error instanceof Error && error.cause instanceof Error ? error.cause : error,

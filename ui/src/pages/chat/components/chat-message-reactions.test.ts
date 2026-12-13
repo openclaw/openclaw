@@ -60,7 +60,6 @@ function show(
 }
 
 function pickerButton(picker: HTMLElement, label: string) {
-  // Compare emoji labels directly; JSDOM selectors do not reliably match non-BMP values.
   return [...picker.querySelectorAll<HTMLButtonElement>("button")].find(
     (button) => button.getAttribute("aria-label") === label,
   );
@@ -117,8 +116,6 @@ describe("transcript message reactions", () => {
       expect(host.querySelector(".chat-message-reactions")).toBeNull();
       return;
     }
-    // A bubble carries one summary tab; a flat reply's leads its footer. The toolbar keeps
-    // its own add-reaction picker.
     expect(pickers).toHaveLength(access === "writable" ? 2 : 1);
     const summary = host.querySelector(".chat-message-reactions")!;
     expect(
@@ -127,7 +124,6 @@ describe("transcript message reactions", () => {
       ),
     ).toBe(true);
     expect(summary.classList.contains("chat-message-reactions--own")).toBe(true);
-    // Most-used emoji lead; the total replaces per-emoji counts.
     expect(tab().textContent).toBe("🎉👍7");
     expect(tab().getAttribute("aria-label")).toBe("🎉 Ana, Ben, Cy and 2 others; 👍 You, Riley");
     expect(summary.querySelector(".chat-reaction-who")?.textContent).toBe(
@@ -235,7 +231,6 @@ describe("transcript message reactions", () => {
         activeContinuation: active ? { parts: [], options: {} } : undefined,
       });
       const footer = host.querySelector(".chat-group > .chat-group-footer")!;
-      // The summary leads the footer and stays put while identity and time come and go.
       expect(footer.firstElementChild?.classList.contains("chat-message-reactions")).toBe(true);
       expect(host.querySelectorAll(".chat-message-reactions")).toHaveLength(1);
       expect(footer.querySelector(".chat-group-footer__meta") !== null).toBe(!active);
@@ -279,10 +274,8 @@ describe("transcript message reactions", () => {
           ["last", reactions],
         ]),
       );
-      // Reactions arriving must not rebuild the toolbar a keyboard user is on.
       expect(document.activeElement).toBe(copy);
       for (const id of ["first", "last"]) {
-        // Bubbles carry their own tab; a flat reply's leads the row under that reply.
         if (role === "user") {
           expect(tab(id).closest(".chat-bubble")?.getAttribute("data-message-id")).toBe(id);
         } else if (id === "first") {

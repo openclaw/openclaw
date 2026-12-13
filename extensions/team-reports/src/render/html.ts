@@ -62,7 +62,6 @@ function quickTrend(index: PeriodIndex, entry: PeriodListEntry): string {
   let comparison = previous ? combined(previous) : undefined;
   let label = `prev ${entry.period}`;
   if (previous && entry.period !== "day" && isOpen(entry) && entry.generatedAtMs < entry.untilMs) {
-    // Compare an aggregate's own snapshot against equally many prior stored days.
     const elapsedDays = Math.max(1, Math.ceil((entry.generatedAtMs - entry.sinceMs) / DAY_MS));
     const priorDays = index.day
       .filter((day) => day.sinceMs >= previous.sinceMs && day.sinceMs < previous.untilMs)
@@ -354,7 +353,6 @@ export function renderReportPage(
   const unmatched = report.unmatchedDiscord.length
     ? `<section class="oc-section">${sectionHeading("Unmatched Discord authors", "Coverage")}<p class="section-note">These messages count toward Discord totals. No message content is included.</p><ul class="oc-resource-list">${report.unmatchedDiscord.map((actor) => `<li class="oc-resource-list-item resource-row"><span>${escapeHtml(actor.authorId)}</span><span>${actor.messages} messages</span></li>`).join("")}</ul></section>`
     : "";
-  // Fallback summaries restate their bullets as highlights; only list what the overview text lacks.
   const highlights =
     summary?.highlights.filter((highlight) => !summary.globalSummary.includes(highlight)) ?? [];
   return shell(

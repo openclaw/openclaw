@@ -33,7 +33,6 @@ type BrowserPanelInvocation = {
 
 export type BrowserPanelSnapshotOutcome = "accepted" | "rejected" | "failed";
 
-/** Synchronous admission for tab snapshots, navigation, capture and input operations. */
 export function createBrowserPanelOperations(host: BrowserPanelHost) {
   let lifecycleEpoch = 0;
   let route: BrowserRoute | undefined;
@@ -93,7 +92,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
             host.isConnected &&
             host.browserPanelIsOpen(),
           host.dashboardTarget,
-          // References change the list scope, not ownership of captures or streams.
           sessionKey
             ? () => ({
                 sessionKey,
@@ -135,15 +133,12 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
     },
 
     beginMutation(client: BrowserRequestClient): BrowserPanelInvocation {
-      // A mutation owns loading before its remote tab or new document exists.
-      // Invalidate the previous capture without discarding its visible screenshot.
       requestedCapture += 1;
       capturePending = false;
       requestedMutation += 1;
       return operations.beginSnapshot(client);
     },
 
-    /** A committed document still needs its first owner-authoritative screenshot. */
     hasUnreconciledNavigation(
       client: BrowserRequestClient | null,
       targetId: string | null,
@@ -218,7 +213,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
           );
     },
 
-    /** Remote navigations for one gateway tab must commit in user-intent order. */
     async queueNavigation<T>(
       client: BrowserRequestClient,
       targetId: string,
@@ -244,7 +238,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       }
     },
 
-    /** Passive refreshes never revoke ownership of an in-flight navigation. */
     beginSnapshot(client: BrowserRequestClient): BrowserPanelInvocation {
       const invocation: BrowserPanelInvocation = {
         client,
@@ -267,11 +260,9 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       ) {
         return false;
       }
-      // Same-tab refreshes are best effort; input still checks the live document at dispatch.
       return true;
     },
 
-    /** A superseded open may reconcile its created tab, but never own the selected view. */
     survivingInvocation(
       superseded: BrowserPanelInvocation,
       client: BrowserRequestClient,

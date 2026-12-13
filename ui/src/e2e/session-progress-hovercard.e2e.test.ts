@@ -296,7 +296,6 @@ suite.define(() => {
             whiteSpace: getComputedStyle(node).whiteSpace,
           })),
         ).toEqual({ clamp: "none", whiteSpace: "nowrap" });
-        // The row is an anchor: a dropped text-decoration reset is invisible to jsdom.
         await expect
           .poll(() => prRow.evaluate((node) => getComputedStyle(node).textDecorationLine))
           .toBe("none");
@@ -546,7 +545,6 @@ suite.define(() => {
         await card.waitFor({ state: "visible" });
         expect(await title()).toBe("First aim row");
         const target = (await card.boundingBox())!;
-        // The direct path to the card's lower edge crosses the rows below.
         await page.mouse.move(target.x + 16, target.y + target.height - 8, { steps: 24 });
         await page.clock.runFor(600);
         expect(await card.count()).toBe(1);

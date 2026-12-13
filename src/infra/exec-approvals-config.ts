@@ -1,4 +1,3 @@
-// Parses and normalizes the persisted exec approval policy.
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -152,7 +151,6 @@ export function createFailClosedExecApprovalsFallback(): ExecApprovalsFile {
   });
 }
 
-// Only schema field names may enter diagnostics; agent keys are always replaced by ordinals.
 const diagnosticFields = new Set([
   "version",
   "socket",
@@ -188,8 +186,6 @@ const diagnosticTypeReasons = new Map([
 ]);
 
 function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unknown): string {
-  // Only the object arm has field issues. The string arm's root error would
-  // misdiagnose object metadata; Zod's union child paths are relative.
   const fieldIssue =
     issue.code === "invalid_union"
       ? issue.errors[1]?.find((child) => child.path.length === 1)
@@ -197,8 +193,6 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
   const detail = fieldIssue ?? issue;
   const issuePath = fieldIssue ? [...issue.path, ...fieldIssue.path] : issue.path;
   let location = "";
-  // The schema has at most five path segments. Fixed field names and numeric
-  // indices bound the output even when source keys or values are enormous.
   for (const [index, segment] of issuePath.slice(0, 5).entries()) {
     if (index === 1 && issuePath[0] === "agents") {
       const agents = isRecord(parsed) && isRecord(parsed.agents) ? parsed.agents : {};
@@ -241,13 +235,11 @@ function formatPersistedExecApprovalsIssue(issue: z.core.$ZodIssue, parsed: unkn
       }
       break;
     default:
-      // Other Zod issue kinds retain a value-free reason, never raw error text.
       break;
   }
   return `${location || "document"}: ${reason}`;
 }
 
-/** Validate canonical policy and expose only a bounded, value-free failure diagnostic. */
 function parseExecApprovals(
   raw: string,
   schema: z.ZodType<ExecApprovalsFile>,
@@ -282,7 +274,6 @@ export function parsePersistedExecApprovals(raw: string): Result<ExecApprovalsFi
   return parseExecApprovals(raw, persistedExecApprovalsSchema);
 }
 
-/** Doctor imports historical documents before ordinary readers accept their canonical shape. */
 export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile, string> {
   const parsed = parseExecApprovals(raw, legacyExecApprovalsSchema);
   if (!parsed.ok) {
@@ -298,7 +289,6 @@ export function parseLegacyExecApprovals(raw: string): Result<ExecApprovalsFile,
   return ok(normalizeExecApprovalsInternal(parsed.value));
 }
 
-/** Parse only structurally valid persisted approvals without inventing fallback policy. */
 export function tryParsePersistedExecApprovals(raw: string): ExecApprovalsFile | null {
   const result = parsePersistedExecApprovals(raw);
   return result.ok ? result.value : null;

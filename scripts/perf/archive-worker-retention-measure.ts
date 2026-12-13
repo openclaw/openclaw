@@ -1,24 +1,3 @@
-/**
- * Synthetic archive-worker retention on Node 26.12, with GC outside timed reads.
- * Run from the repository root on the approved benchmark host:
- * Prepare once on the host's preparation CPUs, then measure on its quiet CPUs:
- *   node --import ./scripts/tsx.mjs scripts/perf/archive-worker-retention-measure.ts \
- *     --prepare-only --output /absolute/new-fixture
- *   node --import ./scripts/tsx.mjs scripts/perf/archive-worker-retention-measure.ts \
- *     --fixture /absolute/new-fixture --output /absolute/new-results \
- *     --samples 1000 [--snapshot] [--owner-dir /absolute/base]
- * Exactly one of --prepare-only or --fixture is required. Measurement reuses the
- * prepared database without regenerating it. Output directories must not exist.
- * --owner-dir substitutes matching source files
- * through worker-retained-heap-preload; baseline and candidate use the same probe.
- * Alternate five fresh baseline/candidate processes. Snapshots are optional because
- * they distort subsequent timing; use separate snapshot and measurement passes.
- * Concurrent pairs can synchronize warm final/page reads with --start-at and
- * --page-start-at (future epoch milliseconds, with enough time for each phase).
- * Repeat separately with OPENCLAW_BENCH_TRACE_GC=1 for isolate-attributed promotion;
- * exclude those traced timings and forced identification collections from gates.
- * --page-first also records cold paging before final-result reads warm shared imports.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -199,7 +178,6 @@ async function measureFixture() {
       assert(archiveWorker.threadId !== -1, "Archive worker exited before its operation");
       const reply = once(archiveWorker, "message", { signal: AbortSignal.timeout(120_000) });
       archiveWorker.postMessage({ type: "archive-operation", ...operation }, []);
-      // The real paired archive owner implements this private response contract.
       return (await reply)[0] as SqliteArchiveSessionResponse;
     }
     const plan = (index: number): TranscriptArchiveReadPlan => ({
@@ -213,7 +191,6 @@ async function measureFixture() {
     });
     const memoryOperation = values.snapshot ? "snapshot" : "collect";
     await waitJson(`${prefix}.ready.json`);
-    // Preload readiness precedes entry evaluation; an owner reply proves boot finished.
     assert((await request({ operation: "materialize", plans: [] })).type === "done");
     const cold = await probe("cold", memoryOperation);
     let firstPageColdMs: number | undefined;

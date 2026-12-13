@@ -10,6 +10,9 @@ import {
 } from "../execution-error-constants.js";
 import type { CronAgentExecutionStarted, CronRunErrorClassification } from "../types.js";
 
+const STARTUP_TIMEOUT_RECOVERY =
+  "check this automation's run history for a later attempt before retrying.";
+
 function formatCronTimeoutMessage(message: string, execution?: CronAgentExecutionStarted): string {
   const phase = formatEmbeddedAgentExecutionPhase(execution?.phase);
   return phase ? `${message} (last phase: ${phase})` : message;
@@ -24,7 +27,7 @@ export function timeoutErrorMessage(execution?: CronAgentExecutionStarted): stri
 }
 
 export function setupTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution);
+  return `${formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution)} — ${STARTUP_TIMEOUT_RECOVERY}`;
 }
 
 export function isSetupTimeoutErrorText(error: string): boolean {
@@ -32,7 +35,7 @@ export function isSetupTimeoutErrorText(error: string): boolean {
 }
 
 export function preExecutionTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_PRE_EXECUTION_TIMEOUT_ERROR, execution);
+  return `${formatCronTimeoutMessage(CRON_PRE_EXECUTION_TIMEOUT_ERROR, execution)} — ${STARTUP_TIMEOUT_RECOVERY}`;
 }
 
 export function resolveCronAbortReasonText(reason: unknown): string | undefined {

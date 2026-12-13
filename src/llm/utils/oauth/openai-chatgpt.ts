@@ -24,7 +24,6 @@ function createLegacyRuntime(callbacks: OAuthLoginCallbacks): RuntimeEnv {
   };
 }
 
-// Bridges generic OAuth callbacks into the wizard prompter expected by the provider login flow.
 function createLegacyPrompter(callbacks: OAuthLoginCallbacks): WizardPrompter {
   const progress = {
     update: (message: string) => callbacks.onProgress?.(message),
@@ -64,13 +63,11 @@ async function refreshViaProviderRuntime(credentials: OAuthCredentials): Promise
     },
   });
   if (!refreshed) {
-    // Flow-specific credentials require their registered plugin owner; the facade is standard Codex only.
     if (credentials.authFlow) {
       throw new Error(
         "OpenAI OAuth flow owner is unavailable. Enable the OpenAI plugin to reconnect.",
       );
     }
-    // Fallback keeps standard refresh working when the plugin runtime is unavailable but the facade is active.
     const facade = loadActivatedBundledPluginPublicSurfaceModuleSync<OpenAICodexOAuthFacade>({
       dirName: "openai",
       artifactBasename: "api.js",
@@ -83,7 +80,6 @@ async function refreshViaProviderRuntime(credentials: OAuthCredentials): Promise
   return resolvedCredentials as OAuthCredentials;
 }
 
-/** Runs the ChatGPT/Codex OAuth login flow and returns normalized credentials. */
 async function loginOpenAICodex(callbacks: OpenAICodexLoginCallbacks): Promise<OAuthCredentials> {
   throwIfOAuthLoginAborted(callbacks.signal);
   const { loginOpenAICodexOAuth } =
@@ -113,7 +109,6 @@ async function loginOpenAICodex(callbacks: OpenAICodexLoginCallbacks): Promise<O
   return credentials;
 }
 
-/** OAuth provider descriptor for ChatGPT subscription-backed OpenAI access. */
 export const openaiCodexOAuthProvider: OAuthProviderInterface = {
   id: OPENAI_CODEX_PROVIDER_ID,
   name: "ChatGPT Plus/Pro (Codex Subscription)",

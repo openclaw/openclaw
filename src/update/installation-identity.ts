@@ -44,7 +44,6 @@ async function resolveUpdateGitCommonDir(root: string) {
   return git?.code === 0 ? git.stdout.trim() : undefined;
 }
 
-/** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
 export async function detectUpdateInstall(
   runningRoot: string,
 ): Promise<{ kind: "git"; checkout: string } | { kind: "package" }> {
@@ -65,7 +64,6 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
   }
 }
 
-/** Git releases are linked worktrees; their common directory, not their root, is stable. */
 export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -81,7 +79,6 @@ export async function resolveUpdateInstallationIdentity(
     }
     return path.resolve(resolvePrefix(env));
   });
-  // Package releases and their original forwarding installation share the launcher's slot.
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
@@ -90,7 +87,6 @@ export async function resolveUpdateInstallationIdentity(
   return { packageRoot: managed ? path.join(prefix, "openclaw") : canonicalRoot };
 }
 
-/** Refuse before creating a run or changing the one launcher slot shared by the state directory. */
 export async function updateInstallationMismatch(
   checkout: CheckoutIdentity,
   installedRoot: string,
@@ -115,7 +111,6 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${command}`;
 }
 
-/** A node-only package stays with its installer; no Gateway can activate a release trial. */
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -145,7 +140,6 @@ async function sameUpdateStateDirectory(left: string, right: string): Promise<bo
   if (a === b) {
     return true;
   }
-  // Bind mounts can expose the same slot under different canonical names.
   const stat = (dir: string) => fs.stat(dir, { bigint: true }).catch(ignoreMissingPath);
   const [first, second] = await Promise.all([stat(a), stat(b)]);
   return Boolean(
@@ -218,7 +212,6 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
       .readCommand(env, { requireEffective: true })
       .catch(ignoreNonCleanupCommandError);
     const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
-    // A unit serving another state directory does not own this update's installation slot.
     const serviceEnv = mergeGatewayServiceEnv(env, command);
     if (
       layout?.packageRootReal &&
@@ -292,7 +285,6 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
-/** Explicit local package adoption is not installation identity and never admits an RPC caller. */
 export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
   const selected = await fs.realpath(path.join(prefix, "openclaw")).catch((error: unknown) => {

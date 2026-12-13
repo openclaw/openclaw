@@ -3,7 +3,6 @@ import { expect, it } from "vitest";
 import { convertBmpToPngWithPhoton } from "./photon.runtime.js";
 
 it("keeps encoded BMP pixels intact after Photon cleanup and later conversions", () => {
-  // Two 24-bit BMP pixels, red then green, followed by row padding.
   const bmp = Buffer.from(
     "424d3e00000000000000360000002800000002000000010000000100180000000000" +
       "08000000000000000000000000000000000000000000ff00ff000000",

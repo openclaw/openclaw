@@ -1,18 +1,3 @@
-/**
- * Readiness's repository-workspace qualifier against an already-built revision:
- * node --expose-gc --import ./scripts/perf/team-shape-stress-loader.mjs \
- *   scripts/perf/github-readiness-state-bench.ts --build-root /path/to/revision --iterations 20
- * Repeat with --allocations for a separate collected-object MAIN-ISOLATE sampling
- * pass. Alternate base/candidate processes; compare CPU only in untraced passes.
- *
- * The real existing-only store.prepare owner runs in an artifact-preserving scope
- * with a cached native shared database and 10,000 unrelated 1 KiB machine-state
- * rows. Fixture setup, imports, one warm-up read and cleanup are unmeasured.
- * Native backup calls and completed destination sizes are observed at node:sqlite;
- * these are logical copied bytes, not physical device I/O or cache-miss bytes.
- * This owner benchmark is not a Gateway RPC/load test. Acceptance: equal workspace
- * identity, fewer full backups/bytes, and non-adverse untraced CPU/allocation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";

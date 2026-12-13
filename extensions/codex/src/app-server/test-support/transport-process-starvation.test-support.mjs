@@ -45,7 +45,6 @@ execFileSync("mkfifo", [fifo]);
 const fd = fs.openSync(fifo, "r+");
 let release;
 try {
-  // Async inspection shares libuv: starvation fails at its deadline, then recovers.
   const held = promisify(fs.read)(fd, Buffer.alloc(1), 0, 1, null);
   let workerReleased = false;
   const releaseWorker = () => {
