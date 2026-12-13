@@ -46,6 +46,7 @@ import { isWebchatClient } from "../../../utils/message-channel.js";
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
 } from "../../ingress-attribution.js";
 import { isLocalishHost, isLoopbackAddress } from "../../net.js";
 import { resolveNodePairingClientIpSource } from "../../node-pairing-auto-approve.js";
@@ -422,6 +423,10 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
             enforceOriginCheckForAnyClient,
             remoteControlUiIngress: remoteIngress,
             openclawIdTunnel: ingressAttribution.kind === "openclaw-id-tunnel",
+            managedTailscaleServe: isManagedTailscaleServeRequest(
+              params.upgradeReq,
+              ingressAttribution,
+            ),
           }),
           browserRateLimitClientIp,
           authRateLimiter,

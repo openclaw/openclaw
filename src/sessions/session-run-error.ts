@@ -22,7 +22,11 @@ import {
   isProviderRefusalNoticeText,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
-import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
+import {
+  HARNESS_UPDATE_REQUIRED_CODE,
+  readRunFailureCause,
+  RUN_FAILURE_FALLBACK_SUMMARY,
+} from "../shared/run-failure-notice.js";
 import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
 import {
@@ -89,7 +93,7 @@ export async function recordGatewaySessionRunFailure(
           },
           { includeRawFormatDetails: false },
         ) ??
-        "Your request couldn't be completed.");
+        RUN_FAILURE_FALLBACK_SUMMARY);
   if (content === authNotice && cause?.failoverReason === "auth") {
     delete cause.failoverReason;
   }
