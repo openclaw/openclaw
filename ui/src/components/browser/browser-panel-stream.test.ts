@@ -508,23 +508,33 @@ describe("Browser panel streaming", () => {
     expect(calls("/start")).toHaveLength(1);
   });
 
-  it("settles an older navigation without replacing close recovery", async () => {
-    const navigation = createDeferred();
-    const { controller } = setup(async ({ path }) => {
-      if (path === "/tabs/tab-b") {
-        throw new Error("Close unconfirmed");
-      }
-      return path === "/navigate" ? navigation.promise : path === "/tabs" ? both : undefined;
-    });
-    await start(controller);
-    const pending = controller.openUrl(NEXT_URL, { newTab: false });
-    await flush();
-    await controller.closeTab("tab-b");
-    navigation.reject(new Error("Navigation failed"));
-    await pending;
-    expect(controller.loading).toBe(false);
-    expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
-  });
+  it.each(["address", "history"])(
+    "settles older %s navigation without replacing close recovery",
+    async (source) => {
+      const navigation = createDeferred();
+      const { controller } = setup(async ({ path, query }) => {
+        if (path === "/tabs/tab-b") {
+          throw new Error("Close unconfirmed");
+        }
+        if (path === "/navigate" || (path === "/act" && query?.operatorInput)) {
+          return navigation.promise;
+        }
+        return path === "/tabs" ? both : undefined;
+      });
+      await start(controller);
+      const pending =
+        source === "history"
+          ? controller.goHistory(-1)
+          : controller.openUrl(NEXT_URL, { newTab: false });
+      await flush();
+      await controller.closeTab("tab-b");
+      navigation.reject(new Error("Navigation failed"));
+      await pending;
+      await flush();
+      expect(controller.loading).toBe(false);
+      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+    },
+  );
 
   it("retires a pending close when a newer action uses the same view", async () => {
     const close = createDeferred();
