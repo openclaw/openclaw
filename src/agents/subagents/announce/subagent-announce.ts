@@ -110,7 +110,12 @@ async function runSubagentAnnounceFlowBound(
   let continuationCoordinated = false;
   let bracketElectionUnresolved = false;
   let suppressPostCompletionAnnounce = params.suppressRequesterPost === true;
-  const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
+  const initialChildRun = subagentRuns.get(params.childRunId);
+  const reviewedFinal = initialChildRun?.completion?.reviewedFinal;
+  const bracketCheckNeeded = () =>
+    Boolean(params.hasPendingContinuationElection) ||
+    (getRuntimeConfig().agents?.defaults?.continuation?.enabled === true &&
+      initialChildRun?.continuationBracketPresence !== "absent");
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
     params.isChildSessionEffectsAllowed?.() !== false;
@@ -225,10 +230,7 @@ async function runSubagentAnnounceFlowBound(
               targetRequesterAgentId,
             ))
           ) {
-            if (
-              params.hasPendingContinuationElection ||
-              getRuntimeConfig().agents?.defaults?.continuation?.enabled === true
-            ) {
+            if (bracketCheckNeeded()) {
               suppressPostCompletionAnnounce = true;
             } else {
               return "delivered";
@@ -333,11 +335,26 @@ async function runSubagentAnnounceFlowBound(
       childRunId: params.childRunId,
     });
 
+    let preWakePreparedReply: Awaited<ReturnType<typeof prepareChildAnnounceReply>> | undefined;
     if (
       params.wakeOnDescendantSettle === true &&
       childCompletionFindings?.trim() &&
       subagentRegistryRuntime
     ) {
+      if (bracketCheckNeeded()) {
+        // Read the authoritative transcript parts BEFORE runDescendantWake replaces/removes
+        // params.childRunId from subagentRuns.
+        preWakePreparedReply = await prepareChildAnnounceReply(params, {
+          reply,
+          outcome,
+          legacySilent,
+          allowFailedOutputCapture,
+          completionDeliveryAllowed,
+          prepareChildSessionEffects,
+          childSessionEffectsAllowed,
+          followUpActive,
+        });
+      }
       const woke = await runDescendantWake({
         runId: params.childRunId,
         childSessionKey: params.childSessionKey,
@@ -354,10 +371,7 @@ async function runSubagentAnnounceFlowBound(
       });
       if (woke) {
         shouldDeleteChildSession = false;
-        if (
-          params.hasPendingContinuationElection ||
-          getRuntimeConfig().agents?.defaults?.continuation?.enabled === true
-        ) {
+        if (bracketCheckNeeded()) {
           suppressPostCompletionAnnounce = true;
         } else {
           return "delivered";
@@ -365,16 +379,18 @@ async function runSubagentAnnounceFlowBound(
       }
     }
 
-    const preparedReply = await prepareChildAnnounceReply(params, {
-      reply,
-      outcome,
-      legacySilent,
-      allowFailedOutputCapture,
-      completionDeliveryAllowed,
-      prepareChildSessionEffects,
-      childSessionEffectsAllowed,
-      followUpActive,
-    });
+    const preparedReply =
+      preWakePreparedReply ??
+      (await prepareChildAnnounceReply(params, {
+        reply,
+        outcome,
+        legacySilent,
+        allowFailedOutputCapture,
+        completionDeliveryAllowed,
+        prepareChildSessionEffects,
+        childSessionEffectsAllowed,
+        followUpActive,
+      }));
     if (preparedReply.silent) {
       if (params.hasPendingContinuationElection) {
         shouldDeleteChildSession = false;
@@ -388,7 +404,9 @@ async function runSubagentAnnounceFlowBound(
 
     const cfg = getRuntimeConfig();
     const announceSessionId =
-      childSessionCurrent && childSessionEffectsAllowed() ? childSessionId || "unknown" : "unknown";
+      !suppressPostCompletionAnnounce && childSessionCurrent && childSessionEffectsAllowed()
+        ? childSessionId || "unknown"
+        : "unknown";
 
     const taskLabel = params.label || params.task || "task";
     // Descendant findings are wake input; only this child's own answer travels
@@ -435,6 +453,16 @@ async function runSubagentAnnounceFlowBound(
     });
     findings = continuation.findings;
     if (continuation.bracketElectionUnresolved) {
+      shouldDeleteChildSession = false;
+      return "election_unresolved";
+    }
+    if (
+      ownResult?.authoritativeSourceUnavailable &&
+      !continuation.bracketElectionResolved &&
+      (params.hasPendingContinuationElection ||
+        suppressPostCompletionAnnounce ||
+        initialChildRun?.continuationBracketPresence === "present")
+    ) {
       shouldDeleteChildSession = false;
       return "election_unresolved";
     }

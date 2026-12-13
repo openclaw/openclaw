@@ -230,6 +230,12 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   cleanupHandled?: boolean;
   /** Durable bracket-election retry obligation, independent of delivery diagnostics. */
   continuationElectionPending?: true;
+  /**
+   * Authoritative bracket-presence fact recorded at the write boundary:
+   * `"absent"` = verified bracket-free; `"present"` = bracket confirmed;
+   * `undefined` = unknown (treated conservatively, never `"bracket-free"`).
+   */
+  continuationBracketPresence?: "present" | "absent";
   suppressAnnounceReason?: "steer-restart" | "killed";
   /** Accepted child awaiting exact termination before failed spawn ownership can retire. */
   acceptedSpawnRollback?: SubagentAcceptedSpawnRollback;
