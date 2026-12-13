@@ -384,6 +384,15 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       config: input.callerActivationSourceConfig ?? input.callerConfig,
     }),
   };
+  const callerAdmits = (id: string) => {
+    const pluginId = normalizePluginId(id);
+    return (
+      (!input.allowSet || input.allowSet.has(pluginId)) &&
+      (caller === undefined ||
+        (!caller.plugins.deny.some((entry) => normalizePluginId(entry) === pluginId) &&
+          caller.plugins.entries[pluginId]?.enabled !== false))
+    );
+  };
   const enabledBy = (
     manifest: (typeof manifests)[number],
     policy: {
@@ -406,7 +415,7 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
     return (
       !callerDisabled &&
       manifest !== undefined &&
-      (!input.allowSet || input.allowSet.has(normalizePluginId(id))) &&
+      callerAdmits(id) &&
       !recorded.has(normalizePluginId(id)) &&
       !registryContainsRuntimePluginIds(generationRegistry, [id]) &&
       enabledBy(manifest, {
@@ -417,8 +426,8 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       (!caller || enabledBy(manifest, caller))
     );
   };
-  let candidates = input.candidatePluginIds;
-  let scope = input.onlyPluginIds;
+  let candidates = input.candidatePluginIds.filter(callerAdmits);
+  let scope = input.onlyPluginIds?.filter(callerAdmits);
   const providerId = params.providerId?.trim().toLowerCase();
   if (providerId) {
     const declares = (values: readonly string[] | undefined) =>
@@ -438,19 +447,10 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       deps.contract === "webFetchProviders"
         ? generationRegistry.webFetchProviders
         : generationRegistry.webSearchProviders;
-    const callerExcludes = (id: string) => {
-      const pluginId = normalizePluginId(id);
-      return (
-        caller !== undefined &&
-        (caller.plugins.deny.some((entry) => normalizePluginId(entry) === pluginId) ||
-          caller.plugins.entries[pluginId]?.enabled === false)
-      );
-    };
     const owner = owners.find(
       (id) =>
         allowed.has(id) &&
-        (!input.allowSet || input.allowSet.has(normalizePluginId(id))) &&
-        !callerExcludes(id) &&
+        callerAdmits(id) &&
         (registered.some((entry) => entry.pluginId === id && declares([entry.provider.id])) ||
           eligible(id)),
     );
@@ -462,15 +462,9 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   }
   const pluginIds = candidates.filter(eligible);
   if (!pluginIds.length) {
-    if (providerId) {
-      return {
-        result: deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds: scope }),
-      };
-    }
-    const { allowSet } = input;
-    return allowSet && !candidates.some((pluginId) => allowSet.has(normalizePluginId(pluginId)))
-      ? { result: [] }
-      : undefined;
+    return {
+      result: deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds: scope }),
+    };
   }
   const options = buildPluginRuntimeLoadOptions(committed, {
     cache: true,
@@ -480,7 +474,10 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
   const scopeSet = scope && new Set(scope.map(normalizePluginId));
   const recordedPluginIds = new Set(
     generationRegistry.plugins
-      .filter((plugin) => !scopeSet || scopeSet.has(normalizePluginId(plugin.id)))
+      .filter(
+        (plugin) =>
+          callerAdmits(plugin.id) && (!scopeSet || scopeSet.has(normalizePluginId(plugin.id))),
+      )
       .map((plugin) => plugin.id),
   );
   return {
