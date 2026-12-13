@@ -234,7 +234,6 @@ describe("memory preparation shutdown", () => {
 
       vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
       const manager = await fixture.getFreshManager(cfg);
-      // Let startup and its quiet period finish before the five-minute recovery pass.
       await vi.advanceTimersByTimeAsync(299_999);
       await manager["awaitManagerIdle"]();
       const stats = vi.spyOn(memoryCpuWorkerRuntime, "readMemoryTranscriptStatsInWorker");
