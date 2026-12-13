@@ -218,6 +218,9 @@ const note = "Reading back.";
 const detail = "Two are already packed.";
 
 it.each([
+  ["continuation", note, answer, true, answer, detail],
+  ["empty continuation", note, "", true, note + "\n\n" + answer, detail],
+  ["interactive continuation", note, answer, false, note + "\n\n" + answer, detail],
   ["announcement", note, answer, true, answer],
   ["missing native passage", note, answer, true, answer],
   ["quiet chat", detail, answer, false, detail + "\n\n" + answer],
@@ -225,12 +228,13 @@ it.each([
   ["silence", note, "NO_REPLY", true, ""],
 ] as const)(
   "selects Claude tool-split delivery for %s",
-  async (name, first, terminal, finalOnly, expected) => {
+  async (name, first, terminal, finalOnly, expected, earlier?: string) => {
     const session = await createSession(name.replaceAll(" ", "-"), finalOnly);
     const final = terminal || answer;
     const tool = { type: "tool_use", id: "toolu-1", name: "Read", input: {} };
     const records = [
       init("native-a"),
+      ...(earlier ? [{ ...result("native-a", earlier), openclaw_interim_result: true }] : []),
       claudeMessageStart("message-step"),
       claudeBlockStart({ type: "text", text: "" }, 0),
       claudeTextDelta(first, 0),
@@ -264,7 +268,15 @@ it.each([
     ];
     const run = await session.run(records);
     expect(run?.meta.error).toBeUndefined();
-    expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(expected ? [expected] : []);
+    const texts = expected ? [expected] : [];
+    if (earlier) {
+      texts.unshift(earlier);
+      const { getReplyPayloadMetadata } = await import("../auto-reply/reply-payload.js");
+      expect(
+        run?.payloads?.map((payload) => getReplyPayloadMetadata(payload)?.assistantMessageIndex),
+      ).toEqual([0, 1]);
+    }
+    expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(texts);
     expect(run?.meta.finalAssistantVisibleText).toBe(expected ? answer : undefined);
     if (name === "missing native passage") {
       expect(await loadCliSessionHistoryMessages({ sessionTarget: session.target })).toMatchObject([

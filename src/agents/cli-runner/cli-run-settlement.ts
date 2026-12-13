@@ -540,17 +540,18 @@ export function buildCliRunResult(params: {
   const rawFinalText = output.rawFinalText;
   const { sourceReplyMirror } = preparedReply;
   const finalAssistantVisibleText = preparedReply.finalMessageText ?? preparedReply.text;
-  const text =
-    runParams.preferFinalResult && output.preservedToolSplit
-      ? finalAssistantVisibleText
-      : preparedReply.text;
+  const parts = preparedReply.textParts ?? [preparedReply.text];
+  const deliveryParts =
+    runParams.preferFinalResult && output.preservedToolSplit && preparedReply.finalMessageText
+      ? parts.with(parts.length - 1, preparedReply.finalMessageText)
+      : parts;
   const payloads =
     sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
-        : text
-          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
+        : preparedReply.text
+          ? deliveryParts.flatMap((partText, assistantMessageIndex) =>
               !partText
                 ? []
                 : assistantTranscriptOwned || output.textParts
