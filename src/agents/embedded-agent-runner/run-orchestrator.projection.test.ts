@@ -72,7 +72,6 @@ beforeAll(async () => {
     prepareSystemAgentRunAdmission,
     "retry-projection-test",
   );
-  // Preserve the embedded project's cold-import budget after moving to host-process tests.
 }, 600_000);
 
 afterEach(async () => {
@@ -90,7 +89,6 @@ afterEach(async () => {
 function fenceProjection(target: SessionTranscriptRuntimeTarget) {
   const databaseOptions = { agentId: target.agentId };
   const database = openOpenClawAgentDatabase(databaseOptions);
-  // Existing fault-injection pattern: the real owner must rebuild this projection.
   database.db
     .prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
     .run(target.sessionId);
@@ -106,7 +104,6 @@ function fenceProjection(target: SessionTranscriptRuntimeTarget) {
     observeMessage((message: SessionTranscriptReconcileWorkerMessage) => {
       startingTarget = message.type === "plan-start" && message.plan.sessionId === target.sessionId;
     });
-    // Hold after the owner's claim, before any rebuilt projection is committed.
     port.postMessage = (message: unknown, transferList) => {
       const options = Array.isArray(transferList) ? { transfer: transferList } : transferList;
       if (startingTarget && !released) {
@@ -274,7 +271,6 @@ describe("embedded retry transcript ownership", () => {
       };
       const outputLimited = failure.startsWith("output-limit");
       const emptyOutput = failure === "output-limit-empty";
-      // Transport terminal normalization is owned by openai-responses-client.terminal-error.test.ts.
       const erroredAssistant = buildEmbeddedRunnerAssistant({
         model: model.id,
         stopReason: emptyOutput ? "length" : "error",

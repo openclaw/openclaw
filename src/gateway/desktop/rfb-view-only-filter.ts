@@ -14,16 +14,11 @@ const MESSAGE_LENGTHS = new Map<number, number | ((pending: Buffer) => number)>(
   [2, (pending) => (pending.length < 4 ? 4 : 4 + pending.readUInt16BE(2) * 4)],
   [3, 10],
   [4, 8],
-  // noVNC's extended pointer marker appends one byte for buttons 8-15.
   [5, (pending) => (pending.length < 2 ? 2 : (pending.readUInt8(1) & 0x80) !== 0 ? 7 : 6)],
-  // Extended clipboard payloads use a negative signed length.
   [6, (pending) => (pending.length < 8 ? 8 : 8 + Math.abs(pending.readInt32BE(4)))],
   [150, 10],
-  // ClientFence's payload length follows its 8-byte fixed header.
   [248, (pending) => (pending.length < 9 ? 9 : 9 + pending.readUInt8(8))],
-  // noVNC sends one fixed 16-byte screen record in SetDesktopSize.
   [251, 24],
-  // QEMU extended key: type, subtype, down flag, keysym, keycode.
   [255, 12],
 ]);
 
@@ -31,7 +26,6 @@ type RfbClientMessageFilterResult =
   | { forward: Buffer; error?: never }
   | { forward?: never; error: string };
 
-/** Filters one view-only RFB client byte stream without trusting WebSocket frame boundaries. */
 export function createRfbClientMessageFilter(
   options: { startPhase?: "version" | "clientInit" } = {},
 ) {
@@ -77,7 +71,6 @@ export function createRfbClientMessageFilter(
     } else if (phase === "authResponse") {
       phase = "clientInit";
     } else if (phase === "clientInit") {
-      // A passive viewer must stay shared; exclusive ClientInit would disconnect the controller.
       pending[0] = 1;
       phase = "messages";
     }

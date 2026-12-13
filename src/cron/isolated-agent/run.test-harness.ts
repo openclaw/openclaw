@@ -12,7 +12,6 @@ import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type * as CronHelpers from "./helpers.js";
-// Isolated run test harness builds cron run inputs, mocks, and assertions.
 import { resetCronAutomationMocks } from "./run-automation.test-support.js";
 import {
   createCronModelCatalogOwnerFixture,
@@ -23,7 +22,6 @@ import {
   usesRealAccessorStore,
 } from "./run-session-store.test-support.js";
 
-// Central mock harness for isolated cron agent run orchestration tests.
 type CronSessionEntry = {
   sessionId: string;
   updatedAt: number;
@@ -399,7 +397,6 @@ vi.mock("../../config/sessions/session-accessor.sqlite-entry.js", async (importO
             replaceEntry: options?.replaceEntry,
             preserveActivity: options?.preserveActivity,
           }) ?? null,
-        // The operation already produced a complete row, including intentional field removals.
         { ...options, replaceEntry: true },
       ),
   };
@@ -463,9 +460,6 @@ export function makeCronSession(overrides?: Record<string, unknown>): CronSessio
     isNewSession: true,
     ...overrides,
   } as CronSession;
-  // Real resolveCronSession stamps the run's lifecycleRevision onto the live
-  // sessionEntry so the accessor-backed persist path can prove ownership on
-  // later writes. Mirror that here unless a test seeds its own revision.
   if (session.sessionEntry.lifecycleRevision === undefined) {
     session.sessionEntry.lifecycleRevision = session.lifecycleRevision;
   }

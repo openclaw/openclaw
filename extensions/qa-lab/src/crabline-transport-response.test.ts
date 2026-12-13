@@ -1,4 +1,3 @@
-// Qa Lab tests cover bounded Crabline provider responses and failed-body cleanup.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withTransport } from "./crabline-transport.test-support.js";
 

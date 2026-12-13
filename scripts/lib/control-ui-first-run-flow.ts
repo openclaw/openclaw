@@ -43,7 +43,6 @@ export type FirstRunRestartObservation =
       documentReplaced: boolean;
     };
 
-/** Real Gateway driver: every answer follows the product's visible, named prompt. */
 export async function runControlUiFirstRunFlow(
   page: Page,
   options: {
@@ -324,8 +323,6 @@ export async function runControlUiFirstRunFlow(
     if (onboarding === "apply-setup") {
       assert(initialBootId, "Fresh Gateway hello must identify its boot before setup");
       const waitStartedAtMs = performance.now() - journeyStartedAt;
-      // This seed has no authored Gateway settings. Applying setup writes them,
-      // so observe its announced restart before testing another first visit.
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           clearTimeout(timer);
@@ -408,7 +405,6 @@ export async function runControlUiFirstRunFlow(
         `body:not(:has(${assistantPanel}:not([hidden]))) ${composer}:not([disabled])`,
       );
     }
-    // Onboarding may seed a hatch draft; measure composing from an empty field.
     await page.locator(composer).fill("");
     await measure(
       "first-message-compose",
@@ -444,7 +440,6 @@ export async function runControlUiFirstRunFlow(
           return key;
         }),
       );
-      // Streaming groups can still contain a working placeholder beside the answer.
       const nextReply = `${assistantGroup}:not([data-chat-streaming="true"]):not(.chat-group--working)${previousReplies.map((key) => `:not([data-chat-row-key=${JSON.stringify(key)}])`).join("")} .chat-text p`;
       await page.locator(composer).fill(message);
       await wait(`${send}:not([disabled])`);

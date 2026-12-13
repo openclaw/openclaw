@@ -1,10 +1,3 @@
-// Diagnostic-only preload for synthetic Gateway worker churn measurements.
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts ... --mode allocation
-// --gateway-preload scripts/perf/worker-pool-churn-preload.mjs
-// Evidence goes in each isolated state's pool-churn directory.
-// Startup ends at first task delivery, before its handler; CPU excludes native thread startup.
-// Allocation estimate = heap growth + GC-reclaimed bytes, excluding native/external memory.
-// Never use this GCProfiler pass for latency or GC acceptance gates.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -175,7 +168,6 @@ if (
         idleAt = undefined;
       }
     };
-    // Observe only when the actual server attaches; an early listener can drain queued input.
     const listeners = new WeakMap();
     const on = port.on;
     const off = port.off;

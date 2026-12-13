@@ -6,7 +6,6 @@ import { captureReplyMessageJoinObservation } from "../../sessions/session-contr
 import { resolveIsolatedCronPromptCacheKey } from "./prompt-cache-key.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 
-/** Keep cron execution observations on the runner's private writer, including failed candidates. */
 export async function runCronEmbeddedAgent(
   params: Parameters<typeof runEmbeddedAgent>[0] & {
     sessionKey: string;
@@ -30,7 +29,6 @@ export async function runCronEmbeddedAgent(
     provider: params.provider,
     model: params.model,
   });
-  // A read-only ceiling inherited from the scheduling conversation applies to this run's tools.
   if (sessionEntry.permissionMode === "read-only") {
     params.permissionMode = "read-only";
   }

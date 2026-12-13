@@ -1,5 +1,3 @@
-// Real Chromium -> policy proxy -> running Gateway. The source-ref option pins
-// the transport owners without switching a checkout used by another process.
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -216,7 +214,6 @@ if (!redirectAddress || typeof redirectAddress === "string") {
   throw new Error("Missing redirect destination address");
 }
 const redirectDestination = `http://127.0.0.1:${redirectAddress.port}/capture`;
-// Separate benchmark invocations must not inherit each other's auth-rate limits.
 let clientNumber = (process.pid % 200) * 256;
 let clientIp = "198.18.0.1";
 const server = http.createServer((req, res) => {
@@ -403,8 +400,6 @@ try {
           driverInputQualified = true;
         }
         if (scenario.startsWith("redirect-")) {
-          // DevTools installs the real owner; its fetches still obey the
-          // Gateway's production connect-src policy served above.
           await page.evaluate(bundles.get(ref)!, undefined);
         } else {
           await page.addScriptTag({ content: bundles.get(ref)! });

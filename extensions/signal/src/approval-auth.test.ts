@@ -1,4 +1,3 @@
-// Signal tests cover approval auth plugin behavior.
 import { describe, expect, it } from "vitest";
 import { getSignalApprovalApprovers, signalApprovalAuth } from "./approval-auth.js";
 import { signalConfigAdapter } from "./shared.js";

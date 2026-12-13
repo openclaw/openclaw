@@ -1,4 +1,3 @@
-/** Classify custom row wrappers inside one menu, without document-wide :has() invalidation. */
 export function observeMenuSpacing(root: HTMLElement): () => void {
   const isRow = (element: Element) =>
     element.classList.contains("oc-menu-item") ||
@@ -47,7 +46,6 @@ export function observeMenuSpacing(root: HTMLElement): () => void {
     marked = parents;
   };
   const observer = new MutationObserver((records) => {
-    // Avatar and label updates cannot change the boundaries of their containing row.
     if (
       records.some(
         ({ target, type, addedNodes, removedNodes }) =>
@@ -70,7 +68,6 @@ export function observeMenuSpacing(root: HTMLElement): () => void {
   });
   return () => {
     observer.disconnect();
-    // Preserve geometry through the exit animation; the next connection reclassifies it.
     marked.clear();
   };
 }

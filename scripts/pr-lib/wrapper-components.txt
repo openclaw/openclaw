@@ -1477,6 +1477,7 @@ src/infra/thread-disk-io.ts
 src/infra/test-runtime-env.ts
 src/infra/tls-certificate-errors.ts
 src/infra/tmp-openclaw-dir.ts
+src/infra/turn-object-census.ts
 src/infra/update-capture-paths.ts
 src/infra/update-capture-privacy-marker.ts
 src/infra/update-candidate-io.ts
@@ -2033,6 +2034,7 @@ src/process/output-drain.ts
 src/process/process-deadline.ts
 src/process/process-execution-witness.ts
 src/process/scoped-child-reaper.ts
+src/process/small-kernel-file.ts
 src/process/spawn-broker/child-completion.ts
 src/process/spawn-broker/child-diagnostics.ts
 src/process/spawn-broker/admission.ts
@@ -2727,6 +2729,7 @@ packages/ai/src/provider-types.ts
 packages/ai/src/providers/anthropic-model-contract.ts
 packages/ai/src/providers/anthropic-progress-update.ts
 packages/ai/src/providers/github-copilot-request-facts.ts
+packages/ai/src/providers/openai-cache-split.ts
 packages/ai/src/providers/openai-reasoning-effort.ts
 packages/ai/src/providers/openai-responses-terminal-usage.ts
 packages/ai/src/providers/simple-options.ts

@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover theme behavior.
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
@@ -38,7 +37,6 @@ describe("parseThemeSelection", () => {
   });
 });
 
-// Exercise the real document-start owner, not just its runtime counterpart.
 it.each([
   ["claw", "dark", "light"],
   ["knot", "openknot", "openknot-light"],

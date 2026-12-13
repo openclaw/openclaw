@@ -200,7 +200,6 @@ it("settles worker facts through admission without echoing snapshots in ordinary
   const received = vi.spyOn(sqliteDatabaseAdmissionState.registry, "install");
   publishSqliteDatabaseAdmission(database, hostFactKey, 1);
   await store!.execute({ type: "admitted", input: { measureHostAbsence: true } });
-  // The host receives the new worker fact before the broker sees the ordinary reply.
   expect(factAtReply).toBe(1);
   expect(
     received.mock.calls.flatMap(([rows]) => rows.flatMap((row) => [...row.facts.keys()])),
@@ -298,7 +297,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
   const outcomes = await Promise.allSettled([predecessor, rejected]);
   expect(outcomes[0]!.status).toBe("fulfilled");
   expect(outcomes[1]).toEqual({ status: "rejected", reason: refused });
-  // A new publication must not acknowledge scopes captured by a refused dispatch.
   token("after-rejection");
   await store!.execute({
     type: "writeRows",
@@ -339,7 +337,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
     return published;
   };
 
-  // Publish after dispatch so the accepted writer cannot already have the new scope.
   const late = await writeAfterPublication(3, "late", () => token("late"));
   expect(token("late")).not.toBe(late);
   expect(token("first")).not.toBe(first);
@@ -347,7 +344,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
   first = token("first");
   secondCommitted = token("second");
 
-  // A new unrelated scope does not prevent a known shared cell from settling exactly.
   const unrelated = await writeAfterPublication(5, "second", () => token("unrelated"));
   expect(token("unrelated")).toBe(unrelated);
   expect(token("first")).toBe(first);
@@ -360,7 +356,6 @@ it("settles scoped writes without host metadata round trips after peer registrat
   expect(token("second")).not.toBe(retired);
   first = token("first");
 
-  // Pressure evicts the writer's cell; settlement must invalidate its replacement too.
   const replacement = await writeAfterPublication(6, "second", () => {
     for (let index = 0; index < 160; index++) {
       token(`${index}:${"x".repeat(4096)}`);
@@ -495,7 +490,6 @@ it("publishes through a retained physical database after its original pathname i
   linkSync(location, retainedPath);
   const broker = createBroker();
 
-  // The worker's own filename stays valid; only the shared admission's first pathname changes.
   const store = await openStore(broker, retainedPath);
   createDatabase(replacementPath, 99);
   renameSync(replacementPath, location);

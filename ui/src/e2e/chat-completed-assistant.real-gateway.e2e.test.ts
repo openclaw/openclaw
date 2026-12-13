@@ -274,7 +274,6 @@ suite.define(() => {
       await visible.getByText(question, { exact: true }).waitFor();
       await select(other);
       await visible.getByText("Another chat.", { exact: true }).waitFor();
-      // A separate writer persists the turn. The Gateway publishes its roster row, not the message body.
       await appendTranscriptMessages(
         { ...scope, sessionId },
         {
@@ -353,7 +352,6 @@ suite.define(() => {
       ],
     });
     if (query === "parser 東京") {
-      // The paired browser opts in at connect; this ordinary RPC client did not.
       const { results } = await client.request<{
         results: { sessionKey: string; matchLines?: number[] }[];
       }>("sessions.search", { query, scope: { agentId: "main" } });
@@ -741,7 +739,6 @@ suite.define(() => {
         ],
       },
     );
-    // Pair before recording so the single-use handoff stays outside proof media.
     const setup = await suite.newBrowserContext({
       viewport,
       permissions: ["local-network-access"],
@@ -760,7 +757,6 @@ suite.define(() => {
         ...(captureMedia ? { recordVideo: { dir: suite.artifactDir, size: viewport } } : {}),
       },
       async ({ page }) => {
-        // Reuse the loading fixture's passive frame boundary, retaining only history facts.
         type HistoryRead = {
           cursor: boolean;
           completed: boolean;
@@ -873,7 +869,6 @@ suite.define(() => {
             sessionKey,
             sidebarView: "sessions",
           };
-          // Sidebar persistence has its own writer; transcript settlement does not flush it.
           await page
             .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
             .waitFor();
@@ -909,8 +904,6 @@ suite.define(() => {
             ),
           },
         };
-        // Preserve the real scope/session/current cursor and replace only the affected rows.
-        // Unload pagehide writers before replacing one snapshot; draft/outbox stores stay owned.
         const url = page.url();
         const resetUrl = new URL("/__control-ui-bench-warm-reset__", url).href;
         await page.route(resetUrl, (route) =>
@@ -944,7 +937,6 @@ suite.define(() => {
         await page.goto(url);
         await waitForControlUiGatewayReady(page);
         await capture("warm-version12", staleStart, true);
-        // A replacement snapshot must also survive an ordinary current-cursor reload.
         if (captureMedia) {
           await page.evaluate(() => {
             const cue = document.createElement("aside");
@@ -961,14 +953,14 @@ suite.define(() => {
             });
             document.body.append(cue);
           });
-          await page.waitForTimeout(700); // Readable cue after the settled capture.
+          await page.waitForTimeout(700);
         }
         const warmStart = reads.length;
         await page.reload();
         await waitForControlUiGatewayReady(page);
         await capture("warm-current", warmStart, false);
         if (captureMedia) {
-          await page.waitForTimeout(700); // Keep the settled result legible.
+          await page.waitForTimeout(700);
         }
         for (const observation of observations) {
           expect(observation.ids, observation.phase).toEqual(expectedIds);

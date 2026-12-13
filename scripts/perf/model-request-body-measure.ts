@@ -1,12 +1,3 @@
-/**
- * Encoded model body handoff through the real fetch guard and native Request extraction.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-request-body-measure.ts
- *   --base HEAD --iterations 500 --pairs 5 [--allocation]
- * A/A/B arms reuse worker-shaped, owned 600 KiB UTF-8 bytes. Encoding and network
- * latency are excluded; each dispatch consumes native Fetch's body snapshot.
- * Acceptance: identical wire bytes, lower CPU and allocation, no material GC regression.
- * Sampled JS allocation excludes native backing stores; count eliminated native copies separately.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";

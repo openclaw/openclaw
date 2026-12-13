@@ -3,7 +3,6 @@ import {
   gitMaintenanceEnvironmentExpression,
 } from "../infra/git-maintenance-env.js";
 
-/** Shared by portable worker programs that must not execute repository configuration. */
 export const WORKER_STANDALONE_GIT_VIEW_JS = String.raw`
 function createWorkerGitView(workspaceRoot, admittedBase, viewParent, origin) {
   const gitFs = require("node:fs");
@@ -101,7 +100,6 @@ export function isWorkerGitInspectionCommand(argv: readonly string[]): boolean {
   );
 }
 
-/** Refreshing an active checkout must never lend its mutable config the GitHub credential. */
 function authenticatedRefRefreshScript(privateGitDirectory: boolean): string {
   return String.raw`const fs = require("node:fs");
 const os = require("node:os");

@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover canonical per-agent model config writes.
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createConfigCapabilityHarness } from "../../lib/config/config-test-harness.ts";
 import { createAgentConfigActions } from "./agent-config-actions.ts";

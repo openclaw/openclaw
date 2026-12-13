@@ -191,7 +191,6 @@ it("clamps polling and avoids status fetch after expiry", async ({ signal }) => 
   const rejection = expect(result).rejects.toThrow("voyage batch batch-0 timed out after 1000ms");
   const settled = Promise.allSettled([result, rejection]);
   try {
-    // The polling owner logs immediately before arming its wait; submission may span I/O turns.
     await withinTest(
       awaitGateBeforeSettlement(polling.promise, result, "Voyage batch settled before polling"),
       signal,

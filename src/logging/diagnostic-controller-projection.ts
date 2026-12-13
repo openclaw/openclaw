@@ -12,7 +12,6 @@ import {
 import type { SessionWatchdogSnapshot } from "../sessions/session-controller.watchdog-state.js";
 import type { DiagnosticSessionActivitySnapshot } from "./diagnostic-run-activity-snapshot.js";
 
-/** Logical aliases may span physical stores; diagnostic IDs never select an ambiguous owner. */
 export function captureDiagnosticSessionOperation(params: {
   sessionId?: string;
   sessionKey?: string;
@@ -95,7 +94,6 @@ export function describeMailboxWait(
   ].join(" ");
 }
 
-/** Diagnostic events may be disabled, delayed or dropped; progress comes from the owner. */
 export function projectControllerDiagnosticActivity(
   state: SessionWatchdogSnapshot,
   now: number,

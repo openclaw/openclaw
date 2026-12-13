@@ -82,7 +82,6 @@ function createRetrySession(execute?: ToolDefinition["execute"], enabled = true)
     customTools: execute
       ? [
           { ...createStubTool("record"), execute },
-          // Async tool calls need sessions_yield to collect their results.
           { ...createStubTool("sessions_yield"), async: false },
         ]
       : undefined,
@@ -234,7 +233,6 @@ it.each([
             );
           }
         })();
-        // Use the real SDK parser for malformed wire data, not a fabricated error.
         const source = failure === "malformed_sse" ? malformedSse(events) : events;
         void processResponsesStream(
           source,

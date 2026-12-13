@@ -21,7 +21,6 @@ type LegacyMigrationStateLockOptions = {
   run: (env: NodeJS.ProcessEnv) => Promise<MigrationMessages>;
 };
 
-/** Keep old Gateway writers excluded through migration, verification, and cleanup. */
 export async function withLegacyMigrationStateLock(
   options: LegacyMigrationStateLockOptions,
 ): Promise<MigrationMessages> {
@@ -55,12 +54,8 @@ export async function withLegacyMigrationStateLock(
   let releaseError: unknown;
   try {
     result = await lock.run(async () => {
-      // Await first-open attribution before native migration writes borrow the cached owner.
-      // An absent source remains absent when the migration itself has nothing to do.
       const statePath = resolveOpenClawStateSqlitePath(env);
       if (hasUpdateDoctorMigrationCapture() && existsSync(statePath)) {
-        // Attributed writes take native exclusion. Doctor detection can leave warm
-        // worker connections at this path; retire them without closing the native owner.
         await closeOpenClawStateDatabaseWorkersByPathAsync(statePath);
         lock.assertCurrent();
         await openOpenClawStateDatabaseForDoctor({ env });

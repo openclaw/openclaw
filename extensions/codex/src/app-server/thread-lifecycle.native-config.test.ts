@@ -269,8 +269,6 @@ describe("Codex native configuration lifecycle", () => {
     }
   });
 
-  // An authored native base keeps its place on start and cold resume; OpenClaw's base
-  // then rides the developer carrier.
   it.each([
     [false, undefined],
     [true, "model_instructions_file"],
@@ -312,8 +310,6 @@ describe("Codex native configuration lifecycle", () => {
         .filter((frame) => frame.method === "thread/start" || frame.method === "thread/resume");
       expect(requests.map((frame) => frame.method)).toEqual(["thread/start", "thread/resume"]);
       for (const [index, request] of requests.entries()) {
-        // Reports read the base the lifecycle placed, whichever carrier holds it; warm reuse
-        // compares the resume request with the creation request.
         const placed = threads[index]?.preparedOpenClawBaseInstructions;
         expect(placed).toBe(threads[0]?.preparedOpenClawBaseInstructions);
         expect(placed).toContain("You are a personal assistant running inside OpenClaw.");
@@ -339,8 +335,6 @@ describe("Codex native configuration lifecycle", () => {
     },
   );
 
-  // A replacement replaces the base too, as on the default engine. A live thread keeps its ID and
-  // history: it is unloaded, then cold-resumed with the explicit base, which beats its saved one.
   it.each([
     ["from creation", undefined],
     ["from creation beside a native base", "instructions"],
@@ -391,8 +385,6 @@ describe("Codex native configuration lifecycle", () => {
           ? undefined
           : "",
     );
-    // Replacing OpenClaw policy does not remove native collaboration guidance;
-    // managed threads now carry that guidance in the developer instructions.
     const developerInstructions = frames.at(-1)?.[1].developerInstructions;
     expect(developerInstructions).toMatch(/^<thread_policy>\n<collaboration_mode>\n/);
     expect(developerInstructions).toMatch(/<\/collaboration_mode>\n<\/thread_policy>$/);
@@ -402,7 +394,6 @@ describe("Codex native configuration lifecycle", () => {
     expect(resumed.preparedOpenClawBaseInstructions).toBeUndefined();
   });
 
-  // The native-owned incognito continuation sends nothing, so reports keep the creation base.
   it("preserves the creation base and generation config on a native-owned incognito continuation", async () => {
     params.sessionKey = "agent:main:dashboard:incognito-native-owned";
     registerCodexTestSessionIdentity(sessionFile, "session-1", params.sessionKey);
@@ -421,7 +412,7 @@ describe("Codex native configuration lifecycle", () => {
     }
     await writeCodexAppServerBinding(sessionFile, { ...stored, preserveNativeModel: true });
     await retainLiveThread(fixture.client, first);
-    params.promptMode = "minimal"; // a base this live thread never receives
+    params.promptMode = "minimal";
     common.config.model_verbosity = "high";
     const continued = await startOrResumeThread(common);
 
@@ -453,7 +444,6 @@ describe("Codex native configuration lifecycle", () => {
     const unchanged = await startOrResumeThread(lifecycleParams(fixture.client));
     expect(unchanged.threadId).toBe(first.threadId);
     await retainLiveThread(fixture.client, unchanged);
-    // Only OpenClaw's base text changes; it rides the developer carrier for this thread.
     params.promptMode = "minimal";
     await expect(startOrResumeThread(lifecycleParams(fixture.client))).rejects.toBeInstanceOf(
       CodexIncognitoPolicyChangeError,
@@ -558,7 +548,6 @@ describe("Codex native configuration lifecycle", () => {
     const cron = await cacheRoute("main", "cron-job");
     expect(cron).toMatch(/^\/c-[0-9a-f]{32}$/);
     expect(await cacheRoute("main", "cron-job")).toBe(cron);
-    // Another agent with an equal key never shares the route; keyless runs stay unrouted.
     expect(await cacheRoute("other", "cron-job")).not.toBe(cron);
     expect(await cacheRoute("main")).toBe("");
   });
@@ -834,8 +823,6 @@ describe("Codex native configuration lifecycle", () => {
           const response = await nativeRequest(...args);
           if (args[0] === "thread/read") {
             nativeReadCompleted = true;
-            // The wire read still completes normally. Change the durable lineage
-            // while warm admission awaits it, without changing the native binding.
             if (rotateLineage) {
               await patchSessionEntry({
                 agentId: "main",

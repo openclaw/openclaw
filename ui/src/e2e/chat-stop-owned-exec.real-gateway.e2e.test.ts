@@ -18,8 +18,6 @@ import {
 } from "./control-ui-e2e-suite.test-support.ts";
 
 for (const stopMethod of ["button", "slash"] as const) {
-  // This boundary covers composer Stop reaching real yielded exec and existing child-model cancellation.
-  // The independent process-panel fixture owns deliberate background service behavior.
   let instance: OpenClawTestInstance;
   let provider: Awaited<ReturnType<typeof startBackgroundWorkProvider>>;
   const suite = createControlUiE2eSuite({
@@ -81,19 +79,16 @@ for (const stopMethod of ["button", "slash"] as const) {
         await composer.press("Enter");
       }
       const stopped = await wire.waitFor(
-        (rpc) => rpc.request.method === (stopMethod === "slash" ? "sessions.abort" : "chat.abort"),
+        (rpc) => rpc.request.method === "sessions.abort",
         beforeStop,
       );
       expect(stopped).toMatchObject({
         request: {
-          params:
-            stopMethod === "slash"
-              ? { key: fixture.key }
-              : { sessionKey: fixture.key, runId: expect.any(String) },
+          params: { key: fixture.key, userInitiated: true },
         },
         response: {
           ok: true,
-          payload: stopMethod === "slash" ? { status: "aborted" } : { ok: true, aborted: true },
+          payload: { status: "aborted" },
         },
       });
       await provider.wait(provider.parentClosed, signal);
@@ -106,10 +101,8 @@ for (const stopMethod of ["button", "slash"] as const) {
       expect(provider.parentRequests()).toBe(3);
       await composer.fill(fixture.nextPrompt);
       await send.click();
-      // The reply proves the new run started; Stop may still be hidden during send admission.
       await pane.filter({ hasText: fixture.nextReply }).waitFor();
       await stop.waitFor({ state: "hidden" });
-      // Live and persisted reply copies can overlap until the run settles.
       await pane.getByRole("paragraph").filter({ hasText: fixture.nextReply }).waitFor();
       expect(
         provider.parentRequests(),

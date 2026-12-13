@@ -6,7 +6,6 @@ import {
   diagnosticSchema as producerDiagnosticSchema,
 } from "./lib/release-postpublish-diagnostic-schema.mts";
 
-// Observation limits are independent of the continuation controller's wait budget.
 export const PUBLICATION_LIMITS = Object.freeze({
   deadlineMs: 180_000,
   requestMs: 20_000,
@@ -62,7 +61,6 @@ export function publicationFailure(error: unknown): FailureCode {
 }
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-// Passive diagnostic identifiers stay strings; dereferenced IDs are bounded at the reader.
 const decimal = z
   .string()
   .max(20)
@@ -171,7 +169,6 @@ export function assertPublicationRunUnchanged(before: PublicationRun, after: Pub
     run.event,
     run.created_at ?? null,
   ];
-  // Lifecycle, display and actor-login observations can change without a new identity.
   requirePublication(isDeepStrictEqual(identity(before), identity(after)));
 }
 
@@ -217,7 +214,6 @@ export const PUBLICATION_CHILDREN = {
   },
   npmTelegram: { workflow: ".github/workflows/npm-telegram-beta-e2e.yml", surface: "npmTelegram" },
 } as const;
-// Observers also describe GitHub startup failures that the producer cannot record.
 const diagnosticSchema = producerDiagnosticSchema.extend({
   children: z.record(
     producerDiagnosticSchema.shape.children.keyType,
@@ -256,7 +252,6 @@ export function parsePublicationDiagnostic(
   ) {
     return null;
   }
-  // The record supplies linkage, not its own producer authority.
   requirePublication(
     context.repository === run.repository.full_name &&
       context.parentRunId === String(run.id) &&
@@ -523,7 +518,6 @@ export function observePublicationJobs(
       });
     }
   }
-  // Job conclusions are observations of jobs, not receipts for their privileged operations.
 }
 
 export function observePublicationDiagnostic(

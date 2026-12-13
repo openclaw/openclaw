@@ -7,7 +7,6 @@ import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
 import { readPipedStdin } from "./auth-manual-input.js";
 
-/** Collect input without loading local config or opening a credential store. */
 export async function readGatewayApiKeyParams(
   opts: { provider?: string; agent?: string; profileId?: string },
   signal: AbortSignal,

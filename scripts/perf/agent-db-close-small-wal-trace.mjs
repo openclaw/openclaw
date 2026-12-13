@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import { registerHooks } from "node:module";
-/** Native operation timings shared by the synthetic close measurement and its workers. */
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread, workerData, threadId, Worker } from "node:worker_threads";
 import { transformSync } from "esbuild";
