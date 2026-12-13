@@ -14,7 +14,6 @@ import { withIsolatedBackupState } from "./backup-create.test-support.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 
 const mocks = vi.hoisted(() => ({ registry: vi.fn(), exportPostgres: vi.fn(), plan: vi.fn() }));
-// PostgreSQL discovery is the external fixture; archive creation and recovery remain real.
 vi.mock("../commands/backup-shared.js", async (original) => ({
   ...(await original<typeof import("../commands/backup-shared.js")>()),
   resolveBackupPlanFromDisk: mocks.plan,
