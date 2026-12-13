@@ -29,7 +29,7 @@ const POLICY_HANDOFF_TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_POLICY_HANDOFFS = 256;
 
 /** Re-runs the authoritative policy closure; throws when a human must decide. */
-export type AgentRuntimeAutomaticChangePolicyAssertion = () => void;
+export type AgentRuntimeAutomaticChangePolicyAssertion = () => void | Promise<void>;
 
 type AgentRuntimeAutomaticChangePolicyCarrier = {
   [AGENT_RUNTIME_AUTOMATIC_CHANGE_POLICY]?: AgentRuntimeAutomaticChangePolicyAssertion;

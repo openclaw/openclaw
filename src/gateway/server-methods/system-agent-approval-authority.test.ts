@@ -150,7 +150,7 @@ function wireIdentity(params: {
   operationalRunInstance: ReturnType<typeof createOperationalRunInstanceRef>;
   delegatedAuthority: ReturnType<typeof claimAgentRunDelegatedAuthority> & { kind: "local" };
   fullPermission?: boolean;
-  assertion?: () => void;
+  assertion?: () => void | Promise<void>;
 }) {
   const identity = {
     kind: "agentRuntime" as const,
@@ -477,9 +477,7 @@ describe("prepareDelegatedSystemAgentApproval", () => {
         operationalRunInstance,
         delegatedAuthority: { kind: "local", ...authority },
         fullPermission: true,
-        assertion: () => {
-          throw new DelegatedChangeApprovalRequiredError(reason);
-        },
+        assertion: () => Promise.reject(new DelegatedChangeApprovalRequiredError(reason)),
       }),
     });
     expect(resolve).not.toHaveBeenCalled();
