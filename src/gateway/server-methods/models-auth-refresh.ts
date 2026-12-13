@@ -23,6 +23,7 @@ import {
   resolveConfigAwareEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "../../agents/model-auth-provider-config.js";
+import { resolveProviderAuthAliasMap } from "../../agents/provider-auth-aliases.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   clearProviderRateLimitGates,
@@ -50,6 +51,32 @@ function selectProfileIds(config: OpenClawConfig, ...stores: AuthProfileStore[])
   );
 }
 
+/** The shared rows with this agent's own order and profiles over them, as the auth-store owner composes them. */
+function composeLocalOverShared(
+  shared: AuthProfileStore,
+  published: AuthProfileStore,
+  localIds: readonly string[] | undefined,
+): AuthProfileStore {
+  const runtime = published as RuntimeAuthProfileStore;
+  const orderKeys = new Set(runtime.runtimeLocalOrderProviderIds ?? []);
+  const order = Object.fromEntries(
+    Object.entries(published.order ?? {}).filter(([provider]) => orderKeys.has(provider)),
+  );
+  const profiles = Object.fromEntries(
+    (localIds ?? []).flatMap((id) =>
+      published.profiles[id] ? [[id, published.profiles[id]]] : [],
+    ),
+  );
+  const local: RuntimeAuthProfileStore = {
+    version: published.version,
+    profiles,
+    ...(Object.keys(order).length > 0 ? { order } : {}),
+    runtimeLocalProfileIds: [...(localIds ?? [])],
+  };
+  // The published rows fill what the shared store lacks; fresh shared rows beat stale ones.
+  return mergeAuthProfileStores(mergeAuthProfileStores(published, shared), local);
+}
+
 /** Rate-limit gates are keyed by secret, so name every one this agent can send with. */
 async function releaseAgentRateLimitGates(
   config: OpenClawConfig,
@@ -65,7 +92,15 @@ async function releaseAgentRateLimitGates(
         : profile?.type === "token"
           ? profile.token
           : profile?.access;
-    return profile && credential ? [{ provider: profile.provider, credential }] : [];
+    if (!profile || !credential) {
+      return [];
+    }
+    // A routed model keeps its own provider id on the gate while its key is stored under the
+    // route's credential provider; the endpoint-aware alias map names those models.
+    const routed = Object.entries(resolveProviderAuthAliasMap({ config }))
+      .filter(([alias, target]) => target === profile.provider && alias !== profile.provider)
+      .map(([alias]) => alias);
+    return [profile.provider, ...routed].map((provider) => ({ provider, credential }));
   });
   // Config and env keys have no profile and record no health for throttling, so ask every
   // configured provider and every provider that currently holds a gate.
@@ -138,7 +173,10 @@ export const modelsAuthRefreshHandlers: GatewayRequestHandlers = {
             assertCurrent,
             updater: (store) => {
               // Select from the rows being written: the published snapshot can predate them.
-              const ids = selectProfileIds(config, published, store);
+              const ids = selectProfileIds(
+                config,
+                composeLocalOverShared(store, published, localIds),
+              );
               // A local profile hides the shared one with the same id, which is then another account.
               for (const id of localIds ?? []) {
                 ids.delete(id);

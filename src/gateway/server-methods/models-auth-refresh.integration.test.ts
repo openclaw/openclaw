@@ -218,8 +218,12 @@ it("does not clear cooldowns or gates for a request that already ended", async (
   expect(getProviderRateLimitState(model, { apiKey: "ended-tok" })).toBeDefined();
 });
 
-async function startGateway(name: string, overrides: Partial<OpenClawConfig> = {}) {
-  const state = await createModelsTestState(name);
+async function startGateway(
+  name: string,
+  overrides: Partial<OpenClawConfig> = {},
+  env: Record<string, string> = {},
+) {
+  const state = await createModelsTestState(name, { env });
   const token = `${name}-token`;
   const cfg = { ...modelsTestConfig(state, token), ...overrides };
   await state.writeConfig(cfg);
@@ -396,6 +400,62 @@ it("leaves shared accounts outside the agent's auth order cooled down", async ()
   expect(shared?.usageStats?.["scoped:theirs"]?.cooldownReason).toBe("rate_limit");
   expect(shared?.usageStats?.["shadowed:key"]?.cooldownReason).toBe("rate_limit");
   expect(theirs.held()).toBe(true);
+});
+
+it("selects by the agent's saved auth order when it differs from the shared order", async () => {
+  await using gateway = await startGateway("models-auth-refresh-saved-order");
+  writeSharedStore({
+    version: 1,
+    profiles: { "ordered:b": { type: "token", provider: "ordered", token: "b-tok" } },
+    order: { ordered: ["ordered:b"] },
+    usageStats: { "ordered:b": rateLimited() },
+  });
+  // This agent's saved order names its own account, not the shared one.
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "ordered:a": { type: "token", provider: "ordered", token: "a-tok" } },
+    order: { ordered: ["ordered:a"] },
+  });
+  const accountB = limit("ordered", "b-tok");
+  await gateway.publish();
+
+  await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
+
+  expect(readSharedStore()?.usageStats?.["ordered:b"]?.cooldownReason).toBe("rate_limit");
+  expect(accountB.held()).toBe(true);
+});
+
+it("releases the gate of a routed model whose saved key lives under the route's provider", async () => {
+  await using gateway = await startGateway(
+    "models-auth-refresh-routed",
+    {
+      // The route binding comes from the arcee plugin manifest.
+      plugins: { enabled: true, allow: ["arcee"] },
+      models: {
+        providers: {
+          arcee: {
+            baseUrl: "https://openrouter.ai/api/v1",
+            models: [],
+          },
+        },
+      },
+    },
+    { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0" },
+  );
+  writeSharedStore({
+    version: 1,
+    profiles: {
+      "openrouter:default": { type: "token", provider: "openrouter", token: "route-key" },
+    },
+  });
+  const routed = limit("arcee", "route-key");
+  const unrelated = limit("unrelated-route", "route-key");
+  await gateway.publish();
+
+  await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
+
+  expect(routed.held()).toBe(false);
+  expect(unrelated.held()).toBe(true);
 });
 
 it("reports the committed shared reset when the agent store write fails", async () => {
