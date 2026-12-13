@@ -1,8 +1,10 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   FollowupReplyPart,
   FollowupStreamedPart,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
+import type { ReplyPayloadSuppressedObserver } from "../../infra/outbound/deliver-hooks.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -38,7 +40,7 @@ function createRetainedAnswer() {
   function record(
     payload: ReplyPayload,
     kind: RouteReplyParams["replyKind"],
-    mirrorText?: string,
+    sourceText?: string,
   ): RouteReplyParams["onFinalDelivery"] {
     const metadata = getReplyPayloadMetadata(payload);
     if (
@@ -53,25 +55,35 @@ function createRetainedAnswer() {
     let part: FollowupReplyPart | FollowupStreamedPart;
     if (kind === "block") {
       part = {
-        sourceText: hasText ? (metadata?.blockSourceText ?? text) : "",
+        sourceText: hasText || sourceText ? (metadata?.blockSourceText ?? sourceText ?? text) : "",
         assistantMessageIndex: metadata?.assistantMessageIndex,
         assistantMessageStartIndex: metadata?.assistantMessageStartIndex,
         mediaUrls,
       };
       streamedParts.push(part);
     } else {
-      part = { text: mirrorText ?? text, mediaUrls, audioAsVoice: payload.audioAsVoice };
+      part = { text: sourceText ?? text, mediaUrls, audioAsVoice: payload.audioAsVoice };
       finalParts.push(part);
     }
     return (outcome) => {
       part.delivery = outcome;
+      if (outcome.status === "rejected") {
+        if ("sourceText" in part && typeof part.sourceText === "string") {
+          const source = part.sourceText.replace(/\s+/gu, "");
+          part.sourceText = { length: Array.from(source).length, digest: sha256Hex(source) };
+        } else if ("text" in part) {
+          part.text = "";
+        }
+      }
     };
   }
-  const onReplyPayloadSuppressed = (
-    payload: ReplyPayload,
-    { kind }: { kind: RouteReplyParams["replyKind"] },
+  const onReplyPayloadSuppressed: ReplyPayloadSuppressedObserver = (
+    payload,
+    { kind },
+    _reason,
+    blockText,
   ) => {
-    record(payload, kind)?.({ status: "rejected" });
+    record(payload, kind, blockText)?.({ status: "rejected" });
   };
   return { finalParts, streamedParts, record, onReplyPayloadSuppressed };
 }

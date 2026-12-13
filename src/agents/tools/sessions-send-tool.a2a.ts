@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
@@ -77,9 +78,15 @@ function remainingStreamText(
     if (start !== undefined && (block.assistantMessageIndex ?? -1) < start) {
       continue;
     }
-    const source = block.sourceText.replace(/\s+/gu, "");
-    const end = offset + Array.from(source).length;
-    if (chars.slice(offset, end).join("").replace(/\s+/gu, "") !== source) {
+    const source =
+      typeof block.sourceText === "string"
+        ? block.sourceText.replace(/\s+/gu, "")
+        : block.sourceText;
+    const end = offset + (typeof source === "string" ? Array.from(source).length : source.length);
+    const candidate = chars.slice(offset, end).join("").replace(/\s+/gu, "");
+    if (
+      typeof source === "string" ? candidate !== source : sha256Hex(candidate) !== source.digest
+    ) {
       if (block.delivery?.status === "rejected") {
         return "";
       }
@@ -112,7 +119,8 @@ function resolveSelfReplyParts(
       }
     }
   }
-  const streamedOnly = finals.length > 0 && !finals.some((part) => part.text);
+  const streamedOnly =
+    finals.length > 0 && !finals.some((part) => part.text || part.delivery?.status === "rejected");
   const missing = remainingStreamText(reply.text, blocks, target, streamedOnly);
   const original = reply.text.replace(/\s+/gu, "");
   const parts: readonly FollowupReplyPart[] = finals.length ? finals : [reply];

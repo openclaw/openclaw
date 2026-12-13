@@ -13,7 +13,7 @@ export type FollowupReplyPart = {
 };
 
 export type FollowupStreamedPart = {
-  sourceText: string;
+  sourceText: string | { length: number; digest: string };
   assistantMessageIndex?: number;
   assistantMessageStartIndex?: number;
   mediaUrls: string[];
