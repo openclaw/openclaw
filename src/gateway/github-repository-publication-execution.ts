@@ -35,8 +35,8 @@ import {
 } from "./github-publication-receipt.js";
 import {
   isGitHubPublicationRequesterV2,
-  restoreGitHubPublicationRequester,
-  type GitHubPublicationRequesterPolicyV2,
+  admitGitHubPublicationRequester,
+  type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import {
   bindRepositoryGitHubPublicationCheckpointAsync,
@@ -203,9 +203,9 @@ export function createRepositoryGitHubPublicationExecution(params: {
   getCommittedRuntimeConfig: () => OpenClawConfig;
   assertCurrent: () => void;
   prepareSource: (
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "prepareSource">,
-    selector: Parameters<GitHubPublicationRequesterPolicyV2["prepareSource"]>[0],
-  ) => ReturnType<GitHubPublicationRequesterPolicyV2["prepareSource"]>;
+    requester: Pick<GitHubPublicationRequesterV2, "prepareSource">,
+    selector: Parameters<GitHubPublicationRequesterV2["prepareSource"]>[0],
+  ) => ReturnType<GitHubPublicationRequesterV2["prepareSource"]>;
 }) {
   const { instanceId, active, getCommittedRuntimeConfig, prepareSource } = params;
   return async (
@@ -214,7 +214,7 @@ export function createRepositoryGitHubPublicationExecution(params: {
       assertCustody: () => void;
       assertCurrent?: () => void;
       action?: PersonalGitHubSessionActionV2;
-      requester?: GitHubPublicationRequesterPolicyV2;
+      requester?: GitHubPublicationRequesterV2;
       captureOnly?: boolean;
       captureRequestIds?: readonly string[];
     },
@@ -243,7 +243,7 @@ export function createRepositoryGitHubPublicationExecution(params: {
     ) {
       throw new Error("My GitHub publication owner changed.");
     }
-    let requester: GitHubPublicationRequesterPolicyV2 | undefined;
+    let requester: GitHubPublicationRequesterV2 | undefined;
     let releaseRequester: (() => void) | undefined;
     const getRequester = () => {
       if (!requester) {
@@ -292,12 +292,11 @@ export function createRepositoryGitHubPublicationExecution(params: {
         ) {
           requester = context.requester;
         } else {
-          const restored = await restoreGitHubPublicationRequester(
-            row.requester_authority_json,
+          const restored = await admitGitHubPublicationRequester(
             { sessionKey: row.session_key, agentId: row.agent_id },
-            getCommittedRuntimeConfig,
+            { stored: row.requester_authority_json, getCommittedRuntimeConfig },
           );
-          requester = restored;
+          requester = restored.requester;
           releaseRequester = restored.release;
         }
       }
@@ -379,7 +378,7 @@ export function createRepositoryGitHubPublicationExecution(params: {
                 : (url) => assertParticipantPullRequestReuse(getRequester(), url, assertExecution),
               recordHead: ({ headCommit }) => owned.updateHead(headCommit),
               // The pushed head chains the next publication, even when the PR step then fails.
-              recordPush: (headCommit) => owned.recordEffect("push", { headCommit }),
+              recordPush: owned.recordPush,
             });
             return projectGitHubPublicationResult(
               await owned.complete({

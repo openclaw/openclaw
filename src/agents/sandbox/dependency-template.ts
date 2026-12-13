@@ -44,9 +44,10 @@ type StartedBuilder = {
 };
 
 function dependencyDockerConfig(cfg: SandboxConfig, image: string): SandboxDockerConfig {
-  const storeDir = cfg.docker.env?.PNPM_CONFIG_STORE_DIR ?? cfg.docker.env?.npm_config_store_dir;
+  const { agentBindSource: _agentBindSource, ...docker } = cfg.docker;
+  const storeDir = docker.env?.PNPM_CONFIG_STORE_DIR ?? docker.env?.npm_config_store_dir;
   return resolveSandboxDependencyStore({
-    ...cfg.docker,
+    ...docker,
     image,
     containerPrefix: CONTAINER_PREFIX,
     // Builder state must be writable even with a missing image HOME, and never staged.

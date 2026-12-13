@@ -1,3 +1,5 @@
+import { isCrustaceanSlug } from "../session-slug.js";
+
 const WORKTREE_NAME_MAX_LENGTH = 64;
 export const WORKTREE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -48,4 +50,11 @@ export function slugifyWorktreeTitle(
   const truncated = slug.slice(0, maxLength);
   const wordBoundary = truncated.lastIndexOf("-");
   return wordBoundary > 0 ? truncated.slice(0, wordBoundary) : truncated;
+}
+
+/** Whether a managed branch is the generated two-word fallback (`openclaw/crisp-shrimp-8a82bd`). */
+export function isFallbackWorktreeBranch(worktree: { id: string; branch: string }): boolean {
+  const id = appendWorktreeIdSuffix("", worktree.id);
+  const generated = new RegExp(`^openclaw/(.+)${id}(?:-\\d+)?$`, "u").exec(worktree.branch)?.[1];
+  return generated !== undefined && isCrustaceanSlug(generated.replace(/-$/u, ""));
 }
