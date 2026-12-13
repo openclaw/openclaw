@@ -927,6 +927,27 @@ describe("session tool surface", () => {
     expect(fixture.state.pendingToolSurface?.tools?.map((entry) => entry.name)).toEqual(["read"]);
   });
 
+  it("lets a retained Memory import send the final-page receipt after an upgrade", async () => {
+    const entries: SessionEntry[] = [];
+    const name = "knowledge_memory_import_progress";
+    const operation = { type: "string" };
+    const legacy = tool(name, undefined, { type: "object", properties: { operation } });
+    const legacyPolicy = "55e4cbb3668b7dcac297ca81b3f743d168ac4656c5dae7783f08a993e72f5aeb";
+    surface([legacy], entries, routeKey, legacyPolicy);
+    await persist(entries);
+    fixture.reload();
+    const current = tool(name, undefined, {
+      type: "object",
+      properties: { operation, readReceipt: { type: "string" } },
+    });
+    const policy = resolveSessionToolPolicyDigest({}, "main", undefined, {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+    });
+    expect(surface([current], entries, routeKey, policy)[0]?.parameters).toMatchObject({
+      properties: { readReceipt: { type: "string" } },
+    });
+  });
+
   it("starts one new pin after an upgrade changes the tool policy digest", async () => {
     const config = { tools: { toolSearch: { mode: "tools" as const } } };
     // The digest main wrote for the same configuration (before the MCP and fixed-listing keys).

@@ -5,7 +5,7 @@ import type { RepositoryGitHubPublicationRow } from "../state/github-publication
 import { readGitHubPublicationInWorker } from "../state/github-publication-worker.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   listRepositoryGitHubPublicationsAsync,
   deferRepositoryGitHubPublicationClaimsAsync,
@@ -61,10 +61,12 @@ export function createRepositoryGitHubPublicationRecovery(params: {
       for (const row of selected) {
         try {
           await placements.prepareWorkspaceResultClaim(claim);
-          const requester = await restoreGitHubPublicationRequester(
-            row.requester_authority_json,
+          const { requester, release } = await admitGitHubPublicationRequester(
             { sessionKey: row.session_key, agentId: row.agent_id },
-            params.getCommittedRuntimeConfig,
+            {
+              stored: row.requester_authority_json,
+              getCommittedRuntimeConfig: params.getCommittedRuntimeConfig,
+            },
           );
           try {
             const assertPreparation = () => {
@@ -109,7 +111,7 @@ export function createRepositoryGitHubPublicationRecovery(params: {
               },
             );
           } finally {
-            requester.release();
+            release();
           }
         } catch (error) {
           if (!(error instanceof GitHubPublicationRequesterUnavailableError)) {

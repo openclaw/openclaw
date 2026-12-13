@@ -53,8 +53,11 @@ export const AUTH_INVALID_TOKEN_USER_TEXT =
   "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
 export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
-export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
-  "Another sign-in is still in progress. Wait a moment, then try again.";
+const RETRY_SIGN_IN_CHECK = "Wait a moment, then try again.";
+export const TEMPORARY_AUTHORIZATION_COPY = {
+  auth_unavailable: `OpenClaw couldn't check your sign-in. ${RETRY_SIGN_IN_CHECK}`,
+  refresh_contention: `Another sign-in is still in progress. ${RETRY_SIGN_IN_CHECK}`,
+};
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
@@ -70,7 +73,7 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
           ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
             RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
-            ? OAUTH_REFRESH_CONTENTION_USER_TEXT
+            ? TEMPORARY_AUTHORIZATION_COPY.refresh_contention
             : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
               ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
               : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);

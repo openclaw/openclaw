@@ -2,6 +2,10 @@ import type { WebClient as SlackWebClient } from "@slack/web-api";
 import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  formatChannelMediaLimitExceeded,
+  type ChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -69,7 +73,7 @@ export async function resolveSlackMessageContent(params: {
   isBotMessage: boolean;
   botToken: string;
   client?: SlackWebClient;
-  mediaMaxBytes: number;
+  mediaLimit: ChannelMediaLimit;
   resolveUserName?: ResolveUserName;
   preloadedMedia?: ReadonlyMap<SlackFile, SlackMediaResult>;
 }) {
@@ -89,7 +93,8 @@ export async function resolveSlackMessageContent(params: {
             attachments: params.message.attachments,
             client: params.client,
             token: params.botToken,
-            maxBytes: params.mediaMaxBytes,
+            maxBytes: params.mediaLimit.maxBytes,
+            overLimitReason: formatChannelMediaLimitExceeded(params.mediaLimit),
             preloadedMedia: params.preloadedMedia,
           }),
         )

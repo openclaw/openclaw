@@ -160,3 +160,50 @@ it.each([
     }
   }),
 );
+
+it("runs an SSH sandbox turn with a note for a file already over the staging limit", () =>
+  withSandboxMediaTempHome("openclaw-ssh-media-", async (home) => {
+    const localWorkspace = path.join(home, "gateway-workspace");
+    const remoteWorkspace = await fs.realpath(tempDirs.make("ssh-media-"));
+    await fs.mkdir(localWorkspace, { recursive: true });
+    const bridge = createRemoteShellSandboxFsBridge({
+      sandbox: createSandbox({
+        workspaceDir: localWorkspace,
+        agentWorkspaceDir: localWorkspace,
+        workspaceAccess: "rw",
+        containerWorkdir: remoteWorkspace,
+      }),
+      runtime: {
+        remoteWorkspaceDir: remoteWorkspace,
+        remoteAgentWorkspaceDir: remoteWorkspace,
+        runRemoteShellScript: createLocalRemoteShellScriptRunner(),
+      },
+    });
+    sandboxMocks.resolveSandboxContext
+      .mockReset()
+      .mockResolvedValue({ workspaceDir: localWorkspace, fsBridge: bridge });
+    const inboundDir = path.join(home, ".openclaw", "media", "inbound");
+    await fs.mkdir(inboundDir, { recursive: true });
+    const source = path.join(inboundDir, "report.zip");
+    await fs.writeFile(source, "");
+    await fs.truncate(source, 60 * 1024 * 1024);
+    const { ctx, sessionCtx } = createSandboxMediaContexts(source);
+    ctx.media = [
+      { path: source, url: "media://inbound/report.zip", contentType: "application/zip" },
+    ];
+    sessionCtx.media = ctx.media;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await stageSandboxMedia({
+      ctx,
+      sessionCtx,
+      cfg: { agents: { defaults: { workspace: localWorkspace, sandbox: { backend: "ssh" } } } },
+      sessionKey: "agent:main:chat",
+      workspaceDir: localWorkspace,
+    });
+    warn.mockRestore();
+    expect(result.staged.size).toBe(0);
+    expect(sessionCtx.ChannelPromptContext).toEqual([
+      "[media unavailable: report.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+    ]);
+    expect(await fs.readdir(remoteWorkspace)).toEqual([]);
+  }));
