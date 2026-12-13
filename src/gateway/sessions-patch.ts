@@ -27,7 +27,10 @@ import {
   resolveDefaultModelForAgent,
   resolveSubagentConfiguredModelSelection,
 } from "../agents/model-selection.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionSpeedModelRef,
+} from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import {
@@ -71,6 +74,7 @@ import {
   sessionAgentStatusExpiresAt,
   SESSION_AGENT_STATUS_MAX_TTL_MINUTES,
 } from "../sessions/session-agent-status.js";
+import { sameModelRoute } from "../shared/model-key.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
@@ -495,12 +499,17 @@ function* projectSessionPatchSteps(
   if ("model" in patch) {
     const statusModelPatch = isSessionStatusModelPatchOrigin();
     const previousModel = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const speedModel = resolveSessionSpeedModelRef(cfg, existing, sessionAgentId);
     // A session with no previous model has nothing to revert to.
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
         ? { ...next.modelFallback, ts: Math.max(now, next.modelFallback.ts + 1) }
         : previousModel &&
-          createAgentPatchedSessionModelFallback({ ...previousModel, entry: next, ts: now })
+          createAgentPatchedSessionModelFallback({
+            ...previousModel,
+            entry: { ...next, fastMode: existing?.fastMode },
+            ts: now,
+          })
       : undefined;
     if (!statusModelPatch) {
       delete next.modelFallback;
@@ -647,6 +656,14 @@ function* projectSessionPatchSteps(
         delete next.liveModelSwitchPending;
       }
     }
+    if (
+      raw !== undefined &&
+      patch.fastMode === undefined &&
+      speedModel &&
+      !sameModelRoute(speedModel, selection)
+    ) {
+      delete next.fastMode;
+    }
     if (agentModelFallback) {
       next.modelFallback = agentModelFallback;
     }
@@ -711,6 +728,7 @@ function* projectSessionPatchSteps(
     delete next.contextTokens;
     delete next.contextTokensSource;
     delete next.contextBudgetStatus;
+    delete next.promptCacheExpiresAt;
     next.liveModelSwitchPending = true;
   }
 

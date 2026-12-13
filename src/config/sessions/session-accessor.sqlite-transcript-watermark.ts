@@ -1,7 +1,3 @@
-// Transcript watermark reader: the (generation, max seq) token pair that
-// validates transcript-derived caches (derived titles, branch summaries).
-// Kept apart from the active-events reader so cache validation stays a
-// dependency-light import for gateway callers.
 import {
   createSqliteQueryCache,
   getNodeSqliteKysely,
@@ -48,7 +44,6 @@ const retainedWatermarkQuery = createSqliteQueryCache((database) => {
   });
 });
 
-/** Read hot generation and retained cold position together on the admitted snapshot. */
 export function readSessionTranscriptWatermarkInDatabase(
   database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
@@ -65,7 +60,6 @@ export function readSessionTranscriptWatermarkInDatabase(
   return { generation: row?.generation ?? null, maxSeq: row?.max_seq ?? null };
 }
 
-/** Reads the append and rewrite tokens that validate transcript-derived caches. */
 export function readSessionTranscriptWatermark(
   scope: SessionTranscriptReadScope,
 ): SessionTranscriptWatermark {

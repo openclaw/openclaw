@@ -22,6 +22,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function openMessageMenu(props: Parameters<typeof handleTranscriptContextMenu>[1]) {
+  const bubble = document.body.appendChild(document.createElement("div"));
+  bubble.className = "chat-bubble";
+  Object.assign(bubble, { messageActions: { copyMarkdown: "Synthetic message" } });
+  bubble.addEventListener("contextmenu", (event) => handleTranscriptContextMenu(event, props));
+  bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const button = expectDefined(
+    document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
+    "message action",
+  );
+  expect(document.activeElement).toBe(button);
+  return button;
+}
+
 it("closes the message menu on Escape after a previous hover tooltip finishes loading", async () => {
   vi.useFakeTimers();
   const frames: FrameRequestCallback[] = [];
@@ -36,18 +50,7 @@ it("closes the message menu on Escape after a previous hover tooltip finishes lo
   vi.advanceTimersByTime(150);
   dispatchMousePointer(trigger, "pointerleave");
 
-  const bubble = document.body.appendChild(document.createElement("div"));
-  bubble.className = "chat-bubble";
-  Object.assign(bubble, { messageActions: { copyMarkdown: "Synthetic message" } });
-  bubble.addEventListener("contextmenu", (event) =>
-    handleTranscriptContextMenu(event, { paneId: "hover-escape-menu" }),
-  );
-  bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  const button = expectDefined(
-    document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
-    "message action",
-  );
-  expect(document.activeElement).toBe(button);
+  const button = openMessageMenu({ paneId: "hover-escape-menu" });
   // The old hover's renderer resolves after the menu has taken focus.
   await settleTooltip(tooltip);
   for (const callback of frames.splice(0)) {
@@ -62,18 +65,7 @@ it("closes the message menu on Escape after a previous hover tooltip finishes lo
 it("lets Escape close the message menu before the first animation frame", () => {
   vi.stubGlobal("requestAnimationFrame", () => 0);
   const onFocusComposer = vi.fn();
-  const bubble = document.body.appendChild(document.createElement("div"));
-  bubble.className = "chat-bubble";
-  Object.assign(bubble, { messageActions: { copyMarkdown: "Synthetic message" } });
-  bubble.addEventListener("contextmenu", (event) =>
-    handleTranscriptContextMenu(event, { paneId: "escape-menu", onFocusComposer }),
-  );
-  bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  const button = expectDefined(
-    document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
-    "message action",
-  );
-  expect(document.activeElement).toBe(button);
+  const button = openMessageMenu({ paneId: "escape-menu", onFocusComposer });
   const escape = new KeyboardEvent("keydown", {
     key: "Escape",
     bubbles: true,
@@ -120,6 +112,52 @@ it("keeps failed context-copy feedback visible and retries before dismissing the
   expect(writeText).toHaveBeenNthCalledWith(1, "Synthetic commentary");
   expect(writeText).toHaveBeenNthCalledWith(2, "Synthetic commentary");
 });
+
+it.each([
+  {
+    scenario: "expanded after open",
+    open: [0, 1],
+    click: [0, 22],
+    expected: "Hello brave new world!",
+  },
+  { scenario: "shrunk after open", open: [0, 22], click: [6, 11], expected: "brave" },
+  { scenario: "cleared by the tap", open: [0, 5], click: null, expected: "Hello" },
+])(
+  "copy selection reads the live selection at click time when $scenario",
+  async ({ open, click, expected }) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const bubble = document.body.appendChild(document.createElement("div"));
+    bubble.className = "chat-bubble";
+    const text = bubble.appendChild(document.createTextNode("Hello brave new world!"));
+    bubble.addEventListener("contextmenu", (event) =>
+      handleTranscriptContextMenu(event, { paneId: "live-selection-copy" }),
+    );
+    const selection = expectDefined(window.getSelection(), "selection");
+    const select = (start: number, end: number) => {
+      const range = document.createRange();
+      range.setStart(text, start);
+      range.setEnd(text, end);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    };
+    select(open[0]!, open[1]!);
+    bubble.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const button = expectDefined(
+      document.querySelector<HTMLButtonElement>('.chat-reply-context-menu [role="menuitem"]'),
+      "copy selection action",
+    );
+    expect(button.textContent?.trim()).toBe("Copy");
+    if (click) {
+      select(click[0]!, click[1]!);
+    } else {
+      selection.removeAllRanges();
+    }
+    button.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expected));
+  },
+);
 
 it("keeps native animation frames working after menu mocks are restored", async () => {
   let delivered = false;

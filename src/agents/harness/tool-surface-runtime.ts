@@ -74,17 +74,26 @@ export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
   presentation: AgentToolSurfacePresentation,
 ) {
+  const toolSearchOmitted =
+    input.config !== undefined && input.config.tools?.toolSearch === undefined;
   const params = {
     ...input,
     presentation,
-    config: { tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch } },
+    config: {
+      tools: {
+        codeMode: presentation.codeMode,
+        ...(toolSearchOmitted ? {} : { toolSearch: presentation.toolSearch }),
+      },
+    },
   };
   const plan: PreparedPlan = {
     codeModeControlsEnabled: presentation.codeMode.enabled,
     toolSearchControlsEnabled: presentation.toolSearch.enabled,
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
-    toolSearchRuntimeConfig: params.config,
+    toolSearchRuntimeConfig: {
+      tools: { codeMode: presentation.codeMode, toolSearch: presentation.toolSearch },
+    },
   };
   return { params, plan };
 }

@@ -26,6 +26,9 @@ import {
 import { createListedMcpToolFilter, normalizeMcpToolFilter } from "./mcp-tool-filter.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
 
+const MCP_INCLUDE_SUGGESTION_TOOL_LIMIT = 1024;
+const MCP_TOOL_NAME_MAX_CHARS = 128;
+
 export function projectBundleMcpServerCatalog({
   serverName,
   safeServerName,
@@ -126,15 +129,9 @@ export function projectBundleMcpServerCatalog({
     if (offeredNames.some(matchesEntry)) {
       continue;
     }
-    const closest = hiddenToolNames
-      .toSorted(
-        (left, right) =>
-          levenshteinDistance(entry, left) - levenshteinDistance(entry, right) ||
-          left.localeCompare(right),
-      )
-      .slice(0, 3);
+    const suggestion = formatHiddenToolSuggestions(entry, safeServerName, hiddenToolNames);
     logWarn(
-      `bundle-mcp: server "${serverName}" toolFilter.include names "${entry}", which the server does not offer${closest.length > 0 ? `; tools the filter hides include ${closest.map((name) => `"${name}"`).join(", ")}` : ""}.`,
+      `bundle-mcp: server "${serverName}" toolFilter.include names "${entry}", which the server does not offer${suggestion}.`,
     );
   }
   const serverEntry: McpServerCatalog = {
@@ -210,4 +207,37 @@ export function projectBundleMcpServerCatalog({
       ...projectedTools,
     },
   };
+}
+
+function formatHiddenToolSuggestions(
+  entry: string,
+  safeServerName: string,
+  names: readonly string[],
+): string {
+  if (entry.length > MCP_TOOL_NAME_MAX_CHARS + safeServerName.length + 2) {
+    return "; suggestions skipped because the entry is too long";
+  }
+  if (names.length > MCP_INCLUDE_SUGGESTION_TOOL_LIMIT) {
+    return "; suggestions skipped because the filter hides too many tools";
+  }
+  const closest: { name: string; distance: number }[] = [];
+  for (const name of names) {
+    if (name.length > MCP_TOOL_NAME_MAX_CHARS) {
+      continue;
+    }
+    const distance = name
+      ? levenshteinDistance(entry, name, closest[2]?.distance ?? Infinity)
+      : entry.length;
+    if (distance === null) {
+      continue;
+    }
+    closest.push({ name, distance });
+    closest.sort(
+      (left, right) => left.distance - right.distance || left.name.localeCompare(right.name),
+    );
+    closest.length = Math.min(closest.length, 3);
+  }
+  return closest.length > 0
+    ? `; tools the filter hides include ${closest.map(({ name }) => `"${name}"`).join(", ")}`
+    : "";
 }

@@ -14,7 +14,6 @@ import {
   type SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 
-/** Read each hydrated view under the same worker-owned quarantine and snapshot admission. */
 export async function readSessionTranscriptHydrationRequest(
   request: SessionTranscriptHydrationWorkerRequest,
   channel: WorkerTaskChannel | undefined,

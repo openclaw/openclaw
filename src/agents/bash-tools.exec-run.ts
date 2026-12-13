@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import { resolveStateDir } from "../config/paths.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -13,10 +12,7 @@ import {
   resolveExecModePolicy,
 } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
-import {
-  rejectUnsafeExecControlShellCommand,
-  rejectUnsafeExecLiveStateSqliteShellCommand,
-} from "../infra/exec-control-command-guard.js";
+import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
@@ -66,6 +62,7 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import {
   createExecToolExecutionTimeoutResolver,
   resolveExecLifetime,
@@ -340,7 +337,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         throw new Error(
           [
             "exec host=sandbox requires a sandbox runtime for this session.",
-            'Enable sandbox mode (`agents.defaults.sandbox.mode="non-main"` or `"all"`) or use host=auto/gateway/node.',
+            "This session is not sandboxed under the current sandbox mode.",
+            'Enable sandbox mode (`agents.defaults.sandbox.mode="all"`, or `agents.entries.<id>.sandbox.mode="all"` for an agent override) or set tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
           ].join("\n"),
         );
       }
@@ -386,12 +384,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         workdir = workdirResolution.hostCwd;
       } else {
         workdir = workdirResolution.remoteCwd;
-      }
-      if (host === "gateway" && workdir) {
-        await rejectUnsafeExecLiveStateSqliteShellCommand(params.command, {
-          stateDir: resolveStateDir(),
-          workdir,
-        });
       }
       let receipt: ShellCallReceipt | undefined;
       // A deferred approval can dispatch after this tool returns. Admit its owner
@@ -692,12 +684,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (yielded || run.session.backgrounded) {
           return;
         }
-        // A new message ends the wait, not the command: it keeps running and wakes on exit.
-        if (signal?.reason instanceof ToolInterruptedByUser) {
+        const reason: unknown = signal?.reason;
+        if (
+          reason instanceof ToolInterruptedByUser ||
+          (allowBackground && isAcceptedTurnHandoff(reason))
+        ) {
           onYieldNow();
           return;
         }
-        const reason: unknown = signal?.reason;
         if (run.session.durable && isAgentRunRestartAbortReason(reason)) {
           // The launch already has a saved owner. End the invocation even before it yields.
           backgrounded.reject(reason);

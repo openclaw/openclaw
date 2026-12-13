@@ -94,7 +94,6 @@ describe("resolveTransientCronRetryDecision", () => {
       using _ = vi
         .spyOn(profileReads, "prepareCurrentUserProfileIdentity")
         .mockImplementationOnce(async (...args) => {
-          // Maintenance starts after queue preparation and releases the store before the retry.
           const maintenance = acquireStateDatabaseSchemaLease(resolveOpenClawStateSqlitePath());
           try {
             return await readProfile(...args);

@@ -335,6 +335,7 @@ describe("embedded retry transcript ownership", () => {
         }
       });
       let firstManager: EmbeddedRunAttemptParams["sessionManager"];
+      let firstMemoryBudget: EmbeddedRunAttemptParams["projectMemoryBudget"];
       let nextRequestNumber = 0;
       const controller = new AbortController();
       runAttempt
@@ -342,6 +343,8 @@ describe("embedded retry transcript ownership", () => {
           expect(attempt).toMatchObject({ provider: model.provider, modelId: model.id });
           assert(attempt.modelCallSequence, "The run must carry its model request sequence");
           nextRequestNumber = ++attempt.modelCallSequence.value;
+          firstMemoryBudget = attempt.projectMemoryBudget;
+          expect(firstMemoryBudget).toBeDefined();
           firstManager = attempt.sessionManager;
           if (callerOwned) {
             expect(firstManager).toBeDefined();
@@ -386,6 +389,7 @@ describe("embedded retry transcript ownership", () => {
             skipPreparedUserTurnMessage: true,
           });
           expect(attempt.modelCallSequence).toEqual({ value: nextRequestNumber });
+          expect(attempt.projectMemoryBudget).toBe(firstMemoryBudget);
           if (callerOwned) {
             expect(attempt.sessionManager).toBe(firstManager);
             expect(attempt.sessionTarget).toBeUndefined();

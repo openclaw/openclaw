@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
-import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
+import { dropParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -45,6 +45,7 @@ import {
   hasPendingRequesterSettlement,
   isRetainedRequesterSettleWakeMember,
   pendingRequesterSettlements,
+  settleLastRequesterWake,
   type RequesterWakeMutationReceipt,
 } from "./subagent-registry-requester-wake-mutation.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -121,7 +122,7 @@ export async function retireSubagentObligationsInContext(
   const requesterNotified =
     options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
   const workerContext = captureOpenClawStateWorkerContext();
-  await mutateSubagentRuns(
+  const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
       const current = rows.get(entry.runId);
@@ -176,7 +177,7 @@ export async function retireSubagentObligationsInContext(
           return;
         }
         clearRequesterSettleWait(context, scope);
-        revokeGoalContinuationReturn(published);
+        dropParkedGoal(published.requesterSessionKey);
         const requesterAgentId = resolveSubagentRequesterAgentId(
           context.options.getRuntimeConfig(),
           published,
@@ -194,6 +195,9 @@ export async function retireSubagentObligationsInContext(
       },
     },
   );
+  if (retirement && !retirement.keepsCohort) {
+    await settleLastRequesterWake([entry], retirement.wake, "aborted");
+  }
 }
 
 /** The requester's own running turn is the caller; it already knows what it stopped. */

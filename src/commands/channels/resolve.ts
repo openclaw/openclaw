@@ -48,9 +48,7 @@ function detectAutoKindForPlugin(input: string, plugin: ChannelPlugin): ChannelR
     if (chatType === "group" || chatType === "channel") {
       return "group";
     }
-  } catch {
-    // Some plugins only accept resolved IDs here; names still need directory lookup.
-  }
+  } catch {}
   const lowered = normalizeLowercaseStringOrEmpty(trimmed);
   const prefixes = [plugin.id, ...(plugin.meta?.aliases ?? [])]
     .map((entry) => normalizeOptionalLowercaseString(entry))

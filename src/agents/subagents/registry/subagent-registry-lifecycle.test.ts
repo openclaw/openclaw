@@ -4439,9 +4439,5 @@ describe("requester settle wake trigger", () => {
     }
   });
 
-  registerCleanupBurstAuthorityTest({
-    createRunEntry,
-    createLifecycleController,
-    waitForLifecycleState,
-  });
+  registerCleanupBurstAuthorityTest({ createRunEntry, createLifecycleController });
 });

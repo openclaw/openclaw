@@ -284,8 +284,7 @@ export async function prepareEmbeddedRunTransport(input: {
       preparedModelProfile,
     });
     initialThinkLevel =
-      modelSelectionChangedByHook ||
-      (params.modelRoutingProvenance?.stage === "fallback" && agentHarness.id === "openclaw")
+      modelSelectionChangedByHook || agentHarness.id === "openclaw"
         ? resolveSupportedThinkingLevel({
             provider,
             model: modelId,
@@ -498,6 +497,7 @@ export async function prepareEmbeddedRunTransport(input: {
       provider,
       modelId,
       requestedModelId,
+      ...(resolvedRuntimeModel.continueAfterRepetition ? { continueAfterRepetition: true } : {}),
       expectedHarnessArtifact,
       nativeModelOwned,
       nativeSessionRuntime,

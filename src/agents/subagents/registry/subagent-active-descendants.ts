@@ -70,7 +70,7 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
     if (roots !== previous?.roots) {
       // Follow latest requester links through ended ancestors and count cycles once.
       let root = entry.requesterSessionKey;
-      while (root && !roots.has(root)) {
+      while (root && root !== child && !roots.has(root)) {
         roots.add(root);
         root = latestRunsByChildSessionKey.get(root)?.requesterSessionKey ?? "";
       }

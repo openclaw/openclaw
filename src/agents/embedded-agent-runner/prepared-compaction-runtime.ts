@@ -32,6 +32,7 @@ import { resolveExecConfigState } from "../exec-defaults.js";
 import { prepareAgentMemoryPrompt } from "../memory-prompt-prepare.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../model-auth.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { getPreparedModelRuntimeAuthStore } from "../prepared-model-runtime-auth.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../prompt-surface.js";
 import { resolveRuntimeChannelPromptContext } from "../runtime-capabilities.js";
@@ -59,6 +60,7 @@ import { resolveCompactionContextTokenBudget } from "./compaction-runtime-contex
 import type { DirectCompactionPreparation } from "./direct-compaction-preparation.js";
 import { applyFinalEffectiveToolPolicy } from "./effective-tool-policy.js";
 import { log } from "./logger.js";
+import { prepareAttemptAccessPrograms } from "./run/access-program.js";
 import { resolvePromptModeForSession } from "./run/attempt-prompt-helpers.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./run/attempt-thread-helpers.js";
 import { applyEmbeddedAttemptToolsAllow } from "./run/attempt-tool-construction-plan.js";
@@ -88,6 +90,7 @@ export async function buildPreparedCompactionRuntime(
     runtimeModel,
     apiKeyInfo,
     runtimeApiKey,
+    runtimeAuthProfileStore,
     resolvedRuntimeAuthPlan,
     hasRuntimeAuthExchange,
     resolvedWorkspace,
@@ -223,6 +226,17 @@ export async function buildPreparedCompactionRuntime(
       providerRuntimeHandle,
     );
     const reuseFullRuntimePlan = params.runtimePlan?.auth === resolvedRuntimeAuthPlan;
+    const accessPrograms = reuseFullRuntimePlan
+      ? undefined
+      : await prepareAttemptAccessPrograms({
+          preparedModelRuntime: params.preparedModelRuntime,
+          authProfileId: apiKeyInfo.profileId,
+          authProfileStore: runtimeAuthProfileStore,
+          provider,
+          modelId,
+          auth: resolvedRuntimeAuthPlan,
+          runtimeId: preparedHarnessRuntime,
+        });
     const preparedRuntimePlan =
       (reuseFullRuntimePlan ? params.runtimePlan : undefined) ??
       buildAgentRuntimePlan({
@@ -243,6 +257,10 @@ export async function buildPreparedCompactionRuntime(
         agentDir,
         agentId: sessionAgentId,
         thinkingLevel: mapThinkingLevelForProvider(thinkLevel, effectiveModel),
+        cyberAccessPrograms: accessPrograms?.(),
+        permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
+          params.pluginExecutionAuthority,
+        ),
       });
     const runtimePlan = reuseFullRuntimePlan
       ? preparedRuntimePlan

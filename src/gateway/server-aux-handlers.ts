@@ -69,6 +69,7 @@ type ApprovalPayload =
 export function createGatewayAuxHandlers(
   params: GatewaySecretsReloaderParams & {
     scheduler: GatewayScheduler;
+    getSecretsStoreOwnerId?: () => string | undefined;
     log: {
       warn?: (message: string) => void;
       error?: (message: string) => void;
@@ -213,7 +214,12 @@ export function createGatewayAuxHandlers(
       if (request.runId && params.hasRunAbortMarker?.(request.runId) === true) {
         return null;
       }
-      if (request.mcpTool && request.agentId && request.agentId !== "*") {
+      if (
+        request.mcpTool &&
+        request.agentId &&
+        request.agentId !== "*" &&
+        request.agentId !== "default"
+      ) {
         const servers = getRuntimeConfig().mcp?.servers;
         const server =
           servers && Object.hasOwn(servers, request.mcpTool.server)
@@ -383,6 +389,7 @@ export function createGatewayAuxHandlers(
         loadSecretStoreWriteService(),
       ]);
       return createSecretsHandlers({
+        getSecretsStoreOwnerId: params.getSecretsStoreOwnerId,
         reloadSecrets,
         storeWriteService,
         log: params.log,

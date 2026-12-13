@@ -9,7 +9,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { assertChildRuntimeAvailable, observeChildRuntime } from "./child-runtime-viability.js";
 import { restoreNativeErrorResponse } from "./native-error-response.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
-import { resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "./runtime-worker-url.js";
 import { readSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
 import { recordSqliteDatabaseIntegrity } from "./sqlite-database-admission.js";
 import {
@@ -254,6 +254,7 @@ export function assertSqliteIntegrityInWorker(
       const entry = resolveRuntimeProcessEntrypointUrl("sqliteIntegrity");
       assertChildRuntimeAvailable();
       const child = fork(entry, [], {
+        env: resolveRuntimeWorkerEnv(entry, process.env),
         execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
         serialization: "advanced",
         stdio: ["ignore", "ignore", "pipe", "ipc"],

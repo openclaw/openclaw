@@ -133,7 +133,6 @@ describe("cron isolated-agent sandbox placement admission", () => {
       return { ref: { provider: "openai", model: "gpt-test" } } as never;
     });
     setSession();
-    // Exercise the real fallback loop and real runCliAgent child-process launch.
     harness.runWithModelFallbackMock.mockImplementation((params) =>
       actualFallbackRunner.runWithModelFallback({
         ...params,
@@ -190,9 +189,7 @@ describe("cron isolated-agent sandbox placement admission", () => {
     },
   );
 
-  // The root row predates the parent's requirement; only the occurrence carries it.
   function useExistingUnstampedRoot() {
-    // A persisted root keeps its row: creation metadata applies only to new rows.
     replaceSessionEntrySync(
       { sessionKey: "agent:main:cron:test-job", storePath: path.join(tempDir, "sessions.json") },
       { sessionId, updatedAt: Date.now() },

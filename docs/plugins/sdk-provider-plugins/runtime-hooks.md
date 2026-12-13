@@ -269,6 +269,14 @@ prefix separately, and consume the marker before sending any payload.
 Use `stripSystemPromptCacheBoundary` when caching is disabled. By default,
 OpenClaw strips the marker before invoking a custom transport.
 
+Set `transportIgnoresBaseUrl: true` on a provider registration only when its
+`createStreamFn` transport never dials the configured `baseUrl` (native IPC,
+a local SDK, or another non-HTTP transport). The configured address may then
+be a placeholder, so cron endpoint preflight skips its reachability probe and
+any cached probe failure for that provider and leaves reachability to
+inference. HTTP-backed custom transports (for example ollama or LM Studio)
+must leave this unset so local endpoint checks keep running.
+
 Google-family transports can use `buildGoogleSimpleThinking` and
 `buildGoogleGenerationConfig` from the same runtime entrypoint. They share the
 Gemini/Vertex thinking policy, including the output-token reservation; pass the
@@ -331,7 +339,7 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `refreshOAuth`                    | Custom OAuth refresh                                                                        |
 | `buildAuthDoctorHint`             | Auth repair guidance                                                                        |
 | `matchesContextOverflowError`     | Provider-owned overflow detection                                                           |
-| `classifyFailoverReason`          | Provider-owned rate-limit/overload classification                                           |
+| `classifyFailoverReason`          | Provider-owned failure classification and bounded retry schedules                           |
 | `formatUserFacingError`           | Safe display text for a recognized provider error                                           |
 | `isCacheTtlEligible`              | Prompt cache TTL gating                                                                     |
 | `buildMissingAuthMessage`         | Custom missing-auth hint                                                                    |
@@ -351,6 +359,13 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `sanitizeReplayHistory`           | Deprecated third-party replay compatibility hook; migrate to `sanitizeReplayHistoryAsync`   |
 | `validateReplayTurns`             | Strict replay-turn validation before the embedded runner                                    |
 | `onModelSelected`                 | Post-selection callback (e.g. telemetry)                                                    |
+
+`classifyFailoverReason` can return a reason string or an object with `reason` and
+an optional `retryDelaysMs` array. Each array entry is the exact wait before the
+next same-model retry, in milliseconds. Its length caps the retries. Core owns
+the count and waits; providers must not add a second retry loop. The count is
+shared across transient failures until a model response succeeds. User retry
+limits, cancellation, and request deadlines can stop retries sooner.
 
 Replay sanitation and validation hooks receive writable message copies. In-place
 edits remain part of replay when a hook returns `null` or `undefined`; validation

@@ -156,7 +156,6 @@ for (const nativePaste of [false, true]) {
           OPENCLAW_TUI_PTY_SUBMIT_BURST_WINDOW_MS: nativePaste ? undefined : "1000",
           OPENCLAW_TUI_PTY_TYPE_CHUNK_SIZE: "1",
           OPENCLAW_TUI_PTY_TYPE_DELAY_MS: "2",
-          // Exercise macOS coalescing without Apple Terminal's modifier-state lookup.
           TERM_PROGRAM: nativePaste ? "iTerm.app" : undefined,
           NO_COLOR: undefined,
         },
@@ -185,7 +184,6 @@ for (const nativePaste of [false, true]) {
           await run.write("overlap during reset\r");
           await waitForLogEntry("submitBurstCaptured", ["value", "overlap during reset"]);
           await run.write(newerDraft);
-          // Admission must use the Enter-time transition snapshot, before the paste flush.
         }
         await writeFile(resetReleasePath, "released\n", "utf8");
         await run.waitForOutput("session main (Reset session after)");

@@ -74,7 +74,6 @@ describe("session entry replacement compare-and-swap", () => {
           entry.skillsSnapshot.prompt = "detached mutation";
         }
       }
-      // Two full candidate payloads, with room for their small metadata; enumeration must not hydrate them again.
       expect(reads.textBytes.entries).toBeLessThan(prompt.length * 3);
     } finally {
       reads.restore();

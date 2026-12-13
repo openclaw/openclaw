@@ -103,11 +103,6 @@ const SUPERVISED_GATEWAY_LOCK_RETRY_MS = 5000;
 
 type GatewayRunLogger = Pick<ReturnType<typeof createSubsystemLogger>, "info" | "warn">;
 
-/**
- * EX_CONFIG (78) from sysexits.h — used for configuration errors so systemd
- * (via RestartPreventExitStatus=78) stops restarting instead of entering a
- * restart storm that can render low-resource hosts unresponsive.
- */
 const EXIT_CONFIG_ERROR = 78;
 
 type GatewayRunShellEnvFallbackPlan =
@@ -172,7 +167,6 @@ async function readGatewayStartupConfigWithShellEnv(params: {
   const plan = await resolveGatewayRunShellEnvFallbackPlan(
     startupConfig.snapshot.valid ? startupConfig.cfg : {},
   );
-  // Startup uses one shell-env plan; edits during this read take effect on the next start.
   const lowerPrecedenceEnv = plan.enabled ? await loadGatewayRunShellEnvFallback(plan) : {};
   if (Object.keys(lowerPrecedenceEnv).length === 0) {
     return { ...startupConfig, lowerPrecedenceEnv };
@@ -228,7 +222,6 @@ async function runGatewayLoopWithSupervisedLockRecovery(params: {
 
   for (;;) {
     try {
-      // Acquisition and supervised recovery spend the same monotonic budget.
       await params.startLoop(startedAt + timeoutMs);
       return;
     } catch (err) {
@@ -286,8 +279,6 @@ async function maybeWriteGatewayStartupFailureBundle(
 }
 
 async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRuntimeHooks = {}) {
-  // Reparenting can hide the running service from the ancestor walk.
-  // Preserve its inherited PID before config env rebuilding overwrites it.
   const inheritedGatewayServicePid = parseStrictPositiveInteger(
     process.env[GATEWAY_SERVICE_RUNTIME_PID_ENV],
   );
@@ -296,8 +287,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   clearGatewayRunConfigEnvironment();
   const isDevProfile = normalizeOptionalLowercaseString(process.env.OPENCLAW_PROFILE) === "dev";
   const devMode = Boolean(opts.dev) || isDevProfile;
-  // Gateways inherit the launching shell, so suppress ambient channel credentials unless the
-  // operator explicitly allows them for this run.
   const ambientEnvTriggers = opts.ambientChannels || opts.devAmbientChannels ? "allow" : "suppress";
   if (opts.reset && !devMode) {
     refuseGatewayRunOption(defaultRuntime, "Use --reset with --dev.");
@@ -331,10 +320,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
 
   const startupTrace = createGatewayCliStartupTrace(gatewayLog);
 
-  // The heaviest part of gateway startup is loading the server module tree
-  // (channels, plugins, HTTP stack, etc.). Start it before the foreground TTY
-  // banner so the animation never extends readiness. If loading wins, the
-  // banner settles cleanly; otherwise its existing spinner owns the wait.
   const serverImportMeasurement = startupTrace.startMeasure(
     "cli.server-import",
     () => import("../../gateway/server.js"),
@@ -353,7 +338,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
             async () => rawServerImport,
           );
     } finally {
-      // Trace output follows banner or spinner cleanup on both success and error.
       await serverImportMeasurement.settled;
       serverImportMeasurement.emit();
     }
@@ -364,7 +348,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
 
   if (devMode) {
     if (opts.reset) {
-      // Recheck immediately before full reset; gateway module loading above can take seconds.
       const { recheckGatewayRunReset } = await import("./pre-bootstrap.js");
       if (!(await recheckGatewayRunReset({ opts, runtime: defaultRuntime }))) {
         return;
@@ -458,9 +441,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     defaultRuntime.exit(EXIT_CONFIG_ERROR);
     return;
   }
-  // Only capture the *explicit* bind value here.  The container-aware
-  // default is deferred until after Tailscale mode is known (see below)
-  // so that Tailscale's loopback constraint is respected.
   const bindExplicitRawStr = normalizeOptionalString(
     toOptionString(opts.bind) ?? cfg.gateway?.bind,
   );
@@ -479,11 +459,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       gatewayLog.info(
         `service-mode: cleared ${stale.length} stale gateway pid(s) before bind on port ${port}`,
       );
-      // A repeated stale-kill on a managed host can be the symptom of two
-      // supervisors (a user-scope + a system-scope systemd unit) evicting each
-      // other in a restart loop. Surface the dueling condition
-      // with concrete remediation instead of letting it look like routine
-      // cleanup. Gated on an actual eviction so clean starts pay no cost.
       if (process.platform === "linux") {
         const { findSystemdGatewayInstallation, formatDuelingScopesWarning } =
           await import("../../daemon/systemd.js");
@@ -542,7 +517,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
           gatewayLog.info(`force: waited ${waitedMs}ms for port ${port} to free`);
         }
       }
-      // After killing, verify the port is actually bindable (handles TIME_WAIT).
       const bindProbeHost =
         bindExplicitRaw === "loopback"
           ? "127.0.0.1"
@@ -723,8 +697,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     startedAtMs: number,
     previousOwner?: { pid: number; heartbeatAt?: number },
   ) => {
-    // run-loop calls beginBoot before every startGatewayServer invocation, so
-    // in-process restarts re-evaluate breaker state instead of reusing stale mode.
     boot = await beginGatewayBootLifecycle(process.env, startedAtMs, previousOwner);
     const { decision: crashLoopDecision } = boot;
     activeBootId = boot.id;
@@ -771,7 +743,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       resolveRestartPort: async () => {
         const next = await readGatewayStartupConfig(startupTrace, { lowerPrecedenceEnv });
         startupConfigSnapshotReadForNextStart = next.startupConfigSnapshotRead;
-        // Bootstrap exports the serving port; only launch-time env may override config.
         port = portOverride ?? resolveGatewayPort(next.cfg, launchPortEnv);
         return port;
       },
@@ -787,7 +758,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
         const startupConfigSnapshotReadForThisStart = startupConfigSnapshotReadForNextStart;
         startupConfigSnapshotReadForNextStart = undefined;
         try {
-          // Boot maintenance can retire earlier database handles. Bind capture to the serving owner.
           await hooks.startDebugProxyCapture?.();
           return await startGatewayServer(port, {
             bind,
@@ -851,7 +821,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
   }
 }
 
-/** Run foreground Gateway startup with one consent-gated invalid-config repair attempt. */
 export async function runGatewayCommand(opts: GatewayRunOpts, hooks: GatewayRunRuntimeHooks = {}) {
   try {
     await runGatewayCommandOnce(opts, hooks);

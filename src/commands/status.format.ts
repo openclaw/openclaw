@@ -13,7 +13,6 @@ import { formatRuntimeStatusWithDetails } from "../infra/runtime-status.ts";
 import type { SessionStatus } from "../status/types.js";
 import { formatTokenCount } from "../utils/token-format.js";
 
-/** Formats the actionable entries shown under status config diagnostic headings. */
 export const formatStatusConfigDiagnosticEntries = (
   diagnostics: NonNullable<BestEffortConfigSnapshot["configDiagnostics"]>,
 ): string[] => [
@@ -22,7 +21,6 @@ export const formatStatusConfigDiagnosticEntries = (
   `- Fix: ${formatCliCommand("openclaw doctor --fix")}`,
 ];
 
-/** Formats session token usage and prompt-cache hit rate for the sessions table. */
 export const formatTokensCompact = (
   sess: Pick<
     SessionStatus,
@@ -50,7 +48,6 @@ export const formatTokensCompact = (
   return result;
 };
 
-/** Formats prompt-cache details for verbose sessions table output. */
 export const formatPromptCacheCompact = (
   sess: Pick<SessionStatus, "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite">,
 ) => {
@@ -79,10 +76,6 @@ function resolvePromptCacheStats(
   const inputTokens = asNonNegativeFiniteNumber(sess.inputTokens);
   const promptTokensFromParts =
     inputTokens != null ? inputTokens + cacheRead + cacheWrite : undefined;
-  // Legacy entries can carry an undersized totalTokens value. Keep the cache
-  // denominator aligned with the prompt-side token fields when available, and
-  // never let the fallback denominator drop below the known cached prompt
-  // tokens.
   const total =
     promptTokensFromParts ??
     Math.max(asPositiveFiniteNumber(sess.totalTokens) ?? 0, cacheRead + cacheWrite);
@@ -93,7 +86,6 @@ function resolvePromptCacheStats(
   };
 }
 
-/** Formats daemon runtime status plus launchd/systemd details into one compact string. */
 export const formatDaemonRuntimeShort = (runtime?: GatewayServiceRuntime) => {
   if (!runtime) {
     return null;
@@ -103,7 +95,6 @@ export const formatDaemonRuntimeShort = (runtime?: GatewayServiceRuntime) => {
   const noisyLaunchctlDetail =
     runtime.missingUnit === true &&
     normalizeLowercaseStringOrEmpty(detail).includes("could not find service");
-  // launchctl reports missing units noisily; installed=false already carries that signal.
   if (detail && !noisyLaunchctlDetail) {
     details.push(detail);
   }

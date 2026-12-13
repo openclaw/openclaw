@@ -269,7 +269,6 @@ function forkSessionEntryInTransaction(
     mergeSessionEntry(freshBase, forkIdentityPatch),
     {
       previousEntry: freshBase,
-      // The child may have received an explicit sharing choice while preparation awaited.
       preserveVisibility,
     },
   );

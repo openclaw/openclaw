@@ -318,7 +318,7 @@ it("answers a queued channel message that Gateway restart replay could not resto
       expect(staged).toMatchObject({ state: "queued" });
 
       // Gateway restart: shutdown keeps the row queued and the old process's owner ends.
-      (await captureSessionQueuedInputsForRestart(target)).preserve();
+      (await captureSessionQueuedInputsForRestart(target, [target])).preserve();
       await cancel(queued);
       rotateAgentEventLifecycleGeneration();
       expect((await listSessionPendingInputs(target)).items).toMatchObject([

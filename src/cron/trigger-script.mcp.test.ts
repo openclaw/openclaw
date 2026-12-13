@@ -7,6 +7,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import * as agentTools from "../agents/agent-tools.async.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
@@ -15,7 +16,6 @@ beforeEach(bindSessionMcpRuntimeTestScheduler);
 afterEach(disposeAllSessionMcpRuntimes);
 afterEach(() => vi.restoreAllMocks());
 
-// Reports serving PIDs; optional socket + ignored SIGTERM/EOF expose forced retirement.
 const SOURCES_SERVER = `
 import fs from "node:fs";
 import net from "node:net";
@@ -42,16 +42,17 @@ function createMcpFixture(serverArgs: string[] = [], deny?: string[]) {
   const root = tempDirs.make("openclaw-cron-mcp-");
   const serverPath = path.join(root, "sources.mjs");
   const startLog = path.join(root, "starts.log");
+  const workspace = path.join(root, "workspace");
+  fs.mkdirSync(workspace);
   fs.writeFileSync(serverPath, SOURCES_SERVER);
   const command = (args: string[]) => ({ command: process.execPath, args });
   const config = {
-    agents: { defaults: { workspace: path.join(root, "workspace") } },
+    agents: { defaults: { workspace, skipBootstrap: true } },
     plugins: { enabled: false },
     tools: { deny },
     mcp: {
       servers: {
         sources: command([serverPath, startLog, ...serverArgs]),
-        // Safe server names may themselves contain the `__` separator.
         team__sources: command([serverPath, startLog]),
         broken: command(["-e", "process.exit(3)"]),
       },
@@ -96,7 +97,6 @@ it.each([
   });
   const state = "state" in result ? (result.state as { pid: number }) : undefined;
   expect(() => process.kill(state?.pid ?? 0, 0)).toThrow();
-  // A cold catalog is listed by a short-lived server; the call starts the session's own.
   expect(fixture.starts()).toBe(2);
   if (server === "sources") {
     await expect(
@@ -112,19 +112,23 @@ it.each([
   }
 });
 
-it.each([
+it.for([
   { caps: "a wildcard", toolsAllow: ["*"] },
   { caps: "no toolsAllow", toolsAllow: undefined },
-])("starts no MCP server for $caps", async ({ toolsAllow }) => {
+])("starts no MCP server for $caps", async ({ toolsAllow }, { signal }) => {
+  vi.spyOn(agentTools, "createOpenClawCodingToolsInternalAsync").mockResolvedValue([]);
   const fixture = createMcpFixture();
   await expect(
-    fixture.evaluate({ script: "return { fire: false, state: typeof MCP };", toolsAllow }),
+    fixture.evaluate({
+      script: "return { fire: false, state: typeof MCP };",
+      toolsAllow,
+      abortSignal: signal,
+    }),
   ).resolves.toEqual({ kind: "evaluated", fire: false, state: "undefined" });
   expect(fixture.starts()).toBe(0);
 });
 
 it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", async (outcome) => {
-  // Forced shutdown takes 3 s; a finished evaluation waits at most the 1 s cleanup grace.
   const dispose = mcpClientLifecycle.disposeMcpClient;
   vi.spyOn(mcpClientLifecycle, "disposeMcpClient").mockImplementation((session) =>
     dispose(session, 3_000),
@@ -141,7 +145,6 @@ it.each(["evaluated", "aborted"] as const)("returns %s before MCP retirement", a
     toolsAllow: ["sources__*"],
     abortSignal: controller.signal,
   });
-  // The server holds this socket until it is killed, so its close proves retirement.
   const socket = await connected.promise;
   const closed = once(socket, "close");
   if (outcome === "aborted") {

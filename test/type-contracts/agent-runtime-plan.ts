@@ -13,7 +13,7 @@ import type {
 } from "../../src/agents/runtime-plan/types.js";
 import type { PromptMode } from "../../src/agents/system-prompt.types.js";
 import type { ReplyPayload } from "../../src/auto-reply/reply-payload.js";
-import type { ThinkLevel } from "../../src/auto-reply/thinking.js";
+import type { ProviderThinkLevel } from "../../src/auto-reply/thinking.shared.js";
 
 type Equal<X, Y> = [X] extends [Y] ? ([Y] extends [X] ? true : false) : false;
 
@@ -36,7 +36,7 @@ type AgentRuntimeThinkLevel = NonNullable<BuildAgentRuntimePlanParams["thinkingL
 // AgentRuntimePlan structural type compatibility
 
 // keeps scalar unions and the failover projection aligned with their owners
-expectTypeOf<AgentRuntimeThinkLevel>().toEqualTypeOf<Exclude<ThinkLevel, "ultra">>();
+expectTypeOf<AgentRuntimeThinkLevel>().toEqualTypeOf<ProviderThinkLevel>();
 expectTypeOf<AgentRuntimeFailoverReason>().toEqualTypeOf<(typeof FAILOVER_REASONS)[number]>();
 expectTypeOf<AgentRuntimePromptMode>().toEqualTypeOf<PromptMode>();
 

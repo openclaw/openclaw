@@ -1,4 +1,3 @@
-/** Best-effort shared-state registry for adopted upstream sessions. */
 import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -77,7 +76,6 @@ export function deleteSessionUpstreamLink(
       return deleteSessionUpstreamLinkInDatabase(db, sessionKey, agentId, options.expected);
     }, options);
   } catch (error) {
-    // Exact creation compensation must report an unverified cleanup, not claim success.
     if (options.expected) {
       throw error;
     }
@@ -102,7 +100,6 @@ export async function upsertSessionUpstreamLinkAsync(
   return upsertSessionUpstreamLinkWithCurrentSource(input, options);
 }
 
-/** Internal initializer adapter; source authority is never part of the public SDK arguments. */
 export async function upsertSessionUpstreamLinkWithCurrentSource(
   input: SessionUpstreamLinkInput,
   options: NonNullable<Parameters<typeof upsertSessionUpstreamLinkAsync>[1]>,
@@ -197,9 +194,6 @@ export async function listWatchedSessionUpstreamLinks(
       type: "sessionUpstream.listWatched",
       input: undefined,
     });
-    // Fail closed on the single-agent-per-key invariant: the key-only cursor lookup
-    // cannot disambiguate multiple agents sharing the exact same adopted key.
-    // Drop every link for that key rather than probe an arbitrary agent's upstream.
     const keyCounts = new Map<string, number>();
     for (const link of links) {
       keyCounts.set(link.sessionKey, (keyCounts.get(link.sessionKey) ?? 0) + 1);

@@ -29,7 +29,7 @@ import {
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "./agent-runtime-approval-authority.js";
-import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { createReadService } from "./server-methods/cron-read.test-support.js";
@@ -61,7 +61,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("keeps cached standalone plugin tools fenced by their original live grant", async () => {
+it("keeps standalone plugin tools fenced by their original live grant", async () => {
   const root = tempDirs.make("openclaw-plugin-grant-");
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   const cfg: OpenClawConfig = { tools: { allow: ["probe"] }, plugins: { enabled: false } };
@@ -80,17 +80,12 @@ it("keeps cached standalone plugin tools fenced by their original live grant", a
       ];
     },
   );
-  const cache = new McpLoopbackToolCache();
-  const input = {
+  const { tools } = await resolveMcpLoopbackScopedTools({
     cfg,
     context: { sessionKey: SESSION, senderIsOwner: true, toolsAllow: ["probe"] },
-    grantToken: "fixture-grant",
     isGrantCurrent: () => current,
-  };
-  const first = await cache.resolve(input);
-  const second = await cache.resolve(input);
-  const tool = findTool(second.tools, "probe");
-  expect(second).toBe(first);
+  });
+  const tool = findTool(tools, "probe");
   await tool.execute("allowed", {});
   expect(effect).toHaveBeenCalledOnce();
   current = false;
@@ -222,7 +217,7 @@ it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as cons
           gatewayContextResolver: () => context,
         },
         async () => {
-          const scoped = await new McpLoopbackToolCache().resolve({
+          const scoped = await resolveMcpLoopbackScopedTools({
             cfg,
             context: {
               sessionKey: SESSION,
