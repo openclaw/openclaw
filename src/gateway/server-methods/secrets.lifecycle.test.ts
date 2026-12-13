@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_IDS,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import type { SecretsStoreListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import * as questionDispatch from "../../agents/harness/gateway-question-dispatch.js";
@@ -16,6 +20,7 @@ import * as testState from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import { QuestionManager } from "../question-manager.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { makeGatewayClient } from "../server-request-context.test-support.js";
 import { createQuestionHandlers } from "./question.js";
 import { createSecretsHandlers, createSecretStoreWriteService } from "./secrets.js";
 import type { GatewayClient, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
@@ -130,7 +135,13 @@ describe("secret store mutation lifecycle", () => {
           allowedHosts: ["old.example.test"],
           updatedBy: "test",
         });
-        const [listed, inventory] = await invoke("secrets.store.list", { includeOwnerId: true });
+        const client = makeGatewayClient({
+          connId: "secrets-editor",
+          clientId: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          scopes: ["operator.admin"],
+          caps: [GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER],
+        });
+        const [listed, inventory] = await invoke("secrets.store.list", {}, client);
         expect(listed).toBe(true);
         expect(inventory).toMatchObject({ ownerId });
         const { entries } = inventory as SecretsStoreListResult;

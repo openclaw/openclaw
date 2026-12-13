@@ -58,9 +58,7 @@ async function refreshSnapshot(
 ): Promise<boolean> {
   const result = await client.request<SecretsStoreListResult>(
     "secrets.store.list",
-    {
-      includeOwnerId: true,
-    },
+    {},
     requestDeadline,
   );
   if (state.client !== client || !state.connected) {

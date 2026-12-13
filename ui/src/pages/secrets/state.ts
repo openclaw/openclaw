@@ -108,19 +108,18 @@ export class SecretsPageState {
     this.notice = null;
   }
 
-  canCall(method: "secrets.store.list" | "secrets.store.set" | "secrets.store.delete") {
+  canCall(
+    method:
+      | "secrets.store.list"
+      | "secrets.store.set"
+      | "secrets.store.delete"
+      | "secrets.store.allowedHosts",
+  ) {
     return canCallGatewayMethod(this.context.gateway.snapshot, method, "operator.admin");
   }
 
   canEditAllowedHosts() {
-    // The Control UI and Gateway ship together; surface a missing RPC rather
-    // than falling back to a write that needs the secret value.
-    return canCallGatewayMethod(
-      this.context.gateway.snapshot,
-      "secrets.store.allowedHosts",
-      "operator.admin",
-      { requireAdvertisement: false },
-    );
+    return this.hostsInventoryReady && this.canCall("secrets.store.allowedHosts");
   }
 
   get hostsInventoryReady() {
@@ -202,12 +201,7 @@ export class SecretsPageState {
 
   openAllowedHosts(entry: ProtectedEntry) {
     const expectedOwnerId = this.store.ownerId;
-    if (
-      !expectedOwnerId ||
-      !this.hostsInventoryReady ||
-      !this.canEditAllowedHosts() ||
-      this.store.busy
-    ) {
+    if (!expectedOwnerId || !this.canEditAllowedHosts() || this.store.busy) {
       return;
     }
     this.notice = null;

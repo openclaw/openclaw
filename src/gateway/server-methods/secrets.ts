@@ -3,6 +3,10 @@ import {
   normalizeTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   type ValidationError,
   validateSecretsResolveParams,
@@ -366,7 +370,10 @@ export function createSecretsHandlers(params: {
           const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
             toProtocolStoreEntry,
           );
-          const ownerId = options.params.includeOwnerId
+          const ownerId = hasGatewayClientCap(
+            options.client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER,
+          )
             ? params.getSecretsStoreOwnerId?.()
             : undefined;
           const result = { entries, ...(ownerId ? { ownerId } : {}) };

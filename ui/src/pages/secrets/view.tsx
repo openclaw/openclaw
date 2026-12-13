@@ -121,15 +121,7 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
           ...(props.view.state.canCall("secrets.store.set")
             ? [{ id: "edit", label: t("secretsStore.edit") }]
             : []),
-          ...(hostsAction()
-            ? [
-                {
-                  id: "hosts",
-                  label: t("secretsStore.editAllowedHosts"),
-                  disabled: !props.view.state.hostsInventoryReady,
-                },
-              ]
-            : []),
+          ...(hostsAction() ? [{ id: "hosts", label: t("secretsStore.editAllowedHosts") }] : []),
           ...(props.view.state.canCall("secrets.store.delete")
             ? [{ id: "delete", label: t("common.delete"), variant: "danger" as const }]
             : []),
@@ -544,21 +536,6 @@ export function SecretsStore(props: SecretsStoreViewProps) {
                 {t("common.retry")}
               </button>
             </Show>
-          </InlineAlert>
-        </Show>
-        <Show
-          when={
-            !props.busy &&
-            !props.state.store.error &&
-            props.state.store.loaded &&
-            !props.state.store.loading &&
-            !props.state.store.ownerId &&
-            props.state.canEditAllowedHosts() &&
-            props.state.store.entries.some((entry) => entry.kind === "secret")
-          }
-        >
-          <InlineAlert tone="danger" class="secrets-store__message" role="alert">
-            <AllowedHostsReadRecovery state={props.state} />
           </InlineAlert>
         </Show>
         <Show when={props.state.notice}>

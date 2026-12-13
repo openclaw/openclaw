@@ -37,7 +37,11 @@ function mountPage(request: ReturnType<typeof createGatewayRequestMock>) {
   const snapshot = createApplicationGatewaySnapshot({
     client: createTestGatewayClient(request),
     phase: "connected",
-    hello: gatewayHelloForMethods(["secrets.store.list", "secrets.store.set"]),
+    hello: gatewayHelloForMethods([
+      "secrets.store.list",
+      "secrets.store.set",
+      "secrets.store.allowedHosts",
+    ]),
   });
   const source = createApplicationGateway(snapshot);
   let pathname = "/settings/secrets";
@@ -286,19 +290,31 @@ it.each(["entry", "owner"])("does not silently overwrite a stale %s snapshot", a
   ui.page.unmount();
 });
 
-it("requires owner inventory and recovers a failed host edit without sending a second write until Save", async () => {
+it("keeps the inventory usable on a Gateway without owner metadata", async () => {
+  const request = createGatewayRequestMock(async () => ({ entries: [protectedEntry] }));
+  const ui = hostsEditor(request);
+  await ui.waitText(protectedEntry.name);
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "secrets.store.list",
+    {},
+    { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+  );
+  await ui.openMenu(protectedEntry.name);
+  expect(ui.query('.oc-menu-item[data-value="edit"]')).not.toBeNull();
+  expect(ui.query('.oc-menu-item[data-value="hosts"]')).toBeNull();
+  expect(ui.query('[role="alert"]')).toBeNull();
+  ui.page.unmount();
+});
+
+it("recovers a failed host edit without sending a second write until Save", async () => {
   let listCalls = 0;
   let saveCalls = 0;
   const request = createGatewayRequestMock(async (method) => {
     if (method === "secrets.store.list") {
-      switch (++listCalls) {
-        case 1:
-          return { entries: [protectedEntry] };
-        case 3:
-          throw new Error("Failed to refresh");
-        default:
-          return { ownerId: "current-owner", entries: [protectedEntry] };
+      if (++listCalls === 2) {
+        throw new Error("Failed to refresh");
       }
+      return { ownerId: "current-owner", entries: [protectedEntry] };
     }
     if (method === "secrets.store.allowedHosts") {
       if (++saveCalls === 1) {
@@ -310,11 +326,6 @@ it("requires owner inventory and recovers a failed host edit without sending a s
   });
   const ui = hostsEditor(request);
   await ui.waitText(protectedEntry.name);
-  await ui.openMenu(protectedEntry.name);
-  expect(ui.query('.oc-menu-item[data-value="hosts"]').getAttribute("aria-disabled")).toBe("true");
-  expect(ui.dialog()).toBeNull();
-  ui.button("Reload secrets list").click();
-  await waitForSolid(() => expect(ui.button("Reload secrets list")).toBeUndefined());
   await ui.open();
   ui.enter("new.example.test, api.example.test\nnew.example.test");
   ui.submit().click();
@@ -328,7 +339,7 @@ it("requires owner inventory and recovers a failed host edit without sending a s
   await ui.waitText("Saved allowed hosts for PARTNER_TOKEN.");
   expect(request).toHaveBeenLastCalledWith(
     "secrets.store.list",
-    { includeOwnerId: true },
+    {},
     { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
   );
   expect(request.mock.calls.filter(([method]) => method === "secrets.store.allowedHosts")).toEqual(
