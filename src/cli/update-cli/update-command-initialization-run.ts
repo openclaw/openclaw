@@ -50,7 +50,7 @@ import { assertUpdatePackageActivationAdmission } from "./update-command-package
 import { withUpdatePreviewSignals } from "./update-command-preview-signals.js";
 import { UnreportedUpdateAdmissionOutcome, type RefuseUpdate } from "./update-command-result.js";
 import { recordUpdateCommandTarget, type prepareUpdateCommand } from "./update-command-run.js";
-import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
+import { preflightUpdateCommandSchemas, renderUpdateDryRun } from "./update-command-schema.js";
 import {
   resolveServiceRefreshEnv,
   resolveUpdateTargetEnv,
@@ -331,7 +331,7 @@ export async function initializeAndRunUpdate(
               const target = initialization.target;
               if (opts.dryRun) {
                 return await withUpdatePreviewSignals(opts, () =>
-                  previewUpdateCommand({
+                  renderUpdateDryRun({
                     target,
                     prepared,
                     opts,

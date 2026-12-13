@@ -38,17 +38,12 @@ import type { StagedPackageInstallUpdate } from "./update-command-package.js";
 import { UpdateCommandPendingRecoveryFailure } from "./update-command-result.js";
 import {
   createUpdateRunProgress,
-  ExternalSupervisorPreview,
   prepareUpdateCommand,
   prepareMutableUpdateRuntime,
   resolveUpdateCommandAdmissionEnv,
   resolveUpdateCommandAdmissionRoot,
 } from "./update-command-run.js";
-import {
-  preflightUpdateCommandSchemas,
-  previewExternalSupervisorUpdateCommand,
-  previewUpdateCommand,
-} from "./update-command-schema.js";
+import { preflightUpdateCommandSchemas, renderUpdateDryRun } from "./update-command-schema.js";
 import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-command-service-env.js";
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
@@ -87,18 +82,9 @@ async function updateCommandWithRuntime(
   const recoveryState: UpdateCommandRecoveryState = {
     triageTarget: { env: resolveServiceRefreshEnv(process.env, invocationCwd) },
   };
-  let prepared: PreparedUpdate;
-  try {
-    prepared = await withUpdateAdmissionReporting(inputOpts, () =>
-      withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
-    );
-  } catch (error) {
-    if (error instanceof ExternalSupervisorPreview) {
-      await previewExternalSupervisorUpdateCommand(error.preview, inputOpts);
-      return;
-    }
-    throw error;
-  }
+  const prepared = await withUpdateAdmissionReporting(inputOpts, () =>
+    withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
+  );
   if (prepared.postCoreUpdateResume) {
     return await withUpdateAdmissionReporting(inputOpts, () =>
       withUpdateDatabaseEngine(recoveryState.triageTarget.env, () =>
@@ -127,6 +113,9 @@ async function updateCommandWithRuntime(
           prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" ||
           undefined,
       });
+      if (prepared.externallySupervised) {
+        return await renderUpdateDryRun({ prepared, opts: inputOpts, env });
+      }
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
@@ -320,7 +309,7 @@ async function updateCommandInternal(
 
     if (opts.dryRun) {
       finishUpdateRun(run.runId, { status: "skipped", reason: "dry-run" }, run);
-      return await previewUpdateCommand({
+      return await renderUpdateDryRun({
         target,
         prepared,
         opts,

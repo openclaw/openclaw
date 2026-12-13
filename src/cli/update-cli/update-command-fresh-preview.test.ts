@@ -97,17 +97,10 @@ describe("update command admission with fresh state", () => {
     actions: [],
   };
   const runExternalDryRun = async (opts: { tag?: string } = {}) => {
-    const mockedPrepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
     vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
-    const rootSpy = vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
     vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
-    try {
-      await updateCommand({ ...opts, dryRun: true, json: true, restart: false });
-    } finally {
-      rootSpy.mockRestore();
-      vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "");
-      vi.spyOn(commandRun, "prepareUpdateCommand").mockImplementation(mockedPrepare);
-    }
+    await updateCommand({ ...opts, dryRun: true, json: true, restart: false });
   };
   it("reports installed version and external-supervisor handoff without switching to Git", async () => {
     writeStoredChannel("dev");
@@ -119,6 +112,16 @@ describe("update command admission with fresh state", () => {
       targetVersionReason: expect.stringContaining("OPENCLAW_SUPERVISOR_MODE=external"),
       notes: expect.arrayContaining([expect.stringContaining("external supervisor's update")]),
     });
+    expectFreshStatePreserved(fixture);
+  });
+
+  it("skips npm probes for an external preview with malformed config", async () => {
+    fs.writeFileSync(writeConfig({}), "{");
+    const cache = path.join(process.env.HOME!, "npm-cache");
+    vi.stubEnv("npm_config_cache", cache);
+    await runExternalDryRun();
+    expect(fs.existsSync(cache)).toBe(false);
+    expectJson({ ...externalPreview, mode: "unknown", currentVersion: "2026.9.3" });
     expectFreshStatePreserved(fixture);
   });
 
@@ -179,9 +182,6 @@ describe("update command admission with fresh state", () => {
     expect(fs.readlinkSync(slot)).toBe(selected);
     expect(fs.readFileSync(manifest)).toEqual(bytes);
     expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
-    await runExternalDryRun({ tag: "2026.9.2" });
-    expectJson({ ...externalPreview, mode: "npm", currentVersion: "2026.9.3" });
-    expectFreshStatePreserved(fixture);
     writeFreshJson(manifest, { name: "openclaw", version: "2026.9.2" });
     await updateCommand({ dryRun: true, json: true });
     expectJson({
@@ -196,5 +196,9 @@ describe("update command admission with fresh state", () => {
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
     expectJson({ status: "skipped", mode: "unknown" });
+    await markForwarding(frontend, launcher, prefix);
+    await runExternalDryRun({ tag: "2026.9.1" });
+    expectJson({ ...externalPreview, mode: "npm", currentVersion: "2026.9.2" });
+    expectFreshStatePreserved(fixture);
   });
 });

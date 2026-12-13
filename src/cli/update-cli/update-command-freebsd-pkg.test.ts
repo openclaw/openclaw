@@ -188,10 +188,12 @@ describe("FreeBSD pkg update admission", () => {
   it.each([
     { name: "ordinary update", opts: {} },
     { name: "dry run", opts: { dryRun: true } },
+    { name: "external dry run", opts: { dryRun: true }, supervisor: "external" },
   ])(
     "refuses the invoking pkg root before service planning or state writes: $name",
-    async ({ opts }) => {
+    async ({ opts, supervisor }) => {
       await withPackageRoots(async (base, root) => {
+        process.env.OPENCLAW_SUPERVISOR_MODE = supervisor ?? "";
         vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
         const readCommand = vi.fn();
         vi.spyOn(service, "resolveGatewayService").mockReturnValue(

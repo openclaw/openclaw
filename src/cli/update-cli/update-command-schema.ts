@@ -60,8 +60,9 @@ import {
   type UpdateCommandOptions,
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import { readUpdateDatabaseEngineConfig } from "./update-command-database-engine.js";
 import type { RefuseUpdate } from "./update-command-result.js";
-import type { ExternalSupervisorPreview, prepareUpdateCommand } from "./update-command-run.js";
+import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
 import type {
   ManagedServiceRootRedirect,
@@ -76,46 +77,25 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
-type UpdateDryRunPreview = {
-  runId?: string;
-  run?: ReturnType<typeof getUpdateRun>;
-  dryRun: true;
-  root: string;
-  installKind: ExternalSupervisorPreview["preview"]["installKind"];
-  mode: Parameters<typeof printResult>[0]["mode"];
-  updateInstallKind: ExternalSupervisorPreview["preview"]["installKind"];
-  switchToGit: boolean;
-  switchToPackage: boolean;
-  restart: boolean;
-  requestedChannel: UpdateChannel | null;
-  storedChannel: UpdateChannel | null;
-  effectiveChannel: UpdateChannel | null;
-  tag: string | null;
-  currentVersion: string | null | undefined;
-  targetVersion: string | null | undefined;
-  targetVersionReason?: string;
-  downgradeRisk: boolean | null;
-  actions: string[];
-  notes: string[];
-  failures?: readonly UpdateDryRunFailure[];
-};
-
-export async function previewExternalSupervisorUpdateCommand(
-  prepared: ExternalSupervisorPreview["preview"],
-  opts: UpdateCommandOptions,
-): Promise<void> {
+async function externalSupervisorPreview(
+  prepared: Awaited<ReturnType<typeof prepareUpdateCommand>>,
+  env: NodeJS.ProcessEnv,
+) {
   const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
-  const runCommand = runCommandWithTimeout;
-  const stepTimeout = timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
-  const frontend =
-    installKind === "package"
-      ? await resolveServingNpmFrontend(root, stepTimeout, runCommand)
-      : undefined;
-  const [currentVersion, { mode }] = await Promise.all([
-    readPackageVersion(root),
-    resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs, runCommand }),
-  ]);
-  const preview: UpdateDryRunPreview = {
+  let mode: Parameters<typeof printResult>[0]["mode"] = installKind === "git" ? "git" : "unknown";
+  if (installKind === "package") {
+    const { readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(env);
+    if (!readFailed && !sourceInvalid) {
+      const frontend = await resolveServingNpmFrontend(
+        root,
+        timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+        runCommandWithTimeout,
+      );
+      mode = (await resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs }))
+        .mode;
+    }
+  }
+  const preview = {
     dryRun: true,
     root,
     installKind,
@@ -128,7 +108,7 @@ export async function previewExternalSupervisorUpdateCommand(
     storedChannel: null,
     effectiveChannel: null,
     tag: null,
-    currentVersion,
+    currentVersion: await readPackageVersion(root),
     targetVersion: null,
     targetVersionReason:
       "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.",
@@ -136,13 +116,14 @@ export async function previewExternalSupervisorUpdateCommand(
     actions: [],
     notes: [
       formatExternalSupervisorUpdateRequired(),
+      ...(prepared.packageActivationNotes ?? []),
       ...(nodeSecurityWarning ? [`SECURITY WARNING: ${nodeSecurityWarning}`] : []),
     ],
   };
-  await renderUpdateDryRun(preview, opts, false, true, { readHistory: false });
+  return { preview, releaseTag: undefined, canReadHistory: false };
 }
 
-export async function previewUpdateCommand(params: {
+async function plannedUpdatePreview(params: {
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
   prepared: Pick<
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
@@ -159,7 +140,7 @@ export async function previewUpdateCommand(params: {
   updateStepTimeoutMs: number;
   preflight?: NonNullable<Awaited<ReturnType<typeof preflightUpdateCommandSchemas>>>;
   malformedConfig?: ConfigFileSnapshot;
-}): Promise<void> {
+}) {
   const { target, prepared, opts } = params;
   const preflight =
     params.preflight ??
@@ -174,9 +155,6 @@ export async function previewUpdateCommand(params: {
       expectedForeground:
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
-  let preview: UpdateDryRunPreview | undefined;
-  let run: ReturnType<typeof getUpdateRun>;
-  let canReadHistory = false;
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
     if (prepared.nodeSecurityWarning) {
@@ -284,8 +262,8 @@ export async function previewUpdateCommand(params: {
       );
     }
 
-    canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
-    run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
+    const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
+    const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const serving = preflight.releaseTag
       ? await readGitPinInstallation(target.root, opts.run?.env)
       : null;
@@ -302,7 +280,7 @@ export async function previewUpdateCommand(params: {
         : canResolveRegistryVersionForPackageTarget(target.packageInstallSpec ?? target.tag)
           ? "The package target version could not be resolved."
           : "The package artifact is not staged during a dry-run.";
-    preview = {
+    const preview = {
       runId: params.runId,
       run,
       dryRun: true,
@@ -327,21 +305,28 @@ export async function previewUpdateCommand(params: {
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };
+    return { preview, releaseTag: preflight.releaseTag, canReadHistory };
   }
-  await renderUpdateDryRun(preview, opts, true, Boolean(preflight?.releaseTag), {
-    record: run,
-    ...(!canReadHistory ? { readHistory: false } : {}),
-  });
+  return undefined;
 }
 
-async function renderUpdateDryRun(
-  preview: UpdateDryRunPreview | undefined,
-  opts: UpdateCommandOptions,
-  planned: boolean,
-  showUnknownCurrentVersion: boolean,
-  history?: Parameters<typeof printResult>[2],
+export async function renderUpdateDryRun(
+  params:
+    | Parameters<typeof plannedUpdatePreview>[0]
+    | {
+        prepared: Awaited<ReturnType<typeof prepareUpdateCommand>>;
+        env: NodeJS.ProcessEnv;
+        opts: UpdateCommandOptions;
+      },
 ): Promise<void> {
-  if (preview) {
+  const { opts } = params;
+  const result =
+    "target" in params
+      ? await plannedUpdatePreview(params)
+      : await externalSupervisorPreview(params.prepared, params.env);
+  if (result) {
+    const { preview } = result;
+    const planned = "runId" in preview;
     if (opts.json) {
       defaultRuntime.writeJson(preview);
     } else {
@@ -357,7 +342,7 @@ async function renderUpdateDryRun(
       if (preview.tag !== null) {
         defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
       }
-      if (showUnknownCurrentVersion && !preview.currentVersion) {
+      if ((!planned || result.releaseTag) && !preview.currentVersion) {
         defaultRuntime.log("  Current version: unknown");
       } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
@@ -373,7 +358,7 @@ async function renderUpdateDryRun(
             "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
           ),
         );
-      } else if (planned && preview.downgradeRisk) {
+      } else if (preview.downgradeRisk) {
         defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
       }
 
@@ -394,7 +379,7 @@ async function renderUpdateDryRun(
       }
       await printResult(
         {
-          ...(preview.runId !== undefined ? { runId: preview.runId } : {}),
+          runId: planned ? preview.runId : undefined,
           status: "skipped",
           mode: preview.mode,
           reason: "dry-run",
@@ -402,7 +387,10 @@ async function renderUpdateDryRun(
           durationMs: 0,
         },
         opts,
-        history,
+        {
+          record: planned ? preview.run : undefined,
+          ...(!result.canReadHistory ? { readHistory: false } : {}),
+        },
       );
     }
   }

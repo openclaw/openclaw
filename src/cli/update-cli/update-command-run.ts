@@ -19,7 +19,6 @@ import {
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { settlePendingPackageActivation } from "../../infra/package-update-activation.js";
-import type { UpdateChannel } from "../../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import {
   readControlPlaneUpdateSentinelMeta,
@@ -28,7 +27,6 @@ import {
 import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
-import type { UpdateInstallKind } from "../../infra/update-install-kind.js";
 import {
   resolveUpdateInstallRoot,
   updateInstallRootsMatch,
@@ -488,20 +486,6 @@ export function completeUpdateCommandRun(
   return { ...result, runId: run.runId };
 }
 
-export class ExternalSupervisorPreview extends Error {
-  constructor(
-    readonly preview: {
-      discoveredRoot: string;
-      installKind: UpdateInstallKind;
-      requestedChannel: UpdateChannel | null;
-      timeoutMs: number | undefined;
-      nodeSecurityWarning?: string;
-    },
-  ) {
-    super("external-supervisor-preview");
-  }
-}
-
 export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const runtimeFailure = process.versions.bun
     ? null
@@ -562,16 +546,8 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   if (opts.sha !== undefined && installKind !== "git") {
     throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
   }
-  if (!postCoreUpdateResume && isGatewayExternallySupervised()) {
-    if (opts.dryRun === true) {
-      throw new ExternalSupervisorPreview({
-        discoveredRoot,
-        installKind,
-        requestedChannel,
-        timeoutMs,
-        ...(nodeSecurityWarning ? { nodeSecurityWarning } : {}),
-      });
-    }
+  const externallySupervised = !postCoreUpdateResume && isGatewayExternallySupervised();
+  if (externallySupervised && opts.dryRun !== true) {
     throw new Error(formatExternalSupervisorUpdateRequired());
   }
   if (opts.sourceUpdate && installKind !== "git") {
@@ -680,6 +656,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   return {
     startedAt,
     postCoreUpdateResume,
+    ...(externallySupervised ? { externallySupervised } : {}),
     ...(nodeSecurityWarning ? { nodeSecurityWarning } : {}),
     postCoreUpdateChannel,
     timeoutMs,

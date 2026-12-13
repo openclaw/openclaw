@@ -1229,6 +1229,11 @@ the additive `targetVersionReason` field explains why. Resolved targets omit thi
 field. The text preview also shows the installed version and explains unresolved
 targets.
 
+With `OPENCLAW_SUPERVISOR_MODE=external`, `--dry-run` reports the installed
+version and directs you to the supervisor's update workflow. It does not select
+a target, propose an install switch, or plan a restart. Package ownership and
+pending recovery can still block the preview.
+
 `--yes` also skips the optional shell-completion setup prompt. Existing
 completion profiles and caches are still repaired when needed; installing
 completion in a new shell profile remains an interactive choice.

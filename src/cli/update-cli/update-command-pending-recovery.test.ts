@@ -216,6 +216,12 @@ describe.skipIf(process.platform === "win32")("pending package activation admiss
     { name: "managed service in another prefix", serviceDrift: true, existingRun: true },
     { name: "caller with another profile", profile: "other", existingRun: true },
     {
+      name: "external preview",
+      external: true,
+      readablePreview: true,
+      pendingBeforeDiscovery: true,
+    },
+    {
       name: "malformed preview after service discovery",
       serviceDrift: true,
       malformedPreview: true,
@@ -239,6 +245,9 @@ describe.skipIf(process.platform === "win32")("pending package activation admiss
     },
   ])("refuses $name before writable preparation or run admission", async (params) => {
     const f = pendingPackageInvocation(params);
+    if (params.external) {
+      vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
+    }
     const dryRun = params.malformedPreview || params.readablePreview;
     const engineSelection = vi.spyOn(databaseEngine, "resolveDatabaseEngineSelection");
     try {
