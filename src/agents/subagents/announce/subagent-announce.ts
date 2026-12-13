@@ -1,4 +1,3 @@
-import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -110,7 +109,7 @@ async function runSubagentAnnounceFlowBound(
   let shouldDeleteChildSession = params.cleanup === "delete";
   let continuationCoordinated = false;
   let bracketElectionUnresolved = false;
-  let suppressPostCompletionAnnounce = false;
+  let suppressPostCompletionAnnounce = params.suppressRequesterPost === true;
   const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -226,10 +225,10 @@ async function runSubagentAnnounceFlowBound(
               targetRequesterAgentId,
             ))
           ) {
-            const replyHasDelegateBracket =
-              typeof reply === "string" &&
-              stripContinuationSignal(reply).signal?.kind === "delegate";
-            if (params.hasPendingContinuationElection || replyHasDelegateBracket) {
+            if (
+              params.hasPendingContinuationElection ||
+              getRuntimeConfig().agents?.defaults?.continuation?.enabled === true
+            ) {
               suppressPostCompletionAnnounce = true;
             } else {
               return "delivered";
@@ -355,7 +354,14 @@ async function runSubagentAnnounceFlowBound(
       });
       if (woke) {
         shouldDeleteChildSession = false;
-        return params.hasPendingContinuationElection ? "election_unresolved" : "delivered";
+        if (
+          params.hasPendingContinuationElection ||
+          getRuntimeConfig().agents?.defaults?.continuation?.enabled === true
+        ) {
+          suppressPostCompletionAnnounce = true;
+        } else {
+          return "delivered";
+        }
       }
     }
 
@@ -766,7 +772,12 @@ async function prepareChildAnnounceReply(
     fallbackReply && !isSilentReplyText(fallbackReply) ? fallbackReply : undefined;
 
   const childRun = subagentRuns.get(params.childRunId);
-  if (childRun?.childSessionKey === params.childSessionKey && completionDeliveryAllowed()) {
+  if (
+    childRun?.childSessionKey === params.childSessionKey &&
+    (completionDeliveryAllowed() ||
+      params.hasPendingContinuationElection ||
+      params.suppressRequesterPost)
+  ) {
     ownResult = await readSubagentRunAnnounceResult(childRun);
     reply = ownResult.text;
   }

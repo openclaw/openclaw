@@ -23,6 +23,7 @@ import {
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { getRuntimeConfigSnapshot } from "../config/config.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
@@ -203,6 +204,27 @@ export async function prepareRestartCompletionCustody(
   };
 }
 
+export function selectPendingRequesterCompletionRuns(
+  sessionKey: string,
+  agentId: string,
+  continuationEnabled = false,
+): SubagentRunRecord[] {
+  return [...getSubagentRunsForRequesterSession(sessionKey)].filter(
+    (child) =>
+      child.requesterAgentId === agentId &&
+      subagentRuns.isCompletionAuthorityRetired(child) &&
+      ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
+        child.continuationElectionPending === true ||
+        (continuationEnabled &&
+          typeof child.execution.endedAt === "number" &&
+          child.cleanupCompletedAt === undefined) ||
+        child.requesterSettleWake !== undefined ||
+        child.delivery?.status === "pending" ||
+        child.delivery?.status === "in_progress" ||
+        child.delivery?.status === "failed"),
+  );
+}
+
 /** Recover the obligation under a fresh exact requester admission, never its stored bearer. */
 async function recoverRequesterCompletionCustody(params: {
   context: GatewayRequestContext;
@@ -218,17 +240,9 @@ async function recoverRequesterCompletionCustody(params: {
   if (entry.archivedAt !== undefined) {
     return { recovered: [], settledWithoutNotice: 0 };
   }
-  const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(
-    (child) =>
-      child.requesterAgentId === agentId &&
-      subagentRuns.isCompletionAuthorityRetired(child) &&
-      ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
-        child.continuationElectionPending === true ||
-        child.requesterSettleWake !== undefined ||
-        child.delivery?.status === "pending" ||
-        child.delivery?.status === "in_progress" ||
-        child.delivery?.status === "failed"),
-  );
+  const continuationEnabled =
+    getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true;
+  const pending = selectPendingRequesterCompletionRuns(sessionKey, agentId, continuationEnabled);
   if (!pending.length) {
     return { recovered: [], settledWithoutNotice: 0 };
   }

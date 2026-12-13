@@ -51,6 +51,8 @@ export type SubagentAnnounceFlowParams = Omit<
   onContinuationElectionUnresolved?: () => void | Promise<void>;
   /** Invoked solely when coordinateSubagentContinuation resolves the election. */
   onContinuationElectionResolved?: () => void;
+  /** Suppress requester delivery after coordination (e.g. already-delivered run verifying bracket custody). */
+  suppressRequesterPost?: boolean;
   traceparent?: string;
   onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
   resolveGatewayContext?: GatewayContextResolver;

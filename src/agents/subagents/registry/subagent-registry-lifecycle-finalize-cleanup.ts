@@ -1,4 +1,3 @@
-import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -78,13 +77,14 @@ export function hasUnresolvedContinuationElection(
   return entry.continuationElectionPending === true;
 }
 
-export function needsContinuationElectionCheck(entry: SubagentRunRecord): boolean {
-  if (entry.continuationElectionPending === true) {
-    return true;
-  }
-  const terminal = entry.completion?.terminalReply ?? entry.delivery?.payload?.terminalReply;
-  const text = terminal?.disposition === "visible" ? terminal.text : entry.completion?.resultText;
-  return typeof text === "string" && stripContinuationSignal(text).signal?.kind === "delegate";
+export function needsContinuationElectionCheck(
+  entry: Pick<SubagentRunRecord, "continuationElectionPending" | "cleanupCompletedAt">,
+  continuationEnabled = false,
+): boolean {
+  return (
+    entry.continuationElectionPending === true ||
+    (continuationEnabled && entry.cleanupCompletedAt === undefined)
+  );
 }
 
 function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {
