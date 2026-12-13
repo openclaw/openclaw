@@ -17,7 +17,6 @@ const snapshot = createPluginMetadataSnapshotFixture({
 const withSnapshot = (run: () => Promise<void>) =>
   withPluginMetadataSnapshotScope(snapshot, run, { trustConfigIdentity: true });
 
-// One routed account reported its multi-day reset window; the gateway can still route elsewhere.
 const accountResetMs = 147_151_000;
 const accountLimit =
   "429 This request would exceed your account's rate limit. Please try again later.";
@@ -54,7 +53,6 @@ it.each([
         rateLimitResetAt: Date.now() + 60_000,
       });
       await vi.advanceTimersByTimeAsync(60_000);
-      // The next request reaches the upstream gateway instead of waiting out the account reset.
       const admitted = createProviderRateLimitRequest(managed, options).wait();
       await vi.advanceTimersByTimeAsync(250);
       await expect(admitted).resolves.toBeUndefined();
@@ -137,7 +135,6 @@ it.each([
       );
 
       await vi.advanceTimersByTimeAsync(75_000);
-      // Still inside the advertised 120 s window: the request must be refused locally, not admitted.
       const refused = expect(
         createProviderRateLimitRequest(managed, options).wait(),
       ).rejects.toMatchObject({ reason: "rate_limit" });
@@ -149,7 +146,6 @@ it.each([
   }
 });
 
-// Refusals from LiteLLM's legacy limiter (parallel_request_limiter.py).
 it.each([
   "429 LiteLLM Rate Limit Handler for rate limit type = team. Crossed TPM / RPM / Max Parallel Request Limit. current rpm: 1, rpm limit: 1",
   "429 LiteLLM Rate Limit Handler for rate limit type = model_per_key. Crossed TPM / RPM / Max Parallel Request Limit. current rpm: 1, rpm limit: 1",

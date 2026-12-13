@@ -500,17 +500,12 @@ function observeProviderRateLimit(
     message.retryAfterMs ??
     resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody) ??
     1_000;
-  // A self-managed provider stores no cooldown, so this gate is its only floor for a
-  // short explicit shared limit.
   if (
     !Number.isFinite(delay) ||
     (!sharedTpm && delay <= 60_000 && !(sharedScope && providerManagesOwnAvailability(provider)))
   ) {
     return;
   }
-  // Upstream gateways that route across accounts own capacity recovery, so one account's
-  // reset window holds later requests for a minute at most. An explicit organization or
-  // provider-wide limit is shared by every routed request and keeps the full floor.
   const hold =
     !sharedScope && !sharedTpm && providerManagesOwnAvailability(provider)
       ? Math.min(delay, DEFAULT_MAX_RETRY_DELAY_MS)
@@ -548,7 +543,6 @@ function providerManagesOwnAvailability(provider: string): boolean {
   try {
     return resolveProviderManagesOwnAvailability(provider);
   } catch {
-    // Without plugin metadata, keep the conservative shared gate.
     return false;
   }
 }

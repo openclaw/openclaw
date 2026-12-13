@@ -218,10 +218,7 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
-      // LiteLLM proxy's own limiter: every descriptor (key, team, organization, ...) is a
-      // proxy quota, so match the refusal format instead of listing descriptor names.
       /\brate limit exceeded for [a-z_]+: [^\r\n]*?\. limit type: /i.test(message) ||
-      // Its legacy limiter (LEGACY_MULTI_INSTANCE_RATE_LIMITING) words refusals its own way.
       /\b(?:litellm rate limit handler for rate limit type =|max parallel request limit reached\b)/i.test(
         message,
       ) ||
