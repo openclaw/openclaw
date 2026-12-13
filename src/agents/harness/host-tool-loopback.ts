@@ -228,16 +228,20 @@ export async function openHarnessToolLoopback(params: {
   let cleanup: (() => Promise<void>) | undefined;
   const releaseAll = () => releases.splice(0).forEach((release) => release());
   try {
-    await using loopbackBundleMcp = await prepareCliLoopbackBundleMcp({
-      run,
-      storeAdmission,
-      config,
-      workspaceDir,
-      agentId,
-      agentDir,
-      resolveCapabilityProfile,
-      runtimeToolsAllow: runtimeToolsAllowPolicy,
-    });
+    // A classic selection never serves bundled MCP tools, so it starts none of their servers.
+    await using loopbackBundleMcp =
+      params.selection === undefined
+        ? await prepareCliLoopbackBundleMcp({
+            run,
+            storeAdmission,
+            config,
+            workspaceDir,
+            agentId,
+            agentDir,
+            resolveCapabilityProfile,
+            runtimeToolsAllow: runtimeToolsAllowPolicy,
+          })
+        : undefined;
     assertActive();
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,

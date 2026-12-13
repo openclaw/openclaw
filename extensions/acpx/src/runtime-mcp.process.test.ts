@@ -157,12 +157,20 @@ it.each([
         const wrapper = path.join(state.root, "openclaw.mjs");
         await fs.writeFile(
           wrapper,
-          `process.argv.splice(2, 1); await import(${JSON.stringify(new URL("../../../test/fixtures/acp/owner-agent.mjs", import.meta.url).href)});`,
+          `process.argv.splice(2, process.argv.indexOf("acp") - 1); await import(${JSON.stringify(new URL("../../../test/fixtures/acp/owner-agent.mjs", import.meta.url).href)});`,
         );
         // A launch-time override (such as a Codex model) lives only in the recorded command.
         const agentCommand =
           transport === "openclaw bridge"
-            ? [process.execPath, wrapper, "acp", directory, "--launch-override"]
+            ? [
+                process.execPath,
+                wrapper,
+                "--profile",
+                "work",
+                "acp",
+                directory,
+                "--launch-override",
+              ]
             : [process.execPath, peer, directory, ...args, "--launch-override"];
         const handle = await runtime.ensureSession({
           ...fixtureSession("turn-tools"),

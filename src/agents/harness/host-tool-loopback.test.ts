@@ -270,6 +270,7 @@ describe("openHarnessToolLoopback", () => {
       mcp: { serverName: "remote", toolName: "search" } as never,
     });
     state.extraTools = [tool("automations"), plugin, pluginMcp];
+    state.bundleMcpTools = [tool("bundled_lookup")];
     const openSelection = async (selection: "plugin" | "openclaw") => {
       const loopback = await openHarnessToolLoopback({
         attempt: {
@@ -302,6 +303,7 @@ describe("openHarnessToolLoopback", () => {
 
     state.runPolicyDenied = ["automations"];
     expect((await openSelection("openclaw")).loopback).toBeUndefined();
+    expect(state.bundleMcpParams).toBeUndefined();
   });
 
   it("rejects a request held across close and replayed after the next turn opens", async () => {
