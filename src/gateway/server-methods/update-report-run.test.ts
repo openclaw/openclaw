@@ -565,7 +565,6 @@ describe("Report action from the authoritative update ledger", () => {
     const params = submitParams(previewDigest);
     const submitting = invoke(params, () => true, authority);
     await paused.promise;
-    // The host retires the socket without changing its admitted auth generation.
     connection.abort();
     resume.resolve();
     const respond = await submitting;

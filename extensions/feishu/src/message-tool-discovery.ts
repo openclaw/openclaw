@@ -73,7 +73,6 @@ export function describeFeishuMessageTool({
   return {
     actions: Array.from(actions),
     capabilities: enabled ? ["presentation"] : [],
-    // Feishu member id aliases; all-configured keeps them for bound or scheduled turns.
     schema: {
       actions: ["member-info", "channel-info"],
       visibility: "all-configured",

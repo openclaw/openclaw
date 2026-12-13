@@ -310,7 +310,6 @@ describe("cron stream trigger composition", () => {
       message: "gate message",
       state: { seen: true },
     }));
-    // A once trigger disarms only after the run completes, including its default announce delivery.
     const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
     await withStream(
       { trigger: { script: "json({ fire: true })" } },

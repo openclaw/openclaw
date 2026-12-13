@@ -60,15 +60,12 @@ function isAbortSignalAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
-/** Waits for or claims the per-session reply run slot. */
 export async function admitReplyTurn(
   params: ReplyTurnAdmissionParams,
 ): Promise<ReplyTurnAdmission> {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
   const workSignal = getAsyncWorkSignal();
   const controller = resolveReplyTurnController(params);
-  // Private registry identity is only a read/wait key. Logical keys still own
-  // persistence, operation identity, and external routing.
   const controllerKey = controller.id;
   const waits = createReplyTurnAdmissionWaiter(controller, params);
   const activeAtAdmission = controller.active;
@@ -77,7 +74,6 @@ export async function admitReplyTurn(
       ? await beginForegroundSessionMaintenance(params.sessionKey)
       : undefined;
   let foregroundTransferred = false;
-  // Maintenance may finish after the observed reply rotates and clears its slot.
   let sessionId =
     activeAtAdmission?.result &&
     !isReplyOperationAbortedForRestart(activeAtAdmission) &&
@@ -126,7 +122,6 @@ export async function admitReplyTurn(
       const release = nextClaim?.release();
       if (release) {
         discardedDatabaseClaimRelease = release;
-        // The synchronous assertion revokes now; the outer finally joins release.
         void release.catch(() => {});
       }
       rejectSessionChange(
@@ -134,8 +129,6 @@ export async function admitReplyTurn(
       );
     }
   };
-  // Retries may release a lifecycle lease, but cannot replace the first physical
-  // database owner after waiting for an active turn, delivery, or writer.
   try {
     while (true) {
       if (params.upstreamAbortSignal?.aborted) {
@@ -171,8 +164,6 @@ export async function admitReplyTurn(
         claim: params.mailboxClaim,
       });
       if (!turnAdmission.admitted && turnAdmission.reason === "followup-barrier") {
-        // Pin the physical database before waiting on retained delivery custody.
-        // This is a read claim, not turn admission or permission to write.
         if (params.storePath && !admittedDatabaseClaim) {
           const current = await loadSessionEntryForAdmission(
             {
@@ -319,8 +310,6 @@ export async function admitReplyTurn(
                     params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
                   sessionKey: params.sessionKey,
                   entry: currentEntry,
-                  // A fresh visible turn's session initialization persists this frozen
-                  // requirement. Existing rows must already satisfy it.
                   sandbox:
                     currentEntry?.sandbox ??
                     (!currentEntry &&
@@ -385,9 +374,6 @@ export async function admitReplyTurn(
             params.captureRunSelection?.();
           }
           if (params.adoptOperation) {
-            // The dispatch closures own this object's abort/delivery lifecycle,
-            // so the reservation must move rather than be recreated. Throws
-            // ReplyRunAlreadyActiveError into the shared busy handling below.
             params.adoptOperation.updateSessionKey(
               params.sessionKey,
               params.agentId,
@@ -449,7 +435,6 @@ export async function admitReplyTurn(
         });
         if (releaseForeground) {
           foregroundTransferred = true;
-          // Priority follows admission; optional jobs separately wait for real delivery.
           runAfterReplyOperationClear(operation, releaseForeground);
         }
         owned = true;
@@ -501,7 +486,6 @@ export async function admitReplyTurn(
         if (params.kind === "visible" && expireVisibleStaleOperation(activeOperation)) {
           continue;
         }
-        // Visible and queued turns may wait for active runs when waitForActive is set.
         if (params.waitForActive === false) {
           return { status: "skipped", reason: "active-run", activeOperation };
         }
@@ -516,9 +500,6 @@ export async function admitReplyTurn(
         });
         if (!ended) {
           if (params.kind === "visible" && !params.upstreamAbortSignal?.aborted) {
-            // Visible turns block on active work like before, but in bounded wait
-            // slices: each wake reclaims the owner once it is provably stale,
-            // otherwise loops back to keep waiting.
             const latestActiveOperation = controller.active;
             expireVisibleStaleOperation(latestActiveOperation ?? activeOperation);
             continue;

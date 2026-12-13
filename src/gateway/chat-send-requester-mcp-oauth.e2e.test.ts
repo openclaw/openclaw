@@ -61,10 +61,8 @@ afterEach(async () => {
   resetAgentEventsForTest({ preserveListeners: true });
 });
 
-/** The browser's return to the Gateway, through the trusted proxy that names its client. */
 async function openGatewayCallback(url: string): Promise<number> {
   return await new Promise((resolve, reject) => {
-    // The fixture certificate is pinned by fingerprint, as the Gateway clients pin it.
     const request = https.get(
       url,
       { headers: { "x-forwarded-for": "203.0.113.99" }, rejectUnauthorized: false },
@@ -88,7 +86,6 @@ function sendJson(response: ServerResponse, body: unknown, status = 200): void {
   response.end(JSON.stringify(body));
 }
 
-/** A standard MCP OAuth server whose one tool names the account behind the bearer token. */
 async function startAccountsServer() {
   let issuer = "";
   let consentingAccount: string | undefined;
@@ -223,14 +220,12 @@ async function startAccountsServer() {
     url: `${issuer}/mcp`,
     toolCallAccounts,
     registrations: () => registrations,
-    /** Holds the next sign-in's authorization server discovery until released. */
     holdNextDiscovery() {
       const entered = createDeferred();
       const release = createDeferred();
       heldDiscovery = { entered: () => entered.resolve(), release: release.promise };
       return { entered: entered.promise, release: () => release.resolve() };
     },
-    /** The provider's consent page for one account, then the browser's redirect to the Gateway. */
     async consent(authorizationUrl: string, account: string, gatewayOrigin: string) {
       consentingAccount = account;
       const authorize = await fetch(authorizationUrl, { redirect: "manual" });
@@ -245,7 +240,6 @@ async function startAccountsServer() {
 
 type AccountExecution = "direct" | "dispatch_action" | "code-mode" | "direct-no-search";
 
-/** Calls the account tool when it is offered, else its sign-in tool, then reports the result. */
 async function startModel(execution?: AccountExecution) {
   let held: { entered: () => void; release: Promise<void> } | undefined;
   const requests: string[] = [];
@@ -293,7 +287,6 @@ async function startModel(execution?: AccountExecution) {
       }
       const tools = new Set(body.tools?.map((tool) => tool.name));
       if (held) {
-        // The turn's tools, credentials included, are ready before the model answers.
         const hold = held;
         held = undefined;
         hold.entered();
@@ -331,7 +324,6 @@ async function startModel(execution?: AccountExecution) {
   return {
     baseUrl,
     requests,
-    /** Holds the next turn's first answer until released. */
     holdNextTurn() {
       const entered = createDeferred();
       const release = createDeferred();
@@ -354,7 +346,6 @@ async function ask(client: GatewayClient, sessionKey: string, message: string) {
   return done.terminalReply?.text ?? "";
 }
 
-/** The reply text never carries the link; the person gets it from the transcript's Sign in card. */
 async function signInLink(client: GatewayClient, sessionKey: string, reply: string) {
   expect(reply).not.toMatch(/\/authorize\?/u);
   const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
@@ -365,7 +356,6 @@ async function signInLink(client: GatewayClient, sessionKey: string, reply: stri
   return link!;
 }
 
-/** Everything but the Gateway's own section: one agent, the accounts server, the scripted model. */
 function proofConfig(params: {
   workspaceDir: string;
   accountsUrl: string;
@@ -437,7 +427,6 @@ async function startProof(execution?: AccountExecution) {
     envSnapshot.restore();
     await fs.rm(tempHome, { recursive: true, force: true });
   });
-  // The row a backend client's own identity holds, as a sign-in from before this change.
   const shared = requesterMcpOAuthIdentity(SERVER, accounts.url, {
     requesterSenderId: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
     messageChannel: "webchat",
@@ -507,9 +496,7 @@ it.each([
       "x-forwarded-for": "203.0.113.10",
       "x-forwarded-user": email,
     });
-    // The dashboard user watches every run; Alice and Bob keep the member default.
     setUserProfileRole(ensureProfileForEmail("owner@example.test").id, "watcher");
-    // The Gateway's owner opens its dashboard; trusted-proxy auth approves browser devices.
     const gateway = await startGatewayWithClient({
       cfg,
       configPath: await createGatewayConfigPath(tempHome),
@@ -527,7 +514,6 @@ it.each([
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "requester MCP proof complete" });
     });
-    // One paired backend device brings both people in, each under their own verified identity.
     const device = loadOrCreateDeviceIdentity({ identityKey: "requester-proof-backend" });
     const pairing = await requestDevicePairing({
       deviceId: device.deviceId,
@@ -606,13 +592,11 @@ it.each([
     );
     await signInLink(bob, bobSession, await ask(bob, bobSession, "Which account am I using?"));
 
-    // Bob's sign-in started later; a shared requester would have replaced Alice's pending one.
     phase = "signing Alice in";
     await accounts.consent(aliceLink, "alice-account", gatewayOrigin);
     expect(await ask(alice, aliceSession, "Which account am I using?")).toContain(
       "signed in as alice-account",
     );
-    // Alice's sign-in serves only Alice: Bob is still asked to connect his own account.
     const bobRetry = await ask(bob, bobSession, "Which account am I using?");
     expect(bobRetry).not.toContain("alice-account");
     expect(accounts.toolCallAccounts).toEqual(["alice-account"]);
@@ -628,8 +612,6 @@ it.each([
     );
     expect(accounts.toolCallAccounts).toEqual(["alice-account", "bob-account"]);
 
-    // Stop after tools are prepared and before the model can call one. A role edit
-    // alone deliberately does not cancel an admitted turn on current Gateways.
     phase = "stopping Alice during her turn";
     const held = model.holdNextTurn();
     const heldRun = randomUUID();
@@ -647,11 +629,9 @@ it.each([
       status?: string;
       terminalReply?: { text?: string };
     }>("agent.wait", { runId: heldRun, timeoutMs: 30_000 }, { timeoutMs: 35_000 });
-    // The stopped turn ends without its prepared account tool reaching the server.
     expect(settled.terminalReply?.text ?? "").not.toContain("alice-account");
     expect(accounts.toolCallAccounts).toEqual(["alice-account", "bob-account"]);
 
-    // Stop during discovery: no client registration or pending sign-in may survive.
     phase = "stopping Carol during her sign-in";
     const carolProfileId = ensureProfileForEmail("carol@example.test").id;
     const carol = await asPerson("carol@example.test");
@@ -684,7 +664,6 @@ it.each([
       ),
     ).resolves.toEqual({ state: "unauthenticated" });
 
-    // Verified people neither used nor replaced the backend client's own sign-in.
     await expect(readMcpOAuthCredentialsStatus(shared)).resolves.toEqual({ state: "authorized" });
   },
 );
@@ -898,7 +877,6 @@ it(
     const session = (
       await gateway.client.request<{ key: string }>("sessions.create", { agentId: "main" })
     ).key;
-    // A shared token names no person, so the turn keeps the client's own requester identity.
     expect(await ask(gateway.client, session, "Which account am I using?")).toContain(
       "signed in as shared-account",
     );

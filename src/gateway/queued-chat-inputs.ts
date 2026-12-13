@@ -62,16 +62,13 @@ async function failQueuedInput(
 type QueuedInputReplayFailure = { error: unknown };
 type DeferredQueuedInputReplay = QueuedInputReplayFailure & { resume: () => Promise<void> };
 
-/** Re-admit durable FIFO rows; only a committed transcript append consumes them. */
 export async function continueSessionQueuedInputs(
   context: GatewayRequestContext,
   target: Target,
   options: {
     signal: AbortSignal;
     assertCurrent: () => void;
-    /** Ends every row with this cause instead of replaying it. */
     endCause?: SessionPendingInputEndCause;
-    /** A recovered source owner, rather than human chat, resumes this exact input. */
     ownsInput?: (row: SessionPendingInputRow) => boolean;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
@@ -93,8 +90,6 @@ export async function continueSessionQueuedInputs(
       row.origin_source_json === null &&
       (options.endCause === undefined || options.endCause === "restart-unrecoverable")
     ) {
-      // A failed atomic output retirement remains queued for recovery; never fall through
-      // to the ordinary refusal path, which could discard the owed bytes.
       await retireLegacyOwedOutput(target, row, assertCurrent);
       return undefined;
     }
@@ -106,10 +101,6 @@ export async function continueSessionQueuedInputs(
     let dispatchAttempted = false;
     try {
       if (owedKind && typeof owedText === "string") {
-        // A result owed to this chat wakes its turn from the stored row; that turn appends it once.
-        // Like the live wake, one failed attempt gets one retry from the stored row. The wake runs
-        // as the requester whose turn started the command, admitted again from its recorded
-        // source. A legacy row without custody cannot borrow the session principal.
         const source = owedSource;
         const owed = {
           id: row.idempotency_key,
@@ -125,7 +116,6 @@ export async function continueSessionQueuedInputs(
             context,
             assertCurrent,
           );
-          // The admission is held until the last attempt settles, so the retry keeps it too.
           void wakeOwedExec(owed, { expectedTarget: requester.target }, undefined, 1).finally(() =>
             requester.release(),
           );
@@ -133,12 +123,10 @@ export async function continueSessionQueuedInputs(
         return undefined;
       }
       if (message["__openclaw"]?.activeSteer) {
-        // Native delivery may have succeeded before a crash. Never replay into any run.
         await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }
       const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
-      // A paired browser's process-local tab/profile capability cannot survive restart.
       if (readMessageClientSources(message).some(isBrowserCopilotClient)) {
         throw new Error("Browser-bound queued input requires a fresh browser send");
       }
@@ -236,7 +224,6 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
-      // Before dispatch, an unclassified failure means the stored source cannot be restored.
       const endCause = resolvePendingInputEndCause(
         undefined,
         error,
@@ -257,7 +244,6 @@ export async function continueSessionQueuedInputs(
     }
     return undefined;
   };
-  // History pages are bounded newest-first; admit the older page before this one.
   const continuePage = async (before?: number): Promise<QueuedInputReplayFailure | undefined> => {
     assertCurrent();
     const page = await readSessionQueuedInputPage(target, {

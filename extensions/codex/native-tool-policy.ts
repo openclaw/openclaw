@@ -1,4 +1,3 @@
-/** Capabilities exposed together by Codex native code mode. */
 export const CODEX_NATIVE_TOOL_REQUIREMENTS = [
   "exec",
   "process",
@@ -8,10 +7,8 @@ export const CODEX_NATIVE_TOOL_REQUIREMENTS = [
   "apply_patch",
 ] as const;
 
-/** OpenClaw goal tools whose denial is enforced by keeping Codex native goals disabled. */
 const CODEX_NATIVE_GOAL_DENY_NAMES = ["get_goal", "create_goal", "update_goal"] as const;
 
-/** Codex features a safe deny keeps off; managed config must not pin them back on. */
 const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = new Map<
   string,
   readonly string[]
@@ -23,19 +20,16 @@ const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = 
   ["web_search", ["standalone_web_search", "web_search_cached", "web_search_request"]],
 ]);
 
-/** True when a safe-denied tool requires Codex native web search to be disabled. */
 export function deniesCodexNativeWebSearch(
   safeDeniedTools: readonly string[] | undefined,
 ): boolean {
   return safeDeniedTools?.includes("web_search") === true;
 }
 
-/** True when a safe-denied tool requires Codex native user-input questions to be disabled. */
 export function deniesCodexNativeAskUser(safeDeniedTools: readonly string[] | undefined): boolean {
   return safeDeniedTools?.includes("ask_user") === true;
 }
 
-/** Thread config overrides that enforce safe-denied tools with native Codex counterparts. */
 export function buildCodexSafeDenyThreadConfigPatch(
   safeDeniedTools: readonly string[] | undefined,
 ): Record<string, boolean | string> | undefined {
@@ -59,7 +53,6 @@ export function buildCodexSafeDenyThreadConfigPatch(
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
-/** Codex native features that must stay disabled for these safe-denied tools. */
 export function collectCodexSafeDenyRequiredDisabledFeatures(
   safeDeniedTools: readonly string[] | undefined,
 ): string[] {
@@ -68,9 +61,6 @@ export function collectCodexSafeDenyRequiredDisabledFeatures(
   ];
 }
 
-// Audited against @openai/codex 0.172.0. These exact denies
-// either have no Codex-native equivalent or are enforced by the harness. Keep
-// the list positive and conservative: an omitted tool isolates the native surface.
 export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "web_search",
   "web_fetch",
@@ -78,7 +68,6 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "code_execution",
   "memory_search",
   "memory_get",
-  // These OpenClaw memory stores/vaults have no Codex-native counterpart.
   "intent",
   "memory_forget",
   "memory_recall",
@@ -88,7 +77,6 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "wiki_lint",
   "wiki_search",
   "wiki_status",
-  // OpenClaw operator UI and Gateway tools have no Codex-native counterpart.
   "dashboard",
   "canvas",
   "show_widget",
@@ -99,17 +87,11 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "message",
   "automations",
   "gateway",
-  // Paired devices, Android UI and Gateway presence have no Codex-native
-  // counterpart (checked against @openai/codex 0.174.0).
   "nodes",
   "mobile_ui",
   "presence",
-  // Codex Computer Use: the harness skips provisioning and disables every installed
-  // Computer Use plugin for the thread; shell, view_image and browser plugins stay.
   "computer",
-  // OpenClaw plugin management; Codex plugin discovery/suggestions stay disabled on managed threads.
   "plugins",
-  // OpenClaw admin, credential, GitHub, and operator-UI suggestion tools have no native counterpart.
   "agents_list",
   "openclaw",
   "secrets",
@@ -119,18 +101,14 @@ export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
   "dismiss_task",
   "session_status",
   "progress_card",
-  // Enforced natively by disabling Codex request_user_input on the thread.
   "ask_user",
   "skill_workshop",
   "skill_library",
-  // OpenClaw goal tools; Codex native goals stay disabled on managed threads.
   ...CODEX_NATIVE_GOAL_DENY_NAMES,
   "image_generate",
   "music_generate",
   "video_generate",
   "tts",
-  // These tools address OpenClaw sessions, not Codex-native threads. Denying them
-  // does not restrict native collaboration; hidden-child depth policy owns that.
   "agents_wait",
   "sessions",
   "sessions_send",

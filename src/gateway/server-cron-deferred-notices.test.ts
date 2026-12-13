@@ -123,7 +123,6 @@ it("retains the notice until adoption, not preparation, and never replays it aft
     },
   });
   expect(successor.entry.sessionId).toBe(successorId);
-  // Each restart loses the live queue and creates a new Gateway adapter.
   for (const [offset, start, expected] of [
     [-1, false, []],
     [0, false, ["Bring the umbrella"]],

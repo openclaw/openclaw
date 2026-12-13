@@ -42,9 +42,6 @@ export type DevicesDialogHost = {
 export function createDevicesDialogs(host: DevicesDialogHost) {
   let pending: AbortController | null = null;
 
-  // Every destructive Devices action confirms here, never through window.confirm: the
-  // awaited dialog lets the gateway reconnect or swap clients mid-prompt, so the captured
-  // identity and current authority are revalidated before the operation runs.
   async function confirmDestructiveAction(
     prompt: Omit<ConfirmDialogOptions, "danger" | "signal">,
     run: () => Promise<unknown>,
@@ -80,7 +77,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
       pending?.abort();
       pending = null;
     },
-    // Alias edits and destructive confirmations share one identity-scoped slot.
     async editAlias(device: { id: string; name: string; operatorLabel?: string }): Promise<void> {
       if (!host.canManagePairing() || pending) {
         return;
@@ -184,7 +180,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           ),
       );
     },
-    // A returned credential must remain visible even after its connection resets.
     async reportRotationOutcome(
       device: { id: string; name: string },
       role: string,
@@ -209,7 +204,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
               dismissHint: t("devices.inventory.rotateDismissHint"),
             })
           : showSecretRevealDialog({
-              // The title names the device; the body reassures about the outcome.
               title: t("devices.inventory.rotateWithheldTitle", { device: device.name }),
               message: t("devices.inventory.rotateWithheldNext"),
               callout: t("devices.inventory.rotateWithheldException"),
@@ -218,13 +212,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
             }));
       }
     },
-    /**
-     * Switching the exec approvals target throws away an unsaved policy draft, so
-     * it confirms through the same single-dialog slot as the destructive actions:
-     * an identity change aborts it and it cannot stack on another prompt. There is no
-     * request to place, so the post-await revalidation is only that this dialog is
-     * still the page's current one — a false result must leave every field alone.
-     */
     async confirmExecApprovalsDiscard(): Promise<boolean> {
       if (pending) {
         return false;

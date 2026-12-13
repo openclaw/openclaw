@@ -16,7 +16,6 @@ export function resolveLegacyGatewayLockPath(env: NodeJS.ProcessEnv): string {
   return resolveGatewayLockPaths(env, lockDir).configLockPath;
 }
 
-/** Published 2026.6.33 Gateways predate state-local locks and SQLite coordinators. */
 export async function readLegacyGatewayLockIdentity(
   env: NodeJS.ProcessEnv,
   ownedService?: { pid: number; port: number; executable: string },
@@ -35,8 +34,6 @@ export async function readLegacyGatewayLockIdentity(
   let state = await resolveGatewayOwnerStatus(payload.pid, payload, process.platform, {
     lockPath: configLockPath,
   });
-  // April wrote only PID, config path and creation time. The service inspector
-  // already matched the registered argv; bind its PID to the actual listener.
   if (
     state === "unknown" &&
     process.platform === "win32" &&
@@ -68,9 +65,7 @@ export async function readLegacyGatewayLockIdentity(
       ) {
         state = "alive";
       }
-    } catch {
-      // Unavailable native evidence leaves the lock unverified.
-    }
+    } catch {}
   }
   return state === "dead" ? undefined : { pid: payload.pid, state, path: configLockPath };
 }

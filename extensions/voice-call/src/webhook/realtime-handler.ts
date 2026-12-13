@@ -161,7 +161,6 @@ type NativeConsultState = {
 };
 
 function captureNativeConsultTranscript(state: UserTranscriptState): NativeConsultTranscript {
-  // Keep the current utterance, including its remaining incremental ASR text.
   const buffer = state.partial ?? state.recentFinal;
   return () => ({ buffer, text: buffer?.text });
 }
@@ -199,8 +198,6 @@ function consumeUserTranscript(
 
 type RealtimeCallEndCause = "completed" | "disconnect" | "shutdown" | "inactivity" | "error";
 
-// Each socket keeps its exact binding; the call map only grants current-generation
-// record termination. Replacement can retire old audio without a late close killing its successor.
 type RealtimeTelephonyBinding = {
   bridge: ActiveRealtimeVoiceBridge;
   acknowledgeCarrierMark: (markName?: string) => void;
@@ -288,7 +285,6 @@ export class RealtimeCallHandler {
   }
 
   handleWebSocketUpgrade(request: http.IncomingMessage, socket: Duplex, head: Buffer): void {
-    // HTTP no longer owns socket errors after handing off an upgrade.
     socket.once("error", () => socket.destroy());
     if (this.closing) {
       rejectWebSocketUpgrade(socket, { status: 503 });
@@ -308,7 +304,6 @@ export class RealtimeCallHandler {
 
     const wss = new WebSocketServer({
       noServer: true,
-      // Reject oversized realtime frames before JSON parsing or bridge setup runs.
       maxPayload: MAX_REALTIME_MESSAGE_BYTES,
     });
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -350,7 +345,6 @@ export class RealtimeCallHandler {
             activeCallSid = frame.providerCallId;
             activeStreamSid = frame.streamId;
             admitting = true;
-            // pause() stops socket reads, but ws can still emit frames already in its receiver.
             ws.pause();
             const admission = this.handleCall(
               frame.streamId,
@@ -504,7 +498,6 @@ export class RealtimeCallHandler {
       },
       (error: unknown) => {
         pending.delete(work);
-        // A slow shutdown barrier must not erase a cleanup failure that already settled.
         if (this.closing) {
           this.shutdownFailure ??= { error };
         }
@@ -529,8 +522,6 @@ export class RealtimeCallHandler {
   }
 
   async prepareCarrierPlayback(callId: string): Promise<void> {
-    // Retire the stream grace timer before TwiML replaces it with carrier speech.
-    // Closing without an end cause drains the producer while keeping the call live.
     await this.activeTelephonyBindingsByCallId.get(callId)?.close();
   }
 
@@ -710,8 +701,6 @@ export class RealtimeCallHandler {
       handlesAgentConsult &&
       callRecord.direction === "outbound" &&
       Boolean(initialGreetingInstructions);
-    // The host owns the outbound opening when it must wait for the callee (native delegation)
-    // or for answering-machine detection; otherwise the bridge greets on ready as before.
     const hostOwnsOpening =
       callRecord.direction === "outbound" &&
       Boolean(initialGreetingInstructions) &&
@@ -760,7 +749,6 @@ export class RealtimeCallHandler {
       typeof providerConfig.interruptResponseOnInputAudio === "boolean"
         ? providerConfig.interruptResponseOnInputAudio
         : undefined;
-    // Providers may close synchronously before createBridge returns; no consult can exist yet.
     let nativeConsultOwner: ActiveRealtimeVoiceBridge | undefined = undefined;
     const { audioPacer, pendingMarkAcks, outboundGreeting, audioController, activity, hostSpeech } =
       createRealtimeCallPlayback({
@@ -795,7 +783,6 @@ export class RealtimeCallHandler {
       } catch (error) {
         failures.push(error);
       }
-      // Closing can emit final text, so join the latest manager write after provider disposal.
       await transcriptPersistence.catch((error: unknown) => {
         transcriptFailure ??= { error };
       });
@@ -852,8 +839,6 @@ export class RealtimeCallHandler {
           handle,
           sendSpeechPrompt: true,
           cancelled: false,
-          // Forced consult delivery and generation share one owner. Teardown must abort
-          // the agent run as well as retire provider delivery, or superseded work leaks.
           cancel: () => {
             abortController.abort(new Error("Realtime forced consult owner was cancelled."));
             coordinator.markCancelled(handle);
@@ -1059,7 +1044,6 @@ export class RealtimeCallHandler {
           buffer.text = transcript;
           state.partial = undefined;
           clearRecentFinalUserTranscript(state);
-          // Finalization retains the partial buffer; independently repeated speech gets a new one.
           state.recentFinal = buffer;
           consultTranscript = { buffer, text: transcript };
           const timer = setTimeout(() => {
@@ -1133,7 +1117,6 @@ export class RealtimeCallHandler {
       onEvent: (event) => {
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           audioController.finishGreeting();
-          // Clear current playback and cancel consult work on a provider reset.
           const turnId = harness.talk.activeTurnId;
           const owner = nativeConsultOwner;
           if (owner && this.isActiveBridgeOwner(callId, owner)) {
@@ -1212,7 +1195,6 @@ export class RealtimeCallHandler {
         });
         const owner = nativeConsultOwner;
         if (!owner) {
-          // Providers begin producing events after connect(), not during construction.
           return;
         }
         if (sessionClosed) {
@@ -1225,7 +1207,6 @@ export class RealtimeCallHandler {
           return;
         }
         const ownsCallState = this.isActiveBridgeOwner(callId, owner);
-        // Carrier teardown already owns its outcome; a provider-ended call still needs hangup.
         if (reason === "completed" && !ownsCallState) {
           return;
         }
@@ -1274,7 +1255,6 @@ export class RealtimeCallHandler {
         return;
       }
       outboundGreeting.noteInputAudio(audio);
-      // Withhold overlapping input so neither local nor provider VAD cuts off the opening.
       if (
         outboundGreeting.isBlocked() ||
         hostSpeech.isActive() ||
@@ -1365,8 +1345,6 @@ export class RealtimeCallHandler {
     const telephonyBinding: RealtimeTelephonyBinding = {
       bridge: session,
       acknowledgeCarrierMark: (markName) => {
-        // Retire the played prefix before provider acknowledgement so any
-        // truncation snapshot no longer carries carrier-confirmed items.
         audioPacer.acknowledgeMark(markName);
         if (!markName) {
           return;
@@ -1379,8 +1357,6 @@ export class RealtimeCallHandler {
       },
       close: (cause) => closeBinding(cause),
       endCall: () => {
-        // Close the provider session before the carrier socket so no pending
-        // response can reach the caller after the hang-up request succeeds.
         void closeBinding();
         if (ws.readyState === WebSocket.OPEN) {
           ws.close(1000, "Call ended");
@@ -1406,7 +1382,6 @@ export class RealtimeCallHandler {
       try {
         await closeBinding("error");
       } catch {
-        // The binding reports cleanup failure and preserves it for concurrent shutdown.
       } finally {
         ws.close(1011, "Failed to connect");
       }
@@ -1435,7 +1410,6 @@ export class RealtimeCallHandler {
       native.cancel();
     }
     if (mode === "continuity-reset") {
-      // A fresh provider session must not inherit cancelled/recent consult dedupe.
       coordinator.clear();
     }
   }
@@ -1675,7 +1649,6 @@ export class RealtimeCallHandler {
 
       const existingNativeConsult = this.nativeConsultsInFlightByCallId.get(callId);
       if (existingNativeConsult?.owner === bridge && !existingNativeConsult.cancelled) {
-        // Identical arguments can refer to newer speech. Only an exact invocation replay shares work.
         if (!bridgeCallId.trim() || existingNativeConsult.invocationId !== bridgeCallId) {
           return await submitBusyResult();
         }

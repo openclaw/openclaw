@@ -40,8 +40,6 @@ async function callLocalBrowserRequest(params: MeetingBrowserRequestParams) {
 export async function resolveLocalMeetingBrowserRequest(
   runtime: PluginRuntime,
 ): Promise<MeetingBrowserRequestCaller> {
-  // Gateway-hosted plugin work stays in-process; otherwise agent tools would
-  // need an external operator.admin token just to reach the local browser.
   if (!(await runtime.gateway.isAvailable())) {
     return callLocalBrowserRequest;
   }

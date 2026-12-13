@@ -31,8 +31,6 @@ it("keeps composer conflict recovery outside the durable transcript entry", asyn
         enforce: "pre",
         resolveId(source, importer) {
           const resolved = importer && path.resolve(path.dirname(importer), source);
-          // Keep both real entries and the complete conflict/copy catalog boundary.
-          // Unrelated shell, rendering, and Gateway owners do not affect this split.
           if (resolved && !owners.has(resolved) && !owners.has(resolved.replace(/\.js$/, ".ts"))) {
             return { id: source, external: true };
           }

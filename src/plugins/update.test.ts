@@ -73,7 +73,6 @@ vi.mock("./capability-consent.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./capability-consent.js")>();
   return {
     ...actual,
-    // Channel routing fixtures stub installers; update-channel.consent.test.ts owns staged proof.
     prepareManagedPluginArtifactConsentHandler: async () => ({
       onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
@@ -90,7 +89,6 @@ vi.mock("./update-capability-consent.js", async (importOriginal) => {
     preparePluginUpdateCapabilityConsent: (
       params: Parameters<typeof actual.preparePluginUpdateCapabilityConsent>[0],
     ) => {
-      // Routing fixtures stub installers; capability cases below exercise the real staged owner.
       if (capabilityConsentMode.real) {
         return actual.preparePluginUpdateCapabilityConsent(params);
       }
@@ -650,7 +648,6 @@ describe("updateNpmInstalledPlugins", () => {
       beforePersistentEffect,
     });
     mockNpmViewMetadata({ name: packageName, version: "2.0.0" });
-    // Exercise the installer boundary with an intrinsic refusal from the managed ownership owner.
     installPluginFromNpmSpecMock.mockImplementationOnce(async () =>
       installPluginDirectoryIntoExtensions({
         sourceDir,

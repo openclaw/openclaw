@@ -18,7 +18,6 @@ const retainedRuntimes = resolveGlobalSingleton(
   () => new Set<string>(),
 );
 
-/** Registration lasts through worker settlement, including failed update reporting. */
 export function registerRetainedUpdateRuntime(directory: string): () => void {
   retainedRuntimes.add(directory);
   return () => void retainedRuntimes.delete(directory);
@@ -28,13 +27,10 @@ export function reportRetainedUpdateRuntime(directory: string, reason: string): 
   const message = `Runtime retained at ${directory}: ${reason}`;
   try {
     log.warn(message);
-  } catch {
-    // The caller still records the warning.
-  }
+  } catch {}
   return message;
 }
 
-/** Placement and discovery share the climb outside the enclosing module owner. */
 export function resolveRetainedUpdateRuntimeParents(
   packageRoot: string,
   mutationRoots: readonly string[] = [],
@@ -60,18 +56,12 @@ export function resolveRetainedUpdateRuntimeParents(
 
 const retainedRuntimeOwnerFile = "owner.json";
 
-/** PIDs name a process only inside the namespace that recorded them. */
 async function readPidNamespace(): Promise<string | null> {
   return process.platform === "linux"
     ? await fs.readlink("/proc/self/ns/pid").catch(() => null)
     : null;
 }
 
-/**
- * Only the update command creates a runtime, and it loads code from it until it
- * exits. Its recorded identity marks the directory for any installation and
- * decides custody without guessing which host processes might be that updater.
- */
 export async function recordRetainedUpdateRuntimeOwner(directory: string): Promise<void> {
   await fs.writeFile(
     path.join(directory, retainedRuntimeOwnerFile),
@@ -85,7 +75,6 @@ export async function recordRetainedUpdateRuntimeOwner(directory: string): Promi
   );
 }
 
-/** Runtimes from builds that recorded no owner return undefined. */
 async function readRetainedRuntimeOwner(directory: string) {
   const file = path.join(directory, retainedRuntimeOwnerFile);
   if ((await fs.realpath(file).catch(() => undefined)) !== file) {
@@ -129,12 +118,6 @@ function projectRetainedSource(directory: string, source: string): string {
 const retainedFileList = "retained-files.json";
 const shippedRuntimeEntries = new Set([retainedFileList, "tree", "update-native-gate.mjs"]);
 
-/**
- * Updaters through 2026.11.10 record no owner, and their projection encodes the
- * installation they ran from, which pnpm global installs and Git release folders
- * replace with a new path. Their own file list begins with the retained
- * package.json, so the runtime still proves what it holds after that move.
- */
 async function recognizesShippedRuntime(directory: string): Promise<boolean> {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   if (
@@ -147,7 +130,6 @@ async function recognizesShippedRuntime(directory: string): Promise<boolean> {
   ) {
     return false;
   }
-  // The list holds every retained path (tens of MB); only its first entry is needed.
   const handle = await fs.open(path.join(directory, retainedFileList), "r");
   let head: string;
   try {
@@ -173,8 +155,6 @@ async function recognizesRetainedRuntime(directory: string, packageRoot: string)
   if (await isRetainedRuntimeMarker(path.join(projectedRoot, "package.json"))) {
     return true;
   }
-  // Shipped projections encode the old source path, not the currently installed
-  // pnpm version. Search only sibling package versions in that same projected store.
   const modules = path.dirname(projectedRoot);
   const version = path.dirname(modules);
   const store = path.dirname(version);
@@ -189,7 +169,6 @@ async function recognizesRetainedRuntime(directory: string, packageRoot: string)
   }
   let inspected = 0;
   for await (const entry of await fs.opendir(store)) {
-    // A normal dependency store can contain well over a thousand entries.
     if (++inspected > 4096) {
       throw new Error(
         "retained pnpm version inventory exceeds the bounded lookup; inspect it before manual cleanup",
@@ -208,19 +187,15 @@ async function recognizesRetainedRuntime(directory: string, packageRoot: string)
   return false;
 }
 
-/** Marked updater projections are disposable; live owners and maintenance fence reclamation. */
 export async function maintainRetainedUpdateRuntimes(params: {
   packageRoots: readonly string[];
   temporaryDirectories?: readonly string[];
   repair: boolean;
   assertCurrent: () => void;
   assertResourcesSettled?: (directory: string) => void;
-  /** Called for each runtime an updater created, before any removal attempt. */
   onRecognized?: (directory: string) => void;
 }): Promise<string[]> {
   const messages: string[] = [];
-  // Native spelling matches the projection, registration, and marker realpaths
-  // even when callers pass a Windows 8.3 or differently cased spelling.
   const packages = params.packageRoots.map(resolveIdentityPathViaExistingAncestorSync);
   const roots = new Set(
     [
@@ -279,9 +254,7 @@ export async function maintainRetainedUpdateRuntimes(params: {
           let creatorExited = false;
           if (owner && owner.pidNamespace === (await readPidNamespace())) {
             const startTime = getFileLockProcessStartTime(owner.pid);
-            // An exited updater that its parent has not reaped still has a start time.
             const dead = isPidDefinitelyDead(owner.pid);
-            // This process's registration above already settled its own runtimes.
             if (
               owner.pid !== process.pid &&
               !dead &&
@@ -290,7 +263,6 @@ export async function maintainRetainedUpdateRuntimes(params: {
             ) {
               throw new Error(`the creating update (PID ${owner.pid}) is still running`);
             }
-            // Accepted edge: a reboot that reuses both the PID and its start time.
             creatorExited =
               owner.pid === process.pid || dead || (startTime !== null && owner.startTime !== null);
           }
@@ -334,8 +306,6 @@ export async function maintainRetainedUpdateRuntimes(params: {
   return messages;
 }
 
-// Only disposable filesystem artifacts are advisory. Call after resource release;
-// failed deletion must preserve the primary result, including cancellation/timeouts.
 export function removeTemporaryArtifacts(
   directory: string,
   owner: string,

@@ -6,7 +6,6 @@ import { button, el, tile } from "./page-dom.js";
 import { temporalQuery, temporalSelectionError } from "./search-date-filters.js";
 import { icon } from "./ui-icons.js";
 
-/** Search box with exact-name suggestions; submitting runs ranked text search. */
 export function searchForm(ui: Page, compact = false) {
   const { s, feature, searchPlaceholder, open, load, renderToolbar } = ui;
   const form = el("form", undefined, "knowledge-search"),
@@ -51,7 +50,6 @@ export function searchForm(ui: Page, compact = false) {
     if (!s.query.trim()) {
       return;
     }
-    // Exact identity lookup is supported today. Do not present it as prefix search.
     s.timer = setTimeout(() => {
       void feature
         .invoke("lookup", { query: s.query.trim(), limit: 10 })
@@ -100,7 +98,6 @@ export function searchForm(ui: Page, compact = false) {
   return form;
 }
 
-/** Ranked text-search results for the current query and date filters. */
 export async function searchResults(ui: Page, n: number, target: HTMLElement) {
   const { s, feature, live, empty, load, writeLocation, temporalSelection } = ui;
   if (!s.query.trim()) {

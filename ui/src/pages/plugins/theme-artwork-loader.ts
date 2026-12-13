@@ -7,7 +7,6 @@ import {
   type PluginThemeArtworkFetchParams,
 } from "./icon-loader.ts";
 
-// Content-addressed hits are stable; failed loads may recover on the next request.
 const themeArtwork = new Map<string, Promise<string | null>>();
 
 export function loadPluginThemeArtwork(

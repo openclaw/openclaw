@@ -42,7 +42,6 @@ async function discoverSkillRoots(root: string): Promise<string[]> {
     const roots: string[] = hasSkill ? [dir] : [];
     for (const entry of entries.toSorted((left, right) => left.name.localeCompare(right.name))) {
       const child = path.join(dir, entry.name);
-      // Hermes retains old org mirrors on disk, but only the marked org is active.
       const inactiveOrg =
         (child === orgRoot && !activeOrg) || (dir === orgRoot && entry.name !== activeOrg);
       if (
@@ -79,9 +78,7 @@ export async function buildSkillItems(params: {
     let skillName = path.basename(source);
     try {
       skillName = normalizeOptionalString(parseHermesConfig(frontmatter).name) ?? skillName;
-    } catch {
-      // Keep copying malformed source files; the skill loader reports invalid frontmatter.
-    }
+    } catch {}
     plannedSkills.push({
       id: `skill:${path
         .relative(params.source.skillsDir, source)

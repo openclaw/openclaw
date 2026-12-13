@@ -23,11 +23,8 @@ function readHostCpuSnapshot() {
   let aggregateTicks: string | null = null;
   if (process.platform === "linux") {
     try {
-      // Retain guest steal ticks; cgroup CPU alone cannot identify host contention.
       aggregateTicks = readFileSync("/proc/stat", "utf8").split("\n", 1)[0] ?? null;
-    } catch {
-      // CPU diagnostics remain optional on hosts without procfs access.
-    }
+    } catch {}
   }
   return {
     cpus: os.cpus().map(({ model, speed }) => ({ model, speedMhz: speed })),
@@ -35,14 +32,10 @@ function readHostCpuSnapshot() {
   };
 }
 
-// Collection replaces the queued module object; its id is a 32-bit hash.
-// Correlate the native project/module/pool identity across those callbacks.
 function moduleKey(spec: TestSpecification) {
   return JSON.stringify([spec.project.name, spec.moduleId, spec.pool]);
 }
 
-// Opt in through Vitest's existing --reporter option. Observe the resolved
-// process and native events without changing test selection or pool policy.
 export default class VitestResourceReporter implements Reporter {
   private observations: ReturnType<typeof createCiTestObservationCapture>;
   private invocation = "";
@@ -69,8 +62,6 @@ export default class VitestResourceReporter implements Reporter {
     if (!this.diagnosticPath || this.diagnosticTimer) {
       return;
     }
-    // The reporter can checkpoint a stuck fork independently. Keep at most one
-    // pending checkpoint; a hard kill within this second may retain the prior case.
     this.diagnosticTimer = setTimeout(() => this.writeDiagnostic(), 1_000);
     this.diagnosticTimer.unref();
   }
@@ -83,8 +74,6 @@ export default class VitestResourceReporter implements Reporter {
     }
     try {
       const temporary = `${this.diagnosticPath}.tmp`;
-      // Only native source identities and phases belong in the public artifact;
-      // parameterized titles, errors, logs, and test values can contain secrets.
       writeFileSync(
         temporary,
         JSON.stringify({
@@ -234,7 +223,6 @@ export default class VitestResourceReporter implements Reporter {
         name: project.name,
         files,
         configuredPool: config.pool,
-        // V5 resolves fileParallelism into the effective worker limit.
         maxWorkers: config.maxWorkers ?? project.vitest.config.maxWorkers ?? null,
         isolate: config.isolate,
         browser: {
@@ -326,8 +314,6 @@ export default class VitestResourceReporter implements Reporter {
       cases,
       queuedEventAtMs: this.queued.get(key) ?? null,
       endEventAtMs: performance.now() - this.started,
-      // Native environment/prepare values can repeat for reused workers;
-      // retain the separate fields rather than summing them into wall time.
       diagnostic,
     });
     this.queued.delete(key);
@@ -343,10 +329,7 @@ export default class VitestResourceReporter implements Reporter {
       files: modules.length,
       unhandledErrors: errors.length,
       elapsedMs: performance.now() - this.started,
-      // This process includes Node worker threads, not Chromium child CPU.
       processCpuMicros: process.cpuUsage(this.cpu),
-      // Cgroup rows include descendants; peaks are absolute and may predate this run.
-      // This window starts at reporter initialization and ends before global teardown.
       cgroupElapsedMs: performance.now() - this.resourceStarted,
       hostCpu: readHostCpuSnapshot(),
       cgroup: readProcessCgroupV2Snapshot(),

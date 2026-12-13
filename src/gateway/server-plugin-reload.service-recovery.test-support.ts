@@ -182,7 +182,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
           abortOnCandidateStart: false,
           initialStop: async () => {
             assert(original);
-            // Pre-stop calls already drained; cleanup can admit work that recovery must join.
             admittedWrite = original.runCleanup(() =>
               original.runConsumer(async () => {
                 await workRelease.promise;
@@ -203,7 +202,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
             api.lifecycle.onDispose?.(() => {
               disposed.push(generation);
             });
-            // The fixture's main service is registered last and stops first.
             api.registerService({ id: "later-cleanup", start() {}, stop: laterStop });
             api.registerChannel({
               plugin: createReloadChannel(
@@ -238,8 +236,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
           expect(registrations).toBe(1);
           expect(starts).toEqual(["default"]);
           expect(() => original.run(() => "stale")).toThrow("reloaded or disabled");
-          // The first observer used the shared budget; the second still owns its
-          // original cleanup despite having zero observation time remaining.
           if (outcome === "deadline") {
             await vi.advanceTimersByTimeAsync(70_000);
             expect(pending.settled).toBe(true);
@@ -336,7 +332,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
         const pending = observeSettlement(fixture.reload().catch((error: unknown) => error));
         try {
           await entered.promise;
-          // Observe the existing service-stop and admitted-work drain deadlines.
           await vi.advanceTimersByTimeAsync(15_000);
           expect(pending.settled).toBe(true);
           expect(await pending.promise).toMatchObject({
@@ -407,7 +402,6 @@ export function registerPluginServiceRecoveryTests(createRecoveryFixture: Recove
           details: { committed: false, phase: "drain" },
         });
         expect(fixture.rollbackConfigEffects).toHaveBeenCalledOnce();
-        // Command catalog refresh stops this channel, but its registration is healthy.
         expect(manager.getRuntimeSnapshot().reloadingChannels?.has("sibling")).toBe(false);
         expect(manager.hasCurrentAccountTask("sibling", "default")).toBe(true);
         await vi.waitFor(() =>

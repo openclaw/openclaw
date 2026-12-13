@@ -27,7 +27,6 @@ import { formatSourceDate, validSourceDate } from "./temporal.js";
 import { foldTimeline } from "./timeline-fold.js";
 import { icon } from "./ui-icons.js";
 
-// Field values come from JSON: primitives read as text and anything else as JSON.
 const fieldText = (name: string, value: unknown) =>
   name === "occurred_at" && typeof value === "string"
     ? formatSourceDate(value)
@@ -35,7 +34,6 @@ const fieldText = (name: string, value: unknown) =>
       ? String(value)
       : JSON.stringify(value);
 
-/** Explain storage-day differences without changing source precision. */
 function sourceDateNote(value: string): string {
   if (!validSourceDate(value)) {
     return "";
@@ -56,7 +54,6 @@ function sourceDateNote(value: string): string {
     : "";
 }
 
-/** Full record page: header, notes or statement, and the aside; panels load after commit. */
 export async function showDetail(
   ui: Page,
   id: string,
@@ -189,7 +186,6 @@ export async function showDetail(
     main.append(el("p", t("knowledge.record.invalid"), "knowledge-notice"));
   }
   if (r.lifecycle === "merged") {
-    // A merged page is history; its name, links and claims now belong to the survivor.
     const into = result.mergedInto,
       notice = el(
         "p",
@@ -243,10 +239,8 @@ export async function showDetail(
     change && typeof change === "object" && "reason" in change && typeof change.reason === "string"
       ? change.reason
       : undefined;
-  // A current claim's correction reason belongs with its versions; history keeps the notice.
   const reasonInVersions =
     r.kind === "claim" && r.lifecycle === "active" && Boolean(meta?.supersedes);
-  // A merge reason explains the banner above it rather than warning again.
   if (reason && r.lifecycle === "merged") {
     main.append(
       el("p", t("knowledge.record.reason", { reason }), "knowledge-muted knowledge-merge-reason"),
@@ -276,9 +270,6 @@ export async function showDetail(
         el("p", t("knowledge.record.correctionReason", { reason }), "knowledge-muted"),
       );
     }
-    // A correction writes a new record (revision 1) and rewrites the old one as superseded,
-    // so per-record revisions don't order versions. Number them by position in the
-    // supersedes chain instead, oldest = v1, and list newest first.
     pending.push(claimVersions(ui, r, n, versions));
   }
   const body = el("div", undefined, "knowledge-summary"),
@@ -299,7 +290,6 @@ export async function showDetail(
   };
   let renderedNotes = foldTimeline(markdownView(bodyText, navigateNotes, notesLinks));
   body.append(renderedNotes);
-  // Fetch only an explicitly requested next window; reject mixed revisions.
   if (result.content.nextOffset !== null) {
     let next = result.content.nextOffset;
     const readMore = async () => {
@@ -317,8 +307,6 @@ export async function showDetail(
         if (page.record?.hash !== r.hash) {
           throw new Error(t("knowledge.record.notesChanged"));
         }
-        // Reparse the accumulated source: comments, code fences and links
-        // may span transport windows and must not become separate documents.
         notesText += page.record.body ?? "";
         notesLinks = [
           ...new Map(
@@ -352,8 +340,6 @@ export async function showDetail(
     );
     body.append(more);
   }
-  // Long agent-written notes preview behind a disclosure so structured
-  // sections (attendance, claims) stay near the top of the page.
   if (bodyText.length > longBodyChars) {
     const notes = el("details", undefined, "knowledge-notes-toggle"),
       summary = el("summary");
@@ -455,7 +441,6 @@ export async function showDetail(
     main.append(candidates);
   }
   const merged = r.lifecycle === "merged";
-  // A merged page's notes are history; keep them readable but out of the way.
   if (r.kind === "page" && merged) {
     const notes = el("details", undefined, "knowledge-merged-notes"),
       summary = el("summary");
@@ -510,7 +495,6 @@ export async function showDetail(
     connections = el("section"),
     learned = el("section");
   if (r.kind === "page" && !merged) {
-    // A meeting is itself a dated source; entities show the sources that mention them.
     if (r.type !== "meeting") {
       main.append(recordTimeline(ui, id, n, pending));
     }
@@ -524,7 +508,6 @@ export async function showDetail(
     owned.hidden = true;
   }
   connections.append(el("h3", t("knowledge.record.connections")));
-  // Claims and connections naming a merged page resolve to the survivor, so they're listed there.
   if (merged) {
     const survivor = result.mergedInto,
       moved = el(
@@ -562,7 +545,6 @@ export async function showDetail(
   }
   grid.append(main, aside);
   detailTarget.replaceChildren(breadcrumb, head, grid);
-  /** A claim's About rail: the pages it names, up to 20. */
   if (r.kind === "claim" && meta?.entities?.length) {
     const about = el("section", undefined, "knowledge-about"),
       targets = el("div", undefined, "knowledge-surface knowledge-connections");
@@ -606,7 +588,6 @@ export async function showDetail(
   }
   const refs = el("div", undefined, "knowledge-surface knowledge-connections");
   connections.append(refs);
-  /** A relationship's From and To endpoints, resolved to page links as they load. */
   if (r.kind === "relationship") {
     for (const [role, endpointId] of [
       [t("knowledge.record.from"), meta?.from],

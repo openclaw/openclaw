@@ -461,7 +461,6 @@ it.each(["owned", "internal", "external", "nested Gateway", "write failure"])(
               "0::/system.slice/openclaw.service/agent-exec/unscoped\n";
             expect(await initializeGatewayExecCgroup("/nested-state")).toContain("unavailable");
           } else {
-            // A startup refresh removes the old throttle; the next exec restores it.
             await initializeGatewayExecCgroup("/state");
             expect(fixture.files[`${exec}/memory.high`]).toBe("max");
           }

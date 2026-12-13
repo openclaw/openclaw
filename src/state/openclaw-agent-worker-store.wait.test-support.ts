@@ -8,7 +8,6 @@ export async function waitForFixtureEntry(
   work: Promise<unknown>,
   signal: AbortSignal,
 ) {
-  // Worker replies and broadcast receipts are unordered; the durable marker is written first.
   const settled = work.then(
     () => {
       if (!fs.existsSync(marker)) {

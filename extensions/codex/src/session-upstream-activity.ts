@@ -156,8 +156,6 @@ async function checkCodexUpstreamActivity(
             throw error;
           });
         if (!page?.data.length && readMarker(probe)) {
-          // Both missing and rolled-back threads can lack readable turns.
-          // Only the exact native metadata read establishes that the thread is gone.
           try {
             await pinned.readThread(threadId, false);
           } catch (error) {
@@ -171,9 +169,7 @@ async function checkCodexUpstreamActivity(
         if (activity) {
           activities.push(activity);
         }
-      } catch {
-        // One transient probe failure must not suppress healthy sessions in the same batch.
-      }
+      } catch {}
     }
     return activities;
   });

@@ -7,7 +7,6 @@ import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-re
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../sessions/session-controller.lifecycle.js";
 import { unavailableSessionRequest } from "./session-request-error.js";
 
-/** The caller retains the reset lifecycle fence through deletion and its notifications. */
 type IncognitoResetParams = {
   key: string;
   agentId: string;

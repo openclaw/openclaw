@@ -147,7 +147,6 @@ export async function prepareSessionColdRestoreInWorker(
     throw new Error("Cold transcript changed before restoration");
   }
   const archive = opened.value;
-  // Verify immutable files before any writes; each bounded unit decodes before admission.
   const verify = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -175,8 +174,6 @@ export async function prepareSessionColdRestoreInWorker(
     }
     try {
       const database = retained.database.db;
-      // Current archives keep their complete identity and active projections. Legacy
-      // archives, and interrupted legacy replays, still rebuild them from the archive.
       const retainedProjection =
         executeSqliteQueryTakeFirstSync(
           database,
@@ -225,7 +222,6 @@ export async function prepareSessionColdRestoreInWorker(
   };
 }
 
-/** Recheck the marker before each bounded unit so a restore cancels remaining cleanup. */
 export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
@@ -512,7 +508,6 @@ export function mutateSessionColdTranscriptInWorker(
               { maxRows: 256 },
             );
           } else if (restore.phase === "rows") {
-            // Retained navigation stays complete while the cold marker owns all reads.
             writeSessionColdRecordsInTransaction(database, session_id, restore.records, "restore");
           } else {
             retainSessionColdFilesForReset(database, current);
@@ -527,7 +522,6 @@ export function mutateSessionColdTranscriptInWorker(
         });
         if (!result.restored) {
           result.restorePending = true;
-          // Provisional batches stay cold; the commit grant belongs to final publication.
           return result;
         }
         result.sessionKey = executeSqliteQueryTakeFirstSync(

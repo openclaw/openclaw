@@ -27,8 +27,6 @@ function isCronFormSessionTarget(value: string): value is CronFormState["session
   );
 }
 
-// Topics belong to an exact delivery route; retain one only when that route survives
-// or the same patch supplies a replacement.
 export function invalidateStaleDeliveryRoute(
   current: CronFormState,
   patch: Partial<CronFormState>,
@@ -90,7 +88,6 @@ export function normalizeCronFormState(
 
 function parsesAsCron(expr: string, timezone?: string): boolean {
   try {
-    // Croner validates the timezone lazily, on the first run lookup.
     new Cron(expr, { timezone: timezone || undefined, catch: false }).nextRun();
     return true;
   } catch {
@@ -326,8 +323,6 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     next.cronTz = job.schedule.tz ?? "";
     Object.assign(next, parseStaggerSchedule(job.schedule.staggerMs));
   }
-  // Process-backed schedule kinds are shown read-only in the list and have no
-  // editable schedule form fields; leave the cron/at/every fields at their defaults.
 
   return normalizeCronFormState(next);
 }

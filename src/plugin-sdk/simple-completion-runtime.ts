@@ -9,7 +9,6 @@ export { completeWithPreparedSimpleCompletionModel } from "../agents/simple-comp
 export { extractEmbeddedAssistantText as extractAssistantText } from "../agents/embedded-agent-utils.js";
 export { runHostPreparedIsolatedCompletion } from "../agents/host-prepared-isolated-completion.js";
 
-/** Preparation owns model/auth discovery; prepared execution must not cold-load it. */
 export const prepareSimpleCompletionModelForAgent = async (
   params: PrepareSimpleCompletionModelForAgentParams,
 ): Promise<PreparedSimpleCompletionModelForAgent> => {

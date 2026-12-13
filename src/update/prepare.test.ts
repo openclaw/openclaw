@@ -120,7 +120,6 @@ describe("release preparation", () => {
   });
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
-    // Installers bootstrap pnpm only for their own build; the update must provision it again.
     const target = await repository();
     const pnpm = path.join(root, "pnpm-from-corepack");
     await fs.rename(path.join(bin, "pnpm"), pnpm);
@@ -143,7 +142,6 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
       .split(path.delimiter)
       .filter((entry) => entry !== bin)
       .join(path.delimiter);
-    // Git wrappers need their own tools without exposing host pnpm to the updater.
     await executable(
       "git",
       `
@@ -269,7 +267,6 @@ process.exit(result.status ?? 1);
           before: { version: runningVersion },
         });
         const database = openOpenClawStateDatabase({ env: process.env });
-        // An older candidate must be readable; keep its fixture's live schema at its version.
         if (state !== undefined && state < OPENCLAW_STATE_SCHEMA_VERSION) {
           database.db.exec(`
             PRAGMA user_version = ${state};
@@ -306,7 +303,6 @@ process.exit(result.status ?? 1);
     const marker = path.join(root, "candidate-state-admission");
     const lifecycleUrl = resolveRuntimeWorkerUrl(pluginProcessRuntimeEntrypoints.lifecycleLease);
     const database = openOpenClawStateDatabase({ env: process.env });
-    // Exercise the candidate's real plugin lease and schema admission, not plugin-result JSON.
     const admission = `
       import fs from "node:fs";
       import { withPluginLifecycleLease } from ${JSON.stringify(lifecycleUrl.href)};
@@ -355,8 +351,6 @@ process.exit(result.status ?? 1);
           trigger: "cli",
           before: { version: VERSION },
         });
-        // Keep the serving handles and ledger alive, but expose an older on-disk schema
-        // to the separate candidate process, whose compiled schema contract is current.
         database.db.exec(`
           PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
           UPDATE schema_meta SET schema_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1} WHERE meta_key = 'primary';
@@ -484,7 +478,6 @@ if (args[0] === 'pack') {
         schemaVersions: undefined,
       });
       expect(path.dirname(selected.archivePath)).toBe(staging);
-      // The original source can disappear: preparation must consume the metadata's one archive.
       await fs.rm(archive);
       const result = await preparePackage({
         spec: selected.spec,
@@ -571,8 +564,6 @@ describe("package release conversion", () => {
           .filter((field) => field.startsWith("worktree "))
           .map((field) => path.resolve(field.slice("worktree ".length)));
         expect(worktrees).toContain(await fs.realpath(path.resolve(resolvePrefix(), trial.target)));
-        // Like --no-restart, preparation leaves activation to a later Gateway start. With no
-        // Gateway to start it, the next update replaces the unstarted trial.
         const retry = await createUpdateRunAsync({ trigger: "cli" });
         expect(
           await prepareUpdate({
@@ -588,7 +579,6 @@ describe("package release conversion", () => {
           status: "failed",
           reason: "interrupted",
         });
-        // An app-published trial has no ledger run; replacing it must still succeed.
         await writeTrial({ ...(await readTrial())!, runId: "app-published" });
         const after = await createUpdateRunAsync({ trigger: "cli" });
         expect(
@@ -735,7 +725,6 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", adopt: true, readOnly: false, nodeOnly: true },
     { releaseAware: true, runtime: "node", adopt: true, readOnly: true },
     { releaseAware: false, runtime: "node", adopt: true, readOnly: false },
-    // An explicit artifact rebuilt at the installed version is still a new release.
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
@@ -887,8 +876,6 @@ if (process.argv[2] !== 'install') {
         engines: {},
       });
       const prefix = resolvePrefix();
-      // Native service publication has its own backup/reload proof. At its boundary the
-      // running link must already work, while the global package must not yet forward.
       vi.spyOn(serviceConversion, "stageReleaseService").mockImplementation(async () => {
         expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(
           await fs.realpath(runningRoot),
@@ -897,7 +884,6 @@ if (process.argv[2] !== 'install') {
           code: "ENOENT",
         });
       });
-      // A converted deferred update keeps its owner even after only the node service remains.
       if (nodeOnly) {
         vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
           createMockGatewayService({ hasInstalledDefinition: async () => false }),
@@ -930,7 +916,6 @@ if (process.argv[2] !== 'install') {
           node: runner,
           ...(adopt ? { tag: `file:${frontend}` } : {}),
         });
-        // Preparation owns these facts before the trial (or a later refusal) can settle.
         const preparedRun = await getUpdateRunAsync(run.runId);
         for (const name of ["pack", "install"]) {
           expect(preparedRun?.steps.find(({ step }) => step === `prepare:${name}`)).toMatchObject({
@@ -959,7 +944,6 @@ if (process.argv[2] !== 'install') {
           return;
         }
         if (build === "installed" && !gitChannel) {
-          // The installed build again: nothing is published and the serving install is untouched.
           expect(outcome).toMatchObject({ status: "current", version: "2026.11.21" });
           expect(await getUpdateRunAsync(run.runId)).toMatchObject({
             status: "skipped",
@@ -1159,8 +1143,6 @@ describe("update preflight", () => {
   });
 
   it("prepares an install that runs inside a container", async () => {
-    // Devcontainers, LXC and self-built images update their own installs; the official
-    // image refuses through its install owner marker instead.
     const target = await repository();
     expect(
       await preflight({

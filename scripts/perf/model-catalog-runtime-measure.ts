@@ -1,13 +1,3 @@
-/**
- * Status-shaped catalog projection, including one fresh view per reply.
- * Run on a synthetic benchmark host, alternating baseline/candidate launch order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-catalog-runtime-measure.ts \
- *   --mode baseline --iterations 1000 [--allocations] [--owner /path/to/model-catalog-view.ts]
- * Repeat with --mode candidate. Allocation sampling is a separate pass; its CPU is not a gate.
- * Baseline uses the existing single-entry selector; candidate uses the view's grouped selector.
- * Defaults: 500 logical models, 1,000 API/native variants, 40 synthetic providers.
- * This measures catalog projection, not a Gateway or full status reply.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";

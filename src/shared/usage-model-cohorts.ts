@@ -26,7 +26,6 @@ type Cohort = {
   order: AggregateOrder;
 };
 
-/** Retained only by the existing scoped, revision-bound Usage snapshot cache. */
 export type UsageModelCohorts = {
   sessionCount: number;
   cohorts: Cohort[];
@@ -42,7 +41,6 @@ export type UsageModelCohortQuery = {
   order: AggregateOrder;
 };
 
-/** Whole-session cohorts make model alternatives disjoint, including multi-model sessions. */
 export function prepareUsageModelCohorts(
   rows: SessionUsageEntry[],
   dayBucket: UsageDailyBucket,
@@ -113,7 +111,6 @@ export function prepareUsageModelCohorts(
     filterOptions[key] = [
       ...new Set(cohorts.flatMap(({ report }) => report.overview.filterOptions[key])),
     ].toSorted();
-    // Cohorts are disjoint sessions, so their per-option session counts add up.
     const counts = new Map<string, number>();
     for (const { report } of cohorts) {
       for (const [value, count] of Object.entries(
@@ -132,7 +129,6 @@ export function prepareUsageModelCohorts(
   };
 }
 
-/** Other predicates and selections retain the existing general report path. */
 export function selectUsageModelCohorts(
   prepared: UsageModelCohorts,
   options: UsageOverviewOptions,
@@ -161,7 +157,6 @@ export function selectUsageModelCohorts(
       !values.length ||
       values.some((value) => cohort.models.some((model) => model.includes(value))),
   );
-  // Preserve input order before the stable table sort, including equal labels and costs.
   const indices = selected.flatMap((cohort) => cohort.indices).toSorted((a, b) => a - b);
   const order: AggregateOrder = new Map();
   for (const cohort of selected) {
@@ -179,7 +174,6 @@ export function selectUsageModelCohorts(
   };
 }
 
-// Legacy missing-as-unknown groups and creator labels keep their first selected source.
 function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageModelCohortQuery) {
   const models = new Map(
     aggregates.byModel.map((row) => [usageModelIdentity(row.provider, row.model), row]),
@@ -226,7 +220,6 @@ function restoreFirstMetadata(aggregates: SessionsUsageAggregates, query: UsageM
   }
 }
 
-/** The worker merges prepared buckets; no matching row's usage is aggregated again. */
 export function buildUsageModelCohortReport(
   query: UsageModelCohortQuery,
   options: UsageOverviewOptions,
@@ -255,7 +248,6 @@ export function buildUsageModelCohortReport(
   }
   const aggregates = accumulator.finish();
   restoreFirstMetadata(aggregates, query);
-  // Existing summaries resolve equal metric values by first source occurrence.
   const rank = (key: string) => query.order.get(key) ?? 0;
   const modelMetric = (a: { totals: { totalCost: number; totalTokens: number } }, b: typeof a) =>
     b.totals.totalCost - a.totals.totalCost || b.totals.totalTokens - a.totals.totalTokens;

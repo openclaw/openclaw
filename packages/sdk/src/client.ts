@@ -203,7 +203,6 @@ export class OpenClaw {
     };
   }
 
-  /** Received wire events, without the cumulative chat projection used by runEvents(). */
   rawEvents(filter?: (event: GatewayEvent) => boolean): AsyncIterable<GatewayEvent> {
     this.assertOpen();
     return this.transport.events(filter);
@@ -276,8 +275,6 @@ export class OpenClaw {
           hasCanonicalAssistantRunEvent = true;
         }
         if (isTerminalRunEvent(event)) {
-          // Abort broadcasts can arrive chat-first. Collapse matching carriers,
-          // while preserving a later authoritative outcome that differs.
           const duplicate =
             terminalSource &&
             terminalSource.kind !== "canonical" &&
@@ -291,7 +288,6 @@ export class OpenClaw {
         }
         return event;
       };
-      // Iterator creation subscribes before replay yields, so live events queue behind the snapshot.
       const liveSource = this.replay.events.stream((event) => event.runId === runId);
       const live = liveSource[Symbol.asyncIterator]();
       const stop = () => {
@@ -411,7 +407,6 @@ export class Run {
     readonly sessionKey?: string,
   ) {}
 
-  /** Replay this run's retained in-memory tail, then stream live events. */
   events(filter?: (event: OpenClawEvent) => boolean): AsyncIterable<OpenClawEvent> {
     return this.client.runEvents(this.id, filter);
   }
@@ -490,7 +485,6 @@ export class Session {
     return await this.client.request(
       "sessions.compact",
       { key: this.key, ...params },
-      // The server owns the configurable terminal compaction deadline.
       { timeoutMs: null },
     );
   }

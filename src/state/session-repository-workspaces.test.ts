@@ -221,7 +221,6 @@ it("retries rolled-back first-use pending owner DDL and preserves the committed 
   expect(hasPendingRepositoryColumn()).toBe(false);
   rollback(() => {
     ensureRepositoryWorkspacePendingResultSchema(database.db);
-    // A later first-use writer must not cache this uncommitted column.
     ensureRepositoryWorkspacePendingResultSchema(database.db);
     expect(hasPendingRepositoryColumn()).toBe(true);
   });
@@ -402,7 +401,6 @@ it("reopens an owner and finishes only its artifact cleanup while database close
   }
 });
 
-// Open SQLite files prevent this directory-swap scenario on Windows.
 it.runIf(process.platform !== "win32")(
   "refuses artifact cleanup against a replaced physical database after committed deletion",
   async () => {

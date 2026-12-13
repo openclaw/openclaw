@@ -4,7 +4,6 @@ import type {
   ResponsesSteeringContinuationMode,
 } from "./openai-responses-continuation.js";
 
-// Public Responses input item; the installed SDK predates configuration updates.
 export type ResponsesConfigurationUpdate = {
   type: "configuration_update";
   reasoning: { effort: string };
@@ -46,7 +45,6 @@ export function canReferenceResponsesReasoningHistory(
   );
 }
 
-/** Rehydrate input controls only provisionally; continuation must validate the full prefix. */
 export function replayResponsesReasoningUpdates(
   previous: ResponsesContinuationRequest,
   request: ResponsesContinuationRequest,
@@ -72,8 +70,6 @@ export function replayResponsesReasoningUpdates(
     }
   }
   if (steering === "required-input") {
-    // The explicit create owns its settings. Only restore historical controls;
-    // a new control here would follow the user already queued on the server.
     return input ? { ...request, input } : request;
   }
   if (
@@ -89,7 +85,6 @@ export function replayResponsesReasoningUpdates(
       (item, index) => index >= baselineLength && "role" in item && item.role === "user",
     );
     if (nextUser === -1) {
-      // An update belongs before a new user turn, never retroactively before a tool result.
       return request;
     }
     (input ??= [...request.input]).splice(

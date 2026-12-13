@@ -1,4 +1,3 @@
-// Uses an existing local socket token when available, with a process-local fallback.
 import { createHmac, randomBytes } from "node:crypto";
 import { readExecApprovalsSocket } from "../infra/exec-approvals-socket.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
@@ -23,9 +22,6 @@ function getFallbackApprovalRuntimeToken(): string {
   return fallbackApprovalRuntimeToken;
 }
 
-/**
- * Returns the token used to authorize local operator-approval clients.
- */
 export async function getOperatorApprovalRuntimeToken(): Promise<string> {
   const sharedToken = await readSharedApprovalRuntimeToken();
   if (sharedToken) {
@@ -34,9 +30,6 @@ export async function getOperatorApprovalRuntimeToken(): Promise<string> {
   return getFallbackApprovalRuntimeToken();
 }
 
-/**
- * Validates a presented loopback approval token without accepting empty or partial matches.
- */
 export async function isOperatorApprovalRuntimeToken(
   value: string | null | undefined,
 ): Promise<boolean> {
