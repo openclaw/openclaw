@@ -209,7 +209,7 @@ export async function executeJobCore(
             job.id,
             overflowIds,
             runningAtMs + 1,
-            automationEndsAfterSuccess(job) ? runningAtMs : undefined,
+            automationEndsAfterSuccess(job) ? job.createdAtMs : undefined,
           );
         }
         assertCurrent();

@@ -67,7 +67,7 @@ import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 type Notice = {
   text: string;
   notBeforeRunAtMs: number;
-  overflowFromRunAtMs?: number;
+  overflowForJobCreatedAtMs?: number;
   revision?: string;
   conversation: string;
   custody?:
@@ -1028,7 +1028,7 @@ export function createGatewayCronTargetResolver(
       jobId: string,
       from: number | ReadonlySet<string>,
       toMs: number,
-      overflowFromRunAtMs?: number,
+      overflowForJobCreatedAtMs?: number,
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
@@ -1037,32 +1037,32 @@ export function createGatewayCronTargetResolver(
         for (const { key: id, value } of await store.entries()) {
           const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
           if (matches || cancelled?.has(id)) {
-            const { overflowFromRunAtMs: _previous, ...notice } = value;
+            const { overflowForJobCreatedAtMs: _previous, ...notice } = value;
             await store.register(id, {
               ...notice,
               notBeforeRunAtMs: toMs,
-              ...(overflowFromRunAtMs !== undefined && { overflowFromRunAtMs }),
+              ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
             });
             withdrawAutomationSystemEvents("durableKey", id);
           }
         }
       });
     },
-    discardDeferredSessionEvents(jobId: string, keepOverflowFromRunAtMs?: number) {
+    discardDeferredSessionEvents(jobId: string, keepOverflowForJobCreatedAtMs?: number) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
         cancelDispatches(key);
         const store = inbox(key);
         const recovered = new Set<string>();
-        if (keepOverflowFromRunAtMs === undefined) {
+        if (keepOverflowForJobCreatedAtMs === undefined) {
           await store.clear();
         } else {
           const stale: string[] = [];
           for (const { key: id, value } of await store.entries()) {
             if (
               value.custody?.kind === "scheduled" &&
-              value.overflowFromRunAtMs === keepOverflowFromRunAtMs &&
+              value.overflowForJobCreatedAtMs === keepOverflowForJobCreatedAtMs &&
               !adopted.get(key)?.has(id)
             ) {
               recovered.add(id);

@@ -254,7 +254,12 @@ it.each([false, true])(
       expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
       resetSystemEventsForTest();
       if (deleteAfterRun) {
+        await cron.update(job.id, { name: "Updated reminder" });
         await cron.update(job.id, { schedule });
+      } else {
+        now += 60_000;
+        await cron.run(job.id, "force");
+        expect(turns.pop()).toEqual([]);
       }
       await cron.update(job.id, { schedule, enabled: true });
       await cron.run(job.id, "force");

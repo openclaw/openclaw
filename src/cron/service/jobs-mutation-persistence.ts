@@ -14,12 +14,7 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import {
-  findJobOrThrow,
-  isJobEnabled,
-  isRecurringTimeSchedule,
-  isTimeScheduledJob,
-} from "./jobs-scheduling.js";
+import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
 import {
   cronJobMessageActionAuthorityInputsEqual,
   resolveCronJobRunRevision,
@@ -76,17 +71,11 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
-  const keepOverflowFromRunAtMs =
-    !ownerChanged &&
-    !isJobEnabled(previousJob) &&
-    previousJob.state.lastRunStatus === "ok" &&
-    isRecurringTimeSchedule(nextJob.schedule) &&
-    !nextJob.trigger?.once
-      ? previousJob.state.lastRunAtMs
-      : undefined;
+  const keepOverflowForJobCreatedAtMs =
+    !ownerChanged && !isJobEnabled(previousJob) ? previousJob.createdAtMs : undefined;
   const recovered =
     !isJobEnabled(previousJob) && isJobEnabled(nextJob)
-      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowFromRunAtMs)
+      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowForJobCreatedAtMs)
       : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
@@ -174,7 +163,7 @@ export async function persistUpdatedJob(params: {
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
   if (ownerChanged || !isJobEnabled(committedJob)) {
-    await discardCommittedJobNotices(state, committedJob.id, keepOverflowFromRunAtMs);
+    await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
   } else if (recovered?.size && toMs !== undefined) {
     await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, recovered, toMs);
   } else if (
