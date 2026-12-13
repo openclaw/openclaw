@@ -71,21 +71,13 @@ import { resolveSimpleCompletionSelectionRequest } from "./simple-completion-sel
 import type {
   AgentSimpleCompletionSelection,
   PrepareModelWithCredentialsParams,
-  PreparedSimpleCompletionModel,
   PreparedSimpleCompletionModelForAgent,
+  PreparedStreamCompletionModel,
   PrepareSimpleCompletionModelParams,
   PrepareSimpleCompletionModelForAgentParams,
 } from "./simple-completion.types.js";
 export { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 export type { PrepareSimpleCompletionModelParams } from "./simple-completion.types.js";
-
-type PreparedStreamCompletionModel =
-  | (Extract<PreparedSimpleCompletionModel, { model: Model }> & {
-      recordServiceTierObservation?: ReturnType<
-        NonNullable<PreparedModelRuntimeSnapshot["accountCatalog"]>["prepareServiceTierObserver"]
-      >;
-    })
-  | Extract<PreparedSimpleCompletionModel, { error: string }>;
 
 function resolveSimpleCompletionWorkerBlock(
   params: PrepareSimpleCompletionModelParams,

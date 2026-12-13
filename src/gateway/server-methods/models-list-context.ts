@@ -1,4 +1,7 @@
-import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type {
+  ModelChoice,
+  ModelsListParams,
+} from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { RuntimeAuthMaterialization } from "../../agents/auth-profiles/runtime-materializations.js";
 import type { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
@@ -54,4 +57,13 @@ export type PreparedModelsListRequest = {
   includeManualSelection?: boolean;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
+};
+
+export type StatedRuntimeModelChoice = ModelChoice & {
+  agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
+};
+
+export type PreparedModelsListResult = {
+  read: () => ModelsListResult;
+  isCurrent: () => boolean;
 };

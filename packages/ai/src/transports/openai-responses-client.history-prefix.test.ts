@@ -12,8 +12,8 @@ import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
-import { PersistentResponsesTurn } from "./openai-responses-continuation.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import { PersistentResponsesTurn } from "./openai-responses-persistent-turn.js";
 import {
   createModel,
   outputMessage,
@@ -89,7 +89,6 @@ it("replays Persistent timing around encrypted reasoning after hosted search and
       const options = {
         apiKey: "synthetic-history-key",
         sessionId,
-        ...writerState(sessionId),
         transport: "sse",
         persistentReasoning: new PersistentResponsesTurn(),
       } satisfies OpenAIResponsesOptions;

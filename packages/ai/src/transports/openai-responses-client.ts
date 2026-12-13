@@ -3,7 +3,6 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { codeModeToolSurfaceObserver } from "../provider-options.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
@@ -68,6 +67,7 @@ import {
   responsesRequestLifecycle,
   withResponsesRequestAcceptance,
 } from "./openai-responses-request-lifecycle.js";
+import { applyOpenAIResponsesRequestToolPolicy } from "./openai-responses-request-tool-policy.js";
 import { projectResponsesSteeringInput } from "./openai-responses-steering.js";
 import { hasOnlyResponsesFunctionTools } from "./openai-responses-stream-errors.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
@@ -79,11 +79,8 @@ import {
 } from "./openai-responses-websocket-options.js";
 import { createRecoverableResponsesWebSocketStream } from "./openai-responses-websocket-recovery.js";
 import {
-  assertCodeModeResponsesToolSurface,
   buildOpenAIClientHeaders,
   buildOpenAISdkRequestOptions,
-  enforceCodeModeResponsesToolSurface,
-  resolveCodeModeResponsesVisibleToolNames,
 } from "./openai-transport-params.js";
 import {
   createResponseModelTracker,
@@ -248,56 +245,15 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
-          if (persistent) {
-            if (
-              !nativeEndpoint ||
-              params.model !== model.id ||
-              params.previous_response_id ||
-              params.multi_agent?.enabled ||
-              "conversation" in params ||
-              "truncation" in params ||
-              "background" in params
-            ) {
-              throw new Error(
-                "Persistent requires direct GPT-6.3 Astra Responses. Choose a fixed effort for this route.",
-              );
-            }
-            Object.assign(params, {
-              reasoning: { experimental: { persistent: { deadline: "24h" } } },
-              tools: [...(params.tools ?? []), { type: "clock" }],
-            });
-            if (!params.include?.includes("reasoning.encrypted_content")) {
-              params.include = [...(params.include ?? []), "reasoning.encrypted_content"];
-            }
-          }
-          if (responsesOptions?.openclawCodeModeToolSurface === true) {
-            const visibleToolNames = resolveCodeModeResponsesVisibleToolNames(context);
-            const allowedHostedToolTypes = persistent
-              ? new Set(responsesOptions.openclawCodeModeAllowedHostedToolTypes).add("clock")
-              : responsesOptions.openclawCodeModeAllowedHostedToolTypes;
-            enforceCodeModeResponsesToolSurface(
-              params,
-              visibleToolNames,
-              allowedHostedToolTypes,
-              codeModeToolSurfaceObserver.get(options),
-            );
-            assertCodeModeResponsesToolSurface(params, visibleToolNames, allowedHostedToolTypes);
-          }
-          if (
-            asyncToolExecutionEligible &&
-            params.model === "gpt-6-astra" &&
-            params.multi_agent?.enabled !== true &&
-            params.tools
-          ) {
-            const synchronousTools = new Set(
-              context.tools?.flatMap((tool) => (tool.async === false ? [tool.name] : [])),
-            );
-            params.tools = params.tools.map((tool) =>
-              tool.type === "function" && !synchronousTools.has(tool.name)
-                ? { ...tool, async: true }
-                : tool,
-            );
-          }
+          applyOpenAIResponsesRequestToolPolicy({
+            params,
+            model,
+            context,
+            responsesOptions,
+            persistent: Boolean(persistent),
+            nativeEndpoint,
+            asyncToolExecutionEligible,
+          });
           if (v2Compaction) {
             // V2 is the next normal request, with one protocol control item.
             params.input = [...(params.input ?? []), { type: "compaction_trigger" }];

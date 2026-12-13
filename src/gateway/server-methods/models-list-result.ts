@@ -66,7 +66,11 @@ import { resolveSessionCatalogProfiles } from "./chat-metadata-session-projectio
 import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
-import type { BuildModelsListResultParams } from "./models-list-context.js";
+import type {
+  BuildModelsListResultParams,
+  PreparedModelsListResult,
+  StatedRuntimeModelChoice,
+} from "./models-list-context.js";
 import {
   buildPublicModelProjection,
   projectModelCatalogRefreshStatus,
@@ -76,13 +80,6 @@ import {
 } from "./models-list-public-projection.js";
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
 import { prepareModelPickerRuntimeChoices } from "./models-list-runtime-choices.js";
-
-type RuntimeChoice = ModelChoice & { agentRuntime: NonNullable<ModelChoice["agentRuntime"]> };
-
-type PreparedModelsListResult = {
-  read: () => ModelsListResult;
-  isCurrent: () => boolean;
-};
 
 export async function buildModelsListResult(
   params: BuildModelsListResultParams,
@@ -398,7 +395,7 @@ export async function prepareModelsListResult({
       });
       const catalogResolver = createThinkingCatalogResolver(catalog);
       // Route rows retain identity across reads; keep display/thinking work outside the hot overlay.
-      const prepared = new WeakMap<ModelCatalogEntry, Map<string, RuntimeChoice>>();
+      const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
       return (
         entry: ModelCatalogEntry,
         evaluation: ModelAuthAvailabilityEvaluation,
@@ -477,7 +474,7 @@ export async function prepareModelsListResult({
               : {}),
             ...(view === "provider-config" && entry.input?.length ? { input: entry.input } : {}),
           };
-          const entries = prepared.get(entry) ?? new Map<string, RuntimeChoice>();
+          const entries = prepared.get(entry) ?? new Map<string, StatedRuntimeModelChoice>();
           entries.set(runtimeKey, preparedEntry);
           prepared.set(entry, entries);
         }

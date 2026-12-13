@@ -31,7 +31,7 @@ export type {
   ResponsesServiceTierObservation,
 } from "../transports/openai-responses-contracts.js";
 
-export { PersistentResponsesTurn } from "../transports/openai-responses-continuation.js";
+export { PersistentResponsesTurn } from "../transports/openai-responses-persistent-turn.js";
 export { readResponsesInputReplayState } from "../transports/openai-responses-input-replay.js";
 export { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 export { bindResponsesInputMessage } from "../transports/openai-responses-replay-messages-internal.js";
