@@ -348,6 +348,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "other session",
     "completed",
     "no deadline",
+    "fixed reply before return",
+    "fixed reply removed from request",
     "other turn",
     "yield and failed wakes",
     "wrong yield result",
@@ -399,7 +401,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         },
       },
     });
-    const original = assistant("original", scenario !== "no deadline");
+    const original = assistant(
+      "original",
+      scenario !== "no deadline" && !scenario.startsWith("fixed reply"),
+    );
     const first = assistant("one", scenario === "already retained");
     const last = assistant("two");
     const timestamp = "2026-12-07T14:01:00Z";
@@ -531,14 +536,32 @@ describe("native OpenAI Responses SSE continuation", () => {
       };
       messages.push(userMessage(text), rejected);
     }
+    if (scenario.startsWith("fixed reply")) {
+      messages.push({
+        ...last,
+        responseId: "fixed",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Fixed-effort reply." }],
+        openclawResponsesInputReplay: undefined,
+      });
+    }
     messages.push(userMessage("continue"));
     sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
+    const transport = vi.fn(createOpenAIResponsesTransportStreamFn());
     const stream = wrapStreamFnWithProviderPromptState({
-      streamFn: createOpenAIResponsesTransportStreamFn(),
+      streamFn: transport,
       state: {},
       persistent: true,
       readBranch: () => branch,
       effectiveContextTokenBudget: 272000,
+      finalizePayload:
+        scenario === "fixed reply removed from request"
+          ? (payload) => {
+              if (Array.isArray(payload.input)) {
+                payload.input = payload.input.filter((item) => item.role !== "assistant");
+              }
+            }
+          : undefined,
     });
     const options = {
       apiKey: "synthetic-key",
@@ -547,20 +570,46 @@ describe("native OpenAI Responses SSE continuation", () => {
     };
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
-    if (
-      !["archived", "two checkpoints", "already retained", "yield and failed wakes"].includes(
-        scenario,
-      )
-    ) {
-      await expect(send()).rejects.toThrow("Persistent lost the response chain");
+    const succeeds = [
+      "archived",
+      "two checkpoints",
+      "already retained",
+      "yield and failed wakes",
+      "fixed reply before return",
+    ].includes(scenario);
+    if (!succeeds) {
+      if (scenario === "fixed reply removed from request") {
+        const rejected = await send();
+        expect(rejected.stopReason).toBe("error");
+        expect(rejected.errorMessage).toContain("Persistent lost the response chain");
+      } else {
+        await expect(send()).rejects.toThrow("Persistent lost the response chain");
+        expect(transport).not.toHaveBeenCalled();
+      }
       expect(sseState.requests).toHaveLength(0);
       return;
     }
     const answer = await send();
     expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(1);
     const input = sseState.requests[0]?.input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
+    }
+    if (scenario === "fixed reply before return") {
+      expect(input.slice(-3)).toMatchObject([
+        { role: "assistant" },
+        { type: "configuration_update" },
+        { role: "user" },
+      ]);
+      expect(input.filter((item) => item.type === "configuration_update")).toHaveLength(1);
+      expect(
+        input.filter((item) => ["reasoning_deadline", "current_time_reminder"].includes(item.type)),
+      ).toEqual([]);
+      expect(
+        input.filter((item) => item.type === "function_call_output").map((item) => item.call_id),
+      ).toEqual(["call_one", "call_two"]);
+      return;
     }
     expect(
       input.filter(

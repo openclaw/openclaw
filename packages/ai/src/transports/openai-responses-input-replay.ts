@@ -107,6 +107,7 @@ export function restoreCompactedResponsesDeadline(
   model: Model,
   sessionId: string,
   readHistory: (responseId: string) => readonly AssistantHistoryMessage[] | undefined,
+  discardsTiming?: (ids: ReadonlySet<string>) => boolean,
 ): Context {
   const first = context.messages.find((message) => message.role === "assistant");
   if (!first?.responseId) {
@@ -161,6 +162,17 @@ export function restoreCompactedResponsesDeadline(
     const restored = { ...first, openclawResponsesInputReplay: { ...replay, timing } };
     messages[messages.indexOf(first)] = restored;
     return { ...context, messages };
+  }
+  if (
+    discardsTiming?.(
+      new Set(
+        items.flatMap((entry) =>
+          isRecord(entry) && isTimingItem(entry.item) ? [entry.item.id] : [],
+        ),
+      ),
+    )
+  ) {
+    return context;
   }
   throw new Error(
     "Persistent lost the response chain. Check completed tool actions before starting another turn.",
