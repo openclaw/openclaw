@@ -51,6 +51,8 @@ export function createSessionActivity(notify: () => void) {
   let runningLimit: { total: number } | undefined;
   let runningExtras: ReadonlySet<string> = new Set();
   let runningUnavailable = false;
+  let runningRequest: { controller: AbortController; promise: Promise<void> } | undefined;
+  let activeParams: Parameters<typeof requestSessionListParams>[1] | undefined;
   let requestState: "idle" | "deferred" | "loading" | "retrying" = "idle";
   let currentClient: GatewayBrowserClient | null = null;
   let connected = false;
@@ -106,6 +108,8 @@ export function createSessionActivity(notify: () => void) {
   }
 
   function suspendRequests(): void {
+    runningRequest?.controller.abort();
+    runningRequest = undefined;
     eventRefresh.reset();
     pendingRequest?.presentation.resolve();
     pendingRequest?.controller.abort();
@@ -340,6 +344,84 @@ export function createSessionActivity(notify: () => void) {
     }
   }
 
+  // Rows only the active read supplied stay until that read confirms they ended.
+  function adoptActive(
+    active: SessionsListResult,
+    unconfirmed: ReadonlySet<string>,
+    revision: number,
+  ): void {
+    if (!currentResult) {
+      return;
+    }
+    runningUnavailable = false;
+    runningLimit = active.hasMore
+      ? { total: active.totalCount ?? active.sessions.length }
+      : undefined;
+    const kept = currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)));
+    const merged = withActiveSessions({ ...currentResult, sessions: kept }, active);
+    const held = new Set(kept.map(activityRowIdentity));
+    runningExtras = new Set(
+      merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
+    );
+    currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
+  }
+
+  function denyAccess(error: unknown): void {
+    forbidden = true;
+    runningUnavailable = false;
+    eventRefresh.absorb();
+    currentResult = undefined;
+    historyRows.reset();
+    resetSummaries();
+    currentError = formatUiError(error);
+  }
+
+  /** Retries only the active source; Recent and accepted running rows stay meanwhile. */
+  function retryRunning(): Promise<void> {
+    if (pendingRequest) {
+      return pendingRequest.completion.promise;
+    }
+    if (runningRequest) {
+      return runningRequest.promise;
+    }
+    const client = currentClient;
+    const params = activeParams;
+    if (!client || !params || !connected || forbidden || !currentResult) {
+      return Promise.resolve();
+    }
+    const controller = new AbortController();
+    const current = () => runningRequest?.controller === controller;
+    const unconfirmed = new Set(runningExtras);
+    const revision = ++historyRevision;
+    const promise = requestSessionListParams(client, params, current, {
+      signal: controller.signal,
+    })
+      .then((active) => {
+        if (active && current()) {
+          adoptActive(active, unconfirmed, revision);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!current() || controller.signal.aborted) {
+          return;
+        }
+        if (isAccessDenied(error)) {
+          denyAccess(error);
+          return;
+        }
+        runningUnavailable = true;
+      })
+      .finally(() => {
+        if (current()) {
+          runningRequest = undefined;
+          notify();
+        }
+      });
+    runningRequest = { controller, promise };
+    notify();
+    return promise;
+  }
+
   function load(
     client: GatewayBrowserClient | null,
     filters: SessionActivityFilters | null,
@@ -424,6 +506,8 @@ export function createSessionActivity(notify: () => void) {
       completion: createDeferredCore(),
       presentation: createDeferredCore(),
     };
+    runningRequest?.controller.abort();
+    runningRequest = undefined;
     pendingRequest = pending;
     read = pending.presentation;
     void read.promise.catch(() => undefined);
@@ -445,6 +529,7 @@ export function createSessionActivity(notify: () => void) {
     notify();
     const current = () => pendingRequest === pending;
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
+    activeParams = { ...activeRequest, activeOnly: true };
     void requestSessionListParams(client, request, current, { signal: pending.controller.signal })
       .then(async (result) => {
         if (!result || !current()) {
@@ -452,7 +537,7 @@ export function createSessionActivity(notify: () => void) {
         }
         const listed = new Set(result.sessions.map(activityRowIdentity));
         const carried =
-          reason === "refresh" && sameQuery
+          (reason === "refresh" || reason === "retry") && sameQuery
             ? (currentResult?.sessions ?? []).filter(
                 (row) => row.hasActiveRun === true && !listed.has(activityRowIdentity(row)),
               )
@@ -496,35 +581,12 @@ export function createSessionActivity(notify: () => void) {
         if (!active || !current() || !currentResult) {
           return;
         }
-        runningUnavailable = false;
-        runningLimit = active.hasMore
-          ? { total: active.totalCount ?? active.sessions.length }
-          : undefined;
-        const unconfirmed = new Set(carried.map(activityRowIdentity));
-        const kept = currentResult.sessions.filter(
-          (row) => !unconfirmed.has(activityRowIdentity(row)),
-        );
-        const merged = withActiveSessions({ ...currentResult, sessions: kept }, active);
-        const held = new Set(kept.map(activityRowIdentity));
-        runningExtras = new Set(
-          merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
-        );
-        currentResult = reconcileSessionActivityRead(
-          merged,
-          currentResult,
-          historyRows,
-          readRevision,
-        );
+        adoptActive(active, new Set(carried.map(activityRowIdentity)), readRevision);
       })
       .catch((error: unknown) => {
         if (pendingRequest === pending && !pending.controller.signal.aborted) {
           if (isAccessDenied(error)) {
-            forbidden = true;
-            runningUnavailable = false;
-            eventRefresh.absorb();
-            currentResult = undefined;
-            historyRows.reset();
-            resetSummaries();
+            denyAccess(error);
           }
           currentError = formatUiError(error);
           pending.presentation.reject(error);
@@ -577,6 +639,10 @@ export function createSessionActivity(notify: () => void) {
     get runningUnavailable() {
       return runningUnavailable;
     },
+    get runningRetrying() {
+      return runningRequest !== undefined;
+    },
+    retryRunning,
     get retrying() {
       return requestState === "retrying";
     },

@@ -101,7 +101,7 @@ suite.define(() => {
           hasActiveRun: true,
           activeRunIds: ["migration-run"],
         };
-        const state = { runningFails: true };
+        const state = { runningFails: true, running: [migration] };
         const gateway = await installMockGateway(
           page,
           {},
@@ -112,7 +112,7 @@ suite.define(() => {
                   ? chatSessionListResponse([])
                   : state.runningFails
                     ? { __mockError: { code: "UNAVAILABLE", message: "Request timed out" } }
-                    : chatSessionListResponse([migration]),
+                    : chatSessionListResponse(state.running),
             },
           },
         );
@@ -121,14 +121,24 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}activity`);
         await waitForControlUiRoute(page, { routeId: "activity", search: "" });
         const note = page.locator("[data-activity-running-unavailable]");
+        const retry = note.getByRole("button", { name: "Retry running sessions" });
+        const historyReads = async () =>
+          (await gateway.getRequests("sessions.list", { includePeople: true })).length;
         await expectText(note.getByRole("alert")).toBe("Running sessions unavailable");
         expect(await page.getByText("No sessions match these filters.").count()).toBe(0);
         expect(await page.locator(".activity-feed__feedback [role='alert']").count()).toBe(0);
         await captureUiProof(suite, page, "running-unavailable", "failed.png");
 
+        const history = await historyReads();
+        let before = await runningReads();
+        await retry.click();
+        await expect.poll(runningReads).toBe(before + 1);
+        await expectText(note.getByRole("alert")).toBe("Running sessions unavailable");
+        expect(await historyReads()).toBe(history);
+
         state.runningFails = false;
-        const before = await runningReads();
-        await note.getByRole("button", { name: "Retry running sessions" }).click();
+        before = await runningReads();
+        await retry.click();
         await expect.poll(runningReads).toBe(before + 1);
         const row = page.locator(`[data-activity-session="${migration.key}"]`);
         await expectCount(row).toBe(1);
@@ -136,7 +146,31 @@ suite.define(() => {
           await row.locator(".session-row__state").getByRole("img", { name: "Running" }).count(),
         ).toBe(1);
         await expectCount(note).toBe(0);
+        expect(await historyReads()).toBe(history);
         await captureUiProof(suite, page, "running-unavailable", "recovered.png");
+
+        state.runningFails = true;
+        await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
+        await expect.poll(historyReads, { timeout: 15_000 }).toBeGreaterThan(history);
+        await expectText(note.getByRole("alert")).toBe("Running sessions unavailable");
+        expect(await row.count()).toBe(1);
+        await captureUiProof(suite, page, "running-unavailable", "known-run-kept.png");
+        const afterRefresh = await historyReads();
+        before = await runningReads();
+        await retry.click();
+        await expect.poll(runningReads).toBe(before + 1);
+        await expectCount(note.getByRole("alert")).toBe(1);
+        expect(await row.count()).toBe(1);
+
+        state.runningFails = false;
+        state.running = [];
+        before = await runningReads();
+        await retry.click();
+        await expect.poll(runningReads).toBe(before + 1);
+        await expectCount(row).toBe(0);
+        await expectCount(note).toBe(0);
+        await expectCount(page.getByText("No sessions match these filters.")).toBe(1);
+        expect(await historyReads()).toBe(afterRefresh);
       },
     );
   });

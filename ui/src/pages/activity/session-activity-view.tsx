@@ -49,6 +49,8 @@ export type SessionActivityViewProps = {
   runningLimit?: { total: number };
   runningExtras?: ReadonlySet<string>;
   runningUnavailable?: boolean;
+  runningRetrying?: boolean;
+  onRunningRetry?: () => void;
   error?: string;
   onRetry: () => void;
   onAutomationDayToggle: (dayKey: string) => void;
@@ -342,8 +344,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
                   <button
                     class="activity-feed__note-action"
                     aria-label={t("activityFeed.runningRetry")}
-                    disabled={props.retrying}
-                    onClick={() => props.onRetry()}
+                    disabled={props.runningRetrying || props.retrying}
+                    onClick={() => (props.onRunningRetry ?? props.onRetry)()}
                   >
                     {t("common.retry")}
                   </button>

@@ -138,6 +138,13 @@ describe("session activity semantics", () => {
     expect(retry.getAttribute("aria-label")).toBe("Retry running sessions");
     retry.click();
     expect(onRetry).toHaveBeenCalledTimes(1);
+    const onRunningRetry = vi.fn();
+    show({ ...props({ rows: [] }), runningUnavailable: true, onRetry, onRunningRetry });
+    find("[data-activity-running-unavailable] button")!.click();
+    expect(onRunningRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    show({ ...props({ rows: [] }), runningUnavailable: true, runningRetrying: true });
+    expect(find("[data-activity-running-unavailable] button")?.hasAttribute("disabled")).toBe(true);
     const recent = row("agent:main:notes", { id: "owner" }, Date.now() - 10);
     show({ ...props({ rows: [recent] }), runningUnavailable: true });
     expect([...all(".activity-feed__day h3")].map((node) => node.textContent)).toEqual([

@@ -692,9 +692,88 @@ it("does not keep an unavailable running read across a scope change", async () =
   routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
   await controller.load(client, filters, "retry");
   expect(controller.runningUnavailable).toBe(true);
-  expect(controller.result?.sessions).toEqual([]);
+  expect(controller.result?.sessions).toEqual([older]);
   routeRunningReads(client, request, []);
   await controller.load(client, { ...filters, query: "deploy" });
   expect(controller.runningUnavailable).toBe(false);
   expect(controller.result?.sessions).toEqual([]);
+});
+
+it("retries only Running and keeps accepted rows while pending and after a second failure", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  const recent = { ...active, key: "agent:work:notes", sessionId: "notes", hasActiveRun: false };
+  let running: () => Promise<unknown> = () => Promise.resolve(sessionActivityListing([older]));
+  const runningReads = vi.fn(() => running());
+  routeRunningReads(client, request, runningReads);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  expect(controller.result?.sessions).toEqual([older]);
+  running = () => Promise.reject(new Error("timeout"));
+  request.mockResolvedValue(sessionActivityListing([recent], { hasMore: false }));
+  await controller.load(client, filters, "refresh");
+  const keys = () => controller.result?.sessions.map((row) => row.key);
+  expect(keys()).toEqual([recent.key, older.key]);
+  expect(controller.runningUnavailable).toBe(true);
+  const historyReads = request.mock.calls.length;
+
+  const pending = createDeferred<SessionsListResult>();
+  running = () => pending.promise;
+  const retrying = controller.retryRunning();
+  expect(controller.runningRetrying).toBe(true);
+  expect(keys()).toEqual([recent.key, older.key]);
+  pending.reject(new Error("timeout again"));
+  await retrying;
+  expect(controller.runningRetrying).toBe(false);
+  expect(controller.runningUnavailable).toBe(true);
+  expect(keys()).toEqual([recent.key, older.key]);
+
+  running = () => Promise.resolve(sessionActivityListing([older]));
+  await controller.retryRunning();
+  expect(controller.runningUnavailable).toBe(false);
+  expect(keys()).toEqual([recent.key, older.key]);
+  running = () => Promise.resolve(sessionActivityListing([]));
+  await controller.retryRunning();
+  expect(keys()).toEqual([recent.key]);
+  expect(controller.runningExtras.size).toBe(0);
+  expect(request.mock.calls.length).toBe(historyReads);
+  expect(runningReads).toHaveBeenCalledTimes(5);
+});
+
+it("keeps accepted running rows through a full retry whose running read fails", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, [older]);
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  await controller.load(client, filters, "retry");
+  expect(controller.result?.sessions).toEqual([older]);
+  expect(controller.runningUnavailable).toBe(true);
+});
+
+it("discards a Running retry after a scope change and closes it on denial", async () => {
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const older = { ...active, key: "agent:work:eight-days", sessionId: "eight-days", updatedAt: 1 };
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  request.mockResolvedValue(sessionActivityListing([], { hasMore: false }));
+  await controller.load(client, filters);
+  const pending = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => pending.promise);
+  const retrying = controller.retryRunning();
+  routeRunningReads(client, request, []);
+  await controller.load(client, { ...filters, query: "deploy" });
+  pending.resolve(sessionActivityListing([older]));
+  await retrying;
+  expect(controller.result?.sessions).toEqual([]);
+  expect(controller.runningRetrying).toBe(false);
+  routeRunningReads(client, request, () => Promise.reject(new Error("timeout")));
+  await controller.load(client, filters);
+  routeRunningReads(client, request, () =>
+    Promise.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Activity denied" })),
+  );
+  await controller.retryRunning();
+  expect(controller.result).toBeUndefined();
+  expect(controller.denied).toBe(true);
+  expect(controller.runningUnavailable).toBe(false);
 });

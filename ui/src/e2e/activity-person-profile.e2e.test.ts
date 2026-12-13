@@ -7,6 +7,10 @@ import {
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
   type ControlUiSessionPullRequestsChanged,
 } from "../../../src/gateway/control-ui-contract.js";
+import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledGatewayUrl,
@@ -14,7 +18,7 @@ import {
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
-import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { captureUiProof, chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -826,6 +830,84 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.usage", { after: reads });
         await page.locator(".activity-profile__curve-line").waitFor();
         expect(await page.locator("[data-activity-session]").count()).toBeGreaterThan(0);
+      },
+    ));
+
+  it("reserves thumbnail tiles so rows below stay still while downloads finish", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        await settleRows(page);
+        const key = "agent:lumen:inventory";
+        const rows = page.locator(".activity-feed__session-row");
+        const row = rows.filter({ has: page.locator(`[data-activity-session="${key}"]`) });
+        await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(2);
+        await gateway.deferNext("artifacts.download", { artifactId: `${key}:sky` });
+        const sessions = fixture(Date.now()).sessions.map((entry) =>
+          entry.key === key ? Object.assign({}, entry, { sessionId: "inventory-2" }) : entry,
+        );
+        await gateway.setMethodResponse("sessions.list", chatSessionListResponse(sessions));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          agentId: "lumen",
+          reason: "reset",
+          sessionKey: key,
+        });
+        await expect.poll(() => row.locator(".activity-feed__thumb").count()).toBe(2);
+        await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(1);
+        const nextIndex = await rows.evaluateAll(
+          (nodes, sessionKey) =>
+            nodes.findIndex((node) =>
+              node.querySelector(`[data-activity-session="${sessionKey}"]`),
+            ) + 1,
+          key,
+        );
+        const next = rows.nth(nextIndex);
+        const pending = await next.boundingBox();
+        await captureUiProof(suite, page, "thumbnails", "pending.png");
+        await gateway.resolveDeferred("artifacts.download");
+        await expect.poll(() => row.locator(".activity-feed__thumb img").count()).toBe(2);
+        expect((await next.boundingBox())?.y).toBe(pending?.y);
+        await captureUiProof(suite, page, "thumbnails", "loaded.png");
+        const heights = await rows
+          .filter({ hasNot: page.locator(".activity-feed__thumb") })
+          .locator(".activity-feed__images")
+          .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+        expect(heights.length).toBeGreaterThan(0);
+        expect(heights.every((height) => height === 0)).toBe(true);
+      },
+    ));
+
+  it("reads a retained row's thumbnails after a reconnect when it was first seen offline", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 420 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const badges = page.locator(".activity-feed__session-row", {
+          has: page.locator('[data-activity-session$=":badges"]'),
+        });
+        const sessionKey = await badges
+          .locator("[data-activity-session]")
+          .getAttribute("data-activity-session");
+        const reads = async () =>
+          (await gateway.getRequests("artifacts.list", { sessionKey: sessionKey ?? "" })).length;
+        expect(await reads()).toBe(0);
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        await badges.scrollIntoViewIfNeeded();
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, 300);
+            }),
+        );
+        expect(await reads()).toBe(0);
+        const mounted = await badges.locator(".activity-feed__images").elementHandle();
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        await expect.poll(reads).toBe(1);
+        await expect.poll(() => badges.locator(".activity-feed__thumb img").count()).toBe(1);
+        expect(await mounted?.evaluate((node) => node.isConnected)).toBe(true);
       },
     ));
 
