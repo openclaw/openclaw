@@ -1,6 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetAgentEventsForTest } from "../../infra/agent-events.js";
+import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
 import {
   clearPluginHostRuntimeState,
   dispatchPluginAgentEventSubscriptions,
@@ -47,6 +50,65 @@ afterEach(() => {
 });
 
 describe("agent event subscription payloads", () => {
+  it("delivers plugin observers without inheriting the emitting turn's async context", async () => {
+    const scope = new AsyncLocalStorage<object>();
+    const retained = {};
+    const observed = Promise.withResolvers<object | undefined>();
+    const { register, registry } = registrationFixture();
+    register({ id: "detached-observer" }, (api) => {
+      api.agent.events.registerAgentEventSubscription({
+        id: "tools",
+        streams: ["tool"],
+        async handle() {
+          await Promise.resolve();
+          observed.resolve(scope.getStore());
+        },
+      });
+    });
+    setActivePluginRegistry(registry);
+    scope.run(retained, () => {
+      emitAgentEvent({ runId: "detached-turn", stream: "tool", data: {} });
+      expect(scope.getStore()).toBe(retained);
+    });
+    expect(await observed.promise).toBeUndefined();
+  });
+
+  it("warns once when a plugin exceeds 100 pending callbacks and rearms after they drain", async () => {
+    const warn = vi.fn();
+    const originalConsole = loggingState.rawConsole;
+    loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "compact" });
+    try {
+      let gate = Promise.withResolvers<void>();
+      const { register, registry } = registrationFixture();
+      register({ id: "backlogged-observer" }, (api) => {
+        api.agent.events.registerAgentEventSubscription({
+          id: "tools",
+          streams: ["tool"],
+          handle: () => gate.promise,
+        });
+      });
+      setActivePluginRegistry(registry);
+      for (let episode = 0; episode < 2; episode++) {
+        warn.mockClear();
+        for (let index = 0; index < 103; index++) {
+          emitAgentEvent({ runId: `turn-${episode}-${index}`, stream: "tool", data: {} });
+          expect(warn).toHaveBeenCalledTimes(index < 100 ? 0 : 1);
+        }
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("plugin=backlogged-observer stream=tool pending=101"),
+        );
+        gate.resolve();
+        await setImmediate();
+        gate = Promise.withResolvers<void>();
+      }
+    } finally {
+      loggingState.rawConsole = originalConsole;
+      setLoggerOverride(null);
+      resetLogger();
+    }
+  });
+
   it.each([
     { phases: undefined, payload: undefined },
     { phases: [], payload: "full" as const },

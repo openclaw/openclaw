@@ -8,6 +8,7 @@ import {
   trackAsyncWork,
 } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   drainGlobalSingletonLifecycleState,
   resolveGlobalSingleton,
@@ -288,14 +289,14 @@ function syncPluginAgentEventBridge(): void {
     return;
   }
   const version = state.activeVersion;
+  // The registry can become active again after rollback. Bind callbacks to this cutover.
+  const isLive = () => state.activeRegistry === registry && state.activeVersion === version;
   state.agentEventBridgeUnsubscribe = onAgentEvent((event) => {
-    dispatchPluginAgentEventSubscriptions({
-      registry,
-      event,
-      // The registry object can become active again after rollback. Its version
-      // keeps already-dispatched callback authority bound to this exact cutover.
-      isLive: () => state.activeRegistry === registry && state.activeVersion === version,
-    });
+    if (isLive()) {
+      runInDetachedAsyncContext(() =>
+        dispatchPluginAgentEventSubscriptions({ registry, event, isLive }),
+      );
+    }
   });
 }
 
