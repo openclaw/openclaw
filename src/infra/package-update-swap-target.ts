@@ -9,7 +9,6 @@ export async function assertSwapTargetUnowned(
   launchers: readonly { destination: string }[],
   timeoutMs?: number,
 ): Promise<void> {
-  // A fresh observation, not an atomic lock against an external pkg writer.
   const inspection = createSystemPackageOwnershipInspection(timeoutMs ?? UPDATE_RUNNER_TIMEOUT_MS);
   await inspection.assertUnowned(root);
   for (const launcher of launchers) {

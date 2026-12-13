@@ -9,7 +9,6 @@ import type { WorkshopView } from "./view-shared.tsx";
 
 const MODES: readonly SkillWorkshopMode[] = ["off", "propose", "auto"];
 
-/** The learning state reads as one sentence at the top right; the gear holds the mode and the learning session. */
 export function LearningControl(props: { view: WorkshopView }) {
   const menuId = `sw-learning-${createUniqueId()}`;
   const learningTitle = () => {
@@ -22,11 +21,7 @@ export function LearningControl(props: { view: WorkshopView }) {
         {(mode) => (
           <span class="sw-learning__state" title={t(`skillWorkshop.mode.${mode()}Title`)}>
             <span
-              class={[
-                "sw-learning__dot",
-                // Propose still runs background reviews, so it shows learning as on.
-                `sw-learning__dot--${mode() === "off" ? "off" : "auto"}`,
-              ]}
+              class={["sw-learning__dot", `sw-learning__dot--${mode() === "off" ? "off" : "auto"}`]}
               aria-hidden="true"
             />
             {t(`skillWorkshop.mode.${mode()}State`)}
@@ -80,7 +75,7 @@ export function LearningControl(props: { view: WorkshopView }) {
             <Icon name="wandSparkles" />
           </span>
         </button>
-        {/* On a phone the subtitle row holds the learning state, so its docs link moves here. */}
+        {}
         <div class="sw-learning-menu__docs">
           <LearnMoreLink url={PLUGINS_HUB_DOCS_URLS["skill-workshop"]} />
         </div>

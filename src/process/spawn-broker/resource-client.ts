@@ -15,7 +15,6 @@ import {
 } from "./resource-protocol.js";
 import { createBrokerResourceSocket } from "./resource-socket.js";
 
-/** This attachment moves messages; its socket's lifetime is not native resource custody. */
 export function attachBrokerNativeResource(
   attachment: BrokerResourceAttachment,
   target: MessagePort,
@@ -108,7 +107,6 @@ export function attachBrokerNativeResource(
         );
       }
     } else if (response.type === "resource-failed") {
-      // A failed factory or operation still has a broker-owned close obligation.
       recordFailure(
         toErrorObject(decodeNativeWorkerFailure(response.error), "Native resource failed"),
       );
@@ -123,11 +121,8 @@ export function attachBrokerNativeResource(
     let candidate: Socket;
     try {
       candidate = connect(attachment.endpoint);
-      // The native lease owns liveness, including startup and unsettled work.
       candidate.unref();
     } catch (error) {
-      // An invalid endpoint throws before any socket exists. Report it like an asynchronous
-      // connection failure, after the caller has installed this attachment's owner.
       queueMicrotask(() => lose(toErrorObject(error, "Native resource attachment failed")));
       return;
     }
@@ -152,7 +147,6 @@ export function attachBrokerNativeResource(
           attachment.startupDeadline !== undefined &&
           spawnBrokerStartupNowMs() < attachment.startupDeadline
         ) {
-          // The same spawn owner's startup deadline bounds a not-yet-listening endpoint.
           retryTimer = setTimeout(() => start(replaced), 10);
           return;
         }
@@ -207,7 +201,6 @@ export function attachBrokerNativeResource(
       lose(cause);
     }
   };
-  // Keep the target's original port queue until the factory has installed its real receiver.
   void initialized.promise.then(
     () => {
       target.on("message", (value: unknown) => {
@@ -220,7 +213,6 @@ export function attachBrokerNativeResource(
     () => {},
   );
   return {
-    /** False is a no-dispatch receipt: the broker cannot have received this factory. */
     get dispatched() {
       return dispatched;
     },

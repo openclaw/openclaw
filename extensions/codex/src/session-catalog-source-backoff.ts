@@ -18,7 +18,6 @@ type SourceState = {
   failure?: { error: unknown; delayMs: number; retryAt: number; probing: boolean };
 };
 
-/** Source health is separate from query-keyed page sharing and cached page delivery. */
 export class CodexCatalogSourceBackoff {
   private readonly sourcesByConfig = new WeakMap<OpenClawConfig, Map<string, SourceState>>();
 
@@ -68,7 +67,6 @@ export class CodexCatalogSourceBackoff {
           }
           return;
         }
-        // Transient failures retain one immediate retry; OS launch refusals are terminal.
         const delayMs = findCodexAppServerSpawnError(error)
           ? Infinity
           : CodexCatalogResponseTooLargeError.fromError(error)

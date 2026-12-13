@@ -1,8 +1,3 @@
-/**
- * Bounded initialize handshake that qualifies a user-installed Codex before
- * selection. The candidate runs privately against a throwaway CODEX_HOME: it is
- * never registered as a Gateway app-server and never opens OpenClaw state.
- */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdtemp, rm } from "node:fs/promises";
@@ -36,7 +31,6 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
     killSignal: "SIGKILL" as const,
     killGraceMs: 0,
   };
-  // Requirements and legacy managed layers can override even -c flags.
   let managedPaths = ["/etc/codex/managed_config.toml", "/etc/codex/requirements.toml"];
   if (process.platform === "win32") {
     const result = await runUtf8CommandWithTimeout(
@@ -75,7 +69,6 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
     }
   }
   if (process.platform === "darwin") {
-    // read-type reveals only presence/type, never the configuration's contents.
     for (const key of ["config_toml_base64", "requirements_toml_base64"]) {
       const result = await runUtf8CommandWithTimeout(
         ["/usr/bin/defaults", "read-type", "com.openai.codex", key],
@@ -126,17 +119,12 @@ async function exchangeInitialize(
     transport: "stdio",
     command,
     commandSource: "resolved-managed",
-    // CLI flags override system/user defaults; the check above excludes legacy
-    // managed layers, which Codex intentionally places above these flags.
     args: ["-c", `sqlite_home=${JSON.stringify(codexHome)}`, "app-server", "--listen", "stdio://"],
     headers: {},
-    // Codex may otherwise prefer an inherited database root over CODEX_HOME.
     env: { CODEX_HOME: codexHome, CODEX_SQLITE_HOME: codexHome },
   };
-  // Same argv and environment filtering as the real start, minus registration.
   const env = resolveCodexAppServerSpawnEnv(options);
   const invocation = resolveCodexAppServerSpawnInvocation(options, env);
-  // A private process group stops the npm launcher and its native child together.
   const detached = process.platform !== "win32";
   const child = spawn(invocation.command, invocation.argv, {
     env,
@@ -205,7 +193,6 @@ async function readInitializeReply(
       }
     }
   });
-  // A candidate that exits early reports through its exit event, not EPIPE.
   child.stdin.on("error", () => undefined);
   child.stdin.write(
     `${JSON.stringify({
@@ -221,7 +208,6 @@ async function readInitializeReply(
   }
 }
 
-/** Codex frames JSON-RPC as one JSON object per line, without a `jsonrpc` field. */
 function parseInitializeReply(
   line: string,
 ): { userAgent: string | undefined } | { error: unknown } | undefined {

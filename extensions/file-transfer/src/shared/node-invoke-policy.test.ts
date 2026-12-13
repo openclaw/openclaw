@@ -452,7 +452,6 @@ describe("file-transfer dir.fetch archive policy", () => {
       { ask: "always", denyPaths: [deniedPath] },
       { approvals },
     );
-    // The untrusted final response has no directory headers; preflight remains enabled.
     mockDirFetchArchive(invokeNode, root, { "private/nested/value.txt": "value" });
     vi.mocked(appendFileTransferAudit).mockClear();
 
@@ -746,7 +745,6 @@ describe.runIf(process.platform !== "win32")("file-transfer real dir.fetch polic
     const { tmpRoot, source } = await sourceFixture(filename, "literal LF payload");
     const { ctx, invokeNode } = createRealDirFetchContext({
       approved: source,
-      // A deny for the display alias must not deny the actual LF filename.
       denyPaths: [path.join(source, deniedName)],
     });
     const result = await policy.handle(ctx);

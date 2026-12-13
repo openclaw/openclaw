@@ -8,13 +8,11 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import type { ProviderResolveAuthProfileIdContext } from "../../plugins/provider-runtime.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 
-// Preparation consumes concrete config/plugin inputs; the prepared plan stays a leaf contract.
 export type PrepareAgentRuntimeAuthPlanParams = {
   provider: string;
   modelId: string;
   modelApi?: string | null;
   modelBaseUrl?: unknown;
-  /** Physical catalog rows for the logical model; replaces the single api/baseUrl observation. */
   observedRoutes?: readonly ProviderModelRouteSource[];
   requestTransportOverrides?: ProviderRouteOverridePresence;
   config?: OpenClawConfig;
@@ -26,7 +24,6 @@ export type PrepareAgentRuntimeAuthPlanParams = {
   metadataSnapshot?: PluginMetadataSnapshot;
   authProfileStore?: AuthProfileStore;
   sessionAuthProfileId?: string;
-  /** Required by a durable caller, without turning automatic selection into a user pin. */
   requiredAuthProfileId?: string;
   sessionAuthProfileSource?: "auto" | "user" | "user-link";
   allowAuthProfileFallback?: boolean;

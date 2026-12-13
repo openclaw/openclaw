@@ -132,7 +132,6 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     covered: [],
     previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
   });
-  // A fresh interpretation of the same window can find nothing new. Recovery returns only the original publication.
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
@@ -379,7 +378,6 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
     ],
     deriveMemoryFlushRequestId(flushId, "Ships Friday.\nShips Friday."),
   );
-  // The original writer collapsed equal text/kind/subjects before attach + batch.
   const receipt = await retainedRememberBatch(f, input);
   const changedDates = [input.items[0]!, { ...input.items[1]!, occurred_at: "2026-11-03" }];
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(

@@ -20,12 +20,10 @@ export async function readSystemdAccountHome(user: string): Promise<string | und
       ? home
       : undefined;
   } catch {
-    // NSS failures are uncertainty, never proof that the service has separate state.
     return undefined;
   }
 }
 
-/** Host paths cannot identify state when systemd supplies selectors or remaps storage. */
 export async function canResolveSystemdStateFromHost(
   query: SystemdBusQuery,
   destination: string,
@@ -93,7 +91,6 @@ export async function canResolveSystemdStateFromHost(
       !managerEnvironment.some(selectsState)
     );
   } catch {
-    // Unsupported properties and denied inspection do not establish separate state.
     return false;
   }
 }

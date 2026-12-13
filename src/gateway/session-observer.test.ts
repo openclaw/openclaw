@@ -77,7 +77,7 @@ it("runs the watched session's utility model, profile and CLI route when the age
     scope: "session-entry",
   });
   await addToolNotes(harness);
-  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  expect(harness.readSession).toHaveBeenCalledTimes(2);
   await advance(12_000);
   await vi.dynamicImportSettled();
   expect(harness.completeModel).toHaveBeenCalledWith(
@@ -99,7 +99,6 @@ it("does not retain notes for a watched run with no offered utility model", asyn
     agentId: "main",
     notes: [],
   });
-  // Re-establish a miss after the snapshot, then make the utility route eligible.
   await addToolNotes(harness);
   defaults.utilityModel = "restored/small";
   await addToolNotes(harness);

@@ -38,7 +38,6 @@ type RemoteExecPlacementSandbox = SandboxContext & {
   );
 
 function requireRemoteWorkspaceDir(value: string, nodeCarrier: boolean): string {
-  // Paired nodes report their own native paths, which can differ from the Gateway platform.
   const windowsPath = nodeCarrier && /^[A-Za-z]:/u.test(value) && value[2] === "\\";
   const remotePath = windowsPath ? path.win32 : path.posix;
   if (
@@ -53,7 +52,6 @@ function requireRemoteWorkspaceDir(value: string, nodeCarrier: boolean): string 
   return value;
 }
 
-/** Builds the node or SSH sandbox owned by one exact active placement generation. */
 export async function createRemoteExecPlacementSandbox(params: {
   config?: OpenClawConfig;
   environments: PlacementSandboxEnvironmentService;
@@ -120,7 +118,6 @@ export async function createRemoteExecPlacementSandbox(params: {
     browserAllowHostControl: false,
   };
   if (environment.nodeDeviceId) {
-    // Node workspace ownership already belongs to the placement; JSON-RPC is its execution seam.
     assertCurrentEnvironment();
     return {
       ...common,

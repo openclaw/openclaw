@@ -1,4 +1,3 @@
-/** Admit only the private peer belonging to the originally selected broker manager. */
 import path from "node:path";
 import { getProcessStartTime, isPidAlive } from "../shared/pid-alive.js";
 import {
@@ -23,8 +22,6 @@ import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 const MANAGER = "org.freedesktop.systemd1";
 const unavailable = () => new Error("Original systemd manager binding is unavailable or changed.");
 
-// Native peer credentials apply only to the selected local Unix transport.
-// Other selected transports remain with their existing adapters.
 function isLocalUnixAddress(address: string): boolean {
   try {
     return address.split(";").every((entry) => {
@@ -69,12 +66,8 @@ export async function admitSystemdServiceReadBinding(
 ): Promise<SystemdServiceReadBinding | undefined> {
   return await withServiceInspectionBudget<Promise<SystemdServiceReadBinding | undefined>>(
     async () => {
-      // Capture ambient selectors once; neither subsequent env mutation nor the
-      // legacy machine fallback may change the broker authenticated here.
       const route = { ...process.env, ...env };
       const uid = process.geteuid?.();
-      // Do not alter root/sudo, remote, or system-manager selection. Existing native
-      // adapters remain responsible when no same-account private peer is available.
       if (process.platform !== "linux" || uid === undefined || uid === 0 || route.SUDO_USER) {
         return undefined;
       }
@@ -122,8 +115,6 @@ export async function admitSystemdServiceReadBinding(
         if (startTime === null) {
           throw unavailable();
         }
-        // Percent escaping is D-Bus address syntax, not a shell expansion. Preserve
-        // authored runtime roots; never probe a different canonical manager.
         const socket = path.join(transport.runtimeDir, "systemd/private");
         const address = `unix:path=${encodeURIComponent(socket).replaceAll("%2F", "/")}`;
         peer = await openSystemdPrivatePeer(address, { uid, pid, startTime }, deadline);
@@ -215,8 +206,6 @@ export async function admitSystemdServiceReadBinding(
       } catch (error) {
         await peer?.close();
         assertServiceInspectionFallbackAllowed(error);
-        // Failure to establish an optional peer leaves existing broker inspection
-        // intact. Once admitted, retained queries fail closed; they never re-admit.
         return undefined;
       } finally {
         await broker?.close();

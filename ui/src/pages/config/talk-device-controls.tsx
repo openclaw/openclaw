@@ -52,7 +52,6 @@ function createVoiceEdit<T extends boolean | string | null>(
     }
     yield pending;
     if (current()) {
-      // Native already accepted and published its result; no second host request.
       yield refresh(value);
     }
   });
@@ -62,7 +61,6 @@ function createVoiceEdit<T extends boolean | string | null>(
     }
     const settlement = Promise.withResolvers<void>();
     const superseded = Promise.withResolvers<void>();
-    // A newer edit retires only the old optimistic layer, never its native write.
     supersede?.();
     supersede = superseded.resolve;
     const current = () => props.isCurrent() && supersede === superseded.resolve;
@@ -70,7 +68,6 @@ function createVoiceEdit<T extends boolean | string | null>(
     void props.scope.capability.set(key(), desired, (error) =>
       error ? settlement.reject(error) : settlement.resolve(),
     );
-    // Admit the native write before joining its optimistic presentation.
     void Promise.resolve()
       .then(() => present(pending, desired, current))
       .catch((error: unknown) => {

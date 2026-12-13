@@ -1,7 +1,6 @@
 import { action, createMemo, createOptimistic, refresh } from "solid-js";
 import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 
-/** Consumes the owner's admitted list readiness; optional metrics never hold it. */
 export function createSubagentsPresentation(source: () => SubagentsPanelData) {
   const receipt = createMemo(() => ({ completion: source().readResult }), {
     equals: (a, b) => a.completion === b.completion,
@@ -42,12 +41,10 @@ export function createSubagentsPresentation(source: () => SubagentsPanelData) {
         view.setSaving(true);
       }
       yield Promise.race([admitted, retirement]);
-      // The owner admits list refresh after acknowledgement; earlier pending would hold navigation.
       if (isCurrent(view)) {
         void refresh(read);
       }
     });
-    // Mobile captures this before opening confirmation, preserving its target/run.
     const capture = () => {
       const view = presentation();
       const target = row();
@@ -57,7 +54,6 @@ export function createSubagentsPresentation(source: () => SubagentsPanelData) {
           return;
         }
         const admitted = view.owner.stop(target);
-        // Owner admission publishes synchronously before the action joins this tick.
         await Promise.resolve();
         try {
           await present(view, admitted, retirement);

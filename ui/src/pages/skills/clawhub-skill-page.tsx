@@ -51,8 +51,6 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
   const adding = () =>
     props.view.state.skillOperation?.kind === "clawhub" &&
     props.view.state.skillOperation.ref === (reference() ?? "");
-  // A missing report is not an empty inventory. Personal-library views do not
-  // show workspace status, and the Skills owner scopes the report to the agent.
   const workspaceReport = () =>
     showWorkspaceStatus() && props.view.state.connected && !props.view.state.skillsError
       ? props.view.state.skillsReport
@@ -69,7 +67,6 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
   );
   const inventoryUnknown = () => props.view.showInventory !== false && !workspaceReport();
   const refreshingInventory = () => props.view.state.skillOperation?.kind === "refresh";
-  // Only a fresh install keeps the existing switch and its optimistic row.
   const addedSkill = createMemo(() =>
     installSucceeded() ? props.view.mutationSkills.find(matchesListing) : undefined,
   );
@@ -94,7 +91,6 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
     return value === undefined ? undefined : formatDateMs(value, { dateStyle: "medium" });
   };
   const name = () => detail()?.skill?.displayName ?? reference() ?? "";
-  // The registry read owns this page's states: loading, its error, and a reference it does not know.
   return (
     <Errored
       fallback={(error) => (

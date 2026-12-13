@@ -3,7 +3,6 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type, type Static } from "typebox";
 import { text, type LoadedRecord } from "./model.js";
 
-/** Host provenance only; never accepted as tool input or used as authority. */
 export type ActivityOrigin = {
   sessionKey: string;
   sessionId: string;
@@ -58,7 +57,6 @@ export function appendActivity(
   action: "read" | "write",
   records: { id: string; revision: number }[],
 ) {
-  // Retried tool calls record each record revision once.
   const insert = db.prepare(`INSERT INTO session_activity
     (scope,agent_id,session_key,session_id,call_id,operation,action,at,record_id,revision) VALUES (?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT DO NOTHING`);
@@ -97,7 +95,6 @@ export function sessionActivity(
   const byId = new Map(active.map((r) => [r.id, r]));
   const limit = input.limit ?? 40,
     items: ActivityOutput["items"] = [];
-  // Scan bounded chunks until one extra eligible item; pagination never leaks hidden counts/titles.
   let before = input.before ?? upper + 1;
   for (;;) {
     const rows = db
@@ -134,7 +131,6 @@ export function sessionActivity(
   }
 }
 
-/** Only actual returned record summaries, never input IDs or arbitrary body text. */
 export function returnedRecords(value: unknown): { id: string; revision: number }[] {
   const records = new Map<string, { id: string; revision: number }>();
   const visit = (v: unknown, depth: number) => {

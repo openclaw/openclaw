@@ -1,22 +1,3 @@
-/**
- * Measure the real Gateway cron projection or tool-progress snapshot owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/gateway-snapshot-freeze-measure.mjs \
- *   --root . --workload cron --mode timing --operations 2000
- * Repeat with --workload progress and --mode allocation in separate processes.
- * --root selects a source checkout. --cron-subject / --progress-subject select
- * preserved baseline modules beside their originals (relative imports unchanged).
- * Use the same tooling and fixtures for both
- * revisions, five counterbalanced serial pairs, and A/A controls before calling
- * a GC/tail change adverse. Set TMPDIR to the lane's isolated scratch directory.
- *
- * Cron: 10,000 owner-frozen jobs, rotating 200-row pages, alternating full/compact
- * presentation; each request changes the page and misses the presentation cache.
- * Progress: fresh snapshots of tool results with 32 nested records and arrays.
- * Setup/imports are excluded. Timing is untraced; allocation sampling includes
- * collected objects and must not be used for timing decisions. Accept preserved
- * output/isolation and less CPU or allocation under the lane's decision rules.
- * This is an owner microbenchmark, not whole-Gateway throughput evidence.
- */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { Session } from "node:inspector/promises";

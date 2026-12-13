@@ -1,4 +1,3 @@
-// Lazily resolves optional service modules without eager runtime imports.
 import { isTruthyEnvValue } from "../infra/env.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 

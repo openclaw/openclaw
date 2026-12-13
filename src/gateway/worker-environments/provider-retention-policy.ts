@@ -8,7 +8,6 @@ import {
 import type { WorkerRetentionPolicy } from "../../plugins/worker-retention.types.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 
-/** Admission binds the selected policy to this namespace and repository before allocation. */
 export function prepareWorkerRetentionPolicy(params: {
   projectNamespace?: string;
   workspaceId?: string;

@@ -109,7 +109,6 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
         kind === "local"
           ? { kind, environmentId, ownerEpoch }
           : { kind, environmentId, ownerEpoch };
-      // Host callers may carry authority callbacks; only claim data crosses the worker boundary.
       const claim = { sessionId, claimId, runId, owner: claimOwner };
       if (
         command.type === "placementTurns.claim" ||
@@ -283,7 +282,6 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
             publication?.invalidate();
             throw new AcceptedWorkspacePublicationIndeterminateError("commit", error);
           }
-          // Native settlement precedes readback. Never replay an uncertain claim or release.
           const reply = await (async () => {
             try {
               context.admission.assertCurrent();
@@ -349,9 +347,6 @@ export function createPlacementTurnClaimWorkerOps(runtime: {
           mutation.settlement?.kind !== "unknown" &&
           isSqliteLockError(error)
         ) {
-          // No transaction was granted, so the busy release had no effect.
-          // Keep this cleanup owner alive; SQLite waits in the worker on each attempt.
-          // Never replay startup, a claim, an uncertain write, or a replaced database.
           context.admission.assertCurrent();
           if (!reportedContention) {
             reportedContention = true;

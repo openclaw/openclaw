@@ -20,7 +20,7 @@
 
 ## Telegram API Ownership
 
-- Prefer grammY and native helpers to wrappers. Share disposable `getOrCreateAccountThrottler` per token with `apiThrottler()` defaults. Only it handles outbound 429s. Pause all calls for `retry_after` (default 1 second). Concurrent pauses only extend.
+- Prefer grammY and native helpers to wrappers. Share disposable `getOrCreateAccountThrottler` per token with `apiThrottler()` defaults. Only it handles outbound 429s. Its group scheduler, not Bottleneck, owns group budgets: rolling 60-second windows of 20 new messages and 20 other calls, counted from when each call settles. Pause all calls for `retry_after` (default 1 second). Concurrent pauses only extend.
 - Retry finals within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`. Skip replaceable previews and typing rather than queueing.
 - Gateway hooks retire only unconfigured tokens on change, removal or `stopAccount`. Keep limiters across unchanged reloads and manual stops. CLI hooks release in the mutating process too.
 - Recheck retirement at final DM/group dispatch. Before disconnecting, settle queued group sends and actions awaiting transport, including pacing and auth backoff. Let in-flight calls finish.
