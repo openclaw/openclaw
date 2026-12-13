@@ -23,7 +23,6 @@ afterEach(async () => {
 
 it("repairs an index/table mismatch when Doctor requests full migration integrity", async () => {
   const fixture = createCallerModeExecutionFixture(await directories.make("doctor-integrity-"));
-  // Core schema repair needs no bundled plugin discovery or migrations.
   fixture.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
   openOpenClawStateDatabase({ env: fixture.env });
   await closeOpenClawStateDatabaseAsync();

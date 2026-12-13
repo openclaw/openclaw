@@ -214,10 +214,6 @@ async function checkFocusMode(): Promise<FaceTimeSetupCheck> {
 async function checkNotificationsDuringSharing(
   runCommandWithTimeout: RunCommandWithTimeout,
 ): Promise<FaceTimeSetupCheck> {
-  // macOS stores this System Settings choice as a nested plist data value.
-  // On macOS 26.4, the UI's selected "Allow Notifications" value serializes
-  // as dndMirrored=true despite the legacy key name. This mapping was verified
-  // against the UI and the successful headless incoming-call route.
   const script =
     "/usr/bin/defaults export com.apple.ncprefs - 2>/dev/null | " +
     "/usr/bin/plutil -extract dnd_prefs raw -o - - | " +
@@ -377,9 +373,6 @@ export async function runFaceTimeSetup(params: SetupParams): Promise<FaceTimeSet
     ...(!params.nativePackageReady ? { actionId: "install-native-package" } : {}),
   });
 
-  // The runtime can finish asynchronous helper injection while the static
-  // checks above run. Resolve its status only when composing the live checks
-  // so the final report does not preserve a stale "repairing" snapshot.
   const runtimeStatus =
     params.nativePackageReady && params.runtimeStatus ? await params.runtimeStatus : undefined;
   checks.push({

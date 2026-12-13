@@ -107,7 +107,6 @@ describe("Telegram widget presenter", () => {
       state: '{"vote":"v"}',
       context: { ...dm, currentMessageId: "query-1" },
     });
-    // Approximate findings never block: the update goes out and the model gets a note.
     expect(result).toMatchObject({
       ok: true,
       value: { updated: true, notes: [expect.stringContaining('shows "undefined"')] },

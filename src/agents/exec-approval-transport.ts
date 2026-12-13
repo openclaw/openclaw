@@ -1,6 +1,5 @@
 import type { ExecAutoReviewDecision, ExecAutoReviewInput } from "../infra/exec-auto-review.js";
 
-/** Registration result returned before an approval decision is available. */
 export type ExecApprovalRegistration = {
   id: string;
   expiresAtMs: number;
@@ -15,7 +14,6 @@ export type ExecApprovalExecution = {
   pty: boolean;
 };
 
-/** One exec call's remote review and approval lifetime; never shared between commands. */
 export type ExecApprovalTransport = {
   readonly observeToolAttempts: boolean;
   bindExecution(input: ExecApprovalExecution): void;

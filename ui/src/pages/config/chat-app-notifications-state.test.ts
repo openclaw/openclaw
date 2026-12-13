@@ -9,7 +9,6 @@ import {
   type ChatAppAccountSettings,
 } from "./chat-app-notifications-state.ts";
 
-// The preference key the Gateway reads (CHANNEL_NOTIFICATION_PREFERENCES_KEY).
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
 const status = (allowFrom: string[]) =>

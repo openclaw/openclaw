@@ -24,7 +24,6 @@ export { readImageProbeFromHeader };
 
 export type { ImageMetadata, ImageProbe };
 
-/** OpenClaw-facing image backend availability error, retaining its standard cause. */
 class ImageProcessorUnavailableError extends Error {
   readonly code = "IMAGE_PROCESSOR_UNAVAILABLE";
 
@@ -41,7 +40,6 @@ type ResizeToJpegParams = {
   maxSide: number;
   quality: number;
   withoutEnlargement?: boolean;
-  /** Widens source admission for an owner whose output is a bounded downscale. */
   maxInputPixels?: number;
 };
 
@@ -51,7 +49,6 @@ export function isImageProcessorUnavailableError(err: unknown): boolean {
   return err instanceof ImageProcessorUnavailableError || isRastermillUnavailableError(err);
 }
 
-/** Builds a descending, de-duplicated max-side search grid for iterative image resizing. */
 export function buildImageResizeSideGrid(maxSide: number, sideStart: number): number[] {
   return [sideStart, 1800, 1600, 1400, 1200, 1000, 800]
     .map((value) => Math.min(maxSide, value))
@@ -59,9 +56,7 @@ export function buildImageResizeSideGrid(maxSide: number, sideStart: number): nu
     .toSorted((a, b) => b - a);
 }
 
-/** Detects animated WebP before a single-frame image transform can discard its frames. */
 export function isAnimatedWebpBuffer(buffer: Buffer): boolean {
-  // Rastermill's probe has no animation flag. RFC 9649 §2.7 defines this VP8X bit.
   return (
     buffer.length >= 30 &&
     buffer.toString("ascii", 0, 4) === "RIFF" &&
@@ -73,7 +68,6 @@ export function isAnimatedWebpBuffer(buffer: Buffer): boolean {
   );
 }
 
-/** Confirm PNG is still without treating a truncated or capped scan as proof. */
 export function isStillPngBuffer(buffer: Buffer): boolean {
   if (readImageProbeFromHeader(buffer)?.format !== "png") {
     return false;
@@ -96,12 +90,10 @@ export function isStillPngBuffer(buffer: Buffer): boolean {
   return false;
 }
 
-/** Fully probes display dimensions through Rastermill when header-only metadata is insufficient. */
 export async function getImageMetadata(buffer: Buffer): Promise<ImageMetadata | null> {
   return resolveDisplayImageMetadata(await createImageProcessor().probe(buffer));
 }
 
-/** Resizes or encodes image bytes as JPEG through the shared image processor. */
 export async function resizeToJpeg(params: ResizeToJpegParams): Promise<Buffer> {
   return (
     await encodeImage(
@@ -140,11 +132,6 @@ async function encodeImage(
 const WITHIN_BYTES_QUALITY_STEPS = [92, 85, 78, 70, 62, 52, 42] as const;
 const WITHIN_BYTES_SIDE_SCALES = [1, 0.85, 0.7, 0.5, 0.35, 0.25] as const;
 
-/**
- * Re-encodes a still image under `maxBytes`, keeping its dimensions while any quality step fits.
- * Opaque images become JPEG; transparent images stay PNG and shrink instead of losing alpha.
- * Returns the smallest candidate with `withinBudget: false` when nothing fits.
- */
 export async function encodeImageWithinBytes(
   buffer: Buffer,
   maxBytes: number,
@@ -172,7 +159,6 @@ export async function convertHeicToJpeg(buffer: Buffer): Promise<Buffer> {
   return (await encodeImage(buffer, { format: "jpeg" })).data;
 }
 
-/** Converts image bytes to PNG, including BMP fallback unsupported by Rastermill's Photon gate. */
 export async function convertImageToPng(buffer: Buffer): Promise<Buffer> {
   try {
     return (await createImageProcessor().encode(buffer, { format: "png" })).data;
@@ -196,7 +182,6 @@ export async function convertImageToPng(buffer: Buffer): Promise<Buffer> {
   }
 }
 
-/** Optimizes PNG bytes under a target size and returns the chosen search parameters. */
 export async function optimizeImageToPng(
   buffer: Buffer,
   maxBytes: number,

@@ -14,9 +14,7 @@ export function createMeetingStatusCallSource(options: {
     manualActionReasonPrefix: string;
   };
   extraResultSource?: string;
-  /** In-page boolean expression that revalidates call ownership after media-routing awaits. */
   liveOwnershipSource?: string;
-  /** In-page statements run once audio routing settles, before captions and the status result. */
   afterAudioRoutingSource?: string;
   transcriptMaxLines?: number;
 }): string {
@@ -301,8 +299,7 @@ export function createMeetingStatusCallSource(options: {
   }
 ${withLiveOwnership("  }\n")}${
     options.afterAudioRoutingSource
-      ? // The hook may await; recheck ownership after it so this pass's routing still rolls back.
-        `  ${options.afterAudioRoutingSource}\n${withLiveOwnership("  recheckAudioOwnership();\n")}`
+      ? `  ${options.afterAudioRoutingSource}\n${withLiveOwnership("  recheckAudioOwnership();\n")}`
       : ""
   }  let captioning = false;
   let captionsEnabledAttempted = false;

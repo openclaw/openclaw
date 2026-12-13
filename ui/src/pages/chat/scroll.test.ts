@@ -58,7 +58,6 @@ function createScrollHost(
     chatNewMessagesBelow: false,
     chatIsProgrammaticScroll: () => false,
     chatScrollToEnd: vi.fn<(options: ChatScrollToEndOptions) => boolean>(() => {
-      // Record the owner's requested end, independently of viewport clamping.
       container.scrollTop = container.scrollHeight;
       return true;
     }),

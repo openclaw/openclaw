@@ -1,12 +1,3 @@
-// Implementation of the Control UI's disruptive-update dialog. It stays behind
-// the `update-confirmation.ts` lazy boundary because nothing here runs until an
-// operator clicks an update affordance, and the startup bundle has no room for
-// a dialog nobody has opened yet.
-//
-// The dialog is the operator's primary surface for the whole update: it opens
-// as a confirmation, becomes a progress report on confirm, and reports a
-// failure in place. It is mounted on `document.body`, outside the shell, so the
-// Gateway restart that tears down the connection cannot unmount it.
 import { render } from "@solidjs/web";
 import { createMemo, createStore, Errored, For, isPending, Loading, Show } from "solid-js";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
@@ -25,7 +16,6 @@ import { formatUpdateTargetLabel, getUpdateGitComparison } from "./update-schedu
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
 
-/** Bounds the wait for the request to be accepted before calling it a no-start. */
 const UPDATE_ACCEPT_GRACE_MS = 4_000;
 const UPDATE_DIALOG_OPEN_CLASS = "update-dialog-open";
 
@@ -48,8 +38,6 @@ function formatInstalledAndAvailable(
     : null;
   const available = formatUpdateTargetLabel(updateSchedule, updateAvailable);
   if (installed && available) {
-    // A commit count already reads as a distance, so "Available 246 commits
-    // behind" would double the framing; only a version needs the label.
     const behind = getUpdateGitComparison(updateSchedule, updateAvailable) !== null;
     return t(behind ? "updates.confirm.versionsBehind" : "updates.confirm.versions", {
       available,
@@ -62,15 +50,11 @@ function formatInstalledAndAvailable(
 export async function confirmAndStartUpdateRuntime(
   params: ConfirmAndStartUpdateParams,
 ): Promise<void> {
-  // Native confirms block reentrancy; refuse a second request rather than
-  // stacking a dialog over an update that is already being reported.
   if (updateDialogOpen || (!params.existingRun && !params.isCurrentTarget())) {
     return;
   }
   const host = document.createElement("div");
   document.body.append(host);
-  // One surface owns the outcome at a time: the ambient copy stays hidden while
-  // the dialog that started this update is still reporting it.
   document.body.classList.add(UPDATE_DIALOG_OPEN_CLASS);
   let viaNativeApp = params.viaNativeApp;
   let prepareRetry = params.prepareRetry;
@@ -84,7 +68,6 @@ export async function confirmAndStartUpdateRuntime(
     let acceptTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
     let sawBusy = false;
     let latestProgress: UpdateProgress | undefined;
-    // Admission stays synchronous while the native boundary observes completion.
     let checkingStatus = false;
     let statusRead: StatusRead | null = null;
     let dispose: (() => void) | undefined;
@@ -127,14 +110,12 @@ export async function confirmAndStartUpdateRuntime(
           return;
         }
         latestProgress = progress;
-        // Restart retains the scoped row; its removal retires permission to display it.
         if (phase.kind === "run" && !progress.run) {
           close();
           return;
         }
         listener(progress);
       });
-      // Subscribe may synchronously retire an existing row before returning its disposer.
       if (settled) {
         stop();
       } else {
@@ -208,9 +189,7 @@ export async function confirmAndStartUpdateRuntime(
         return;
       }
       dispose = render(() => {
-        // Run and schedule records retain the identity published by their owner.
         const [view, setView] = createStore(snapshot, { shallow: true });
-        // Controls retain their idle read while each status receipt gets its own boundary.
         const statusCompletion = createMemo(() => {
           const read = view.statusRead;
           return read && "promise" in read ? read.promise : "idle";
@@ -387,7 +366,6 @@ export async function confirmAndStartUpdateRuntime(
 
     function observeStatus(promise: Promise<"idle" | "success">) {
       statusRead = { promise };
-      // Closing the dialog retires its boundary before an admitted read may settle.
       void promise.catch(() => undefined);
       draw();
     }
@@ -485,7 +463,6 @@ export async function confirmAndStartUpdateRuntime(
           statusRead = null;
         }
       } catch {
-        // The status boundary owns this read's visible error.
       } finally {
         checkingStatus = false;
         draw();
@@ -536,11 +513,6 @@ export async function confirmAndStartUpdateRuntime(
       }
       phase = { kind: "working" };
       draw();
-      // Start before subscribing: an accepted run clears the retained banner
-      // synchronously, before its first await. Producers then emit that fresh
-      // snapshot as the subscribe-time emit, so a failure still present on it
-      // belongs to the previous attempt and is not this update's outcome —
-      // a refused request is reported by the accept timer below instead.
       if (!retainTarget()) {
         return;
       }
