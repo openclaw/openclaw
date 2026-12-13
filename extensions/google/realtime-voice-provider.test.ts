@@ -248,6 +248,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
         outputAudioTranscription: {},
         realtimeInputConfig: {
           activityHandling: "NO_INTERRUPTION",
+
           turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
           automaticActivityDetection: {
             disabled: false,
@@ -260,6 +261,71 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
     expect(connection().config).not.toHaveProperty("sessionResumption");
     expect(connection().config).not.toHaveProperty("contextWindowCompression");
+  });
+
+  it.each(["voice_replicated123", "voicekey_stateless123"])(
+    "sends %s custom voice IDs via voiceConfig.voice, not the preset slot",
+    async (voiceId) => {
+      const provider = buildGoogleRealtimeVoiceProvider();
+      const providerConfig = await provider.resolveConfigAsync?.({
+        cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+        rawConfig: {
+          providers: {
+            google: {
+              model: "gemini-4-live",
+              speakerVoice: voiceId,
+            },
+          },
+        },
+      });
+      await createBridge({ providerConfig, instructions: "Speak briefly." }).connect();
+      expect(connection().config.speechConfig).toEqual({
+        voiceConfig: { voice: voiceId },
+      });
+      expect(connection().config.speechConfig).not.toHaveProperty(
+        "voiceConfig.prebuiltVoiceConfig",
+      );
+    },
+  );
+
+  it("omits replicated custom voice IDs for Gemini Live Translate", async () => {
+    const provider = buildGoogleRealtimeVoiceProvider();
+    const providerConfig = await provider.resolveConfigAsync?.({
+      cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+      rawConfig: {
+        providers: {
+          google: {
+            model: "gemini-4-live-translate",
+            speakerVoice: "voice_replicated123",
+          },
+        },
+      },
+    });
+    await createBridge({ providerConfig, instructions: "Translate." }).connect();
+    expect(connection().config.speechConfig).toBeUndefined();
+    expect(connection().config.translationConfig).toEqual({
+      targetLanguageCode: "en",
+      echoTargetLanguage: false,
+    });
+  });
+
+  it("keeps preset voice names on the prebuilt slot", async () => {
+    const provider = buildGoogleRealtimeVoiceProvider();
+    const providerConfig = await provider.resolveConfigAsync?.({
+      cfg: { models: { providers: { google: { apiKey: "cfg-key" } } } } as never,
+      rawConfig: {
+        providers: {
+          google: {
+            model: "gemini-4-live",
+            speakerVoice: "Sadachbia",
+          },
+        },
+      },
+    });
+    await createBridge({ providerConfig, instructions: "Speak briefly." }).connect();
+    expect(connection().config.speechConfig).toEqual({
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: "Sadachbia" } },
+    });
   });
 
   it("keeps the session language when short audio is mistranscribed", async () => {

@@ -294,19 +294,43 @@ function buildFunctionDeclarations(
   return declarations;
 }
 
+// Gemini Live accepts preset voice names via `prebuiltVoiceConfig.voiceName`
+// and replicated/stateless custom voice IDs (`voice_...` / `voicekey_...`)
+// via `voiceConfig.voice`. Sending a replicated ID as a preset name is
+// rejected by the API, so route by shape. Designed voices are unsupported
+// on Live either way and must not be smuggled through this path.
+const GOOGLE_REPLICATED_VOICE_ID_RE = /^(voice|voicekey)_[A-Za-z0-9_-]+$/;
+function isGoogleReplicatedVoiceId(voice: string): boolean {
+  return GOOGLE_REPLICATED_VOICE_ID_RE.test(voice);
+}
+
 function buildGoogleLiveConnectConfig(
   config: GoogleRealtimeLiveConfig,
   model: string,
 ): LiveConnectConfig {
   const translating = isGoogleLiveTranslateModel(model);
   const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
+  const replicatedVoiceId = voice && isGoogleReplicatedVoiceId(voice) ? voice : undefined;
+  const ignoredReplicatedVoice = translating ? replicatedVoiceId : undefined;
+  if (ignoredReplicatedVoice) {
+    warn(
+      "google realtime: Gemini Live Translate does not support replicated custom voice IDs; omitting speakerVoice",
+    );
+  }
+  const configuredVoice = ignoredReplicatedVoice ? undefined : voice;
   const audioConfig = {
     responseModalities: [Modality.AUDIO],
     inputAudioTranscription: {},
     outputAudioTranscription: {},
-    ...(voice
-      ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
-      : {}),
+    ...(configuredVoice && replicatedVoiceId
+      ? { speechConfig: { voiceConfig: { voice: replicatedVoiceId } } }
+      : configuredVoice
+        ? {
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: configuredVoice } },
+            },
+          }
+        : {}),
   };
   if (translating) {
     return {
