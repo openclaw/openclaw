@@ -84,6 +84,7 @@ vi.mock("./composer-microphone-picker.ts", async (importOriginal) => ({
     issue = null;
     realtimeStatus = "ready";
     dictationStatus = "ready";
+    readDictationReady = () => true;
     subscribe() {
       return () => {};
     }

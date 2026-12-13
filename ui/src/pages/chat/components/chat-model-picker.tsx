@@ -18,6 +18,7 @@ import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-con
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
+import type { ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import {
   compactModelOptionName,
@@ -44,6 +45,8 @@ export type ChatModelPickerParams = {
   authProfileId?: string;
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
+  preserveComposerFocus?: boolean;
+  sessionPreferences?: ChatEffortPickerParams;
   disabled: boolean;
   disabledReason?: string;
   modelCatalogState?: ModelCatalogState;
@@ -123,7 +126,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       return;
     }
     void params.onOpen?.();
-    search.focusOnOpen();
+    if (!params.preserveComposerFocus) {
+      search.focusOnOpen();
+    }
   }, "top");
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
@@ -187,6 +192,16 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           pickerOverlay.details(element);
         }}
         onClick={pickerOverlay.onClick}
+        onMouseDown={(event) => {
+          if (
+            params.preserveComposerFocus &&
+            event.button === 0 &&
+            event.target instanceof Element &&
+            !event.target.closest("[data-chat-model-search]")
+          ) {
+            event.preventDefault();
+          }
+        }}
         onToggle={pickerOverlay.onToggle}
         class="chat-controls__inline-select chat-controls__model-picker"
         data-chat-autotype-shortcuts

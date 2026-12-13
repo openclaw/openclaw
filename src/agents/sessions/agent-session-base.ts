@@ -16,6 +16,8 @@ import type {
   AgentTool,
   ThinkingLevel,
 } from "../runtime/index.js";
+import { boundToolOperations } from "../tool-operation-identity.js";
+import { restrictToolOperations } from "../tool-operation-policy.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { persistAgentSessionMessage } from "./agent-session-transcript.js";
 import type {
@@ -26,7 +28,6 @@ import type {
 } from "./agent-session-types.js";
 import { replaceAgentMessageInPlace } from "./agent-session-utils.js";
 import { formatNoApiKeyFoundMessage } from "./auth-guidance.js";
-import type { CompactionRequestBudget } from "./compaction/preparation.types.js";
 import {
   type ExtensionCommandContextActions,
   type ExtensionErrorListener,
@@ -75,8 +76,6 @@ export abstract class AgentSessionBase {
 
   protected compactionAbortController: AbortController | undefined = undefined;
   protected autoCompactionAbortController: AbortController | undefined = undefined;
-  protected overflowRecoveryAttempts = 0;
-  protected contextOverflowRecoveryOwner: "session" | "caller";
   protected resolveCompactionThinkingLevel?: AgentSessionConfig["resolveCompactionThinkingLevel"];
 
   private extensionModifiedToolResultIds = new Set<string>();
@@ -123,7 +122,6 @@ export abstract class AgentSessionBase {
     this.extensionRunnerRef = config.extensionRunnerRef;
     this.allowedToolNames = new Set(config.allowedToolNames);
     this.withExternalSessionWriteSettlement = config.withSessionWriteSettlement;
-    this.contextOverflowRecoveryOwner = config.contextOverflowRecoveryOwner ?? "session";
     this.resolveCompactionThinkingLevel = config.resolveCompactionThinkingLevel;
   }
 
@@ -332,7 +330,6 @@ export abstract class AgentSessionBase {
 
     // Retire the exact queued display entry before publishing message_start.
     if (event.type === "message_start" && event.message.role === "user") {
-      this.overflowRecoveryAttempts = 0;
       retireQueuedUserMessage(event.message);
     }
 
@@ -431,9 +428,6 @@ export abstract class AgentSessionBase {
     // Async message fragments do not establish a successful provider response.
     if (event.type === "turn_end" && event.message.role === "assistant") {
       const assistantMsg = event.message;
-      if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
-        this.overflowRecoveryAttempts = 0;
-      }
       if (assistantMsg.stopReason !== "error" && this.retryCount > 0) {
         this.emit({ type: "auto_retry_end" });
         this.retryCount = 0;
@@ -449,11 +443,6 @@ export abstract class AgentSessionBase {
 
     const lastAssistant = event.messages.findLast((message) => message.role === "assistant");
     return lastAssistant !== undefined && this.isRetryableError(lastAssistant);
-  }
-
-  /** Find the last assistant message in agent state (including aborted ones) */
-  protected findLastAssistantMessage(): AssistantHistoryMessage | undefined {
-    return this.agent.state.messages.findLast((message) => message.role === "assistant");
   }
 
   private async emitExtensionEvent(event: AgentEvent): Promise<boolean> {
@@ -610,20 +599,32 @@ export abstract class AgentSessionBase {
    * Refreshes extension prompt metadata while preserving the runtime-owned prompt.
    * Changes take effect on the next agent turn.
    */
-  setActiveToolsByName(toolNames: string[], callableToolNames?: readonly string[]): void {
+  setActiveToolsByName(
+    toolNames: string[],
+    callableToolNames?: readonly string[],
+    operationCaps?: ReadonlyMap<string, ReadonlySet<string>>,
+  ): void {
     const tools: AgentTool[] = [];
     const validToolNames: string[] = [];
     const callable = callableToolNames ? new Set(callableToolNames) : undefined;
     for (const name of toolNames) {
       const tool = this.toolRegistry.get(name);
       if (tool) {
-        tools.push(
+        const cap = operationCaps?.get(name);
+        const admitted =
           !callable || callable.has(name)
-            ? tool
-            : gateAgentToolExecution(
-                tool,
-                `${name} is not available in this turn. Do not retry ${name}.`,
-              ),
+            ? cap
+              ? boundToolOperations(tool)
+                ? restrictToolOperations(tool, (id) => cap.has(id))
+                : undefined
+              : tool
+            : undefined;
+        tools.push(
+          admitted ??
+            gateAgentToolExecution(
+              tool,
+              `${name} is not available in this turn. Do not retry ${name}.`,
+            ),
         );
         validToolNames.push(name);
       }
@@ -718,11 +719,6 @@ export abstract class AgentSessionBase {
 
   protected abstract isRetryableError(message: AssistantHistoryMessage): boolean;
   protected abstract prepareRetry(message: AssistantHistoryMessage): Promise<boolean>;
-  protected abstract checkCompaction(
-    assistantMessage: AssistantHistoryMessage,
-    skipAbortedCheck?: boolean,
-    requestBudget?: CompactionRequestBudget,
-  ): Promise<boolean>;
   abstract abortRetry(): void;
   abstract abortCompaction(): void;
 }

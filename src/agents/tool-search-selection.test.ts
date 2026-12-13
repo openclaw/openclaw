@@ -6,7 +6,7 @@ import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { createAgentHarnessPromptToolPolicy } from "./harness/prompt-tool-policy.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
-import { filterToolsByPolicy } from "./tool-policy-match.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import {

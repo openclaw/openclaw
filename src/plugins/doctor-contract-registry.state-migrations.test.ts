@@ -425,6 +425,37 @@ describe("doctor-contract-registry state migrations", () => {
     },
   );
 
+  it.each([
+    ...workspaceActivation,
+    { name: "denied workspace", config: { plugins: { deny: ["alpha"] } }, allowed: false },
+    {
+      name: "disabled workspace",
+      config: { plugins: { entries: { alpha: { enabled: false } } } },
+      allowed: false,
+    },
+    {
+      name: "globally disabled workspace",
+      config: { plugins: { enabled: false } },
+      allowed: false,
+    },
+  ])("gates $name during retained-state inspection", async ({ config, allowed }) => {
+    mockModernPlugin({ origin: "workspace" });
+    expect(await migrationIds({ config, includeDisabled: true })).toEqual(
+      allowed ? ["alpha-state"] : [],
+    );
+  });
+
+  it("does not execute an inactive workspace legacy setup entry during retained-state inspection", async () => {
+    const { events } = legacyFixture(directDetector, {
+      id: "alpha",
+      origin: "workspace",
+      channels: ["alpha"],
+      packageManifest: { setupFeatures: { legacyStateMigrations: true } },
+    });
+    expect(await migrationIds({ includeDisabled: true })).toEqual([]);
+    expect(events()).toEqual([]);
+  });
+
   it("preserves an enabled channel alias and the existing restrictive-allowlist bypass", async () => {
     const pluginRoot = makeTempDir();
     writeMigrations(pluginRoot, "alpha-state");

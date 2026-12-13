@@ -88,6 +88,15 @@ it("updates changed text without replacing other blocks or panes and retires clo
   expect(CSS.highlights.has(CHAT_SEARCH_HIGHLIGHT)).toBe(false);
 });
 
+it("targets the whole rendered phrase when an earlier copy is hidden", () => {
+  const block = document.body.appendChild(document.createElement("div"));
+  onTestFinished(() => block.remove());
+  block.innerHTML = "<p hidden>Deployment ready</p><p><b>Deployment</b> ready</p>";
+  const match = compileTranscriptSearch("Deployment ready").highlightMatcher!.firstMatch(block);
+  expect(match?.range.toString()).toBe("Deployment ready");
+  expect(match?.range.getBoundingClientRect().height).toBeGreaterThan(0);
+});
+
 it("reveals a matching code block inside closed sections without expanding summary-only hits", async () => {
   const root = document.body.appendChild(document.createElement("section"));
   root.addEventListener("click", handleMarkdownCodeBlockClick);

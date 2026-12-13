@@ -306,8 +306,9 @@ it.each(["changed", "removed"])(
   },
 );
 
-it("retains ready reserves when presence resolves a newer commit with compatible preparation", async () => {
-  const presence = presencePool(undefined, "worker-turn");
+it("refreshes unclaimed reserves when presence resolves a newer compatible commit", async () => {
+  const refreshIdle = vi.fn<NonNullable<PoolOptions["refreshIdle"]>>(async () => {});
+  const presence = presencePool(undefined, "worker-turn", { refreshIdle });
   await presence.owner.setHumanPresence(true);
   const ready = await fixture.readyReserves();
   const nextRepository = { ...repository, baseCommit: "f".repeat(40) };
@@ -319,6 +320,107 @@ it("retains ready reserves when presence resolves a newer commit with compatible
   expect(presence.read()?.project.baseCommit).toBe(nextRepository.baseCommit);
   expect(fixture.reserves().map((record) => record.environmentId)).toEqual(environmentIds(ready));
   expect(stored(ready).every((record) => record?.destroyRequestedAtMs === null)).toBe(true);
+  expect(refreshIdle).toHaveBeenCalledTimes(3);
+  for (const [record, intent] of refreshIdle.mock.calls) {
+    expect(record).toMatchObject({ state: "ready", preparation: { consumedAtMs: null } });
+    expect(intent).toMatchObject({
+      profileSnapshot: { project: { baseCommit: nextRepository.baseCommit } },
+    });
+  }
+});
+
+it("keeps advancing presence heads exact and coalesces refresh while the reserve is unavailable", async () => {
+  fixture.provider.refreshPreparedProject = vi.fn(async () => {});
+  const gate = fixture.gate();
+  let hold = false;
+  const refreshIdle = vi.fn<NonNullable<PoolOptions["refreshIdle"]>>(
+    async (record, intent, assertCurrent) => {
+      const input = {
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        preparationKey: PREPARATION_KEY,
+        profileSnapshot: intent.profileSnapshot,
+        assertCurrent,
+      };
+      const refreshing = await fixture.store.refreshIdlePreparedProject({
+        ...input,
+        phase: "begin",
+      });
+      if (!refreshing) {
+        return;
+      }
+      if (hold) {
+        gate.entered.resolve();
+        await gate.release.promise;
+      }
+      await fixture.store.refreshIdlePreparedProject({ ...input, phase: "complete" });
+    },
+  );
+  const presence = presencePool(undefined, "worker-turn", {
+    refreshIdle,
+    reconcile: async (record, _signal, before) => {
+      before();
+      if (record.state === "requested") {
+        await fixture.ready(record);
+      }
+    },
+  });
+  fixture.developmentProfile.readyWorkers = 1;
+  fixture.config.cloudWorkers!.preparedPool = { maxTotal: 1 };
+  await presence.owner.setHumanPresence(true);
+  const outcomes: string[] = [];
+  let foregroundMs = 0;
+  for (const commit of ["e", "f", "a", "b", "c", "d"]) {
+    presence.setRepository({ ...repository, baseCommit: commit.repeat(40) });
+    fixture.nowMs += 60_000;
+    await fixture.schedule(presence.owner);
+    const calls = refreshIdle.mock.calls.length;
+    await fixture.schedule(presence.owner);
+    expect(refreshIdle).toHaveBeenCalledTimes(calls);
+    const intent = await presence.prepareIntent("development", {
+      repository: {
+        agentId: "main",
+        url: repository.source.url,
+        ref: "main",
+      },
+      executionMode: "worker-turn",
+    });
+    const candidate = presence.owner.candidates(intent)[0]!;
+    const exact =
+      readWorkerProjectSnapshot(candidate.profileSnapshot.project)?.baseCommit ===
+      commit.repeat(40);
+    outcomes.push(exact ? "exact" : "refresh");
+    if (!exact) {
+      // Replay the recorded refresh cost without real timers or provider calls.
+      foregroundMs += 53_000;
+    }
+    await fixture.attach(candidate);
+    await presence.owner.maintain(candidate.environmentId, intent);
+  }
+  console.log(JSON.stringify({ scenario: "advancing-presence", outcomes, foregroundMs }));
+  expect(outcomes).toEqual(Array(6).fill("exact"));
+  expect(foregroundMs).toBe(0);
+
+  presence.setRepository({ ...repository, baseCommit: "e".repeat(40) });
+  fixture.nowMs += 60_000;
+  hold = true;
+  const first = fixture.schedule(presence.owner);
+  await awaitGateBeforeSettlement(
+    gate.entered.promise,
+    first,
+    "Presence did not refresh the advanced head",
+  );
+  const calls = refreshIdle.mock.calls.length;
+  const second = fixture.schedule(presence.owner);
+  expect(
+    presence.owner.candidates({
+      providerId: fixture.provider.id,
+      profileSnapshot: fixture.profile(PROJECT_KEY, PREPARATION_KEY, undefined, repository),
+    }),
+  ).toEqual([]);
+  gate.release.resolve();
+  await Promise.all([first, second]);
+  expect(refreshIdle).toHaveBeenCalledTimes(calls);
 });
 
 it("retires unused incompatible reserves after a recipe change and claims the new generation", async () => {

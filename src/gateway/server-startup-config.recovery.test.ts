@@ -130,7 +130,7 @@ describe("gateway startup config validation", () => {
     } as OpenClawConfig;
     const runtimeConfig: OpenClawConfig = {
       ...sourceConfig,
-      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { mode: "safeguard" } } },
+      agents: { defaults: { ...sourceConfig.agents?.defaults, compaction: { enabled: true } } },
       models: { providers: { anthropic: { baseUrl: "", models: [], apiKey: "test-api-key" } } },
       channels: { telegram: { ...sourceConfig.channels?.telegram, dmPolicy: "pairing" } },
       messages: { ackReactionScope: "group-mentions" },

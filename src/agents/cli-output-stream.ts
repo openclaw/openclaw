@@ -357,7 +357,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       !isClaudeSubagentRecord(parsed)
     ) {
       try {
-        params.onNativeTools?.(parsed.tools);
+        params.onNativeTools?.(parsed.tools, pickCliSessionId(parsed, params.backend));
       } catch (error) {
         parseErrorText = truncateUtf16Safe(formatErrorMessage(error), 500);
         return;
@@ -378,6 +378,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       !isClaudeSubagentRecord(parsed)
     ) {
       if (claudeStreamJson) {
+        // The failed result repeats this diagnostic. Keep it out of live and mirrored replies.
+        if (parsed.error === "authentication_failed") {
+          params.onAssistantMessage?.(parsed.message);
+          return;
+        }
         const messageId = typeof parsed.message.id === "string" ? parsed.message.id : undefined;
         if (messageId && currentClaudeMessageId && messageId !== currentClaudeMessageId) {
           beginClaudeMessage(messageId);

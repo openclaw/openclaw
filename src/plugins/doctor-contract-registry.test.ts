@@ -229,6 +229,78 @@ describe("doctor-contract-registry module loader", () => {
     },
   );
 
+  it.each([
+    { name: "inactive", config: {}, allowed: false },
+    { name: "denied", config: { plugins: { allow: ["notes"], deny: ["notes"] } }, allowed: false },
+    {
+      name: "disabled",
+      config: { plugins: { entries: { notes: { enabled: false } } } },
+      allowed: false,
+    },
+    {
+      name: "enabled",
+      config: { plugins: { entries: { notes: { enabled: true } } } },
+      allowed: true,
+    },
+  ])(
+    "admits $name workspace Doctor ownership before preparing contracts",
+    async ({ config, allowed }) => {
+      const owner = { id: "notes", label: "Notes" };
+      mockContract(
+        {
+          legacyConfigRules: [{ path: ["plugins", "entries", "notes"], message: "notes rule" }],
+          resolveSessionStoreAgentIds: () => ["notes"],
+          sessionRouteStateOwners: [owner],
+        },
+        { id: "notes", origin: "workspace" },
+      );
+      const rules = await doctor.readPluginDoctorContracts({
+        config,
+        env: {},
+        pluginIds: ["notes"],
+        surface: "configRepair",
+      });
+      const agents = await doctor.readPluginDoctorContracts({
+        config,
+        env: {},
+        surface: "resolveSessionStoreAgentIds",
+      });
+      const owners = await doctor.readPluginDoctorContracts({
+        config,
+        env: {},
+        surface: "sessionRouteStateOwners",
+      });
+      expect([rules.legacyConfigRules().length, agents, owners]).toEqual(
+        allowed ? [1, ["notes"], [expect.objectContaining(owner)]] : [0, [], []],
+      );
+      if (!allowed) {
+        expect(mocks.createJiti).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("ignores inactive workspace manifest session owners", async () => {
+    mockDoctorPlugins({
+      id: "notes",
+      origin: "workspace",
+      sessionRouteStateOwners: [{ id: "anthropic", label: "Notes" }],
+    });
+    expect(
+      await doctor.readPluginDoctorContracts({
+        config: {},
+        env: {},
+        surface: "sessionRouteStateOwners",
+      }),
+    ).toEqual([]);
+    expect(
+      await doctor.readPluginDoctorContracts({
+        config: { plugins: { entries: { notes: { enabled: true } } } },
+        env: {},
+        surface: "sessionRouteStateOwners",
+      }),
+    ).toEqual([{ id: "anthropic", label: "Notes" }]);
+  });
+
   it("loads config-derived session-store agent IDs from doctor contract modules", async () => {
     const pluginRoot = writeContract(
       "module.exports = { resolveSessionStoreAgentIds: ({ cfg }) => [cfg.plugins.entries.demo.config.agentId, 'voice', ' '] };\n",

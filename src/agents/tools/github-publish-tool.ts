@@ -394,7 +394,7 @@ export function createGitHubPublishTool(
           formatResult: (result) =>
             method === "sessions.github.publish"
               ? JSON.stringify(
-                  result.status === "failed"
+                  result.ok === false || result.status === "failed"
                     ? result
                     : { ...result, next: githubActionGuidance.publish },
                 )

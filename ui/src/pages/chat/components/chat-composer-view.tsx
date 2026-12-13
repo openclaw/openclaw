@@ -27,7 +27,10 @@ import { ChatAttachmentInputs } from "./chat-attachment-inputs.tsx";
 import { AttachmentPreview, AttachmentReadStatus } from "./chat-attachments.tsx";
 import { ComposerContent } from "./chat-composer-content.tsx";
 import { ContextNotice } from "./chat-composer-context.tsx";
-import { renderChatPrimaryActionsSolid as ChatPrimaryActions } from "./chat-composer-controls.tsx";
+import {
+  microphonePickerWithTalk,
+  renderChatPrimaryActionsSolid as ChatPrimaryActions,
+} from "./chat-composer-controls.tsx";
 import "../../../styles/chat/emoji-menu.css";
 import "../../../styles/chat/mention-menu.css";
 import { ChatComposerDisabledBanner } from "./chat-composer-disabled-banner.tsx";
@@ -113,6 +116,16 @@ export function renderChatComposerView(
       return "root";
     },
   );
+
+  const mobileMicrophoneOptions = createMemo(() =>
+    props.mobileComposer && context().canCompose && !props.suggestionComposer
+      ? microphonePickerWithTalk(context().runControlsProps)
+      : undefined,
+  );
+  const openMicrophoneOptions = () => {
+    setCapabilityView("microphone");
+    setCapabilityOpen(true);
+  };
 
   const resumeRecovery = createMemo(() => {
     const recovery = props.goalRecovery;
@@ -611,6 +624,7 @@ export function renderChatComposerView(
                     resourceCatalog:
                       props.composerPresented === false ? undefined : threadCatalog(),
                     capabilityMenu: props.capabilityMenu,
+                    microphoneOptions: mobileMicrophoneOptions(),
                     disabled: !context().canCompose || props.suggestionComposer === true,
                     open: capabilityOpen(),
                     view: capabilityView(),
@@ -656,7 +670,12 @@ export function renderChatComposerView(
                       <>
                         <div class="agent-chat__composer-controls">
                           <ComposerContent>
-                            <Controls model={controls().model} />
+                            <Controls
+                              model={controls().model}
+                              settingsInModelPicker={
+                                props.mobileComposer && props.mobileKeyboardVisible
+                              }
+                            />
                           </ComposerContent>
                         </div>
                       </>
@@ -665,7 +684,12 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} />
+                  <ChatPrimaryActions
+                    {...context().runControlsProps}
+                    onOpenMicrophoneOptions={
+                      mobileMicrophoneOptions() ? openMicrophoneOptions : undefined
+                    }
+                  />
                 </div>
               </div>
             </div>

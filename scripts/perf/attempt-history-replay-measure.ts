@@ -307,7 +307,6 @@ function createPipeline(history: AgentMessage[]) {
         toolResultPromptProjectionState: contextState,
         transcriptPolicy: policy,
         state: { systemPromptText: systemPrompt },
-        transport: { compactionReplayEnabled: true },
       },
       toolCatalog: {
         toolSearchRunPlan: { capabilityToolNames: toolNames, replayAllowedToolNames: toolNames },

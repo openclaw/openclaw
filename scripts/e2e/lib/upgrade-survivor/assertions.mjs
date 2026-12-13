@@ -539,6 +539,16 @@ function assertConfigSurvived() {
     );
   }
 
+  if (coverage && acceptsIntent(coverage, "retired-openai-image-models")) {
+    const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
+    assertStrict.deepEqual(config.agents?.defaults?.mediaModels?.image, {
+      primary: baseline ? "openai/gpt-image-1" : "openai/gpt-image-2",
+      fallbacks: [
+        "other/image",
+        baseline ? "openai/gpt-image-1-mini@openai:work" : "openai/gpt-image-2@openai:work",
+      ],
+    });
+  }
   if (coverage && acceptsIntent(coverage, "silent-reply-internal-retirement")) {
     const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
     assertStrict.deepEqual(

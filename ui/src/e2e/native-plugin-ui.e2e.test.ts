@@ -369,7 +369,7 @@ suite.define(() => {
         await button(page, "Pages").click();
         await page
           .locator(".sidebar-pages")
-          .getByRole("link", { name: "ClawHub", exact: true })
+          .getByRole("link", { name: "Customize", exact: true })
           .waitFor();
         await gateway.resolveDeferred("plugins.controlUi.list");
         await bootstrapRequested.promise;

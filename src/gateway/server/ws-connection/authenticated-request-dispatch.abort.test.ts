@@ -1,14 +1,26 @@
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
+import { gatewayOperatorAccessError } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
+import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "../../../plugins/runtime.js";
+import { createPluginRecord } from "../../../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { errorShapeFromError } from "../../error-shape.js";
 import { NodeRegistry } from "../../node-registry.js";
-import { GatewayOperatorAccessUnavailableError } from "../../operator-access-policy.js";
+import {
+  GatewayOperatorAccessDeniedError,
+  GatewayOperatorAccessUnavailableError,
+  resolvePreparedGatewayOperatorAccessAuthority,
+} from "../../operator-access-policy.js";
 import { handleGatewayRequest as dispatchGatewayRequest } from "../../server-methods.js";
 import { createLazyCoreHandlers } from "../../server-methods/lazy-core-handlers.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
@@ -324,3 +336,64 @@ describe("authenticated WebSocket request cancellation", () => {
     },
   );
 });
+
+it.each([
+  ["question answer", { answers: { destination: ["Home"] } }],
+  ["communication approval", { answers: { communication: ["Allow once"] } }],
+] as const)(
+  "refuses the next %s at request start after an assertion-only policy revokes access",
+  async (_kind, answers) => {
+    // A third-party policy that fails its assertion but never aborts its signal: no push
+    // reaches the connection, so the loss applies when the next request starts.
+    let revoked = false;
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(createPluginRecord({ id: "assertion-only-access" }));
+    registry.gatewayAccessPolicies.push({
+      pluginId: "assertion-only-access",
+      source: "fixture",
+      policy: {
+        authorize: () => ({
+          signal: new AbortController().signal,
+          assertCurrent: () => {
+            if (revoked) {
+              throw new GatewayOperatorAccessDeniedError("grant-revoked");
+            }
+          },
+        }),
+      },
+    });
+    const previous = captureActivePluginRegistrySnapshot();
+    stageActivePluginRegistry(registry, null, "default");
+    try {
+      const authority = resolvePreparedGatewayOperatorAccessAuthority(
+        { profileId: "person", emails: [], role: null, isCurrent: () => true },
+        {},
+      );
+      assert(authority);
+      const { client, dispatcher, awaitResponseFrame, close, setCloseCause } =
+        createDispatcher(controlUi);
+      client.internal = { operatorAccessAuthority: authority };
+      handleGatewayRequest.mockImplementation((options: GatewayRequestOptions) =>
+        options.respond(true, { status: "answered" }),
+      );
+      const resolve = (id: string) =>
+        requestFrame(id, "question.resolve", { id: "pending-question", ...answers });
+
+      await dispatcher.dispatch(resolve("first"), client);
+      expect(await awaitResponseFrame("first")).toMatchObject({ ok: true });
+      revoked = true;
+      expect(authority.signal.aborted).toBe(false);
+      await dispatcher.dispatch(resolve("second"), client);
+
+      const denial = gatewayOperatorAccessError("grant-revoked");
+      expect(handleGatewayRequest).toHaveBeenCalledOnce();
+      expect(client.invalidated).toBe(true);
+      expect(setCloseCause).toHaveBeenCalledWith("operator-access-closed", {
+        accessCause: "grant-revoked",
+      });
+      expect(close).toHaveBeenCalledWith(4001, denial.message);
+    } finally {
+      rollbackStagedPluginRegistry(previous);
+    }
+  },
+);

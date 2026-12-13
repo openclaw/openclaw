@@ -111,6 +111,24 @@ describe("resolveTranscriptPolicy", () => {
     });
   }
 
+  it("opts only the full-history Chat Completions transport into turn instruction references", () => {
+    for (const provider of ["custom-openai-proxy", "env-sensitive"]) {
+      expect(
+        resolve(provider, "model", "openai-completions").supportsTurnInstructionReferences,
+      ).toBe(true);
+      for (const api of [
+        undefined,
+        "custom",
+        "openai-responses",
+        "openai-chatgpt-responses",
+        "azure-openai-responses",
+        "anthropic-messages",
+      ]) {
+        expect(resolve(provider, "model", api).supportsTurnInstructionReferences).toBe(false);
+      }
+    }
+  });
+
   it("resolves replay policy from each supplied environment", () => {
     for (const mode of ["strict", "loose", "null"]) {
       const policy = resolve("env-sensitive", "env-demo", undefined, {

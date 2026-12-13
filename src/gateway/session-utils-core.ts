@@ -226,28 +226,29 @@ export function resolveSessionChildOwners(params: {
   subagentRuns: SessionListRowContext["subagentRuns"];
   hasActiveRun?: boolean;
 }): readonly string[] {
-  const { key, entry, now, subagentRuns } = params;
+  const { key, entry, now } = params;
   const controller = resolveSessionChildController(key, entry);
   let parent: string | undefined;
   if (entry.parentSessionKey || entry.spawnedBy) {
     const parsed = params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey;
+    const rest = parsed?.rest;
     const native =
       !entry.acp &&
-      !parsed?.rest.startsWith("acp:") &&
-      (parsed?.rest.startsWith("subagent:") ||
-        (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0));
+      !rest?.startsWith("acp:") &&
+      (rest?.startsWith("subagent:") || (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0));
     // Native lineage is a durable relationship, not a retained-run lease. Saved
     // dashboard navigation keeps its existing lifetime. Other store-only rows
     // retain the bounded fallback rather than acquiring permanent authority.
     let keep = native || params.hasActiveRun;
     if (!keep) {
+      const { subagentRuns } = params;
       const latest = subagentRuns.getSessionDisplayFacts(key, now);
       keep = latest
         ? latest.retainChildLink || subagentRuns.countActiveDescendantRuns(key) > 0
         : shouldKeepStoreOnlyChildLink(entry, now);
     }
     const explicitParent =
-      keep || parsed?.rest.startsWith("dashboard:")
+      keep || rest?.startsWith("dashboard:")
         ? normalizeOptionalString(entry.parentSessionKey)
         : undefined;
     const spawner = keep ? normalizeOptionalString(entry.spawnedBy) : undefined;

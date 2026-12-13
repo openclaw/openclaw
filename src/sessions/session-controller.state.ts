@@ -655,7 +655,6 @@ export {
   getReplyOperationSessionTarget,
   acquireReplyOperationSessionActor,
   captureReplyOperationSessionReader,
-  acknowledgeReplySessionTransition,
 } from "./session-controller.session-reader.js";
 
 /** Release backend waiters after the final attempt, without releasing finalization ownership. */

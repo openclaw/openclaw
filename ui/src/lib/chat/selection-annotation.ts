@@ -21,6 +21,7 @@ export function readChatSelectionAnnotation(value: unknown): ChatSelectionAnnota
   }
   return {
     text: value.text,
+    ...(typeof value.quoteText === "string" ? { quoteText: value.quoteText } : {}),
     comment: value.comment,
     sessionKey: value.sessionKey,
     start: value.start,

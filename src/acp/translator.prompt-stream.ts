@@ -18,7 +18,7 @@ import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-s
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
@@ -131,18 +131,31 @@ export class AcpTranslatorPromptStream {
   handleGatewayReconnect(): void {
     for (const pending of this.pendingPrompts.values()) {
       const sent = pending.sentText;
-      if (!pending.disconnectContext || !sent) {
+      if (!pending.disconnectContext) {
         continue;
       }
       // Read the active tool's coordinate while the run still owns its live buffer.
       const previous = pending.textLengthBeforeTool;
-      pending.textLengthBeforeTool = this.gateway
-        .request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
+      const readSnapshot = (resume: boolean) =>
+        this.gateway.request<{ inFlightRun?: InFlightRunSnapshot }>("chat.history", {
           sessionKey: pending.sessionKey,
+          ...(resume ? { resumeToolEventsForRun: pending.idempotencyKey } : {}),
           limit: 1,
+        });
+      pending.textLengthBeforeTool = readSnapshot(true)
+        .catch((err: unknown) => {
+          if (
+            err instanceof GatewayClientRequestError &&
+            err.gatewayCode === "INVALID_REQUEST" &&
+            err.message.includes("unexpected property 'resumeToolEventsForRun'")
+          ) {
+            return readSnapshot(false);
+          }
+          throw err;
         })
         .then(({ inFlightRun: run }) => {
           if (
+            !sent ||
             !run ||
             this.getPendingPrompt(pending.sessionId, run.runId) !== pending ||
             !run.text.startsWith(sent)

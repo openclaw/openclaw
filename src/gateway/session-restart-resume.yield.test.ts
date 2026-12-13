@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -114,7 +115,6 @@ it.for([
       "nested-retired-message",
       "stopped",
       "lost",
-      "interrupted",
     ].includes(source);
     const completed = source === "current-completed" || source === "retired-completed";
     const child = createSubagentRunRecord({
@@ -225,6 +225,8 @@ it.for([
             "nested-lost",
             "stale-requester",
             "current-completed",
+            // A child row left running settles itself: the restart sweep or its own resume.
+            "interrupted",
           ].includes(source)
             ? [[expect.stringContaining(target.sessionKey)]]
             : [],
@@ -241,6 +243,20 @@ it.for([
           expect(restored.endedAt).toBe(120);
         }
         expect(restored.lastRunError).toBeUndefined();
+      }
+      if (source === "interrupted") {
+        // The restart sweep ends the parked wait: it settles the running row once, which wakes
+        // the parent with the interruption.
+        const complete = vi.fn(async () => {});
+        await expect(
+          settleRestartInterruptedSubagentRun({
+            runId: childRunId,
+            entry: subagentRuns.get(childRunId)!,
+            complete,
+            processStartedAt: Number.POSITIVE_INFINITY,
+          }),
+        ).resolves.toBe(true);
+        expect(complete).toHaveBeenCalledOnce();
       }
       expect(resume).toHaveBeenCalledTimes(recovery ? 1 : 0);
       expect(resumedSources).toEqual(recovery ? [requesterSource] : []);

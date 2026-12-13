@@ -23,6 +23,7 @@ import {
   createToolResultMessage,
 } from "./components/chat-message.test-support.ts";
 import { ChatToolCard } from "./components/chat-tool-cards.solid.tsx";
+import { resolveToolOperationLabel } from "./components/chat-tool-operation-copy.ts";
 import { settleToolBridges } from "./components/chat-tool-render.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -279,13 +280,23 @@ describe("a launched subagent", () => {
       title: `Sub-agent label ${label}, task name demo-mini-story, timeout 180`,
       meta: `label ${label}, task name demo-mini-story, timeout 180`,
     };
-    expect(selectActivityHeadline([item], new Map([[card, item]]))).toMatchObject({
+    expect(
+      selectActivityHeadline([item], {
+        preparedByCard: new Map([[card, item]]),
+        label: resolveToolOperationLabel,
+      }),
+    ).toMatchObject({
       title: `Subagent launch outcome unknown ${label}`,
       name: "sessions_spawn",
     });
     // A session opened in its own right is not named like a subagent.
     const opened = launch({ args: { ...(card.args as object), visible: true } });
-    expect(selectActivityHeadline([item], new Map([[opened, item]]))).toMatchObject({
+    expect(
+      selectActivityHeadline([item], {
+        preparedByCard: new Map([[opened, item]]),
+        label: resolveToolOperationLabel,
+      }),
+    ).toMatchObject({
       title: `Child chat creation outcome unknown ${label}`,
     });
   });
@@ -310,7 +321,11 @@ describe("a launched subagent", () => {
         title,
         meta: "…7ef3",
       };
-      return selectActivityHeadline([item], new Map([[card, item]]), rows)?.title;
+      return selectActivityHeadline(
+        [item],
+        { preparedByCard: new Map([[card, item]]), label: resolveToolOperationLabel },
+        rows,
+      )?.title;
     };
     const send = { sessionKey: c.key, message: "Hi" };
     expect(headline("sessions_send", send, "Send to session")).toBe(`Sending message to ${label}`);

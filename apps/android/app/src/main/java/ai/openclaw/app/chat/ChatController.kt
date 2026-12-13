@@ -3871,12 +3871,11 @@ class ChatController internal constructor(
   private suspend fun sessionHasDurableBacklog(row: ChatOutboxItem): Boolean {
     val outboxScope = currentCacheScope() ?: return false
     val rows = runCatching { commandOutbox.load(outboxScope.gatewayId) }.getOrDefault(emptyList())
-    return rows.any { other ->
-      other.id != row.id &&
-        other.createdAtMs < row.createdAtMs &&
-        other.outboxScope() == row.outboxScope() &&
-        outboxRowUnresolved(other)
+    for (other in rows) {
+      if (other.id == row.id) break
+      if (other.outboxScope() == row.outboxScope() && outboxRowUnresolved(other)) return true
     }
+    return false
   }
 
   // Queued/sending rows are still ahead in FIFO order, and an orphaned accepted row holds its
@@ -5963,7 +5962,7 @@ class ChatController internal constructor(
   }
 
   /**
-   * Sends queued outbox rows strictly createdAt-ordered. Single-flight: health events can fire
+   * Sends queued outbox rows in dispatch order. Single-flight: health events can fire
    * repeatedly while a flush is already draining the queue.
    */
   private fun requestOutboxFlush() {
@@ -6087,7 +6086,7 @@ class ChatController internal constructor(
   }
 
   /**
-   * First queued row whose session has no earlier unresolved row. Rows are createdAt-ordered, so
+   * First queued row whose session has no earlier unresolved row. Rows are in dispatch order, so
    * an unresolved row (queued behind a dispatch, ambiguous, or awaiting proof) holds only its own
    * session while other sessions keep flushing.
    */

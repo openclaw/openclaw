@@ -52,7 +52,11 @@ function collectVisibleText(
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:
       case "code_inline":
+      case "math_inline":
         parts.push(token.content);
+        break;
+      case "math_block":
+        parts.push(token.content, "\n");
         break;
       case "code_block":
       case "fence": {

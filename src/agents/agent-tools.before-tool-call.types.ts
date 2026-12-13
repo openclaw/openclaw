@@ -10,8 +10,8 @@ import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.j
 import type {
   PluginApprovalResolution,
   PluginHookBeforeToolCallResult,
-  PluginHookToolRequesterContext,
-} from "../plugins/types.js";
+} from "../plugins/hook-before-tool-call-result.js";
+import type { PluginHookToolRequesterContext } from "../plugins/hook-tool-context.types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
 import type { SkillSnapshot, SkillTelemetrySource, SkillUsagePath } from "../skills/types.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";

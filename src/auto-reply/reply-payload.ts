@@ -276,6 +276,8 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptMediaUrls?: string[];
   /** Original references associated with each successfully normalized media URL. */
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  /** Same-reply origins, before staging rewrites media URLs. Never a grant to read either file. */
+  imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   /** A delivery modifier selected the current payload media for this operation. */
   replyMediaSelectionChanged?: true;
   /** Ordered per-source failures retained until transcript/display projection. */

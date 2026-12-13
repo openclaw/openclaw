@@ -61,7 +61,6 @@ function createResultFixture(params: ResultInput = {}) {
     successfulNestedToolNames: params?.successfulNestedToolNames ?? [],
   });
   const prompt: ResultOwner[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     sessionIdUsed: settled.sessionIdUsed,

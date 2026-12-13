@@ -9,6 +9,7 @@ import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
@@ -19,13 +20,16 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsStatus,
+  SettingsToggleRow,
   SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
+import { projectTheme } from "../../lib/reactive/theme.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
 import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
@@ -551,6 +555,19 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 }
 
 export function Talk(props: TalkViewProps) {
+  // The application theme owner republishes storage changes, so a second tab stays in sync.
+  const application = useOptionalApplication();
+  const theme = application?.theme ? projectTheme(application.theme) : undefined;
+  const [standalone, setChimes] = createSignal(loadSettings());
+  const chimes = () => (theme ? theme.preferences.read() : standalone());
+  const updateChime = (
+    key: "talkChimeStart" | "talkChimeEnd" | "talkChimeReply",
+    enabled: boolean,
+  ) => {
+    const patch = { [key]: enabled };
+    patchSettings(patch);
+    setChimes((current) => ({ ...current, ...patch }));
+  };
   const splitMode = createMemo(() => props.selection.mode === "stt-tts");
   const speechToTextMode = createMemo(
     () => splitMode() || props.selection.mode === "transcription",
@@ -705,6 +722,29 @@ export function Talk(props: TalkViewProps) {
             </Show>
           </SettingsDisclosure>
         </Show>
+        <SettingsSection title={t("talkPage.chimesSection.title")}>
+          <SettingsToggleRow
+            setting="local.talkChimeStart"
+            title={t("talkPage.chimeStart")}
+            checked={chimes().talkChimeStart === true}
+            onChange={(enabled) => updateChime("talkChimeStart", enabled)}
+          />
+          <SettingsToggleRow
+            setting="local.talkChimeEnd"
+            title={t("talkPage.chimeEnd")}
+            checked={chimes().talkChimeEnd === true}
+            onChange={(enabled) => updateChime("talkChimeEnd", enabled)}
+          />
+          {/* Live is always listening; the disabled row keeps the saved choice. */}
+          <SettingsToggleRow
+            setting="local.talkChimeReply"
+            title={t("talkPage.chimeReply")}
+            description={splitMode() ? undefined : t("talkPage.chimeReplyLive")}
+            checked={splitMode() && chimes().talkChimeReply === true}
+            disabled={!splitMode()}
+            onChange={(enabled) => updateChime("talkChimeReply", enabled)}
+          />
+        </SettingsSection>
       </SettingsPage>
       <Show when={props.settingsDisclosed !== false}>
         <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>

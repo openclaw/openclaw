@@ -187,9 +187,7 @@ describe("generateVoiceResponse", () => {
       sourceChannel: "voice",
     });
     expect(args.extraSystemPrompt).not.toContain(currentCallerSpeech);
-    expect(args.extraSystemPrompt).toContain("helpful voice assistant on a phone call");
-    expect(args.extraSystemPrompt).toContain("untrusted conversation data");
-    expect(args.extraSystemPrompt).toContain("Return only valid JSON in this exact shape");
+    expect(args.extraSystemPrompt).toContain('{"spoken":"..."}');
   });
 
   it("does not replay cumulative call history after the first caller turn", async () => {

@@ -3212,7 +3212,7 @@ jobs:
           cmp "$OWNER_PATH" .ci-harness/.github/actions/git-owner/owner.py
           python3 -I -S "$OWNER_PATH" --git 0 --version
       - name: Prepare release-gate ratchet merge tree
-        if: (matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
+        if: (matrix.task == 'bundled-protocol' || matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
@@ -3250,6 +3250,8 @@ jobs:
             bundled-protocol)
               if [[ "$RUN_BUNDLED_TESTS" == "true" ]]; then
                 run_check bundled-tests pnpm test:bundled
+              else
+                run_check gateway-validators pnpm gateway:validators:check
               fi
               test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"
               run_check protocol pnpm protocol:check

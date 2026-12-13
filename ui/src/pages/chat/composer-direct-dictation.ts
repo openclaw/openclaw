@@ -88,6 +88,7 @@ type DirectDictationOptions = {
   onMessage: (message: string) => void;
   onError: (message: string) => void;
   onSubmit: () => void;
+  onOpenDictationSettings?: () => void;
 };
 
 /**
@@ -158,7 +159,7 @@ export class DirectDictationControl extends EventTarget {
         })
           ? this.options.prepareSession
           : undefined,
-      dictationAvailable: this.devicePicker.dictationStatus === "ready",
+      readDictationReady: this.devicePicker.readDictationReady,
       realtimeTalkActive: false,
       onCommit: (transcript: string, late?: true, preservePreview?: true) => {
         // Owner changes replace draft ownership. Object identity keeps even an
@@ -181,7 +182,9 @@ export class DirectDictationControl extends EventTarget {
           this.options.onError(message);
         }
       },
-      onDictationUnavailable: this.devicePicker.handleOpen,
+      onOpenDictationSettings: this.devicePicker.canConfigure
+        ? this.options.onOpenDictationSettings
+        : undefined,
     };
     if (!this.session) {
       this.session = new ComposerDictationOwner(dictationOptions);

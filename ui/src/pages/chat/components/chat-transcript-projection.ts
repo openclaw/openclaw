@@ -98,6 +98,7 @@ export function projectChatTranscript(
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
   const realtimeConversation = projectRealtimeTalkConversation(props);
   const { asyncQuestions, selectedSession: activeSession } = props;
+  const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
   const mediaPolicyKey = assistantMediaPolicyKey(activeSession, props.mediaPolicyEpoch);
   const { showReasoning, reasoning } = projectChatReasoning(props);
@@ -112,6 +113,7 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
+    soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,
@@ -180,7 +182,7 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     messages: props.messages,
     activeRunId: props.runActive || props.runWorking ? props.runId : null,
-    activeRunIds: activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined,
+    activeRunIds,
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
@@ -640,6 +642,7 @@ export function projectChatTranscript(
         kind: "notice",
         item,
         modelCatalog: props.modelCatalog,
+        presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };

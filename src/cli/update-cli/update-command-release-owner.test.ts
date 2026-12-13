@@ -33,7 +33,9 @@ const facts = vi.hoisted(() => ({
   kind: "package" as "git" | "package",
   storedChannel: "stable",
 }));
-const release = vi.hoisted(() => vi.fn(async (_options: unknown) => {}));
+const release = vi.hoisted(() =>
+  vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
+);
 const legacy = vi.hoisted(() => vi.fn(async () => {}));
 
 // Routing owns these decisions; external preparation and activation do no work in this fixture.
@@ -168,7 +170,6 @@ async function converted(relativeSlot = "openclaw") {
 }
 
 it.each([
-  [{ channel: "dev" }, "package", "openclaw"],
   [{ tag: "main" }, "package", "openclaw"],
   [{ channel: "stable" }, "git", "lib/node_modules/openclaw"],
 ] as const)(
@@ -182,6 +183,58 @@ it.each([
     expect(release).not.toHaveBeenCalled();
   },
 );
+
+it("uses the first-switch preparer for requested or saved dev, but not for a one-run package tag", async () => {
+  facts.storedChannel = "dev";
+  const ref = "a".repeat(40);
+  vi.stubEnv("OPENCLAW_UPDATE_DEV_TARGET_REF", ref);
+  try {
+    const intent = expect.objectContaining({ devTarget: { mode: "detached", ref } });
+    await updateCommand({ ...options(), restart: false });
+    expect(release).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        channel: undefined,
+        storedChannel: "dev",
+        restart: false,
+        runningRoot: facts.root,
+        firstDevSwitch: intent,
+      }),
+    );
+    await updateCommand({ ...options(), tag: "1.2.3" });
+    expect(release).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tag: "1.2.3", firstDevSwitch: undefined }),
+    );
+    await updateCommand({ ...options(), tag: "1.2.3", channel: "dev" });
+    expect(release).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tag: undefined, channel: "dev", firstDevSwitch: intent }),
+    );
+    expect(legacy).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("keeps native flags and the admitted SHA when an unowned historical target needs its installer", async () => {
+  const sha = "b".repeat(40);
+  release.mockResolvedValueOnce({ sha, timeoutMs: 2300 });
+  await updateCommand({ ...options(), channel: "dev", fullIntegrityCheck: true, restart: false });
+  expect(legacy).toHaveBeenCalledOnce();
+  expect(legacy.mock.calls[0]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ fullIntegrityCheck: true, restart: false }),
+      expect.objectContaining({ devTarget: { mode: "detached", ref: sha }, timeoutMs: 2300 }),
+    ]),
+  );
+});
+
+it("does not let the in-place installer overwrite a resident-owned package after historical admission", async () => {
+  await converted();
+  release.mockResolvedValueOnce({ sha: "b".repeat(40), timeoutMs: 2000 });
+  await expect(updateCommand({ ...options(), channel: "dev" })).rejects.toThrow(
+    "resident launcher",
+  );
+  expect(legacy).not.toHaveBeenCalled();
+});
 
 it.each(["package", "git"] as const)(
   "routes an unconverted node-only %s installation through its owner",

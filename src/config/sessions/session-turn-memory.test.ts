@@ -2,12 +2,20 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import {
+  stageSessionPendingInput,
+  withSessionPendingInputPersistence,
+} from "./session-accessor.pending-inputs.js";
 import { publishTranscriptUpdate } from "./session-accessor.sqlite-events.js";
 import { appendExpectedSessionTranscriptTurn } from "./session-accessor.sqlite-transcript-turn.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
+import {
+  capturePreparedTranscriptModelPromptProjection,
+  rewritePreparedTranscriptMessageAtAnchor,
+} from "./session-message-rewrite.js";
 import { appendPreparedTranscriptEvent } from "./session-transcript-event.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
@@ -313,10 +321,29 @@ describe("memory actor transcript turn binding", () => {
     expect(actor.snapshot(authority)?.transcript.anchors).toHaveLength(1);
   });
 
-  it("prepares a Goal turn from its memory owner and replays the receipt without another append", async () => {
+  it("promotes approved Goal input once and checks its exact intent on replay", async () => {
     const { actor, append, history } = await fixture();
+    const message = {
+      role: "user" as const,
+      content: "Start",
+      timestamp: 1,
+      idempotencyKey: "goal-input",
+    };
+    const prepare = vi.fn(() => ({ ...message, content: "Approved start" }));
+    const inActor = { actor, authority, agentId: scope.agentId, path: scope.storePath };
+    const pending = await runWithSessionActorStorage(inActor, () =>
+      stageSessionPendingInput(scope, {
+        runId: "goal-run",
+        message,
+        assertCurrent() {},
+        prepareMessageAfterIdempotencyCheck: prepare,
+      }),
+    );
+    if (!pending) {
+      throw new Error("Goal input was not staged");
+    }
     const options: Omit<SqliteSessionTurnOptions, "expectedSessionId" | "sessionFile"> = {
-      messages: [{ message: { role: "user", content: "Start", idempotencyKey: "goal-input" } }],
+      messages: [{ message, workerPreparation: { prepareMessageAfterIdempotencyCheck: prepare } }],
       sessionTurnMutation: {
         kind: "goal",
         runId: "goal-run",
@@ -329,26 +356,63 @@ describe("memory actor transcript turn binding", () => {
         },
       },
     };
-    const first = await append(options);
-    expect(first.sessionTurnMutationResult).toMatchObject({
-      replayed: false,
-      result: { runId: "goal-run", goal: { objective: "Finish the task" } },
-    });
-    const goalId = first.sessionTurnMutationResult!.result.goalId;
-    expect(first.appendedMessages[0]?.message).toMatchObject({
-      __openclaw: {
-        intent: { kind: "session-goal-start", goalId, operationId: "goal-start" },
-      },
-    });
-    const before = await history();
-    const retry = await append(options);
-    expect(retry.sessionTurnMutationResult).toEqual({
-      result: first.sessionTurnMutationResult!.result,
-      replayed: true,
-    });
-    expect(retry.appendedMessages).toEqual([]);
-    expect((await history()).eventJson).toEqual(before.eventJson);
-    expect(actor.snapshot(authority)?.entry?.goal?.id).toBe(goalId);
+    try {
+      const first = await pending.run(() => append(options));
+      expect(first.sessionTurnMutationResult).toMatchObject({
+        replayed: false,
+        result: { runId: "goal-run", goal: { objective: "Finish the task" } },
+      });
+      const goalId = first.sessionTurnMutationResult!.result.goalId;
+      const intent = { kind: "session-goal-start", version: 1, goalId, operationId: "goal-start" };
+      const committed = first.appendedMessages[0]!;
+      expect(committed.message).toMatchObject({
+        content: "Approved start",
+        __openclaw: { intent },
+      });
+      const before = await history();
+      const retry = await append(options);
+      expect(retry.sessionTurnMutationResult).toEqual({
+        result: first.sessionTurnMutationResult!.result,
+        replayed: true,
+      });
+      expect(retry.appendedMessages).toEqual([]);
+      expect((await history()).eventJson).toEqual(before.eventJson);
+      expect(actor.snapshot(authority)?.entry?.goal?.id).toBe(goalId);
+
+      const mirror = () =>
+        withSessionPendingInputPersistence(pending, () => append({ messages: options.messages }));
+      const anchor = committed.anchor!;
+      await runWithSessionActorStorage(inActor, () =>
+        capturePreparedTranscriptModelPromptProjection(anchor, "Recorded prompt", () => {}),
+      );
+      const replay = await mirror();
+      expect(replay.appendedMessages).toMatchObject([
+        {
+          appended: false,
+          messageId: committed.messageId,
+          message: { __openclaw: { intent, modelPromptProjection: { text: "Recorded prompt" } } },
+        },
+      ]);
+      await runWithSessionActorStorage(inActor, () =>
+        rewritePreparedTranscriptMessageAtAnchor(replay.appendedMessages[0]!.anchor!, (stored) => {
+          if (!isRecord(stored) || !isRecord(stored["__openclaw"])) {
+            throw new Error("Expected the promoted user message");
+          }
+          return {
+            ...stored,
+            __openclaw: {
+              ...stored["__openclaw"],
+              intent: { ...intent, goalId: "different-goal" },
+            },
+          };
+        }),
+      );
+      await expect(mirror()).rejects.toThrow("conflicts with the admitted message");
+      expect(prepare).toHaveBeenCalledOnce();
+    } finally {
+      pending.finish("interrupted", "failed");
+      await pending.settled?.();
+    }
   });
 
   it.each(["source", "binding"] as const)(

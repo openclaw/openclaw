@@ -1,21 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-// Stable declaration key for built-in Knowledge jobs, also the prefix of the
-// Control UI start request's idempotency key. Existing jobs keep this key even
-// when their prompt or display name changes.
-export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
-
-export function isKnowledgeConversationScribe(
-  runId: string | undefined,
-  sessionKey: string | undefined,
-  scheduled: boolean,
-) {
-  return (
-    scheduled ||
-    Boolean(sessionKey && runId?.startsWith(KNOWLEDGE_CONVERSATION_SCRIBE + ":" + sessionKey + ":"))
-  );
-}
-
 /** Run-local evidence only: the session tools still own every read, and Knowledge owns publication. */
 export class ConversationScribeWork {
   private readonly listed = new Map<string, number | undefined>();

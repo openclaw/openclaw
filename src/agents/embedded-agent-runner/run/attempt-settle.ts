@@ -58,7 +58,6 @@ export async function runEmbeddedAttemptSettledPhase(
   const { nestedToolActivityState } = toolBase;
   const promptState: EmbeddedAttemptPromptState = {
     contextBudgetStatus: undefined,
-    preflightRecovery: undefined,
     yieldAborted: false,
   };
   const preparedStreamRuntime = input.preparedStreamRuntime;

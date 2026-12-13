@@ -1,6 +1,9 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { describe, expect, it } from "vitest";
-import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.ts";
+import {
+  messageSubagentCompletions,
+  type SubagentCompletion,
+} from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
@@ -203,6 +206,18 @@ describe("self-woken continuation projection", () => {
       toolName: "exec",
       content: "done",
     });
+  const settleReceipt = (completions: SubagentCompletion[]) =>
+    row("receipt", 3, "settle", {
+      phase: "commentary",
+      content: [{ type: "subagent_completion" }],
+      subagentCompletions: completions,
+      __openclaw: {
+        id: "receipt",
+        seq: 3,
+        runId: "settle",
+        continuation: { source: "subagent" },
+      },
+    });
 
   it("continues the answered block below a Resumed rule per wake, until the next prompt", () => {
     const sessionKey = "agent:main:dashboard:continuation";
@@ -267,23 +282,19 @@ describe("self-woken continuation projection", () => {
     ).toEqual([undefined, "exec", undefined]);
   });
 
-  it.each([false, true])("keeps a settle wake in the answered block (steer=%s)", (steer) => {
+  it.each(["worker", "steer", "child chat"])("keeps a %s settle in the answered block", (kind) => {
+    const steer = kind === "steer";
+    const interactive = kind === "child chat";
     const completion = { runId: "child", sessionKey: "agent:main:subagent:w", label: "W" };
     const other = { runId: "other", sessionKey: "agent:main:subagent:other", label: "Other" };
     const messages = [
       row("ask", 1, "ask", { role: "user", content: "Review the change" }),
       row("answer", 2, "ask", { content: "Long final answer", stopReason: "stop" }),
-      row("receipt", 3, "settle", {
-        phase: "commentary",
-        content: [{ type: "subagent_completion" }],
-        subagentCompletions: [completion],
-        __openclaw: {
-          id: "receipt",
-          seq: 3,
-          runId: "settle",
-          continuation: { source: "subagent" },
-        },
-      }),
+      settleReceipt([
+        interactive
+          ? { runId: "child", sessionKey: "agent:main:dashboard:planning", label: "Planning" }
+          : completion,
+      ]),
       ...(steer
         ? [
             row("steered", 4, "settle", {
@@ -296,7 +307,7 @@ describe("self-woken continuation projection", () => {
       row("settled", 5, "settle", { content: "All good.", stopReason: "stop" }),
     ];
     for (const showToolCalls of [true, false]) {
-      const sessionKey = `agent:main:dashboard:settle-receipt-${steer}-${showToolCalls}`;
+      const sessionKey = `agent:main:dashboard:settle-receipt-${steer}-${interactive}-${showToolCalls}`;
       const items = buildChatItems(createProps({ sessionKey, messages, showToolCalls }));
       const chain = projectTranscriptChain(items, {
         sessionKey,
@@ -319,9 +330,65 @@ describe("self-woken continuation projection", () => {
               group.messages.map(({ message }) => messageSubagentCompletions(message)),
             )
             .filter((completions) => completions.length),
-        ).toEqual([steer ? [completion, other] : [completion]]);
+        ).toEqual(interactive ? [] : [steer ? [completion, other] : [completion]]);
       }
     }
+  });
+
+  it("keeps a silent child-chat receipt with its live turn and away from the next run", () => {
+    const sessionKey = "agent:main:dashboard:quiet-settle";
+    const beforeReply = [
+      row("ask", 1, "ask", { role: "user", content: "Review the change" }),
+      row("answer", 2, "ask", { content: "I will check with the other chat.", stopReason: "stop" }),
+      settleReceipt([]),
+    ];
+    for (const streaming of [false, true]) {
+      const live = buildChatItems(
+        createProps({
+          sessionKey,
+          messages: beforeReply,
+          runId: streaming ? "settle" : null,
+          soleActiveRunId: "settle",
+          stream: streaming ? "Continuing the review." : null,
+          streamStartedAt: streaming ? 4 * 60_000 : null,
+          runWorking: true,
+          showToolCalls: true,
+        }),
+      );
+      expect(
+        frames(
+          projectTranscriptChain(live, {
+            sessionKey,
+            messages: beforeReply,
+            activeRunId: streaming ? "settle" : null,
+            activeRunIds: ["settle"],
+            runWorking: true,
+            searchActive: false,
+          }),
+        ).map(({ runId, outcome }) => [runId, outcome.kind]),
+      ).toEqual([["settle", "active"]]);
+    }
+
+    const messages = [
+      ...beforeReply,
+      row("worker", 5, "announce", {
+        phase: "commentary",
+        content: [{ type: "subagent_completion" }],
+        subagentCompletions: [{ runId: "worker", sessionKey: "agent:main:subagent:review" }],
+      }),
+      row("done", 6, "announce", { content: "The release review is done.", stopReason: "stop" }),
+    ];
+    const completed = buildChatItems(createProps({ sessionKey, messages, showToolCalls: true }));
+    expect(
+      frames(
+        projectTranscriptChain(completed, {
+          sessionKey,
+          messages,
+          runWorking: false,
+          searchActive: false,
+        }),
+      ).map(({ runId }) => runId),
+    ).toEqual(["ask", "announce"]);
   });
 
   it("opens an agent turn for a completion that arrives after the answer", () => {

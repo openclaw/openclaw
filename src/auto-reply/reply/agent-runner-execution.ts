@@ -547,7 +547,6 @@ async function executeAgentTurnInternalLoop(
     kind: "settled",
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
-    compactionRequestBudget: fallbackCycleState.compactionRequestBudget,
     result: runResult,
     resolved: { provider: fallbackProvider, model: fallbackModel },
     fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },

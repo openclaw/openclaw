@@ -22,6 +22,41 @@ const userMessage = (content: string, timestamp = Date.now()) => ({
 });
 const text = (value: string) => ({ type: "text" as const, text: value });
 const openai = makeModel("openai-responses", "openai", "gpt-5.4");
+
+it.each([
+  ["anthropic-messages", "anthropic"],
+  ["openai-completions", "openai"],
+  ["google-generative-ai", "google"],
+  ["google-interactions", "google"],
+  ["bedrock-converse-stream", "amazon-bedrock"],
+  ["mistral-conversations", "mistral"],
+] as const)(
+  "bounds saved tool arguments for %s across host and library replay",
+  (api, provider) => {
+    const model = makeModel(api, provider, "fixture-model");
+    const saved = assistantToolCall("saved");
+    saved.api = api;
+    saved.provider = provider;
+    saved.model = model.id;
+    saved.content = [
+      { type: "toolCall", id: "saved", name: "read", arguments: { text: "x".repeat(1_178_636) } },
+    ];
+    const messages: Context["messages"] = [saved, toolResult("saved", "already completed")];
+    const stored = JSON.stringify(messages);
+    for (const transform of [transformMessages, transformTransportMessages]) {
+      const replay = transform(messages, model);
+      expect(JSON.stringify(replay).length).toBeLessThan(2_048);
+      expect(JSON.stringify(replay)).toContain("[Saved tool arguments omitted");
+      expect(replay[0]).toMatchObject({
+        content: [{ type: "toolCall", id: "saved", name: "read" }],
+      });
+      expect(replay[1]).toEqual(messages[1]);
+      expect(transform(replay, model)).toEqual(replay);
+      expect(JSON.stringify(messages) === stored).toBe(true);
+    }
+  },
+);
+
 function toolResult(
   toolCallId: string,
   output: string,

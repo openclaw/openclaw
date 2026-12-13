@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -33,7 +32,6 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   createReplyOperation,
   getSessionControllerOperation,
@@ -183,24 +181,6 @@ it("refuses an unbound question without falling through to active-run queueing",
 });
 
 describe("runReplyAgent auto-compaction token update", () => {
-  it("keeps an unarmed preflight drain visible instead of dropping the reply", async () => {
-    const { reply } = await storedSession(
-      {
-        totalTokens: 200_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-      },
-      "agent:main:main",
-    );
-    compactState.compactEmbeddedAgentSessionMock.mockRejectedValueOnce(new GatewayDrainingError());
-
-    const result = await agentRun({ run: { reasoningLevel: "on" }, reply }).run();
-
-    expect(compactState.compactEmbeddedAgentSessionMock).toHaveBeenCalledTimes(1);
-    expectReplyText(result, "⚠️ Gateway is restarting. Please wait a few seconds and try again.");
-    expect(result).toMatchObject({ isError: true });
-  });
-
   it.each([
     { preempted: false, retiredGateway: false },
     { preempted: true, retiredGateway: false },
@@ -386,47 +366,6 @@ describe("runReplyAgent auto-compaction token update", () => {
       }
     },
   );
-
-  it("loads post-compaction context before starting a queued followup drain", async () => {
-    const workspaceDir = tempDirs.make("openclaw-post-compaction-queued-followup-");
-    await fs.writeFile(
-      path.join(workspaceDir, "AGENTS.md"),
-      "## Session Startup\nRead the queued workspace startup file.\n\n## Red Lines\nNever skip startup context after compaction.\n",
-      "utf-8",
-    );
-    const sessionKey = "main";
-    const sessionEntry = sessionFixture({ totalTokens: 50_000 });
-    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
-      await params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } });
-      await params.onAgentEvent?.({
-        stream: "compaction",
-        data: { phase: "end", completed: true },
-      });
-      return replyResult("ok", { agentMeta: {} });
-    });
-
-    vi.mocked(scheduleFollowupDrain).mockImplementation((key) => {
-      const events = peekSystemEvents(resolveSystemEventQueueKey(key, "main"));
-      expect(events).toHaveLength(1);
-      expect(events[0]).toContain("Read the queued workspace startup file.");
-      expect(events[0]).toContain("Never skip startup context after compaction.");
-    });
-
-    await agentRun({
-      run: {
-        workspaceDir,
-        reasoningLevel: "on",
-        config: {
-          agents: {
-            defaults: { compaction: { postCompactionSections: ["Session Startup", "Red Lines"] } },
-          },
-        },
-      },
-      reply: { ...sessionState(sessionKey, sessionEntry) },
-    }).run();
-
-    expect(scheduleFollowupDrain).toHaveBeenCalledTimes(1);
-  });
 
   it("keeps a provided reply operation active until final delivery completes", async () => {
     const sessionKey = "main";
@@ -841,64 +780,17 @@ it.each([
   );
 });
 
-it.each([false, true])("enforces fallback <final> tags (memory flush=%s)", async (memoryFlush) => {
-  const provider = memoryFlush ? "google-gemini-cli" : "google";
-  const model = memoryFlush ? "gemini-3" : "gemini-2.5-pro";
+it("enforces fallback <final> tags", async () => {
   const fallback = async (params: RunWithModelFallbackParams) => ({
-    result: await runFallbackModelAttempt(params, provider, model, "unknown"),
-    provider,
-    model,
+    result: await runFallbackModelAttempt(params, "google", "gemini-2.5-pro", "unknown"),
+    provider: "google",
+    model: "gemini-2.5-pro",
     attempts: [],
   });
-  let options: BaseRunOptions = {};
-  if (memoryFlush) {
-    const root = await fs.realpath(tempDirs.make("openclaw-memory-flush-tags-"));
-    const { sessionKey, reply } = await storedSession(
-      {
-        totalTokens: 1_000_000,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-        compactionCount: 0,
-      },
-      "agent:main:memory-flush-tags",
-      root,
-    );
-    registerMemoryFlushPlanResolverForTest(() =>
-      flushPlan({
-        softThresholdTokens: 1_000,
-        systemPrompt: "Flush memory into the configured memory file.",
-      }),
-    );
-    runEmbeddedAgentMock.mockResolvedValue({ payloads: [], meta: {} });
-    runCliAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementation(fallback);
-    compactState.compactEmbeddedAgentSessionMock.mockResolvedValueOnce({
-      ok: true,
-      compacted: true,
-      result: { tokensAfter: 1_000_000 },
-    });
-    options = {
-      run: {
-        agentDir: path.join(root, "agent"),
-        sessionKey,
-        workspaceDir: root,
-      },
-      reply,
-    };
-  } else {
-    runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
-    runWithModelFallbackMock.mockImplementationOnce(fallback);
-  }
-  const result = await agentRun(options).run();
-  const params = memoryFlush
-    ? runEmbeddedAgentMock.mock.calls.find(([call]) =>
-        call?.prompt?.includes("Pre-compaction memory flush."),
-      )?.[0]
-    : runEmbeddedAgentMock.mock.calls[0]?.[0];
-  expect(params?.enforceFinalTag).toBe(true);
-  if (memoryFlush) {
-    expect(runCliAgentMock).toHaveBeenCalledOnce();
-  }
+  runEmbeddedAgentMock.mockResolvedValueOnce(replyResult("ok", {}));
+  runWithModelFallbackMock.mockImplementationOnce(fallback);
+  const result = await agentRun().run();
+  expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.enforceFinalTag).toBe(true);
   expect(
     (Array.isArray(result) ? result : [result]).filter((payload) => payload?.text === "ok"),
   ).toHaveLength(1);

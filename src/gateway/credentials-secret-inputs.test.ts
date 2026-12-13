@@ -6,6 +6,9 @@ import {
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
+import { providerResolutionError } from "../secrets/resolve-errors.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "./credentials-secret-inputs.js";
 import { GatewaySecretRefUnavailableError } from "./credentials.js";
 
@@ -18,12 +21,24 @@ vi.mock("../infra/database-engine/config.js", async (importOriginal) => ({
   resolveDatabaseEngineSelection: mocks.resolveDatabaseEngineSelection,
 }));
 
-const storeMocks = vi.hoisted(() => ({ sqliteToken: undefined as string | undefined }));
+const storeMocks = vi.hoisted(() => ({
+  sqliteToken: undefined as string | undefined,
+  sqliteFailure: undefined as Error | undefined,
+}));
 
-// PostgreSQL state holds "store-token"; the default SQLite store holds sqliteToken, if any.
+// PostgreSQL state holds "store-token"; the default SQLite store holds sqliteToken, if any,
+// and is unavailable while sqliteFailure is set.
 vi.mock("../secrets/resolve-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../secrets/resolve-store.js")>()),
-  resolveStoreRefs: async (params: { refs: Array<{ id: string }> }) => {
+  resolveStoreRefs: async (params: { refs: Array<{ id: string }>; providerName: string }) => {
+    if (storeMocks.sqliteFailure) {
+      throw providerResolutionError({
+        source: "store",
+        provider: params.providerName,
+        message: "Secret store database is unavailable.",
+        cause: storeMocks.sqliteFailure,
+      });
+    }
     const token =
       getDatabaseEngineSelection()?.effectiveEngines.state === "postgres"
         ? "store-token"
@@ -50,9 +65,12 @@ const config = {
   database: { families: { state: { engine: "postgres" } } },
 } as OpenClawConfig;
 
+const sqliteConfig = { gateway: config.gateway } as OpenClawConfig;
+
 afterEach(() => {
   mocks.resolveDatabaseEngineSelection.mockReset();
   storeMocks.sqliteToken = undefined;
+  storeMocks.sqliteFailure = undefined;
 });
 
 describe("resolveGatewayCredentialsWithSecretInputs store refs", () => {
@@ -103,5 +121,49 @@ describe("resolveGatewayCredentialsWithSecretInputs store refs", () => {
     const result = resolveGatewayCredentialsWithSecretInputs({ config, env: {} });
     await expect(result).rejects.toBeInstanceOf(GatewaySecretRefUnavailableError);
     await expect(result).rejects.toThrow("gateway.auth.token");
+  });
+
+  it("reports a state database this build cannot open instead of an unavailable ref", async () => {
+    const refusal = new SqliteSchemaVersionError("State database uses newer schema version 999.");
+    storeMocks.sqliteFailure = refusal;
+
+    await expect(
+      resolveGatewayCredentialsWithSecretInputs({ config: sqliteConfig, env: {} }),
+    ).rejects.toBe(refusal);
+  });
+
+  it("keeps a healthy sibling credential when another ref hits that database", async () => {
+    storeMocks.sqliteFailure = new SqliteSchemaVersionError(
+      "State database uses newer schema version 999.",
+    );
+    const remote = {
+      gateway: {
+        mode: "remote",
+        remote: {
+          url: "wss://gateway.example",
+          token: { source: "store", provider: "default", id: "GATEWAY_REMOTE_TOKEN" },
+          password: { source: "env", provider: "default", id: "GATEWAY_REMOTE_PASSWORD" },
+        },
+      },
+    } as OpenClawConfig;
+
+    await expect(
+      resolveGatewayCredentialsWithSecretInputs({
+        config: remote,
+        env: { GATEWAY_REMOTE_PASSWORD: "remote-password" },
+      }),
+    ).resolves.toEqual({ token: undefined, password: "remote-password" });
+  });
+
+  it("keeps other store failures behind the unavailable-ref error", async () => {
+    const canary = "amber-cedar-compass-4731";
+    storeMocks.sqliteFailure = new Error(`Unexpected token in secret row: ${canary}`);
+
+    const error = await resolveGatewayCredentialsWithSecretInputs({
+      config: sqliteConfig,
+      env: {},
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+    expect(formatErrorMessage(error)).not.toContain(canary);
   });
 });

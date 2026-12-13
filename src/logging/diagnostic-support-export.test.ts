@@ -500,6 +500,102 @@ describe("diagnostic support export", () => {
     expect(sanitizedConfig).toHaveProperty("agents.entries.main.instructions", "<redacted>");
   });
 
+  it("redacts credential arguments in config and service snapshots without changing config", async () => {
+    const opaque = "Zx81SyntheticSupportCredential4f9a0c2e77b1";
+    const configPath = path.join(tempDir, "openclaw.json");
+    writeJson(configPath, {
+      mcp: {
+        servers: {
+          search: { command: "npx", args: ["-y", "example-mcp", "--api-key", opaque] },
+          office: {
+            command: "openclaw",
+            args: ["mcp", "serve", "--url", "wss://gateway.example:18789", "--token", opaque],
+          },
+          inline: { command: "node", args: [`--client-secret=${opaque}\n${opaque}`] },
+        },
+      },
+      nodeHost: { mcp: { servers: { node: { args: ["--github-pat", opaque, "--verbose"] } } } },
+      models: {
+        providers: {
+          local: { localService: { args: ["--active-key", opaque, "--port", "8080"] } },
+        },
+      },
+      browser: {
+        extraArgs: ["--password-file", opaque],
+        profiles: { work: { mcpArgs: ["--access-token", opaque, "--headless"] } },
+      },
+      plugins: {
+        entries: {
+          example: { config: { launch: ["--provider-env", opaque, "--region", "west"] } },
+        },
+      },
+    });
+    const original = fs.readFileSync(configPath, "utf8");
+
+    const entries = await exportEntries({
+      readStatusSnapshot: async () => ({
+        service: {
+          command: {
+            programArguments: [
+              "node",
+              "--github-pat",
+              opaque,
+              `--password-file=${opaque}\n${opaque}`,
+              "--port",
+              "18789",
+            ],
+          },
+        },
+      }),
+    });
+
+    expect(Object.values(entries).join("\n")).not.toContain(opaque);
+    const config = readJsonEntry(entries, "config/sanitized.json");
+    expect(config).toHaveProperty("mcp.servers.search.args", [
+      "-y",
+      "example-mcp",
+      "--api-key",
+      "<redacted>",
+    ]);
+    expect(config).toHaveProperty("mcp.servers.office.args", [
+      "mcp",
+      "serve",
+      "--url",
+      "wss://gateway.example:18789",
+      "--token",
+      "<redacted>",
+    ]);
+    expect(config).toHaveProperty("mcp.servers.inline.args", ["--client-secret=<redacted>"]);
+    expect(config).toHaveProperty("nodeHost.mcp.servers.node.args", [
+      "--github-pat",
+      "<redacted>",
+      "--verbose",
+    ]);
+    expect(config).toHaveProperty("models.providers.local.localService.args", [
+      "--active-key",
+      "<redacted>",
+      "--port",
+      "8080",
+    ]);
+    expect(config).toHaveProperty("browser.extraArgs", ["--password-file", "<redacted>"]);
+    expect(config).toHaveProperty("browser.profiles.work.mcpArgs", [
+      "--access-token",
+      "<redacted>",
+      "--headless",
+    ]);
+    expect(config).toHaveProperty("plugins.entries.example.config.launch", [
+      "--provider-env",
+      "<redacted>",
+      "--region",
+      "west",
+    ]);
+    expect(readJsonEntry(entries, "status/gateway-status.json")).toHaveProperty(
+      "data.service.command.programArguments",
+      ["node", "--github-pat", "<redacted>", "--password-file=<redacted>", "--port", "18789"],
+    );
+    expect(fs.readFileSync(configPath, "utf8")).toBe(original);
+  });
+
   it.each([
     { agents: { defaults: {} }, expected: undefined },
     { agents: { entries: [] }, expected: undefined },

@@ -41,8 +41,6 @@ import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
 import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
-import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
-import { createCompactionNoticePayload } from "./compaction-notice.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
@@ -168,7 +166,6 @@ export function createFollowupRunner(
     let activitySummaryCompletion: SessionActivitySummaryCompletion | undefined;
     let terminalPayloads: ReplyPayload[] = [];
     let progressContinuation: ProgressContinuationCapability | undefined;
-    const admissionNotices: ReplyPayload[] = [];
     let completion: FollowupCompletion = { kind: "completed" };
     let executionEntered = false;
     // A revoked input settles visibly through its source, also before turn admission.
@@ -223,38 +220,11 @@ export function createFollowupRunner(
           : { kind: "consumed" };
         return;
       }
-      const deliverCompactionNotice = async (
-        payload: ReplyPayload,
-        phase: import("./compaction-notice.js").CompactionNoticePhase,
-        turn: AdmittedFollowupTurn,
-      ) => {
-        const source = turn.queued.queuedFollowupReplyDisposition;
-        if (
-          phase !== "memory_flush_degraded" &&
-          source?.kind === "deliver" &&
-          source.deliver.ownsCompletion?.(turn.queued.originatingChannel)
-        ) {
-          admissionNotices.push(payload);
-          return;
-        }
-        await deliverProgress(turn, [payload], "block");
-      };
       const admission = await prepareReplyAgentTurn({
         queued,
         defaults,
         onOperationOwned: (owned) => {
           operation = owned;
-        },
-        onCompactionNotice: async (phase, text, turn) => {
-          await deliverCompactionNotice(
-            createCompactionNoticePayload({
-              phase,
-              text,
-              currentMessageId: resolveFollowupCurrentMessageId(turn.queued),
-            }),
-            phase,
-            turn,
-          );
         },
       });
       if (admission.kind === "skipped") {
@@ -336,15 +306,6 @@ export function createFollowupRunner(
           `followup queue: progress presentation failed after execution: ${formatErrorMessage(error)}`,
         );
         operation.fail("run_failed", error);
-      }
-      // Admission can fail after compaction. Publish its notices only once this
-      // execution is consumed and its terminal delivery owner can close the run.
-      if (
-        admissionNotices.length > 0 &&
-        turn.sendPolicy === "allow" &&
-        turn.queued.currentInboundEventKind !== "room_event"
-      ) {
-        await deliverProgress(turn, admissionNotices, "block");
       }
       if (
         execution.execution.outcome.kind === "settled" &&

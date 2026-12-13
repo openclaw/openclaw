@@ -263,12 +263,23 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     }
     const { fallbackRequest } = this.resolveConfiguredFallbackProvider();
     const meta = indexState ? indexState.meta : this.database.facts.meta;
-    if (
-      !fallbackRequest ||
-      !meta ||
-      meta.provider !== fallbackRequest.provider ||
-      meta.model !== fallbackRequest.model
-    ) {
+    if (!fallbackRequest || !meta) {
+      return false;
+    }
+    // The request model is the adapter default; its configured index model can differ.
+    const identity = this.resolveConfiguredIndexIdentity(fallbackRequest);
+    if (!identity || identity.provider.id !== meta.provider) {
+      return false;
+    }
+    const matches = identity.cacheKeyData
+      ? resolveMemoryIndexProviderIdentities({
+          ...identity,
+          documentPrefix: this.settings.inputFormat?.document,
+        }).some(
+          ({ model, providerKey }) => model === meta.model && providerKey === meta.providerKey,
+        )
+      : identity.provider.model === meta.model;
+    if (!matches) {
       return false;
     }
     const activated = await this.activateFallbackProvider(

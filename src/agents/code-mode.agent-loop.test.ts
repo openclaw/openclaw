@@ -168,12 +168,7 @@ async function runCodeModeAgent(params: {
     const sessionManager = SessionManager.inMemory();
     const authStorage = AuthStorage.inMemory();
     authStorage.setRuntimeApiKey(model.provider, "synthetic-test-key");
-    const factories = buildEmbeddedExtensionFactories({
-      cfg: harness.config,
-      sessionManager,
-      workspaceDir: "/workspace",
-      model,
-    });
+    const factories = buildEmbeddedExtensionFactories({ sessionManager });
     const resourceLoader = await createResourceLoader(async (api) => {
       for (const factory of factories) {
         await factory(api);

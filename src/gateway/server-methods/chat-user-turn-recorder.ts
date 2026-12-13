@@ -18,6 +18,7 @@ import {
   measureDiagnosticsTimelineSpan,
   observeDiagnosticsTimelinePhases,
 } from "../../infra/diagnostics-timeline.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import type {
@@ -144,6 +145,14 @@ export function createGatewayChatUserTurnController(params: {
     !mentionClient?.internal?.syntheticClient &&
     (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
   const sourceClients = humanInput ? normalizeMessageClientSources([request.clientInfo]) : [];
+  const recordedZone = asOptionalRecord(
+    recoveredInput?.target.message["__openclaw"]?.transport,
+  )?.senderTimeZone;
+  const senderTimeZone = recoveredInput
+    ? recordedZone === null
+      ? null
+      : resolveReportedTimeZone(recordedZone)
+    : admission.senderTimeZone;
   const baseInput: UserTurnInput = {
     ...params.transcript,
     ...(request.goalOperation?.action === "resume" ? { display: false } : {}),
@@ -153,12 +162,12 @@ export function createGatewayChatUserTurnController(params: {
     ...(request.appContext ? { appContext: request.appContext } : {}),
     ...(request.mentions ? { mentions: request.mentions } : {}),
     ...(request.humanAddressed ? { humanAddressed: true } : {}),
-    timestamp: session.now,
+    timestamp: recoveredInput?.target.message.timestamp ?? session.now,
     idempotencyKey: sourceId,
     ...(request.p.replyToId ? { replyToId: request.p.replyToId } : {}),
     ...(sender ? { sender } : {}),
     ...(suggestedBy ? { suggestedBy } : {}),
-    ...(sourceClients.length ? { transport: { clients: sourceClients } } : {}),
+    ...(sourceClients.length ? { transport: { clients: sourceClients, senderTimeZone } } : {}),
     ...(admission.operatorAuthority?.grant.owner
       ? { senderIsOwner: admission.operatorAuthority.grant.owner }
       : {}),

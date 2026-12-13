@@ -308,6 +308,7 @@ export function createTelegramCallbackRouter({
         await handleTelegramQuestionCallback({
           callback: typedQuestionCallback,
           cfg: runtimeCfg,
+          accountId,
           senderId,
           feedback: async (text, mode) =>
             await sendTelegramQuestionFeedback({

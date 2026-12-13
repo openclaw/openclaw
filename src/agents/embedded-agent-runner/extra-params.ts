@@ -663,12 +663,8 @@ export function applyExtraParamsToAgent(
     agent.streamFn = createGoogleThinkingPayloadWrapper(agent.streamFn, thinkingLevel);
 
     // Work around upstream shared model runtime hardcoding `store: false` for Responses API.
-    // Force `store=true` for direct OpenAI Responses models and auto-enable
-    // server-side compaction for compatible Responses payloads.
-    agent.streamFn = createOpenAIResponsesContextManagementWrapper(
-      agent.streamFn,
-      effectiveExtraParams,
-    );
+    // Force `store=true` for direct OpenAI Responses models.
+    agent.streamFn = createOpenAIResponsesContextManagementWrapper(agent.streamFn);
   }
 
   // MiniMax's Anthropic-compatible stream can leak reasoning_content into the

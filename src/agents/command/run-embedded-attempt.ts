@@ -357,7 +357,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           fallbackTrajectoryRecorder?.recordEvent("model.fallback_step", step);
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
-          const candidateAccounting = compactionAccounting.beginCandidate(deferredLifecycle.signal);
+          const candidateAccounting = compactionAccounting.beginCandidate();
           maintenanceAuthProfile = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
           resetAgentAttemptLifecycle(attemptLifecycleState);
@@ -498,7 +498,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               body,
               transcriptBody,
               preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
-              resolvedThinkLevel: candidateThinkLevel,
+              resolvedThinkLevel:
+                changedCandidate && !thinkingModel && candidateRuntime === "openclaw"
+                  ? (candidateConfiguredThinkLevel ?? candidateThinkLevel)
+                  : candidateThinkLevel,
               thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
               fastMode,
               fastModeStartedAtMs,
@@ -536,7 +539,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 userTurnTranscriptRecorder.isBlocked(),
               userTurnTranscriptRecorder,
               onCompactionAccounting: candidateAccounting.observe,
-              onCompactionRequestBudget: candidateAccounting.observeRequestBudget,
               onSuccessfulAuthProfile: (selection) => {
                 // Absence is a valid ambient-auth result; only an uncalled observer is unknown.
                 maintenanceAuthProfile = selection;
@@ -708,7 +710,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     effectiveTurnThinkingCatalog,
     maintenanceAuthProfile,
     compactionAccounting: compactionAccounting.fact,
-    compactionRequestBudget: compactionAccounting.requestBudget,
     internalSessionTarget,
     attemptExecutionRuntime,
     messageChannel,

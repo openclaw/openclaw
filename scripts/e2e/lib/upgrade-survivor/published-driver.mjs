@@ -672,6 +672,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     const cloudModel = "deepseek-v4.1-flash:cloud";
     if (scopedRestore) {
       const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      // Admission must not open the populated session store as current while inventorying a fresh agent.
+      beforeUpdate.agents.entries.main.sandbox = { mode: "all", scope: "session" };
+      beforeUpdate.agents.entries.fresh = {};
       beforeUpdate.plugins.entries ??= {};
       beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
       beforeUpdate.models ??= {};

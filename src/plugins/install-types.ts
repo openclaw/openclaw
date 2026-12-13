@@ -85,6 +85,8 @@ export type PluginInstallArtifactConsentHandler = (
 
 export type PluginInstallArtifactCallbacks = {
   onPluginArtifactInspect?: PluginInstallArtifactConsentHandler;
+  /** Accepts the inert staged copy before its dependencies are prepared. */
+  onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   beforePersistentApply?: () => void;
 };

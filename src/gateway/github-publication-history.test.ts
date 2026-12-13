@@ -2,8 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   publicationPullRequestResponse,
@@ -416,6 +419,35 @@ describe("GitHub publication branch history", () => {
     await f.published("edited");
     expect(await f.git("show", "HEAD:artifact.txt")).toBe("uncommitted edit");
     expect(await signoff(await f.remoteHead())).toBe("");
+  });
+
+  it("pushes the next edit when a transcript update overlaps source admission", async () => {
+    await f.published("initial");
+    const previous = await f.remoteHead();
+    await f.write("second edit\n");
+    let refreshed = false;
+    using _ = sqliteWorkerOwnerProbe.admission(operationAdmission, (request, grant, admit) => {
+      if (request.stage !== "prepare" || request.facts !== "sqlite-source-fence") {
+        return admit(request, grant);
+      }
+      admit(request, (prepare) =>
+        grant(() => {
+          prepare?.();
+          sessionChanges.emit({
+            sessionKey: SESSION_KEY,
+            scope: "transcript",
+            facts: { kind: "unchanged" },
+          });
+          refreshed = true;
+        }),
+      );
+    });
+    const result = await f.published("next-edit");
+    const head = await f.remoteHead();
+    expect(refreshed).toBe(true);
+    expect(head).not.toBe(previous);
+    expect(result).toMatchObject({ headCommit: head });
+    expect(await f.git("-C", f.remote, "show", `${head}:artifact.txt`)).toBe("second edit");
   });
 
   it("publishes initial work after its branch reflog is recreated", async () => {

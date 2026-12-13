@@ -158,6 +158,8 @@ export type ReplyTurnParticipantInput = Pick<
 export type ReplyToolAuthoritySnapshot = Readonly<{
   /** Authenticated requester identity, independent of permissions and client reconnections. */
   requesterPrincipalKey?: string;
+  /** Strict channel answers require this requester; null means unidentified. */
+  questionAnswerPrincipalKey?: string | null;
   close?(): void;
   personalToolOwner?: ReplyTurnParticipantInput;
   /** Selection admitted before runtime fallback or hooks choose a concrete model. */

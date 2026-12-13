@@ -119,20 +119,9 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   customInstructions?: string;
   tokenBudget?: number;
   force?: boolean;
-  /** Force compaction because the caller already determined this turn must compact before prompt submission. */
-  forcePreflight?: boolean;
-  /** Alias for forcePreflight used by preflight budget gates. */
-  preflightRequired?: boolean;
-  /** Diagnostic trigger that made preflight compaction mandatory. */
-  preflightCompactionTrigger?: "tokens" | "transcript_bytes";
   trigger?: "budget" | "overflow" | "manual";
   /** Source-turn urgency survives replacing its trigger with a compaction reason. */
   modelCallUrgency?: ModelCallUrgency;
-  /**
-   * Preflight callers can allow native/current-session harness compaction but
-   * move plugin-owned budget compaction onto background turn maintenance.
-   */
-  deferOwningContextEngineCompaction?: boolean;
   diagId?: string;
   attempt?: number;
   maxAttempts?: number;
@@ -160,7 +149,6 @@ export type CompactEmbeddedAgentSessionRuntimeParams = Omit<
 type QueuedCompactionHostCommit = {
   entry: AcceptedCompactionSuccessor["entry"];
   tokensAfter?: number;
-  compactionKind: "context-engine" | "server-endpoint";
 };
 
 /** Host-only bookkeeping, deliberately separate from plugin compaction parameters. */

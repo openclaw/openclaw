@@ -18,6 +18,7 @@ import {
   sanitizeGoogleGeminiReplayHistoryAsync,
 } from "../plugins/provider-replay-helpers.js";
 import type { ProviderRuntimeModel as ConstructedProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import type { SelfHostedModelListingStatus } from "../plugins/provider-self-hosted-discovery.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type { ProviderReplayPolicyContext, ProviderRuntimeModel } from "./plugin-entry.js";
@@ -128,9 +129,12 @@ export function defineSelfHostedOpenAICompatibleProvider(
           order: "late",
           run: async (ctx) => {
             const discovery = await loadDiscovery();
+            // The listing outcome only exists after the probe, so report it lazily.
+            let listing: SelfHostedModelListingStatus | undefined;
             return await discovery.discoverOpenAICompatibleSelfHostedProvider({
               ctx,
               providerId: options.id,
+              listing: () => listing,
               buildProvider: async (params) => {
                 const baseUrl = (params?.baseUrl?.trim() || options.defaultBaseUrl).replace(
                   /\/+$/,
@@ -150,6 +154,11 @@ export function defineSelfHostedOpenAICompatibleProvider(
                   signal: ctx.signal,
                   label: options.label,
                   discoverRuntimeContext: false,
+                  // An unreachable or erroring server also projects to no models; report it so
+                  // the publisher keeps this provider's last good rows instead of emptying them.
+                  onDiscoveryResult: (result) => {
+                    listing = result.kind === "success" ? "ready" : "failed";
+                  },
                 });
                 return { baseUrl, api: "openai-completions", models };
               },

@@ -32,6 +32,14 @@ process holding state. An "Internal state ownership error" instead means the
 current command lost its maintenance scope; retry the command and report the
 error if it persists.
 
+## Chat history projection recovery
+
+If a session fails with `Active transcript bounded message page is incomplete`,
+update OpenClaw and restart the Gateway. Startup maintenance detects missing
+leading projection rows and rebuilds them from the durable chat history.
+The rebuild preserves stored events and healthy sessions. Cold-archived sessions
+must be restored before this maintenance can rebuild their projection.
+
 ## Integrity checks
 
 Admission validates SQLite format, schema, required indexes, and required
@@ -70,6 +78,12 @@ opens record `deferred/pending`, log repaired index names, and leave full verifi
 owed without minting a verification timestamp or clean-close seal. Gateway startup
 can defer verification only for an exact read-ready schema with a live background
 verifier; pending schema/index repair retains foreground verification.
+
+Agent version-only upgrades check only the relations declared by the pending
+steps. They do not scan unchanged session tables for startup-additive repairs
+that the version phase does not run. Historical rebuilds and ordinary additive
+convergence retain their affected-table FULL checks. The Gateway startup owner
+still runs whole-file verification in a background worker after preparation.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
@@ -555,8 +569,12 @@ revoked while its original physical database custody remains held. That cleanup
 authority does not admit new ordinary work or a replacement database.
 After shutdown grace, cached native handles also retire through their normal idle
 eviction path as soon as their final borrower releases them, unless dependent
-resources remain for that path. The orderly close owner drains those readers
-before closing the final writer, allowing its checkpoint and seal to complete.
+resources remain for that path. A final active worker borrower waits for its own
+native connection to close and its lease to be released. If a reader blocked
+that writer's checkpoint, shutdown can perform a separate writable checkpoint
+on the same physical database after its readers drain. The reader does not
+publish the seal. An incomplete checkpoint or failed close leaves the database
+unsealed for normal admission at next startup.
 Once restart marker persistence settles or times out, independent idle handles
 do not wait for unrelated service teardown or the ordinary 30-minute idle window.
 Accepted cleanup can reopen through normal admission, which invalidates the seal again.

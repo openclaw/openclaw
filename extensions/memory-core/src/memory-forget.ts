@@ -198,6 +198,9 @@ async function forgetWorkspaceMemory(
   const memoryFiles = await listWorkspaceMemoryFiles(
     workspaceDir,
     DREAMS_FILENAMES.map((name) => path.join(workspaceDir, name)),
+    undefined,
+    undefined,
+    false, // Search hides generated reports; forgetting must scrub them.
   );
   for (const absolutePath of memoryFiles) {
     // Corpus evidence must survive until every dependent artifact is clean.

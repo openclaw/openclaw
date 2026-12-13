@@ -130,9 +130,7 @@ struct StaleGatewayServiceReplacement {
     {
         let started = Date()
         struct Trial: Decodable {
-            struct Outcome: Decodable { let reason: String? }
             let phase: String
-            let outcome: Outcome?
         }
         while Date() < deadline {
             try Task.checkCancellation()
@@ -141,8 +139,8 @@ struct StaleGatewayServiceReplacement {
             switch trial?.phase {
             case "committed": return
             case "rolled-back":
-                throw Failure(message: "The updated Gateway did not start (\(trial?.outcome?.reason ?? "unknown")). " +
-                    "The previous Gateway is running again with its data. Quit and reopen OpenClaw to retry.")
+                throw Failure(message: String(localized:
+                    "The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. Quit and reopen OpenClaw to try again."))
             case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
                 throw Failure(message: restartError ?? "")
             default: try await Task.sleep(for: poll)

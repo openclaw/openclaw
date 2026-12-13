@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeServerName, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW } from "./sandbox-tool-policy.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
@@ -126,7 +127,7 @@ export function replaceWithEffectiveToolAllowlist(
   tools: ReadonlyArray<{ name: string }>,
 ): void {
   target.length = 0;
-  for (const name of uniqueStrings(normalizeToolList(tools.map((tool) => tool.name)))) {
+  for (const name of uniqueStrings(normalizeToolList(tools.flatMap(toolPolicyNames)))) {
     target.push(name);
   }
 }
@@ -171,18 +172,18 @@ export function buildPluginToolGroups<T extends { name: string }>(params: {
     if (!meta) {
       continue;
     }
-    const name = normalizeToolPolicyName(tool.name);
-    all.push(name);
+    const names = toolPolicyNames(tool).map(normalizeToolPolicyName);
+    all.push(...names);
     const pluginId = normalizeOptionalLowercaseString(meta.pluginId);
     if (!pluginId) {
       continue;
     }
     const list = byPlugin.get(pluginId) ?? [];
-    list.push(name);
+    list.push(...names);
     byPlugin.set(pluginId, list);
     if (!meta.ownerUnverified) {
       const allowed = allowByPlugin.get(pluginId) ?? [];
-      allowed.push(name);
+      allowed.push(...names);
       allowByPlugin.set(pluginId, allowed);
     }
   }

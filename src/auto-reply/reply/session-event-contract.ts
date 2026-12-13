@@ -218,7 +218,10 @@ export type SessionEventExecution = {
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */
-  prepareInput?: (recorder: UserTurnTranscriptRecorder) => Promise<void>;
+  prepareInput?: (
+    recorder: UserTurnTranscriptRecorder,
+    sourceSignal?: AbortSignal,
+  ) => Promise<void>;
   /** Original command custody survives process eviction and deferred reply execution. */
   execRequestOwners?: readonly ExecRequestOwner[];
   /** Background producers inherit this turn's automatic-delivery restriction. */

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { readPreparedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createOperatorRecoveryFixture,
@@ -24,14 +23,12 @@ const state = vi.hoisted(() => ({
   account: vi.fn<typeof import("./agent-runner-result-accounting.js").accountFollowupTurn>(),
   deliver: vi.fn<typeof import("./followup-delivery.js").deliverFollowupDecision>(),
   execute: vi.fn<typeof import("./followup-turn-execution.js").executeFollowupTurn>(),
-  preflight: vi.fn<typeof import("./agent-runner-memory.js").runSessionCompactionIfNeeded>(),
   resolveDecision: vi.fn<typeof import("./followup-delivery.js").resolveFollowupDeliveryDecision>(),
 }));
 
 vi.mock("./agent-runner-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-memory.js")>()),
   runMemoryFlushIfNeeded: vi.fn(),
-  runSessionCompactionIfNeeded: state.preflight,
 }));
 
 vi.mock("./agent-runner-result-accounting.js", async (importOriginal) => ({
@@ -130,30 +127,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.account.mockResolvedValue(undefined);
   state.execute.mockResolvedValue(createSettledExecution());
-  state.preflight.mockImplementation(async (params) => params.sessionEntry);
   state.resolveDecision.mockResolvedValue({ kind: "suppress", reason: "silent" });
   state.deliver.mockResolvedValue({ kind: "completed", payloads: [] });
 });
-
-async function runPolicyRefreshScenario(sessionKey: string, refreshedPolicy: "allow" | "deny") {
-  const sessionEntry: InternalSessionEntry = {
-    sessionId: `${sessionKey}-session`,
-    updatedAt: Date.now(),
-    sendPolicy: "allow",
-  };
-  const queued = createQueuedRun(sessionKey);
-  queued.run.sessionId = sessionEntry.sessionId;
-  queued.run.config = { agents: { defaults: { compaction: { notifyUser: true } } } };
-  state.preflight.mockImplementation(async (input) => {
-    await input.onCompactionNotice?.("end", "Context compacted");
-    sessionEntry.sendPolicy = refreshedPolicy;
-    return sessionEntry;
-  });
-  await drain(queued, {
-    sessionEntry,
-    sessionStore: { [sessionKey]: sessionEntry },
-  });
-}
 
 it("releases the admitted operation when source adoption fails", async () => {
   const { executeFollowupTurn } = await vi.importActual<
@@ -168,17 +144,6 @@ it("releases the admitted operation when source adoption fails", async () => {
   await drain(queued);
   expect(state.execute).toHaveBeenCalledOnce();
   expect(onAdopted).toHaveBeenCalledOnce();
-});
-
-it("suppresses a deferred compaction notice after preflight refreshes policy to deny", async () => {
-  await runPolicyRefreshScenario("agent:main:followup-policy-control", "allow");
-  expect(state.deliver.mock.calls.filter(([params]) => params.kind === "block")).toHaveLength(1);
-
-  state.deliver.mockClear();
-  state.execute.mockClear();
-  await runPolicyRefreshScenario("agent:main:followup-policy-refresh", "deny");
-  expect(state.deliver.mock.calls.filter(([params]) => params.kind === "block")).toHaveLength(0);
-  expect(state.execute).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])(

@@ -2,10 +2,12 @@ import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { isCliSessionInvalidatingFailoverReason } from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
+import { runCliCleanup } from "./cleanup.js";
 import { cliBackendLog } from "./log.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
+  freshForkImageContext?: string;
   timeoutMs?: number;
   forkCliSessionOnResume?: boolean;
   resumeAt?: string;
@@ -140,13 +142,17 @@ export async function runCliRecovery<TAttempt>(params: {
         continue;
       }
       try {
-        const retryTimeoutMs = remainingCliRecoveryBudgetMs(
-          runParams.timeoutMs,
-          context.startedMonotonicMs,
-        );
-        if (retryTimeoutMs <= 0) {
-          throw recoveryError;
-        }
+        const remainingBudget = () => {
+          const remaining = remainingCliRecoveryBudgetMs(
+            runParams.timeoutMs,
+            context.startedMonotonicMs,
+          );
+          if (remaining <= 0) {
+            throw recoveryError;
+          }
+          return remaining;
+        };
+        let retryTimeoutMs = remainingBudget();
         if (
           prepareRetry &&
           !(await prepareRetry.call(runParams, {
@@ -157,6 +163,25 @@ export async function runCliRecovery<TAttempt>(params: {
         ) {
           throw recoveryError;
         }
+        // Only a registered live process can have taken the bearer or claimed native skills.
+        if (context.preparedBackend.closeLiveSession && context.prepareRecoveryProcess) {
+          const { closeLiveSession } = context.preparedBackend;
+          const close = () => closeLiveSession("restart");
+          await runCliCleanup(
+            runParams,
+            "cli-recovery-process-close",
+            () =>
+              context.pluginExecutionConsumer
+                ? context.pluginExecutionConsumer.run(close)
+                : close(),
+            "required",
+          );
+          remainingBudget();
+          const replacement = await context.prepareRecoveryProcess();
+          context.preparedBackend = replacement.preparedBackend;
+          context.claudeSkillsPlugin = replacement.claudeSkillsPlugin;
+          retryTimeoutMs = remainingBudget();
+        }
         cliBackendLog.warn(
           `cli session recovery ${forkResume ? "fork" : "retry"}: provider=${runParams.provider} reason=${recoveryError.reason} sessionKey=${runParams.sessionKey}`,
         );
@@ -164,6 +189,11 @@ export async function runCliRecovery<TAttempt>(params: {
           await params.executeAttempt(forkResume ? retryableSessionId : undefined, {
             timeoutMs: retryTimeoutMs,
             forkCliSessionOnResume: forkResume,
+            ...(!forkResume &&
+            runParams.forkCliSessionOnResume &&
+            recoveryError.code === "cli_resume_at_unsupported"
+              ? { freshForkImageContext: context.freshForkImageContext }
+              : {}),
             ...(forkResume ? { resumeAt: resumeCheckpointId, onForkSuccessorPersisted } : {}),
           }),
         );

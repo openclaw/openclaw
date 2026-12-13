@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const OPENAI_CODEX_RESPONSES_BASE_URL = "https://chatgpt.com/backend-api/codex";
@@ -19,6 +20,24 @@ export async function resolveOpenAICodexModelsEndpoint(): Promise<string> {
 }
 
 export const OPENAI_API_BASE_URL = "https://api.openai.com/v1";
+
+export function resolveConfiguredOpenAIImageBaseUrl(
+  cfg: OpenClawConfig | undefined,
+  model?: string,
+) {
+  const provider = cfg?.models?.providers?.openai;
+  const modelId = model?.trim().replace(/^openai\//u, "");
+  const entry =
+    modelId &&
+    provider?.models?.find(
+      (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
+    );
+  return (
+    (entry && entry.baseUrl?.trim()) ||
+    normalizeOptionalString(provider?.baseUrl) ||
+    OPENAI_API_BASE_URL
+  );
+}
 
 type OpenAIEndpointKind = "unresolved" | "platform" | "chatgpt" | "custom" | "invalid";
 

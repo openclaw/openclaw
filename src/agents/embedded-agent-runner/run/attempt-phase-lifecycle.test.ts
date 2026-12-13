@@ -19,7 +19,9 @@ import { awaitAgentHarnessAgentEndHook } from "../../harness/lifecycle-hook-help
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedAttemptExecutionState } from "./types.js";
@@ -180,6 +182,41 @@ function finalizationInput(preparedState: ReturnType<typeof prepared>) {
 describe("embedded attempt phase lifecycle state", () => {
   beforeEach(() => {
     hoisted.runAgentEndSideEffects.mockReset();
+  });
+
+  it("forks from the user entry committed after tool preparation, not a later internal turn", async () => {
+    const { target } = await seedSession("fork-parent");
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Read my screenshot", idempotencyKey: "fork-parent:user" },
+      target: { ...target, sessionEntry: undefined },
+    });
+    const admission = prepareSystemAgentRunAdmission({}, "fork-parent", "main", "test");
+    try {
+      const attempt = {
+        ...target,
+        agentHarnessId: "openclaw",
+        admittedRunContext: await admission.admit("embedded"),
+        userTurnTranscriptRecorder: recorder,
+      };
+      const requester = () => captureGatewayForkRequester(target.sessionKey, target.agentId);
+      await withPreparedEmbeddedGatewayTools(attempt, async () => {
+        expect(requester()).toBeUndefined();
+        const saved = await recorder.persistApproved();
+        expect(saved?.messageId).toBeTruthy();
+        expect(requester()?.userEntryId).toBe(saved?.messageId);
+      });
+      for (const internal of [
+        { suppressNextUserMessagePersistence: true },
+        { skipPreparedUserTurnMessage: true },
+        { trigger: "memory" as const },
+      ]) {
+        await withPreparedEmbeddedGatewayTools({ ...attempt, ...internal }, async () => {
+          expect(requester()).toBeUndefined();
+        });
+      }
+    } finally {
+      admission.close();
+    }
   });
 
   it.each(["afterTurn", "ingestBatch", "ingest", "candidate"] as const)(

@@ -17,6 +17,7 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "openClawIdRecoveryUse",
   "updateAvailable",
   "automationResult",
+  "automationScriptOffer",
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
@@ -224,12 +225,14 @@ export function reconcileSidebarAttentionDismissals(params: {
       continue;
     }
     const current = stored.filter((signature) => {
-      // Immutable events, grant deadlines and read automation results cannot recur. Pending
+      // Immutable events, grant deadlines, read automation results and declined script offers
+      // cannot recur. Pending
       // lazy inventories must not erase their saved dismissals before their notices have loaded.
       if (
         kind === "openClawIdRecoveryUse" ||
         kind === "modelAuthDeadline" ||
-        kind === "automationResult"
+        kind === "automationResult" ||
+        kind === "automationScriptOffer"
       ) {
         return true;
       }

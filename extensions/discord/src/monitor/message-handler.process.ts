@@ -180,7 +180,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     beginDiscordActiveTurnThreadRoute(ctxPayload.SessionKey, {
       accountId,
       sourceChannelId: messageChannelId,
-      sourceMessageId: ctx.canonicalMessageId ?? message.id,
+      sourceMessageId: message.id,
       onThreadAdopted: async (threadId) => {
         // Route identity must change before migration so a successful thread
         // reply remains current-source even when moving the draft later fails.

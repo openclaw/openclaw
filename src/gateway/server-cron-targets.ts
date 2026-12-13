@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
@@ -9,7 +10,10 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
-import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  prepareSessionEventTargetForHost,
+} from "../auto-reply/reply/session-event-target.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../config/io.js";
 import {
@@ -18,6 +22,7 @@ import {
   resolveAgentMainSessionKey,
   resolveSystemMainSessionTarget,
 } from "../config/sessions.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
@@ -35,6 +40,7 @@ import {
 } from "../infra/system-events.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -44,9 +50,20 @@ import {
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { assertAgentDatabaseAdmitted } from "../state/agent-database-admission.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
+import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
-type Notice = { text: string; notBeforeRunAtMs: number; revision?: string; conversation: string };
+type Notice = {
+  text: string;
+  notBeforeRunAtMs: number;
+  revision?: string;
+  conversation: string;
+  // Missing custody identifies a pre-upgrade row whose requester cannot be recovered.
+  custody?: { kind: "scheduled" } | { kind: "manual"; source: QueuedOperatorRecoverySource };
+};
 type Defer = NonNullable<CronServiceDeps["deferSessionEvent"]>;
 
 /** Resolve and admit scheduler events against the current roster and canonical session owner. */
@@ -166,6 +183,42 @@ export function createGatewayCronTargetResolver(
     });
   const turns = new KeyedAsyncQueue();
   const adopted = new Map<string, Set<string>>();
+  const dispatched = new Map<
+    string,
+    { key: string; runAtMs: number; cancel: () => void; settled: Promise<unknown> }
+  >();
+  const cancelDispatches = (key: string) => {
+    const cancelled = new Set<string>();
+    for (const [id, pending] of dispatched) {
+      if (pending.key === key) {
+        pending.cancel();
+        dispatched.delete(id);
+        cancelled.add(id);
+      }
+    }
+    return cancelled;
+  };
+  // Sources that cannot be serialized may start in this process, but not after restart.
+  const liveRequesters = new Map<
+    string,
+    Map<
+      string,
+      {
+        authority: AdmittedRunOperatorAuthority;
+        release: () => void;
+      }
+    >
+  >();
+  const releaseRequesters = (key: string, ids: Iterable<string>) => {
+    const live = liveRequesters.get(key);
+    for (const id of ids) {
+      live?.get(id)?.release();
+      live?.delete(id);
+    }
+    if (live?.size === 0) {
+      liveRequesters.delete(key);
+    }
+  };
   const retire = (key: string) =>
     turns.enqueue(key, async () => {
       const spent = adopted.get(key);
@@ -173,10 +226,16 @@ export function createGatewayCronTargetResolver(
         return;
       }
       await inbox(key).deleteKeys([...spent]);
+      releaseRequesters(key, spent);
       if (spent === adopted.get(key)) {
         adopted.delete(key);
       }
     });
+  const markAdopted = (key: string, id: string) => {
+    adopted.set(key, new Set(adopted.get(key)).add(id));
+    // Settlement joins retirement and retries a failed write before the run finishes.
+    void retire(key).catch(() => {});
+  };
   const restoreAndEnqueueNotices = (
     job: CronStoredJob,
     incoming?: {
@@ -185,6 +244,7 @@ export function createGatewayCronTargetResolver(
       assertCurrent: () => void;
       coalescing: Parameters<Defer>[5];
       createIfMissing?: true;
+      liveAuthority?: AdmittedRunOperatorAuthority;
     },
   ) => {
     const key = jobKey(job.id);
@@ -244,13 +304,16 @@ export function createGatewayCronTargetResolver(
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
             {
               jobId: job.id,
+              separateTurn: notice.custody?.kind === "manual" ? true : undefined,
               receiverKey: key,
               durableKey: id,
               notBeforeRunAtMs: notice.notBeforeRunAtMs,
               assertCurrent: () => assertSessionEventTargetCurrent(target),
               prepare: () => prepareSessionEventTargetForHost(target),
               coalescing:
-                receiver && receiver.revision === notice.revision
+                notice.custody?.kind === "scheduled" &&
+                receiver &&
+                receiver.revision === notice.revision
                   ? {
                       key: JSON.stringify([
                         receiver.revision,
@@ -268,30 +331,218 @@ export function createGatewayCronTargetResolver(
                 if (!started) {
                   return;
                 }
-                const spent = new Set(adopted.get(key)).add(id);
-                adopted.set(key, spent);
-                // Settlement joins retirement and retries a failed write before the run finishes.
-                void retire(key).catch(() => {});
+                markAdopted(key, id);
               },
             },
           );
         };
+        const postRefusal = async (id: string) => {
+          if (!target.sessionId || !target.storePath) {
+            return false;
+          }
+          try {
+            const { captureSessionGeneration, postSessionNotice } =
+              await import("../sessions/session-notice.js");
+            const params = {
+              config: getRuntimeConfig(),
+              pluginId: "cron",
+              generation: {
+                agentId,
+                sessionKey,
+                storePath: target.storePath,
+                sessionId: target.sessionId,
+                lifecycleRevision: target.lifecycleRevision ?? null,
+              },
+              notice: {
+                type: "system-notice",
+                text: "A deferred system event could not run because its original sign-in could not be authorized. Submit the event again with your current sign-in.",
+                data: {},
+              },
+              idempotencyKey: `cron-deferred-refusal:${id}`,
+              deliver: {},
+            };
+            let result = await postSessionNotice(params);
+            if (result.status === "skipped") {
+              const current = await captureSessionGeneration({
+                config: params.config,
+                agentId,
+                sessionKey,
+                storePath: target.storePath,
+              });
+              if (
+                !current ||
+                !params.generation.lifecycleRevision ||
+                !matchesSessionGeneration(
+                  { ...params.generation, exact: "lifecycle" },
+                  {
+                    sessionId: current.sessionId,
+                    lifecycleRevision: current.lifecycleRevision ?? undefined,
+                  },
+                )
+              ) {
+                log.warn(
+                  { jobId: job.id, noticeId: id },
+                  "cron: deferred refusal omitted because its conversation ended",
+                );
+                return true;
+              }
+              // Compaction preserves the conversation revision but replaces its session ID.
+              result = await postSessionNotice({ ...params, generation: current });
+            }
+            if (result.status === "posted") {
+              return true;
+            }
+            log.warn(
+              { jobId: job.id, noticeId: id, result },
+              "cron: deferred refusal was not posted",
+            );
+          } catch (error) {
+            log.warn(
+              { jobId: job.id, noticeId: id, error: String(error) },
+              "cron: deferred refusal was not posted",
+            );
+          }
+          return false;
+        };
+        const dispatchManual = async (
+          id: string,
+          notice: Notice & { custody: { kind: "manual"; source: QueuedOperatorRecoverySource } },
+        ) => {
+          const context = resolveGatewayContext?.();
+          if (!context) {
+            throw new Error("Gateway is unavailable for a deferred manual wake");
+          }
+          // Remove the holding notice before ordinary admission claims its own occurrence.
+          withdrawAutomationSystemEvents("durableKey", id);
+          let requester:
+            | Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>>
+            | undefined;
+          let handedOff = false;
+          let wasAdopted = false;
+          let receiverCancelled = false;
+          try {
+            requester = await restoreGatewayQueuedOperatorRecovery({
+              source: notice.custody.source,
+              liveAuthority: liveRequesters.get(key)?.get(id)?.authority,
+              agentId,
+              context,
+              requiredQueuedStartScope: "operator.write",
+              assertCurrent: prepared.assertCurrent,
+            });
+            const manualTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
+              env,
+              operatorAuthority: requester.authority,
+              requiredQueuedStartScope: "operator.write",
+              assertCaptureCurrent: prepared.assertCurrent,
+            });
+            bindGatewayContextResolver(
+              manualTarget,
+              context.resolveGatewayContext ?? (() => context),
+            );
+            const receipt = enqueueSessionEventForHost(notice.text, {
+              agentId,
+              sessionKey,
+              source: "cron",
+              // A rescheduled occurrence must not reuse its cancelled input's queue key.
+              sourceTurnId: `${id}:${notice.notBeforeRunAtMs}`,
+              expectedTarget: manualTarget,
+              onAdopted: () => {
+                if (receiverCancelled) {
+                  throw new Error("Deferred system event receiver was cancelled before adoption");
+                }
+                wasAdopted = true;
+                dispatched.delete(id);
+                markAdopted(key, id);
+              },
+            });
+            const pending = {
+              key,
+              runAtMs: notice.notBeforeRunAtMs,
+              settled: receipt.settled,
+              cancel: () => {
+                receiverCancelled = true;
+                receipt.cancel();
+              },
+            };
+            if (!wasAdopted) {
+              dispatched.set(id, pending);
+            }
+            const accepted = await receipt.accepted;
+            if (!accepted.ok) {
+              const outcome = await receipt.settled;
+              log.warn(
+                { jobId: job.id, noticeId: id, error: accepted.error },
+                "cron: deferred manual wake was not started",
+              );
+              return (
+                !receiverCancelled &&
+                !outcome.retryable &&
+                (wasAdopted || outcome.executionStarted || (await postRefusal(id)))
+              );
+            }
+            handedOff = true;
+            void receipt.settled.then(async (outcome) => {
+              if (
+                !receiverCancelled &&
+                !outcome.retryable &&
+                (wasAdopted || outcome.executionStarted || (await postRefusal(id)))
+              ) {
+                markAdopted(key, id);
+              }
+              if (dispatched.get(id) === pending) {
+                dispatched.delete(id);
+              }
+            });
+            // Queue acceptance can precede adoption. Keep the durable row until then.
+            return false;
+          } catch (error) {
+            log.warn(
+              { jobId: job.id, noticeId: id, error: String(error) },
+              "cron: deferred manual wake was refused",
+            );
+            // Temporary admission/storage failures leave the row for the next occurrence.
+            return error instanceof OperatorRefusalError && (await postRefusal(id));
+          } finally {
+            if (!handedOff) {
+              dispatched.delete(id);
+            }
+            requester?.release();
+          }
+        };
         const stale: string[] = [];
         for (const { key: id, value } of saved) {
+          if (!value.custody) {
+            withdrawAutomationSystemEvents("durableKey", id);
+            if (value.conversation !== conversation || (await postRefusal(id))) {
+              stale.push(id);
+            }
+            continue;
+          }
           if (
             value.conversation !== conversation ||
             adopted.get(key)?.has(id) ||
-            (job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+            (value.custody?.kind === "scheduled" &&
+              job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
               (job.state.lastRunAtMs ?? -1) >= value.notBeforeRunAtMs)
           ) {
             withdrawAutomationSystemEvents("durableKey", id);
             stale.push(id);
+          } else if (dispatched.has(id)) {
+            continue;
+          } else if (!incoming && value.custody.kind === "manual") {
+            if (
+              value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1) &&
+              (await dispatchManual(id, { ...value, custody: value.custody }))
+            ) {
+              stale.push(id);
+            }
           } else if (incoming || value.notBeforeRunAtMs <= (job.state.runningAtMs ?? -1)) {
             queue(id, value);
           }
         }
         if (stale.length) {
           await store.deleteKeys(stale);
+          releaseRequesters(key, stale);
         }
         if (incoming) {
           prepared.assertCurrent();
@@ -301,9 +552,18 @@ export function createGatewayCronTargetResolver(
           const outcome = queue(id, notice);
           if (outcome === "queued") {
             try {
+              if (incoming.liveAuthority) {
+                const live = liveRequesters.get(key) ?? new Map();
+                live.set(id, {
+                  authority: incoming.liveAuthority,
+                  release: incoming.liveAuthority.retain?.() ?? (() => {}),
+                });
+                liveRequesters.set(key, live);
+              }
               await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
+              releaseRequesters(key, [id]);
               throw error;
             }
           }
@@ -312,7 +572,18 @@ export function createGatewayCronTargetResolver(
       } finally {
         prepared.release();
       }
-      return () => retire(key);
+      return async () => {
+        // A quiet one-shot can retire without starting its own turn. Its accepted
+        // manual handoffs must settle before that automatic removal clears notices.
+        await Promise.all(
+          [...dispatched.values()]
+            .filter(
+              (pending) => pending.key === key && pending.runAtMs <= (job.state.runningAtMs ?? -1),
+            )
+            .map((pending) => pending.settled),
+        );
+        await retire(key);
+      };
     });
   };
   const deferSessionEvent: Defer = async (
@@ -324,8 +595,16 @@ export function createGatewayCronTargetResolver(
     coalescing,
     createIfMissing,
   ) => {
+    const authority = expectedTarget && readSessionEventTargetOperatorAuthority(expectedTarget);
+    const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
-      notice: { text, notBeforeRunAtMs, ...(coalescing && { revision: coalescing.revision }) },
+      notice: {
+        text,
+        notBeforeRunAtMs,
+        ...(coalescing && { revision: coalescing.revision }),
+        custody: source ? { kind: "manual", source } : { kind: "scheduled" },
+      },
+      liveAuthority: source?.kind === "unavailable" ? authority : undefined,
       expectedTarget,
       assertCurrent,
       coalescing,
@@ -453,12 +732,25 @@ export function createGatewayCronTargetResolver(
       job.state.runningAtMs !== undefined && isJobEnabled(job)
         ? restoreAndEnqueueNotices(job)
         : undefined,
+    async releaseDeferredSessionEvents() {
+      await Promise.all(
+        [
+          ...new Set([...liveRequesters.keys(), ...[...dispatched.values()].map(({ key }) => key)]),
+        ].map((key) =>
+          turns.enqueue(key, async () => {
+            cancelDispatches(key);
+            releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
+          }),
+        ),
+      );
+    },
     rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
+        const cancelled = cancelDispatches(key);
         for (const { key: id, value } of await store.entries()) {
-          if (value.notBeforeRunAtMs === fromMs) {
+          if (value.notBeforeRunAtMs === fromMs || cancelled.has(id)) {
             await store.register(id, { ...value, notBeforeRunAtMs: toMs });
             // Restore from the updated row rather than coalescing with the old live cutoff.
             withdrawAutomationSystemEvents("durableKey", id);
@@ -470,7 +762,9 @@ export function createGatewayCronTargetResolver(
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         withdrawAutomationSystemEvents("receiverKey", key);
+        cancelDispatches(key);
         await inbox(key).clear();
+        releaseRequesters(key, liveRequesters.get(key)?.keys() ?? []);
         adopted.delete(key);
       });
     },

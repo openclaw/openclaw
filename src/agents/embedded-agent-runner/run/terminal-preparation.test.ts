@@ -458,6 +458,15 @@ describe("prepareEmbeddedRunTerminal", () => {
       const actual = await vi.importActual<typeof import("./payloads.js")>("./payloads.js");
       payloadMocks.buildEmbeddedRunPayloads.mockImplementation(actual.buildEmbeddedRunPayloads);
     });
+    it("retains pre-tool narration as commentary, not final replies, on a clean yield", async () => {
+      const assistantTexts = ["Reading the notes.", "Waiting for the specialist."];
+      const prepared = await prepareAttempt({
+        attempt: attemptResult({ assistantTexts, yieldDetected: true }),
+      });
+      expect(prepared.payloadsWithToolMedia).toEqual(
+        assistantTexts.map((text) => expect.objectContaining({ text, isCommentary: true })),
+      );
+    });
     it.each([true, false])(
       "keeps paused turns free of synthetic replies with or without continuation (%s)",
       async (continuation) => {

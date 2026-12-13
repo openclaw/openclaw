@@ -9,7 +9,7 @@ import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-c
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
-import { getMainThreadTaskName } from "../infra/main-thread-stall.js";
+import { getMainThreadTaskName, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
@@ -570,9 +570,10 @@ export async function listProjectedSessions(params: {
   onResult?: (result: SessionsListResult) => void;
 }): Promise<SessionsListResult> {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
+  const search = opts.search?.trim();
   // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
   const selectionPreparation = {
-    metadataOnly: !opts.search?.trim() && opts.hasBoard === undefined,
+    metadataOnly: !search && opts.hasBoard === undefined,
     includeCatalog: true,
     requireCurrentCatalog: true,
     catalogSignal: client?.connectionSignal,
@@ -587,7 +588,7 @@ export async function listProjectedSessions(params: {
     do {
       yieldCount++;
       await projection.prepareSelection({ ...selectionPreparation, yieldForCatalog: true });
-      if (opts.search?.trim()) {
+      if (search && !opts.searchTitlesOnly) {
         searchIdentities = await prepareSessionSearchIdentityNames(projection, opts, true);
       }
     } while (
@@ -649,7 +650,13 @@ export async function listProjectedSessions(params: {
     return withReadySessionRows(
       projection,
       () => {
-        page = selectPage();
+        page = search
+          ? runWithMainThreadTask(
+              getMainThreadTaskName() ?? "gateway",
+              selectPage,
+              "session-rows:search",
+            )
+          : selectPage();
         const queries: Lookup[] = [];
         for (const [key] of page.selection.entries) {
           const target = page.prepared.getTarget(key);

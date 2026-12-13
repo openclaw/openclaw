@@ -11,6 +11,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { readSessionTranscriptBoundedMessageTailPage } from "./session-accessor.sqlite-active-events.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
 import {
@@ -549,6 +550,31 @@ function replaceTranscriptSuffixForTest(
     });
   }, scope);
 }
+
+it("rebuilds a suffix whose selected anchor is removed by the same rewrite", async () => {
+  const header = { type: "session", id: "header" };
+  const root = messageEvent("first", null, { role: "user", content: "first" });
+  const parent = messageEvent("parent", "first", { role: "assistant", content: "parent" });
+  const tail = messageEvent("tail", "parent", { role: "user", content: "tail" });
+  const events = [header, root, parent, tail];
+  await withRewriteFixture(async ({ scope, snapshot }) => {
+    await waitForSessionTranscriptIndexReconcile(scope);
+    const options = { maxMessages: 10, maxBytes: 64 * 1024, offset: 0 };
+    expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
+
+    // The retained message still names its removed parent. Canonical navigation keeps the
+    // reachable suffix, but the incremental planner must not retain that deleted anchor.
+    replaceTranscriptSuffixForTest(scope, events, [header, tail], 1);
+    await waitForSessionTranscriptIndexReconcile(scope);
+
+    const page = readSessionTranscriptBoundedMessageTailPage(scope, options);
+    expect(page.totalMessages).toBe(1);
+    expect(page.events.map(({ event }) => event)).toEqual([tail]);
+    expect(snapshot().active).toEqual([
+      expect.objectContaining({ active_position: 0, event_seq: 1, message_position: 0 }),
+    ]);
+  }, events);
+});
 
 it.each([0, 1])("preserves an intervening append before replacing prefix %i", async (prefix) => {
   await withRewriteFixture(({ snapshot, scope, write }) => {

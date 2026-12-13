@@ -22,6 +22,8 @@ Configured idle and daily resets append a reset boundary while preserving the du
 
 For Gateway-backed turns, the Gateway resolves `--session-id`, including when it runs on the same machine as the CLI. The CLI does not read session metadata before sending the request. If the ID does not exist, the Gateway creates a resumable session under the selected agent. This requires a Gateway advertising named-session creation support; update and restart an older Gateway before using this CLI's `--session-id`. The CLI checks support before sending the turn.
 
+A session created this way has no chat type, so it gets no [memory audience](/plugins/sdk-overview/memory-and-context#memory-audience) for owner-private or conversation memory. For new work on the same Gateway, create a standalone session as an operator with `openclaw gateway call sessions.create --params '{"agentId":"<agent-id>"}'`. Pass the returned `key` to `openclaw agent --session-key`. By contrast, `openclaw agent exec` starts a separate local session with temporary state by default.
+
 A completed turn exits `0`. Error, timeout, and cancellation outcomes exit `1`, after any text or JSON result is written. A received `SIGINT` or `SIGTERM` instead preserves the signal-specific exit status described below.
 
 The CLI prints Gateway warnings for the accepted run to stderr, so `--json` keeps stdout machine-readable. A tool can fail even when the turn completes.

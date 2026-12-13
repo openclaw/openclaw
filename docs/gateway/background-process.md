@@ -424,8 +424,10 @@ elevated commands from sandboxed sessions, still require owned process-tree clea
 
 When a host command requires process-tree cleanup, a `pty` request falls back to
 the child-process path before starting a native PTY and reports a warning. Commands
-that require a terminal may fail under that fallback. Cleanup failures remain
-uncertain rather than being reported as a clean shutdown.
+that require a terminal may fail under that fallback. OpenClaw cloud workers always
+take this fallback, because their portable runtime does not ship the native PTY
+module. Cleanup failures remain uncertain rather than being reported as a clean
+shutdown.
 
 ## process tool
 

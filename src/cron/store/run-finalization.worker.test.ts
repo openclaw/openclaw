@@ -9,6 +9,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
+import { scriptEvidenceDefinition } from "../script-offer.js";
 import { claimCronRecoveryReceipt } from "../service/run-recovery.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
@@ -551,5 +552,86 @@ it("gives freed run slots to fired conditions and queued runs in due order", asy
     expect(await launch(4)).toEqual([]);
     expect(await fire()).toMatchObject({ runSlot: true });
     expect(await launch(5)).toEqual(["newer"]);
+  });
+});
+
+it("records a script offer once held-out runs agree, drops it while the script could not run, keeps it while paused, and clears it when a parent is bound", async () => {
+  await withOpenClawTestState({ label: "cron-script-offer" }, async (fixture) => {
+    const start = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({ id: "disk", nowMs: start, nextRunAtMs: start });
+    const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
+    job.schedule = { kind: "every", everyMs: 60_000, anchorMs: start };
+    job.payload = { kind: "agentTurn", message };
+    const parentSessionKey = "agent:main:telegram:direct:owner";
+    job.sessionKey = parentSessionKey;
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const database = openOpenClawStateDatabase();
+    const run = (index: number, value: number, hostExecutionDisabled?: boolean) =>
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () =>
+        finalizeCronRunsInWorker(database, {
+          storeKey: cronStoreKey(storePath),
+          snapshot: {
+            nowMs: start + index * 60_000 + 10,
+            defaultAgentId: "main",
+            hostExecutionDisabled,
+            outcomes: [
+              {
+                job,
+                jobId: job.id,
+                startedAt: start + index * 60_000,
+                endedAt: start + index * 60_000 + 10,
+                status: "ok",
+                errorReason: undefined,
+                completionStatus: "succeeded",
+                ...(value >= 85 ? { summary: `Disk usage is ${value}%.` } : {}),
+                usage: { total_tokens: 15_000 },
+                deliveryState: { status: "not-requested", failureNotification: notRequested },
+                scriptEvidence: {
+                  definition: scriptEvidenceDefinition({ message }),
+                  reading: { args: { command: "cat disk.txt" }, value },
+                },
+              },
+            ],
+          },
+        }),
+      );
+    const offer = async () => (await loadCronStore(storePath)).jobs[0]?.state.scriptOffer;
+    for (const [index, value] of [62, 91, 70, 88, 55].entries()) {
+      run(index, value);
+    }
+    expect(await offer()).toBeUndefined();
+    run(5, 93);
+    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    run(6, 67, true);
+    expect(await offer()).toBeUndefined();
+    run(7, 64);
+    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    const update = (patch: object, options: object = {}) =>
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () =>
+        mutateCronJobsInWorker(database, {
+          storeKey: cronStoreKey(storePath),
+          jobMutation: {
+            kind: "update",
+            id: job.id,
+            patch,
+            options: { captured: false, ...options },
+          },
+          snapshot: { nowMs: start + 9 * 60_000 },
+        }),
+      );
+    update({ enabled: false });
+    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    update(
+      {},
+      {
+        bindSourceConversation: {
+          sessionKey: parentSessionKey,
+          sessionId: "parent-session",
+          lifecycleRevision: "parent-revision",
+        },
+      },
+    );
+    expect(await offer()).toBeUndefined();
   });
 });

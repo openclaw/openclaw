@@ -39,6 +39,9 @@ export const LogsTailResultSchema = closedObject({
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  resumeToolEventsForRun: Type.Optional(
+    Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),
+  ),
   cursor: Type.Optional(Type.String()),
   // Receipts are useful only with the exact retained fields, not the transcript cursor alone.
   knownState: Type.Optional(

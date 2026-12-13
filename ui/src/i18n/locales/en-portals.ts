@@ -8,6 +8,24 @@ const enPortals = {
     portLabel: "Port {port}",
     openNewTab: "Open in new tab",
     closePortal: "Close {title}",
+    closePermanentPortal: "Close {title} until the Gateway restarts",
+    closePromptTitle: "Close {title}?",
+    closePromptBody:
+      "Its link stops working immediately. The agent or an operator has to open it again.",
+    closePermanentPromptBody:
+      "Its link stops working immediately. It’s declared in Gateway config, so it comes back when the Gateway restarts, or you can reopen it from Portals.",
+    closeConfirm: "Close portal",
+    permanentLabel: "Permanent",
+    permanentHint:
+      "Kept open by Gateway config. If closed, it comes back when the Gateway restarts or when you reopen it.",
+    closedLabel: "Closed",
+    closedTitle: "{title} is closed",
+    closedBody:
+      "It’s declared in Gateway config and comes back when the Gateway restarts. Reopen it now to use it.",
+    reopen: "Reopen",
+    reopenFailed: "Couldn’t reopen the portal. Try again. {error}",
+    expand: "Expand {title}",
+    restore: "Show all portals",
     previewTitle: "{title} portal preview",
     loading: "Loading portals…",
     emptyHint: "Ask the agent to start a portal:",
@@ -44,6 +62,7 @@ const enPortals = {
     embeddedOpen: "Open portal",
     embeddedOpenBrowser: "Open in browser",
     embeddedClose: "Close portal",
+    embeddedClosePermanent: "Close until restart",
     embeddedEmptyTitle: "No portal open",
     embeddedEmptyBody: "Ask the agent to start an app in a portal.",
     embeddedUnavailableTitle: "Portal is no longer available",

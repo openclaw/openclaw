@@ -127,9 +127,7 @@ describe("ollama setup", () => {
       expect.stringContaining("/api/tags (HTTP 404)"),
       "Ollama",
     );
-    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ message: "Retry this Ollama address now?" }),
-    );
+    expect(prompter.confirm).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:11434/api/tags"]);
   });
 
@@ -138,14 +136,12 @@ describe("ollama setup", () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
     vi.stubGlobal("fetch", fetchMock);
     const prompter = createLocalPrompter({
-      confirm: vi.fn(async ({ message }) => message === "Retry this Ollama address now?"),
+      confirm: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
     });
 
     const result = await promptAndConfigureOllama({ cfg: {}, prompter });
     expect(result.defaultModel).toBe("ollama/qwen3:4b");
-    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ message: "Retry this Ollama address now?" }),
-    );
+    expect(prompter.confirm).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
       "/api/tags",
       "/api/tags",

@@ -118,6 +118,7 @@ export function sidebarNavigationInputs(
     context?.sessions,
     context?.sessions.revision,
     host.sessionSortMode,
+    host.effectiveSessionsGrouping() === "category",
     host.sessionProjection.createdOrderRevision,
     host.sessionsShowCron,
     host.sessionsShowSystem,

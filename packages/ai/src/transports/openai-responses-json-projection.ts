@@ -1,7 +1,6 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAiTransportHost } from "../host.js";
-import { getResponsesCompactionInputIdentity } from "./openai-responses-compaction-window.js";
 import { isSanitizedFrozenResponsesInput } from "./responses-image-payload-sanitizer.js";
 
 // Pure JSON projections depend only on the immutable source, not the request's route or session.
@@ -133,7 +132,7 @@ export function jsonValuesEqual(left: object, right: object): boolean {
   return projectedJsonEqual(projectJsonObject(left), projectJsonObject(right));
 }
 
-/** Conversion owns immutable wire items; compaction republishes their byte identity. */
+/** Conversion owns immutable wire items; an unchanged prefix keeps their identity. */
 export function hasSameResponsesInputPrefix(
   previous: readonly unknown[],
   current: readonly unknown[],
@@ -146,17 +145,8 @@ export function hasSameResponsesInputPrefix(
       return false;
     }
     if (
-      item === next &&
-      (isSanitizedFrozenResponsesInput(item) || immutable?.isDeeplyFrozenPlainData(item))
-    ) {
-      continue;
-    }
-    const identity = getResponsesCompactionInputIdentity(item);
-    if (
-      !identity ||
-      !next ||
-      typeof next !== "object" ||
-      identity !== getResponsesCompactionInputIdentity(next)
+      item !== next ||
+      !(isSanitizedFrozenResponsesInput(item) || immutable?.isDeeplyFrozenPlainData(item))
     ) {
       return false;
     }

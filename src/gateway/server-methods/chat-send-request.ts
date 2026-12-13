@@ -5,6 +5,7 @@ import type { Static } from "typebox";
 import type { ChatAppContextAttachment } from "../../../packages/gateway-protocol/src/chat-app-context.js";
 import {
   GATEWAY_CLIENT_CAPS,
+  isControlUiClient,
   isNativeAppUiClient,
   hasGatewayClientCap,
   type GatewayClientInfo,
@@ -18,6 +19,7 @@ import type {
   ChatSendParamsSchema,
   QueueMode,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
 import {
@@ -57,6 +59,7 @@ import {
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
 import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -321,7 +324,21 @@ export function normalizeChatSendRequest(params: {
   }
   const systemProvenanceReceipt = systemReceiptResult.receipt;
   const stopCommand = !commandInterpretationSuppressed && isAbortRequestText(inboundMessage);
-  if (p.toolBindings) {
+  if (p.toolBindings && Object.hasOwn(p.toolBindings, "knowledge_scribe")) {
+    // The Scribes page starts a one-time run as its operator. No other bindings or
+    // delegated caller may use this path, including a paired browser copilot.
+    const scribe = p.toolBindings.knowledge_scribe;
+    if (
+      !client ||
+      client.connect.role !== "operator" ||
+      !isControlUiClient(clientInfo) ||
+      isSyntheticGatewayCaller(client) ||
+      Object.keys(p.toolBindings).length !== 1 ||
+      !isKnowledgeScribeScope(scribe)
+    ) {
+      return reject("Start this Knowledge Scribe from the Scribes page.");
+    }
+  } else if (p.toolBindings) {
     if (
       !client ||
       !isBrowserCopilotClient(clientInfo) ||
@@ -404,6 +421,9 @@ export function normalizeChatSendRequest(params: {
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
     p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+    ...(p.toolBindings?.knowledge_scribe
+      ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
+      : []),
     ...(workContext ? [workContext.snapshot] : []),
     ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),

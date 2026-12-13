@@ -129,10 +129,10 @@ async function startModel(markerPath: string, ending: Revocation) {
   const allowFollowupReply = createDeferred();
   const releaseLeaf = createDeferred();
   const firstSettleQueued = createDeferred();
+  const allowEffect = createDeferred();
   const settleAccepted = createDeferred<string | undefined>();
   const control: {
     firstWake?: { sessionKey: string; runId: string; message: string; answers: string[] };
-    beforeEffect?: () => Promise<void>;
   } = {};
   const receivedAnswers: Array<{ answer: string; runId: string | undefined }> = [];
   let turnoverWakes = 0;
@@ -190,7 +190,7 @@ async function startModel(markerPath: string, ending: Revocation) {
         }
         turnoverWakes += 1;
         acceptedWakeInput = input;
-        await control.beforeEffect?.();
+        await allowEffect.promise;
         if (ending === "model error") {
           response.writeHead(400, { "Content-Type": "application/json" });
           response.end(
@@ -267,6 +267,7 @@ async function startModel(markerPath: string, ending: Revocation) {
     releaseLeaf: releaseLeaf.resolve,
     firstSettleQueued: firstSettleQueued.resolve,
     settleAccepted: settleAccepted.promise,
+    allowEffect: allowEffect.resolve,
     close: server.close,
   };
 }
@@ -339,24 +340,6 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         const row = getSubagentRunByRunId(runner.runId);
         return row?.pauseReason === "sessions_yield" ? row : undefined;
       });
-      model.control.beforeEffect = async () => {
-        // Reset and Stop must leave even a later wake's already-finished leaf successful.
-        for (const leaf of leaves) {
-          await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
-        }
-        if (revocation === "requester reset") {
-          await gateway.client.request("sessions.reset", {
-            key: runner.childSessionKey,
-            reason: "reset",
-          });
-        } else if (revocation === "explicit stop") {
-          await gateway.client.request("sessions.abort", {
-            key: runner.childSessionKey,
-            userInitiated: true,
-          });
-        }
-      };
-
       const followup = await send(ROOT_FOLLOWUP);
       await within(model.followupStarted);
       const target = expectDefined(
@@ -409,6 +392,22 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       expect(await within(model.settleAccepted), "provider run for the first queued wake").toBe(
         settleRun.runId,
       );
+      // Reset and Stop must leave even a later wake's already-finished leaf successful.
+      for (const leaf of leaves) {
+        await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
+      }
+      if (revocation === "requester reset") {
+        await gateway.client.request("sessions.reset", {
+          key: runner.childSessionKey,
+          reason: "reset",
+        });
+      } else if (revocation === "explicit stop") {
+        await gateway.client.request("sessions.abort", {
+          key: runner.childSessionKey,
+          userInitiated: true,
+        });
+      }
+      model.allowEffect();
       expect(["ok", "error"]).toContain((await wait(settleRun.runId)).status);
       const requiresDelivery = revocation === "none" || revocation === "model error";
       const expectedAnswers: typeof model.receivedAnswers = [];
@@ -463,6 +462,7 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         failedReplies: revocation === "model error" ? 1 : 0,
       });
     } finally {
+      model.allowEffect();
       model.allowFollowupReply();
       model.releaseLeaf();
       model.firstSettleQueued();

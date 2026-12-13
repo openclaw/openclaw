@@ -10,6 +10,7 @@ import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -24,6 +25,7 @@ import {
   createCodeModeTools,
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
@@ -35,6 +37,7 @@ import { createOpenClawTools } from "./openclaw-tools.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -756,6 +759,45 @@ it("lists one tool set for a run allowlist and a per-sender deny, and refuses th
   expect((await guestFetch.execute("fetch", { url: "https://example.com" })).details).toMatchObject(
     { gated: true },
   );
+});
+
+it("lists one MCP tool set for a per-sender deny, and refuses the denied sender's call", async () => {
+  const { sessionKey, sessionConfig, operator } = await webchatSession();
+  const deniedConfig: OpenClawConfig = {
+    ...sessionConfig,
+    tools: { ...sessionConfig.tools, toolsBySender: { "id:guest": { deny: ["docs__*"] } } },
+  };
+  setRuntimeConfigSnapshot(deniedConfig);
+  const owner: ToolOptions = { ...operator, config: deniedConfig };
+  const guest: ToolOptions = { ...owner, senderId: "guest", senderIsOwner: false };
+  // The embedded runner applies this pass to the session's materialized MCP tools.
+  const turnTools = async (turn: ToolOptions) => {
+    const docs = createStubTool("docs__search");
+    setPluginToolMeta(docs, { pluginId: "bundle-mcp", optional: false });
+    const mcp = applyFinalEffectiveToolPolicy({
+      bundledTools: [docs],
+      config: deniedConfig,
+      conversationCapabilityProfile: await prepareConversationCapabilityProfile({
+        config: deniedConfig,
+        sessionKey,
+        messageProvider: turn.messageProvider,
+        senderId: turn.senderId,
+        senderIsOwner: turn.senderIsOwner,
+      }),
+      warn: () => {},
+      fixedListing: true,
+    });
+    return [...createOpenClawCodingTools(turn), ...mcp];
+  };
+  const full = await turnTools(owner);
+  const denied = await turnTools(guest);
+  expect(surface(denied)).toEqual(surface(full));
+  const guestDocs = denied.find((tool) => tool.name === "docs__search")!;
+  expect(isAgentToolExecutionAvailable(guestDocs)).toBe(false);
+  expect(isAgentToolExecutionAvailable(full.find((tool) => tool.name === "docs__search")!)).toBe(
+    true,
+  );
+  expect((await guestDocs.execute("search", {})).details).toMatchObject({ gated: true });
 });
 
 it("keeps one owner list across a participant turn in a shared session", async () => {

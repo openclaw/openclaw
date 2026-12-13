@@ -105,6 +105,7 @@ type ChatEffortPickerPanelProps = Pick<
   | "onFastModeSelect"
   | "onThinkingSelect"
 > & {
+  embedded?: boolean;
   view: {
     sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
@@ -293,7 +294,11 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   };
   return (
     <div
-      class="chat-controls__inline-select-menu chat-controls__effort-menu"
+      class={
+        props.embedded
+          ? "chat-controls__model-preferences"
+          : "chat-controls__inline-select-menu chat-controls__effort-menu"
+      }
       aria-label={t(
         view().showReasoning ? "chat.modelControls.effort" : "chat.modelControls.fastMode",
       )}

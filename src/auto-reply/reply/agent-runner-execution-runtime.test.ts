@@ -28,6 +28,50 @@ function selectFallback(provider: string, model: string) {
   );
 }
 
+it("uses the fallback's discovered thinking effort on its first attempt", async () => {
+  const provider = "clawrouter";
+  const model = "openai/reasoner";
+  await useProductionEmbeddedRunExecutionParamsForTest();
+  const helpers = await import("./agent-runner-utils.js");
+  const actual = await vi.importActual<typeof helpers>("./agent-runner-utils.js");
+  using fastMode = vi.spyOn(helpers, "resolveRunFastModeForFallbackCandidate");
+  fastMode.mockImplementation(actual.resolveRunFastModeForFallbackCandidate);
+  const supportedReasoningEfforts = ["high", "xhigh"];
+  loadProviderScopedThinkingCatalog.mockResolvedValue([
+    {
+      provider,
+      id: model,
+      api: "openai-responses",
+      baseUrl: "https://router.example/v1",
+      input: ["text"],
+      reasoning: true,
+      compat: { supportedReasoningEfforts },
+    },
+  ]);
+  selectFallback(provider, model);
+  state.runEmbeddedAgentMock.mockResolvedValueOnce(createRunResult());
+  await runTurn({
+    followupRun: createFollowupRun({
+      provider,
+      model: "anthropic/primary",
+      thinkingCatalog: [],
+      config: {
+        agents: {
+          defaults: {
+            models: { [`${provider}/${model}`]: { params: { thinking: "xhigh", fastMode: true } } },
+          },
+        },
+      },
+    }),
+  });
+  expectMockCallArgFields(state.runEmbeddedAgentMock, 0, "first fallback attempt", {
+    model,
+    fastMode: true,
+    thinkLevel: "xhigh",
+    modelThinkingCapability: expect.objectContaining({ compat: { supportedReasoningEfforts } }),
+  });
+});
+
 it("forwards turn context and tool policy for the concrete Codex runtime", async () => {
   const provider = "openai",
     model = "gpt-5.6-luna",

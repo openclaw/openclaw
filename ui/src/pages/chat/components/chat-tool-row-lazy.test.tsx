@@ -156,6 +156,19 @@ it("keeps card chrome through import recovery and retains the current resolved r
     expect(mutation.querySelector(".chat-tool-row__verb")?.textContent).toBe(verb);
   }
   setMutations([]);
+  setCard({
+    id: "undo",
+    name: "knowledge_merge",
+    args: { undo: true },
+    completed: true,
+    details: { state: "published" },
+  });
+  flush();
+  const busyLabel = () =>
+    root.container.querySelector(".chat-tool-row[aria-busy] .chat-tool-msg-summary__label")
+      ?.textContent;
+  expect(["", "Undid a page merge"]).toContain(busyLabel());
+  await waitForSolid(() => expect(busyLabel()).toBe("Undid a page merge"));
   flush();
   initialLoad.reject(new Error("Synthetic row import failure"));
   await waitForSolid(() =>

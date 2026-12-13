@@ -39,7 +39,7 @@ export function fitBackgroundResultDependencies(
 }
 
 /** The native compaction reader supplies navigation facts, never payload-shaped entries. */
-export function fitBackgroundResultDependencyFacts(
+function fitBackgroundResultDependencyFacts(
   selected: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly {
     seq: number;

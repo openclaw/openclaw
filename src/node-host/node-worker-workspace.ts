@@ -179,8 +179,9 @@ export class NodeWorkerWorkspaceRuntime {
   async prepare(
     input: NodeWorkerPreparedWorkspaceInput,
     signal?: AbortSignal,
+    gateway?: NodeWorkerTransferGateway,
   ): Promise<NodeWorkerPreparedWorkspaceResult> {
-    return await this.prepared.prepare(input, signal);
+    return await this.prepared.prepare(input, signal, gateway);
   }
 
   async acquirePreparedWorkspace(
@@ -519,7 +520,12 @@ export class NodeWorkerWorkspaceRuntime {
     }
     const finishOperation = this.beginWorkspaceOperation(input.gatewayNamespace, generationKey);
     try {
-      const admitted = await serializeNodeWorkerWorkspace(sessionRootCandidate, async () => {
+      const publicationSnapshot =
+        input.transfer?.direction === "upload" &&
+        Boolean(input.transfer.publicationBaseCommit) &&
+        !input.seed &&
+        !input.resetWorkspace;
+      const execute = async () => {
         signal?.throwIfAborted();
         const prepared = deviceFolder
           ? undefined
@@ -701,7 +707,12 @@ export class NodeWorkerWorkspaceRuntime {
           processes: this.processes,
           quiescence: this.quiescence,
         });
-      });
+      };
+      // A publication snapshot only reads the quiesced workspace. Register its whole
+      // lifetime with the existing drain owner without waiting for checkpoint upload.
+      const admitted = await (publicationSnapshot
+        ? this.publicationQueue.enqueue(sessionRootCandidate, execute)
+        : serializeNodeWorkerWorkspace(sessionRootCandidate, execute));
       const result = typeof admitted === "function" ? await admitted() : admitted;
       result.stdout = this.credentialScrubber?.scrub(result.stdout) ?? result.stdout;
       result.stderr = this.credentialScrubber?.scrub(result.stderr) ?? result.stderr;

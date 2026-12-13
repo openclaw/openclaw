@@ -527,9 +527,33 @@ export function enqueueSessionEventForHost(
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
-          prepareInput: async (recorder) => {
-            inputRecorder = recorder;
-            await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
+          prepareInput: async (recorder, sourceSignal) => {
+            let stagingSignal = sourceSignal;
+            const assertInputCurrent = () => {
+              stagingSignal?.throwIfAborted();
+              assertCurrent();
+            };
+            try {
+              await stageSessionEventInput(
+                recorder,
+                occurrenceId,
+                assertInputCurrent,
+                retry.attempt,
+              );
+              assertInputCurrent();
+              inputRecorder = recorder;
+            } catch (error) {
+              // Stop can race native commit. Raw preparation owns the receipt until handoff.
+              await settleUserTurnPendingInput(
+                recorder,
+                sourceSignal?.aborted ? sourceSignal : signal,
+                error,
+                isDeletionBlocked?.(),
+              );
+              throw error;
+            } finally {
+              stagingSignal = undefined;
+            }
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,

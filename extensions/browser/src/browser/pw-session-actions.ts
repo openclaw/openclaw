@@ -24,6 +24,10 @@ import {
 } from "./navigation-guard.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import {
+  filterObservedBrowserState,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
+import {
   clearBlockedPageRef,
   clearBlockedPageRefsForCdpUrl,
   clearBlockedTarget,
@@ -68,13 +72,15 @@ import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab
 /** Opening navigation budget when the caller does not request one. */
 const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
 
-export async function getObservedBrowserStateViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  cdpPolicy: SsrFPolicy;
-}): Promise<BrowserObservedState> {
+export async function getObservedBrowserStateViaPlaywright(
+  opts: BrowserObservationPolicy & {
+    cdpUrl: string;
+    targetId?: string;
+    cdpPolicy: SsrFPolicy;
+  },
+): Promise<BrowserObservedState> {
   const page = await getPageForTargetId(opts);
-  return getObservedBrowserStateForPage(page);
+  return await filterObservedBrowserState(getObservedBrowserStateForPage(page), opts);
 }
 
 /** Resolve a page and read its committed document identities. */

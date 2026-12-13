@@ -1,5 +1,5 @@
 // One Gateway session through every mid-session trigger: each provider request must extend the
-// previous one byte for byte, except at a compaction (explicit, or the provider's own). Triggers
+// previous one byte for byte, except at a compaction. Triggers
 // include a steer into a running tool call, a scheduled job that comes due in the chat, and an
 // unrelated chat that overflows its window and compacts while the target runs. Its hidden
 // subagent, which later receives a parent turn, must stay append-only too.
@@ -9,6 +9,8 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect } from "vitest";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
 import { startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../src/test-utils/env.js";
@@ -148,10 +150,15 @@ export function usePrefixStabilityJourney() {
     const script = (request: WireRequest): Reply => {
       const latest = lastMessage(request);
       const hasToolResult = containsToolResult(latest);
-      // Only a compaction summary request has no session of its own.
+      // Warm and cold checkpoint requests carry the session's own prompt; the one checkpoint
+      // instruction, never replayed, marks them.
+      if (latest.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
+        return { text: checkpointText({ Done: "- The session ran the probe journey." }) };
+      }
       const session = requestSession(request);
       if (!session) {
-        return { text: "Summary: the session ran the probe journey." };
+        unclassified.push("(no session)");
+        return { text: "unclassified" };
       }
       if (session === OTHER) {
         otherRequests.push(request);
@@ -236,9 +243,6 @@ export function usePrefixStabilityJourney() {
           tool: "exec",
           args: { command: "sleep 1; echo exec-finished", background: true },
         };
-      }
-      if (latest.includes("STEP-PROVIDER-COMPACT")) {
-        return { text: `ok ${targetRequests.length}`, compaction: true };
       }
       if (latest.includes("STEP-SPAWN")) {
         return {
@@ -326,9 +330,7 @@ export function usePrefixStabilityJourney() {
         provider,
         {
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
-            recentTurnsPreserve: 0,
             memoryFlush: { enabled: false },
           },
         },
@@ -664,17 +666,6 @@ export function usePrefixStabilityJourney() {
         await send(TARGET, "TARGET after skill");
         await fs.appendFile(path.join(fixture.workspaceDir, "AGENTS.md"), "- Prefer bullets.\n");
         await send(TARGET, "TARGET after workspace edit");
-        // The provider compacts on its own (Responses server-side compaction): its checkpoint
-        // replaces the history it summarized from the next request on, an allowed rebuild point.
-        const providerCompactionAt =
-          api === "openai-responses"
-            ? await (async () => {
-                await send(TARGET, "STEP-PROVIDER-COMPACT continue");
-                const at = targetRequests.length;
-                await send(TARGET, "TARGET after provider compaction");
-                return at;
-              })()
-            : undefined;
         // Explicit compaction is the one allowed rebuild point in this journey.
         step = "explicit compaction";
         await client.request("sessions.compact", { key: TARGET }, { timeoutMs: 65_000 });
@@ -727,45 +718,12 @@ export function usePrefixStabilityJourney() {
         expect(
           breaks.map(({ at }) => at),
           JSON.stringify(breaks, null, 2),
-        ).toEqual(
-          providerCompactionAt === undefined
-            ? [compactionAt]
-            : [providerCompactionAt, compactionAt],
-        );
-        // A known break that no longer occurs has landed: remove its entry.
+        ).toEqual([compactionAt]);
         expect(
           KNOWN_BREAKS.filter((known) => known.api === api && !matched.has(known)).map(
             ({ chat, owner }) => `${chat}: ${owner}`,
           ),
         ).toEqual([]);
-        if (providerCompactionAt !== undefined) {
-          // The cache observer attributes the provider checkpoint to compaction, not to drift.
-          const trace = await fs.readFile(
-            path.join(fixture.stateDir, "logs", "cache-trace.jsonl"),
-            "utf8",
-          );
-          const attributed = trace
-            .split("\n")
-            .filter(Boolean)
-            .map(
-              (line) =>
-                JSON.parse(line) as {
-                  stage?: string;
-                  sessionKey?: string;
-                  options?: { changes?: Array<{ detail?: string }> | null };
-                },
-            )
-            .filter(
-              (event) =>
-                event.stage === "cache:result" &&
-                event.sessionKey === TARGET &&
-                event.options?.changes?.some(
-                  ({ detail }) =>
-                    detail === "provider compaction checkpoint replaced earlier history",
-                ),
-            );
-          expect(attributed).toHaveLength(1);
-        }
       } catch (error) {
         throw new Error(`${String(error)}\n${seen.join("\n")}`, { cause: error });
       }

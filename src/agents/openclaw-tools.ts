@@ -23,7 +23,7 @@ import {
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
-import { isKnowledgeConversationScribe } from "./knowledge-conversation-scribe.js";
+import { KNOWLEDGE_CONVERSATION_SCRIBE } from "./knowledge-scribe-scope.js";
 import {
   resolveOpenClawPluginToolsForOptions,
   resolveOpenClawPluginToolsForOptionsAsync,
@@ -441,11 +441,13 @@ function* createOpenClawToolsSteps(
     options?.clientCaps?.includes("inline-widgets") !== true;
   // The UI uses this start request ID for both setup and run-once turns. A
   // caller-chosen ID can only narrow tools here; the owner is the admitted agent.
-  const sessionReadAgentOnly = isKnowledgeConversationScribe(
-    options?.runId,
-    requesterSessionKey,
-    scheduledTargets?.sessionReadAgentOnly === true,
-  );
+  const sessionReadAgentOnly =
+    scheduledTargets?.sessionReadAgentOnly === true ||
+    options?.toolBindings?.knowledge_scribe === "conversations" ||
+    Boolean(
+      requesterSessionKey &&
+      options?.runId?.startsWith(KNOWLEDGE_CONVERSATION_SCRIBE + ":" + requesterSessionKey + ":"),
+    );
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,

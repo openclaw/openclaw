@@ -79,7 +79,7 @@ export interface CronServiceContract {
   getDefaultAgentId(): string | undefined;
   wake(opts: {
     expectedTarget?: SessionEventTarget;
-    captureImmediateTarget?: (agentId: string, sessionKey: string) => Promise<SessionEventTarget>;
+    captureWakeTarget?: (agentId: string, sessionKey: string) => Promise<SessionEventTarget>;
     createIfMissing?: true;
     mode: CronWakeMode;
     text: string;

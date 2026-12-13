@@ -5,7 +5,6 @@ import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -70,7 +69,6 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
 export type AgentFallbackCycleState = {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
-  compactionRequestBudget?: CompactionRequestBudget;
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
   lifecycleGeneration: string;
   /** Turn admission time; terminal backstops must not stamp failure time as the start. */

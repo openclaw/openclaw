@@ -1,10 +1,6 @@
 import type { BetaContextManagementConfig } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/messages.js";
-import {
-  supportsClaudeServerCompaction,
-  type Model,
-  type PreparedSystemPrompt,
-} from "@openclaw/llm-core";
+import type { Model, PreparedSystemPrompt } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getAiTransportHost } from "../host.js";
@@ -21,7 +17,6 @@ import {
   ANTHROPIC_SERVER_SIDE_FALLBACKS,
 } from "../providers/anthropic-server-fallback.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
-import { resolveCompactionThreshold } from "../utils/compaction-threshold.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import {
   splitSystemPromptCacheBoundaryForWire,
@@ -49,81 +44,14 @@ type AnthropicPayloadPolicyInput = {
   cacheTtlPruning?: AnthropicContextManagementOptions["cacheTtlPruning"];
   contextWindow?: unknown;
   enableCacheControl?: boolean;
-  enableServerCompaction?: boolean;
-  extraParams?: Record<string, unknown>;
   provider?: string;
   serviceTier?: AnthropicServiceTier;
 };
 
 const ANTHROPIC_CACHE_CONTROL_LIMIT = 4;
-const ANTHROPIC_COMPACT_THRESHOLD_MIN = 50_000;
-// `instructions` replaces Anthropic's default summarizer prompt. The default can
-// call a tool instead of summarizing, which returns a compaction block with null content.
-const ANTHROPIC_COMPACTION_INSTRUCTIONS =
-  "Summarize the transcript inside <summary></summary> tags. Include the current state, " +
-  "decisions, and next steps needed to continue the task in the next context window. " +
-  "Do not call any tools while writing this summary; respond with text only.";
 
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
 type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
-
-/** Resolve the Anthropic input-token trigger, including the API's minimum. */
-function resolveAnthropicCompactThreshold(
-  model: { contextTokens?: unknown; contextWindow?: unknown },
-  configured: unknown,
-): number {
-  const configuredThreshold = parsePositiveInteger(configured);
-  if (configuredThreshold !== undefined) {
-    return Math.max(ANTHROPIC_COMPACT_THRESHOLD_MIN, configuredThreshold);
-  }
-  const contextTokens = parsePositiveInteger(model.contextTokens);
-  const contextWindow = parsePositiveInteger(model.contextWindow);
-  // A configured input cap is the budget client compaction honors; trigger inside it.
-  const effectiveBudget =
-    contextTokens && contextWindow
-      ? Math.min(contextTokens, contextWindow)
-      : (contextTokens ?? contextWindow ?? 0);
-  return resolveCompactionThreshold({
-    contextWindowTokens: effectiveBudget,
-    reserveTokensFloor: 0,
-    minimumThresholdTokens: ANTHROPIC_COMPACT_THRESHOLD_MIN,
-  });
-}
-
-/** Resolve the server-compaction gate and effective threshold for an Anthropic route. */
-export function resolveAnthropicServerCompactionPlan(
-  model: {
-    id?: string;
-    params?: Record<string, unknown>;
-    provider?: unknown;
-    api?: unknown;
-    baseUrl?: string;
-    contextTokens?: unknown;
-    contextWindow?: unknown;
-  },
-  extraParams?: Record<string, unknown>,
-  apiKey?: string,
-): { enabled: boolean; threshold?: number } {
-  const configured = extraParams?.anthropicServerCompaction;
-  // Documented models default on; explicit true keeps the prior opt-in for other Claude models.
-  const enabled =
-    configured !== false &&
-    (configured === true || supportsClaudeServerCompaction(model)) &&
-    !isAnthropicOAuthApiKey(apiKey) &&
-    normalizeOptionalLowercaseString(model.api) === "anthropic-messages" &&
-    isDirectAnthropicModel(model);
-  return {
-    enabled,
-    ...(enabled
-      ? {
-          threshold: resolveAnthropicCompactThreshold(
-            model,
-            extraParams?.anthropicCompactThreshold,
-          ),
-        }
-      : {}),
-  };
-}
 
 export function isDirectAnthropicModel(
   model: { provider?: unknown; baseUrl?: string },
@@ -466,19 +394,13 @@ export function resolveAnthropicPayloadPolicy(input: AnthropicPayloadPolicyInput
     },
     model,
   );
-  const serverCompactionPlan = resolveAnthropicServerCompactionPlan(input, input.extraParams);
-
   return {
     allowsServiceTier: capabilities.allowsAnthropicServiceTier,
     cacheControl:
       input.enableCacheControl === true
         ? resolveAnthropicEphemeralCacheControl(input.baseUrl, input.cacheRetention)
         : undefined,
-    compactThreshold:
-      serverCompactionPlan.threshold ??
-      resolveAnthropicCompactThreshold(input, input.extraParams?.anthropicCompactThreshold),
     serviceTier: input.serviceTier,
-    useServerCompaction: input.enableServerCompaction === true && serverCompactionPlan.enabled,
     ...(input.cacheTtlPruning &&
     normalizeOptionalLowercaseString(input.api) === "anthropic-messages" &&
     isDirectAnthropicModel(input)
@@ -572,14 +494,6 @@ function applyAnthropicContextManagementEdits(
       clear_tool_inputs: false,
     });
   }
-  // Clear cheap-to-discard tool results before asking the server to summarize the remaining context.
-  if (policy.useServerCompaction) {
-    edits.push({
-      type: "compact_20260112",
-      trigger: { type: "input_tokens", value: policy.compactThreshold },
-      instructions: ANTHROPIC_COMPACTION_INSTRUCTIONS,
-    });
-  }
   if (edits.length > 0) {
     payload.context_management = { edits };
   }
@@ -591,10 +505,7 @@ export function applyAnthropicContextManagementToRequest(
   options: AnthropicContextManagementOptions | undefined,
   directApiKeyBetaHeader: string | undefined,
 ): void {
-  if (
-    directApiKeyBetaHeader === undefined ||
-    (!options?.cacheTtlPruning && !options?.anthropicServerCompaction)
-  ) {
+  if (directApiKeyBetaHeader === undefined || !options?.cacheTtlPruning) {
     return;
   }
   applyAnthropicContextManagementEdits(
@@ -603,9 +514,6 @@ export function applyAnthropicContextManagementToRequest(
       ...model,
       // This adapter owns the wire API; simple-dispatch aliases remain on the replay identity.
       api: "anthropic-messages",
-      // Provider wrappers resolve the default; replay capture keys on this explicit option.
-      enableServerCompaction: options?.anthropicServerCompaction === true,
-      extraParams: { ...options },
       cacheTtlPruning: options?.cacheTtlPruning,
     }),
   );
@@ -644,8 +552,6 @@ export function resolveAnthropicRequestBetaHeader(
     }
     if (edit.type === "clear_tool_uses_20250919") {
       betas.add("context-management-2025-06-27");
-    } else if (edit.type === "compact_20260112") {
-      betas.add("compact-2026-01-12");
     }
   }
   return [...betas].join(",");

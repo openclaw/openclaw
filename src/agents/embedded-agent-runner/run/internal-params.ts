@@ -21,7 +21,7 @@ import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
@@ -128,7 +128,9 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
   confirmSourceProgress?: true;
 };
 
-export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
+export type EmbeddedRunAttemptInternalParams<
+  TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
+> = TAttempt &
   Pick<
     RunEmbeddedAgentInternalParams,
     | "onContextAccountingEvent"

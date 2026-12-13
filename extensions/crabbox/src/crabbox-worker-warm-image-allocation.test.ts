@@ -330,10 +330,10 @@ it("reports cold preparation before warmup and snapshot reuse before fork, retai
     statuses.push(status);
     expect(calls.some((argv) => argv[1] === "warmup" || argv[2] === "fork")).toBe(false);
   };
-  const expectStart = async (active: Owner, allocation: Allocation, status: unknown) => {
+  const expectStart = async (active: Owner, allocation: Allocation, status: object) => {
     calls.length = statuses.length = 0;
     await active.allocate({ ...allocation, prepareProject: true, reportStartStatus });
-    expect(statuses).toEqual([status]);
+    expect(statuses).toEqual([{ ...status, startupPhase: "allocating" }]);
   };
   const cold = (reason: string) => ({ mode: "cold", reason, phase: "preparing" });
   await expectStart(owner, source, cold("no-snapshot-yet"));
@@ -358,7 +358,12 @@ it.each([
     profile: resolveCrabboxProvisionProfile(profile, undefined).profile,
     reportStartStatus,
   });
-  expect(reportStartStatus).toHaveBeenCalledWith({ mode: "cold", reason, phase: "provisioning" });
+  expect(reportStartStatus).toHaveBeenCalledWith({
+    mode: "cold",
+    reason,
+    phase: "provisioning",
+    startupPhase: "allocating",
+  });
 });
 
 it("leaves unrelated expired generations for maintenance during allocation", async () => {

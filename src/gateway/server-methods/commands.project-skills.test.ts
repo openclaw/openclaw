@@ -173,7 +173,11 @@ test("restricted creators preview project skills only from public repositories",
   });
 });
 
-test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (format) => {
+test.each([
+  ["claude", "commands"],
+  ["cursor", ".cursor/commands"],
+  ["cursor", "commands"],
+])("%s bundle commands in %s are slash-only", async (format, commandRoot) => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
     withSkillState(async (root) => {
       const workspace = path.join(root, "workspace");
@@ -185,7 +189,7 @@ test.each(["claude", "cursor"])("%s bundle commands are slash-only", async (form
         frontmatterExtra: "disable-model-invocation: true",
       });
       const manifestDir = path.join(bundle, `.${format}-plugin`);
-      const commandsDir = path.join(bundle, format === "cursor" ? ".cursor/commands" : "commands");
+      const commandsDir = path.join(bundle, commandRoot);
       await fs.mkdir(manifestDir, { recursive: true });
       await fs.mkdir(commandsDir, { recursive: true });
       await fs.writeFile(

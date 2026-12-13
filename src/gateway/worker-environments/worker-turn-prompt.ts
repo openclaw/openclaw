@@ -140,6 +140,7 @@ export async function prepareWorkerTurnPrompt(params: {
     bootstrap,
     remoteWorkspace: true,
     workerPlacement: true,
+    supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
@@ -314,7 +315,8 @@ export async function prepareWorkerTurnPrompt(params: {
     };
   }
   const context = await prepareEmbeddedAttemptPromptContext({
-    ...transcriptPolicy,
+    appendOnlyRuntimeContext: transcriptPolicy.appendOnlyRuntimeContext,
+    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
     clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(transcriptPolicy, model.api),
     attempt,
     messages: params.history,

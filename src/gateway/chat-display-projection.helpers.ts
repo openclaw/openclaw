@@ -390,10 +390,17 @@ export function projectCompletionReportInput(
   message: Record<string, unknown>,
   boundary: boolean | string,
 ) {
-  const completions = isCompletionReportInputProvenance(message.provenance)
-    ? readSubagentCompletions(readRecord(message["__openclaw"])?.subagentCompletions)
-    : [];
-  if (!completions.length) {
+  if (!isCompletionReportInputProvenance(message.provenance)) {
+    return message;
+  }
+  const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
+  const completions = readSubagentCompletions(recorded);
+  // A settle can resume the parent without a visible notice. Live consumers
+  // still need its boundary when the next parent message arrives separately.
+  if (
+    !completions.length &&
+    !(boundary === "subagent" && Array.isArray(recorded) && recorded.length)
+  ) {
     return message;
   }
   const receipt = subagentCompletionMessage(message, completions);

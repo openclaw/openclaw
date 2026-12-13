@@ -391,6 +391,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         placement,
         environment,
         expectedEnvironmentId,
+        admittedIntent: preparedIntent,
         workspace,
         onTransition,
         authorize: assertCurrent,

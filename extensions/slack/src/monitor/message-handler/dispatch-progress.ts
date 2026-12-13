@@ -825,6 +825,7 @@ export function createSlackProgressRuntime(runtimeParams: {
           }
           if (!useDraftProgressCard) {
             progressDraft.markFinalReplyStarted();
+            await draftStream?.stop();
             await previewLifecycle.cleanup();
             return;
           }

@@ -2,10 +2,12 @@ import path from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import {
+  deleteSessionEntryLifecycle,
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/session-cost-usage-aggregation.js";
 import { USAGE_COST_ROLLUP_VERSION } from "../../infra/session-cost-usage-rollup-codec.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
@@ -227,6 +229,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           uncached.mockRestore();
         }
       };
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
       const comparable = ({ updatedAt: _updatedAt, cacheStatus, ...result }: SessionsUsageResult) =>
         settled({ ...result, cacheStatus: { ...cacheStatus, refreshedAt: undefined } });
       for (const groupBy of ["family", "instance"]) {
@@ -254,6 +257,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           },
           // The retained owner of main-4's history sorts off the page; main-4 is selected.
           { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          // A one-day range (Today) has a single day bucket.
+          { startDate: today, endDate: today },
         ]) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
@@ -308,19 +313,268 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       expect(stored.aggregates.tools.tools).toEqual(
         expect.arrayContaining([{ name: "wait", count: 4 }]),
       );
-      // Rows a build with older counting rules wrote: the reader refreshes them, never sums them.
+      // Rows a build with older counting rules wrote are never summed: the reply says usage is
+      // still being summarized, and the refresh rebuilds them.
       for (const agentId of ["main", "opus"]) {
         openOpenClawAgentDatabase({ agentId }).db.exec(`
           UPDATE session_usage_sources
-            SET rollup_facts = replace(rollup_facts, '"version":14,', '"version":12,');`);
+            SET rollup_facts = replace(rollup_facts, '"version":14,', '"version":12,');
+          UPDATE cache_entries
+            SET value_json = replace(value_json, '{"version":14,', '{"version":12,')
+            WHERE scope = 'session-cost-usage-rollup-v3';`);
       }
       const uncached = vi
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
         .mockImplementation((snapshot) => snapshot.load());
-      const older = await readUsage({ ...request, groupBy: "family" }).finally(() =>
-        uncached.mockRestore(),
+      try {
+        const older = await readUsage({ ...request, groupBy: "family" });
+        expect(older.partial?.reason).toBe("summarizing");
+        expect(older.cacheStatus?.status).not.toBe("fresh");
+        expect(older.totals.totalTokens).toBe(0);
+        for (const agentId of ["main", "opus"]) {
+          await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+        }
+        const rebuilt = await readUsage({ ...request, groupBy: "family" });
+        expect(rebuilt.partial).toBeUndefined();
+        expect(settled(rebuilt.totals)).toEqual(settled(families.totals));
+        expect(rebuilt.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
+        // Rows priced from another catalog keep counting at their price and are refreshed.
+        for (const agentId of ["main", "opus"]) {
+          openOpenClawAgentDatabase({ agentId }).db.exec(`
+            UPDATE session_usage_sources SET pricing_fingerprint = 'older-catalog',
+              rollup_facts = json_set(rollup_facts, '$.pricingFingerprint', 'older-catalog');
+            UPDATE cache_entries
+              SET value_json = json_set(value_json, '$.pricingFingerprint', 'older-catalog')
+              WHERE scope = 'session-cost-usage-rollup-v3';`);
+        }
+        const repriced = await readUsage({ ...request, groupBy: "family" });
+        expect(repriced.cacheStatus?.status).toBe("refreshing");
+        expect(settled(repriced.totals)).toEqual(settled(families.totals));
+        for (const agentId of ["main", "opus"]) {
+          await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+        }
+        expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
+          "fresh",
+        );
+      } finally {
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
+
+it("keeps a deleted session's spend in the summed totals", async () => {
+  await withOpenClawTestState({ label: "usage-retained" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const agentId = "main";
+      const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+      const now = Date.now() - 60_000;
+      const tokens = { kept: 100, gone: 20, archived: 3 };
+      for (const [sessionId, total] of Object.entries(tokens)) {
+        const scope = {
+          agentId,
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath,
+        };
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [{ message: usageMessage(total, now, 0.01), now }],
+        });
+      }
+      const refresh = () =>
+        refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+      const remove = (sessionId: string, archive: boolean) =>
+        deleteSessionEntryLifecycle({
+          agentId,
+          storePath,
+          target: {
+            canonicalKey: `agent:main:dashboard:${sessionId}`,
+            storeKeys: [`agent:main:dashboard:${sessionId}`],
+          },
+          archiveTranscript: archive,
+          deleteTranscriptWithoutArchive: !archive,
+        });
+      const request = { projection: "overview", range: "7d", mode: "specific", groupBy: "family" };
+      const readCost = async () => {
+        const respond = vi.fn();
+        await invokeUsage(
+          "usage.cost",
+          { agentId, range: "7d", mode: "specific" },
+          getRuntimeConfig(),
+          { respond, context: { getRuntimeConfig } },
+        );
+        const [ok, payload, error] = respond.mock.calls[0] ?? [];
+        expect(ok, JSON.stringify(error)).toBe(true);
+        return (payload as { totals: { totalTokens: number } }).totals.totalTokens;
+      };
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      try {
+        await refresh();
+        const before = (await readUsage(request)).totals;
+        expect(before.totalTokens).toBe(123);
+        expect(before.totalCost).toBeCloseTo(0.03, 9);
+        expect(await readCost()).toBe(123);
+        // Deleted without an archive, then a full refresh prunes its rescan cache: the usage
+        // rows stay and the SQL overview still counts them. `usage.cost` sums only the sources
+        // of live sessions, so it drops the deleted spend once and never counts it twice.
+        await remove("gone", false);
+        await refresh();
+        const after = (await readUsage(request)).totals;
+        expect(after.totalTokens).toBe(123);
+        expect(after.totalCost).toBeCloseTo(0.03, 9);
+        expect(await readCost()).toBe(103);
+        // A store whose usage table predates the source fact columns answers per session.
+        const { db } = openOpenClawAgentDatabase({ agentId });
+        db.exec("ALTER TABLE session_usage_sources DROP COLUMN applied_seq;");
+        expect((await readUsage(request)).totals.totalTokens).toBe(103);
+        db.exec("ALTER TABLE session_usage_sources ADD COLUMN applied_seq INTEGER;");
+        await refresh();
+        // Archiving a transcript makes it a file source, so both reports read per session:
+        // the archive counts once and the kept rows of the earlier deletion do not count.
+        await remove("archived", true);
+        await refresh();
+        expect((await readUsage(request)).totals.totalTokens).toBe(103);
+        expect(await readCost()).toBe(103);
+      } finally {
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
+
+it("keeps the stored p95 for a range without timed transcript turns", async () => {
+  await withOpenClawTestState({ label: "usage-cold-p95" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const agentId = "main";
+      const sessionId = "timed";
+      const now = Date.now() - 60_000;
+      const scope = {
+        agentId,
+        sessionKey: `agent:main:dashboard:${sessionId}`,
+        sessionId,
+        storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
+      // The reply comes 900 ms after its question.
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [
+          { message: { role: "user", content: "question", timestamp: now - 900 }, now: now - 900 },
+          { message: usageMessage(10, now), now },
+        ],
+      });
+      await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+      const { db } = openOpenClawAgentDatabase({ agentId });
+      // A stored p95 unlike the transcript's shows which source the reply used.
+      db.exec("UPDATE session_usage_quarters SET latency_p95 = 1234 WHERE latency_count > 0");
+      const p95 = async (range: string) => {
+        const result = await readUsage({ projection: "overview", range, mode: "specific" });
+        return [result.aggregates.latency?.p95Ms, result.sessions[0]?.usage?.latency?.p95Ms];
+      };
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      try {
+        expect(await p95("7d")).toEqual([900, 900]);
+        // Cold archival drops the bodies; with no timed transcript turn, the stored p95 stays.
+        db.prepare(
+          "UPDATE transcript_events SET event_utf8_bytes = length(event_json), navigation_json = coalesce(navigation_json, ?), event_json = NULL WHERE session_id = ? AND message_role = 'assistant'",
+        ).run(
+          JSON.stringify({
+            version: 1,
+            report: { kind: "ignored" },
+            navigation: {},
+            reset: {},
+            model: {},
+            modelBytes: 0,
+            modelWithoutCheckpointBytes: 0,
+            withoutCustomDataBytes: 0,
+          }),
+          sessionId,
+        );
+        // The range keeps the largest stored quarter p95; the row keeps the p95 of its stored
+        // rollup, which the scan recorded as 900 ms.
+        expect(await p95("30d")).toEqual([1234, 900]);
+      } finally {
+        uncached.mockRestore();
+      }
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
+
+it("samples p95 from the turns billing counts", async () => {
+  await withOpenClawTestState({ label: "usage-billed-p95" }, async (state) => {
+    await state.writeConfig({ plugins: { enabled: false } });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const agentId = "main";
+      const start = Date.now() - 3 * 60 * 60_000;
+      // Each session: a reply 60,000 ms after its question, then one 1,000 ms after the next.
+      for (const sessionId of ["fork", "rewrite", "plain"]) {
+        const scope = {
+          agentId,
+          sessionKey: `agent:main:dashboard:${sessionId}`,
+          sessionId,
+          storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
+        };
+        await upsertSessionEntryCore(scope, { sessionId, updatedAt: start + 70_000 });
+        await persistSessionTranscriptTurn(scope, {
+          cwd: state.workspaceDir,
+          updateMode: "none",
+          messages: [
+            { message: { role: "user", content: "one", timestamp: start }, now: start },
+            { message: usageMessage(10, start + 60_000), now: start + 60_000 },
+            {
+              message: { role: "user", content: "two", timestamp: start + 61_000 },
+              now: start + 61_000,
+            },
+            { message: usageMessage(10, start + 62_000), now: start + 62_000 },
+          ],
+        });
+      }
+      await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+      const { db } = openOpenClawAgentDatabase({ agentId });
+      const slowReply = (sessionId: string) =>
+        "(SELECT min(seq) FROM transcript_events WHERE session_id = '" +
+        sessionId +
+        "' AND message_role = 'assistant')";
+      // A fork copied the slow turn from a source that already counts it.
+      db.exec(
+        `UPDATE transcript_events SET event_json = json_set(event_json, '$.inheritedThrough', json_array((SELECT json_extract(event_json, '$.id') FROM transcript_events WHERE session_id = 'fork' AND seq = ${slowReply("fork")}))) WHERE session_id = 'fork' AND seq = (SELECT min(seq) FROM transcript_events WHERE session_id = 'fork')`,
       );
-      expect(older.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
+      // A rewrite re-appended the slow turn as a copy of an earlier one.
+      db.exec(
+        `UPDATE transcript_events SET event_json = json_set(event_json, '$.supersedesEntryId', 'original') WHERE session_id = 'rewrite' AND seq = ${slowReply("rewrite")}`,
+      );
+      const uncached = vi
+        .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+        .mockImplementation((snapshot) => snapshot.load());
+      try {
+        const result = await readUsage({ projection: "overview", range: "7d", mode: "specific" });
+        const rows = Object.fromEntries(
+          result.sessions.map((row) => [row.sessionId, row.usage?.latency?.p95Ms]),
+        );
+        // The plain session keeps both turns, so its p95 is the slow one.
+        expect(rows).toEqual({ fork: 1000, rewrite: 1000, plain: 60_000 });
+      } finally {
+        uncached.mockRestore();
+      }
     } finally {
       await sessionRows.dispose();
     }

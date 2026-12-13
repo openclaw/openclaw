@@ -361,8 +361,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
             lifecycleGeneration,
             startedAt: params.attempt.startedAt,
             oneShotCliRun: params.opts.oneShotCliRun,
-            agentHarnessId: agentMeta?.agentHarnessId,
-            compactionRequestBudget: params.attempt.compactionRequestBudget,
           })
         : undefined;
 

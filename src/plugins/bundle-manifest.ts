@@ -157,9 +157,18 @@ function resolveBundleCommandPaths(
   rootDir: string,
   format: "claude" | "cursor",
 ): string[] {
-  return resolveBundleComponentPaths(value, rootDir, [
+  const paths = resolveBundleComponentPaths(value, rootDir, [
     format === "cursor" ? ".cursor/commands" : "commands",
   ]);
+  const commands = path.resolve(rootDir, "commands");
+  if (
+    format === "cursor" &&
+    pluginCacheExistsSync(commands) &&
+    !paths.some((dir) => path.resolve(rootDir, dir) === commands)
+  ) {
+    paths.push("commands");
+  }
+  return paths;
 }
 
 export function readBundleCommandPaths(rootDir: string, format: "claude" | "cursor"): string[] {

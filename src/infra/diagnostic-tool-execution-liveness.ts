@@ -55,7 +55,8 @@ export function createDiagnosticToolExecutionLiveness(
   let readAwaiting: (() => readonly DiagnosticToolAwaiting[]) | undefined;
   const view: DiagnosticToolExecutionLiveness = Object.freeze({
     get awaiting() {
-      return active && !signal?.aborted ? readAwaiting?.() : undefined;
+      // An abort can precede the watchdog snapshot; release or close retires the reader.
+      return readAwaiting?.();
     },
     get deadlineAtMs() {
       if (signal?.aborted) {

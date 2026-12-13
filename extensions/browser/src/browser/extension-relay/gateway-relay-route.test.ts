@@ -69,7 +69,7 @@ vi.mock("./relay-auth.js", async (importOriginal) => ({
   readExtensionRelayToken: () => readExtensionRelayTokenMock(),
 }));
 
-import { invalidateBrowserRelayAuthV2Authority } from "./auth-v2.js";
+import { BrowserRelayAuthV2Authority, invalidateBrowserRelayAuthV2Authority } from "./auth-v2.js";
 import {
   disposeGatewayExtensionRelay,
   handleGatewayExtensionUpgrade,
@@ -220,7 +220,11 @@ describe("handleGatewayExtensionUpgrade", () => {
     attach();
     await expect
       .poll(() => attachExtensionWebSocketMock.mock.calls)
-      .toContainEqual([bridge, expect.objectContaining({ readyState: 1 })]);
+      .toContainEqual([
+        bridge,
+        expect.objectContaining({ readyState: 1 }),
+        expect.any(BrowserRelayAuthV2Authority),
+      ]);
   });
 
   it("rejects oversized direct-Gateway upgrade-head data before ws auth or lazy startup", async () => {
@@ -293,6 +297,10 @@ describe("handleGatewayExtensionUpgrade", () => {
     expect(ensureExtensionRelayForProfileMock).toHaveBeenCalledOnce();
     await expect
       .poll(() => attachExtensionWebSocketMock.mock.calls)
-      .toContainEqual([bridge, expect.objectContaining({ readyState: 1 })]);
+      .toContainEqual([
+        bridge,
+        expect.objectContaining({ readyState: 1 }),
+        expect.any(BrowserRelayAuthV2Authority),
+      ]);
   });
 });

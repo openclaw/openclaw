@@ -112,7 +112,7 @@ describe("Crabbox first capture without upload wait", () => {
     async ({ version, nonBlocking }) => {
       const prepared = preparation();
       const { options, observe } = createProjectOptions([], undefined, prepared);
-      const statuses: { phase?: string }[] = [];
+      const statuses: { phase?: string; startupPhase?: string }[] = [];
       const { provider, calls } = createWarmProvider((call) => {
         observe(call);
         if (call.argv[2] === "create") {
@@ -143,6 +143,14 @@ describe("Crabbox first capture without upload wait", () => {
         reportStartStatus: (status) => statuses.push(status),
       });
       expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+      expect(statuses.map((status) => status.startupPhase)).toEqual([
+        "allocating",
+        "preparing-repository",
+        "saving",
+        "preparing-repository",
+        "enrolling",
+        "starting",
+      ]);
       const argv = checkpoints(calls, "create")[0]!.argv;
       if (nonBlocking) {
         expect(argv).toContain("--wait=false");

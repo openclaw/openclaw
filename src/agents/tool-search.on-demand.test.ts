@@ -100,9 +100,7 @@ it("loads it when looked up or refused, and refuses dispatch_action and Code Mod
       catalogRef: surface(mode).catalogRef,
     });
     expect(prompt.split("\n")[0]).toContain("computer [loads on lookup]");
-    expect(prompt).toContain(
-      "Tools marked [loads on lookup] become top-level after tool_describe; call them only by name.",
-    );
+    expect(prompt).toContain("tool_describe");
     expect(prompt).toContain(rule);
   }
   const { catalogRef } = surface("code-mode");

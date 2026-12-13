@@ -78,7 +78,6 @@ export type AgentAttemptParams = Pick<
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
-    onCompactionRequestBudget?: RunEmbeddedAgentInternalParams["onCompactionRequestBudget"];
     onSuccessfulAuthProfile?: (
       selection: Pick<RunEmbeddedAgentInternalParams, "authProfileId" | "authProfileIdSource">,
     ) => void;

@@ -1,6 +1,9 @@
 /** Builds agent tools registered by plugins, preserving plugin scope around callbacks and descriptors. */
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isKnownCoreToolId } from "../agents/core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "../agents/glob-pattern.js";
+import { boundToolOperations, toolPolicyNames } from "../agents/tool-operation-identity.js";
+import { restrictToolOperations } from "../agents/tool-operation-policy.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { captureAgentWorkspaceReadiness } from "../agents/workspace-readiness.js";
@@ -26,6 +29,7 @@ import {
 } from "./manifest-contract-eligibility.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { hasManifestToolAvailability } from "./manifest-tool-availability.js";
+import { manifestToolPolicyNames } from "./manifest-tool-operations.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { PluginMetadataManifestView } from "./plugin-metadata-snapshot.types.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
@@ -143,12 +147,14 @@ function resolvePluginToolLoadState(params: {
       continue;
     }
     const allowsPlugin = allowlist.allowsPlugin(plugin.id);
-    const toolNames = (plugin.contracts?.tools ?? []).filter(
-      (name) =>
-        (allowsPlugin ||
-          (allowlist.includesDefaults && plugin.toolMetadata?.[name]?.optional !== true) ||
-          allowlist.allowsTool(plugin.id, name)) &&
-        !denylistBlocksName(name, denylist),
+    const toolNames = (plugin.contracts?.tools ?? []).filter((name) =>
+      manifestToolPolicyNames(plugin, name).some(
+        (operation) =>
+          (allowsPlugin ||
+            (allowlist.includesDefaults && plugin.toolMetadata?.[name]?.optional !== true) ||
+            allowlist.allowsTool(plugin.id, operation)) &&
+          !denylistBlocksName(operation, denylist),
+      ),
     );
     if (
       hasManifestToolAvailability({
@@ -556,7 +562,11 @@ function* resolvePluginToolsFromRegistry(
                 hasAuthForProvider: params.hasAuthForProvider,
               }),
             )
-            .filter((toolName) => !denylistBlocksName(toolName, denylist))
+            .filter((toolName) =>
+              manifestToolPolicyNames(manifestPlugin, toolName).some(
+                (name) => !denylistBlocksName(name, denylist),
+              ),
+            )
         : declaredNames;
       if (manifestPlugin && availabilityNames.length > 0 && allowlistNames.length === 0) {
         continue;
@@ -565,7 +575,11 @@ function* resolvePluginToolsFromRegistry(
         (!entry.optional && allowlist.includesDefaults) ||
         (allowlist.size > 0 &&
           (allowlistNames.length === 0 ||
-            allowlistNames.some((name) => allowlist.allowsTool(entry.pluginId, name))));
+            allowlistNames.some((name) =>
+              (manifestPlugin ? manifestToolPolicyNames(manifestPlugin, name) : [name]).some(
+                (operation) => allowlist.allowsTool(entry.pluginId, operation),
+              ),
+            )));
       if (!matchesAllowlist) {
         continue;
       }
@@ -634,10 +648,19 @@ function* resolvePluginToolsFromRegistry(
         const name = typeof rawName === "string" ? rawName : "";
         const toolName = name.trim();
         const normalizedToolName = normalizeToolPolicyName(name);
+        const operationNames = manifestPlugin
+          ? manifestToolPolicyNames(manifestPlugin, toolName)
+          : [toolName];
+        const operationAllowed = (operationId: string) =>
+          !denylistBlocksName(operationId, denylist) &&
+          ((!entry.optional &&
+            manifestPlugin?.toolMetadata?.[toolName]?.optional !== true &&
+            allowlist.includesDefaults) ||
+            allowlist.allowsTool(entry.pluginId, operationId));
         if (
           manifestPlugin &&
           ((manifestPlugin.toolMetadata?.[toolName]?.optional === true &&
-            !allowlist.allowsTool(entry.pluginId, toolName)) ||
+            !operationNames.some(operationAllowed)) ||
             (selectedManifestToolNames &&
               manifestContractToolNames?.has(normalizedToolName) &&
               !selectedManifestToolNames.has(normalizedToolName)) ||
@@ -652,8 +675,8 @@ function* resolvePluginToolsFromRegistry(
           continue;
         }
         if (
-          denylistBlocksName(toolName, denylist) ||
-          (entry.optional && !allowlist.allowsTool(entry.pluginId, toolName)) ||
+          operationNames.every((id) => denylistBlocksName(id, denylist)) ||
+          (entry.optional && !operationNames.some(operationAllowed)) ||
           // Factories may return other declared tools, so check the actual name as well.
           (restrictConversationRead &&
             isHostRestrictedConversationReadTool({ pluginId: entry.pluginId, toolName }))
@@ -697,13 +720,37 @@ function* resolvePluginToolsFromRegistry(
           reportError(entry, `plugin tool is malformed (${entry.pluginId}): ${inspected.error}`);
           continue;
         }
-        const tool = inspected.tool;
+        const runtimeNames = toolPolicyNames(inspected.tool);
+        if (
+          (operationNames.length > 1 && !boundToolOperations(inspected.tool)) ||
+          (boundToolOperations(inspected.tool) &&
+            runtimeNames.some((id) => !operationNames.includes(id)))
+        ) {
+          reportError(
+            entry,
+            `plugin tool operations differ from the manifest (${entry.pluginId}): ${name}`,
+          );
+          continue;
+        }
+        const tool =
+          operationNames.length > 1
+            ? restrictToolOperations(inspected.tool, operationAllowed)
+            : inspected.tool;
+        if (!tool) {
+          continue;
+        }
         if (entry.declaredNames && !entry.declaredNames.has(toolName)) {
           const message = `plugin tool is undeclared (${entry.pluginId}): ${toolName}`;
           reportError(entry, message);
           continue;
         }
-        if (existingNormalized.has(normalizedToolName)) {
+        if (
+          operationNames.some(
+            (id) =>
+              existingNormalized.has(normalizeToolPolicyName(id)) ||
+              (id !== name && isKnownCoreToolId(id)),
+          )
+        ) {
           const message = `plugin tool name conflict (${entry.pluginId}): ${name}`;
           if (!params.suppressNameConflicts) {
             reportError(entry, message);
@@ -711,8 +758,10 @@ function* resolvePluginToolsFromRegistry(
           continue;
         }
         existing.add(name);
-        existingNormalized.add(normalizedToolName);
-        pluginToolOwnersByName.set(normalizedToolName, entry.pluginId);
+        for (const id of operationNames.map(normalizeToolPolicyName)) {
+          existingNormalized.add(id);
+          pluginToolOwnersByName.set(id, entry.pluginId);
+        }
         const metadata = manifestPlugin?.toolMetadata?.[name];
         setPluginToolMeta(tool, {
           pluginId: entry.pluginId,

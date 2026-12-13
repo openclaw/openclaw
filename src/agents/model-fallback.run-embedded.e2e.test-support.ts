@@ -58,6 +58,7 @@ export function createEmbeddedFallbackEntryRunner({
       fallbacksOverride?: string[];
       modelFallbackAvailability?: ModelFallbackAvailability;
       onFallbackStep?: (step: ModelFallbackStepFields) => void;
+      behavior?: Parameters<typeof runEmbeddedAgentEntry>[0]["behavior"];
     } = {},
   ) {
     const { agentDir, workspaceDir } = workspace;
@@ -94,7 +95,7 @@ export function createEmbeddedFallbackEntryRunner({
             capabilities: [],
           }),
         },
-        behavior: { kind: "maintenance" },
+        behavior: options.behavior ?? { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },
         onFallbackStep,
         runCandidate: (provider, model, attemptOptions) => {

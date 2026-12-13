@@ -17,6 +17,8 @@ Explicit `openclaw doctor --lint` is the deployment-preflight posture. Add `--js
 
 Add `--all` to include auth-profile health checks, including saved account-order entries whose credentials are missing.
 
+Doctor reports older OpenClaw API use once per plugin, not once per agent. This warning describes the installed plugin; it does not mean a newer release is available.
+
 The setup assistant's `doctor` action runs bounded diagnostics in an isolated
 process: core configuration, Gateway configuration, command ownership, Node runtime,
 and installed runtime and Control UI assets. It never opens operator databases or

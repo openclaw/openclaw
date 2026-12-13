@@ -173,6 +173,13 @@ function renderRichBlocks(blocks: readonly RichBlock[]): string {
   return joinRichText(blocks.map(renderRichBlock));
 }
 
+// A quote of a rich message arrives with empty `text`; the selection is in `rich_texts`.
+export function resolveTelegramQuoteText(
+  quote: (NonNullable<Message["quote"]> & { rich_texts?: RichText[] }) | undefined,
+): string | undefined {
+  return quote?.text || quote?.rich_texts?.map(renderRichInlineText).join("\n");
+}
+
 export function resolveTelegramRichMessagePlaceholder(
   msg: TelegramTextMessage,
 ): string | undefined {

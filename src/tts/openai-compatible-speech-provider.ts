@@ -56,6 +56,7 @@ export type OpenAiCompatibleSpeechProviderOptions<
   voiceCompatibleResponseFormats: readonly string[];
   baseUrlPolicy?: OpenAiCompatibleSpeechProviderBaseUrlPolicy;
   normalizeModel?: (value: string | undefined, fallback: string) => string;
+  normalizeSpeed?: (speed: number, model: string) => number;
   configKey?: string;
   extraHeaders?: Record<string, string>;
   readExtraConfig?: (raw: Record<string, unknown> | undefined) => ExtraConfig;
@@ -252,7 +253,10 @@ export function createOpenAiCompatibleSpeechProvider<
     synthesize: async (req) => {
       const config = readProviderConfig(req.providerConfig);
       const overrides = req.providerOverrides;
-      const model = trimToUndefined(overrides?.model ?? overrides?.modelId);
+      const model = normalizeModel(
+        trimToUndefined(overrides?.model ?? overrides?.modelId) ?? config.model,
+        options.defaultModel,
+      );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
       const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
       const apiKey = resolveApiKey({ cfg: req.cfg, providerConfig: config });
@@ -290,11 +294,11 @@ export function createOpenAiCompatibleSpeechProvider<
         url: `${baseUrl}/audio/speech`,
         headers,
         body: {
-          model: normalizeModel(model ?? config.model, options.defaultModel),
+          model,
           input: req.text,
           voice: voice ?? config.voice,
           response_format: responseFormat,
-          ...(speed == null ? {} : { speed }),
+          ...(speed == null ? {} : { speed: options.normalizeSpeed?.(speed, model) ?? speed }),
           ...buildExtraJsonBodyFields(config, options.extraJsonBodyFields),
         },
         timeoutMs: req.timeoutMs,

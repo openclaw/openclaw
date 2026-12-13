@@ -18,6 +18,7 @@ import {
   logAgentRuntimeToolDiagnostics,
   normalizeAgentRuntimeTools,
 } from "../../runtime-plan/tools.js";
+import { restrictToolOperations } from "../../tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import {
   createToolExecutionMatcher,
@@ -440,8 +441,9 @@ function gateToolExecution(
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
-    executionAllowed(tool.name) || TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
+    TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
-      : gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames)),
+      : (restrictToolOperations(tool, executionAllowed) ??
+        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
   );
 }

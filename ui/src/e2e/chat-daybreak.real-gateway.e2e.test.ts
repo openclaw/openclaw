@@ -222,7 +222,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
             models: {
               "openai/gpt-6.1-sol": {
                 agentRuntime: { id: "openclaw" },
-                params: { transport: "sse", responsesServerCompaction: false },
+                params: { transport: "sse" },
               },
             },
           },

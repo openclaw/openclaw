@@ -175,7 +175,7 @@ export async function persistUpdatedJob(params: {
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
       ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined && fromMs !== toMs) {
+    if (fromMs !== undefined) {
       await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
     }
   }

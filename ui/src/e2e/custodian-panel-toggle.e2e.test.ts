@@ -165,6 +165,18 @@ suite.define(() => {
     });
   });
 
+  it("names the phone sheet button by what it does", async () => {
+    await suite.withPage(contextOptions, async ({ page }) => {
+      const { panel } = await openHome(page, custodianScenario);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const sheet = panel.locator(".assistant-panel");
+      await panel.getByRole("button", { name: "Collapse assistant sidebar", exact: true }).click();
+      await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--bottom");
+      await panel.getByRole("button", { name: "Expand assistant sidebar", exact: true }).click();
+      await expect.poll(() => sheet.getAttribute("class")).toContain("assistant-panel--right");
+    });
+  });
+
   it("opens the same OpenClaw conversation from Home and the palette", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       const { panel } = await openHome(page, custodianScenario);

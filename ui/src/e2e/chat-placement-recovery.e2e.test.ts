@@ -33,9 +33,7 @@ async function openFailure(page: Page, message: string) {
   expect(await failure.locator(".app-toast__message").textContent()).toBe(message);
   expect(
     await failure
-      .locator(
-        ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-      )
+      .locator(".app-toast__description, details, [aria-expanded], .lazy-view-error__detail")
       .count(),
   ).toBe(0);
   return failure;

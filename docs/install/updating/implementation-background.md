@@ -1501,9 +1501,12 @@ openclaw doctor --fix --full-integrity-check
 
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `openclaw update --full-integrity-check` before creating an update run. They do
-not support this selection. Run the Doctor command above separately when you
-need full migration checks, then update without the flag. Doctor does not turn
-an already-current database into a separate verification job.
+not support this selection. On the first forward switch to dev, retry without
+this flag, keeping `--reapply-local-overrides` if you requested it. After the dev
+Gateway starts, run the Doctor command above for any remaining migrations. It
+does not recheck completed migrations or scan an already-current database.
+On other prepared updates, run Doctor separately when you need full checks for
+Doctor migrations, then update without the flag.
 
 The default can miss an index/table mismatch in an untouched table. Use the full
 check when you need that coverage; it can take considerably longer on large

@@ -129,6 +129,9 @@ describe("deliverLineAutoReply", () => {
       prepared.channelData?.line as Record<string, unknown> | undefined,
       "prepared LINE channel data",
     );
+    expect(prepared.text).toBe("Agent needs input:\n1. Alpha");
+    expect(lineData.flexMessage).toBeUndefined();
+    expect(lineData.quickReplyItems).toHaveLength(1);
     const { replyMessageLine } = createDeps();
 
     await deliver(prepared, lineData);
@@ -136,6 +139,16 @@ describe("deliverLineAutoReply", () => {
     expect(replyMessageLine.mock.calls[0]?.[1]).toMatchObject([
       { type: "text", text: "Agent needs input:\n1. Alpha" },
     ]);
+    expect(replyMessageLine.mock.calls[0]?.[1][0]).toMatchObject({
+      quickReply: {
+        items: [
+          {
+            type: "action",
+            action: { type: "postback", label: "Alpha", data: "alpha", displayText: "Alpha" },
+          },
+        ],
+      },
+    });
   });
 
   it("delivers whatever the location builder returns, including its text degradation", async () => {

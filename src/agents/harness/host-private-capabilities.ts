@@ -511,6 +511,7 @@ export type PreparedQuestionAnswerAuthority = Readonly<{
   sessionKey: string;
   /** Host-admitted viewer identity, never a transport sender label. */
   requesterProfileId?: string;
+  questionAnswerPrincipalKey?: string | null;
   assertActive: () => void;
   assertCaller: (caller: ReplyToolAuthorityOverlay) => void;
   prepareCaller?: (
@@ -531,6 +532,7 @@ const questionAnswerCapabilities = new WeakMap<
 export function createAgentQuestionAnswerAuthority(params: {
   sessionKey: string;
   requesterProfileId?: string;
+  questionAnswerPrincipalKey?: string | null;
   fingerprint: string | undefined;
   project: (caller: ReplyToolAuthorityOverlay) => string | undefined;
   prepareCaller?: PreparedQuestionAnswerAuthority["prepareCaller"];
@@ -540,6 +542,7 @@ export function createAgentQuestionAnswerAuthority(params: {
   return Object.freeze({
     sessionKey: params.sessionKey.trim(),
     requesterProfileId: params.requesterProfileId,
+    questionAnswerPrincipalKey: params.questionAnswerPrincipalKey,
     assertActive: params.assertActive,
     admitTranscriptAnswer: params.admitTranscriptAnswer,
     prepareCaller: params.prepareCaller,

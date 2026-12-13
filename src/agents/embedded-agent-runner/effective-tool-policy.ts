@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { resolveTurnToolSurface } from "../agent-tools.turn-authority.js";
 import type { ResolvedConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import {
   buildConversationToolPolicyPipelineSteps,
@@ -23,6 +24,11 @@ type FinalEffectiveToolPolicyParams = {
   conversationCapabilityProfile: ResolvedConversationCapabilityProfile;
   warn: (message: string) => void;
   onFilter?: (event: ToolPolicyFilterEvent) => void;
+  /**
+   * A session lists one tool set: a tool only sender or group policy denies stays
+   * listed and refuses its calls, so every sender of a shared session sends one list.
+   */
+  fixedListing?: boolean;
 };
 
 export function applyFinalEffectiveToolPolicy(
@@ -41,24 +47,45 @@ export function applyFinalEffectiveToolPolicy(
     );
   }
   const policies = resolveConversationToolPolicies({ capabilityProfile });
-  // Core tools are absent from this subset but already validated. Suppress only
-  // their unavailable warnings; the pipeline still reports unknown entries.
-  const pipelineSteps = buildConversationToolPolicyPipelineSteps({
-    capabilityProfile,
-    policies,
-    includeRuntimeToolPolicy: false,
-  }).map((step) => Object.assign({}, step, { suppressUnavailableCoreToolWarning: true }));
-  return applyToolPolicyPipeline({
-    tools: params.bundledTools,
-    toolMeta: getPluginToolMeta,
-    warn: params.warn,
-    steps: pipelineSteps,
-    onFilter: params.onFilter,
-    declaredToolAllowlist: buildDeclaredToolAllowlistContext({
-      config: params.config,
-      workspaceDir: params.workspaceDir,
-      metadataSnapshot: params.metadataSnapshot,
-      toolDenylist: collectExplicitDenylist(pipelineSteps.map((step) => step.policy)),
-    }),
-  });
+  const applyPolicies = (
+    pipelinePolicies: typeof policies,
+    warn: (message: string) => void,
+    onFilter?: (event: ToolPolicyFilterEvent) => void,
+  ) => {
+    // Core tools are absent from this subset but already validated. Suppress only
+    // their unavailable warnings; the pipeline still reports unknown entries.
+    const pipelineSteps = buildConversationToolPolicyPipelineSteps({
+      capabilityProfile,
+      policies: pipelinePolicies,
+      includeRuntimeToolPolicy: false,
+    }).map((step) => Object.assign({}, step, { suppressUnavailableCoreToolWarning: true }));
+    return applyToolPolicyPipeline({
+      tools: params.bundledTools,
+      toolMeta: getPluginToolMeta,
+      warn,
+      steps: pipelineSteps,
+      onFilter,
+      declaredToolAllowlist: buildDeclaredToolAllowlistContext({
+        config: params.config,
+        workspaceDir: params.workspaceDir,
+        metadataSnapshot: params.metadataSnapshot,
+        toolDenylist: collectExplicitDenylist(pipelineSteps.map((step) => step.policy)),
+      }),
+    });
+  };
+  const turnTools = applyPolicies(policies, params.warn, params.onFilter);
+  if (!params.fixedListing) {
+    return turnTools;
+  }
+  return resolveTurnToolSurface({
+    turnTools,
+    // The listing drops only the turn's sender and group steps, so it adds no warnings.
+    sessionTools: applyPolicies(
+      { ...policies, groupPolicy: undefined, senderPolicy: undefined },
+      () => {},
+    ),
+    outsideTurnReason: (name) =>
+      `${name} is outside the tools this run allows. Do not retry ${name}.`,
+    ownerOnlyDenied: new Set(),
+  }).tools;
 }

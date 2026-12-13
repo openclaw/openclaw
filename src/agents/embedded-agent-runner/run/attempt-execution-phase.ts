@@ -88,7 +88,6 @@ export async function runEmbeddedAttemptExecutionPhase(
       }
     },
     diagnosticOwner,
-    isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
   });
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");

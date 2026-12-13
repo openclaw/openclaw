@@ -75,10 +75,14 @@ the tool from the list:
   listed and refuse each call they do not allow with a visible message, including
   calls made through `dispatch_action`. They refuse the same calls as when they
   removed those tools from the list, so every sender in a group chat sends one list.
-  Configured MCP servers are included: the first narrowed turn in a session, such
-  as a read-only Talk consult, waits for those servers to start and list their
-  tools (about 0.35 s for a small local stdio server, longer for `npx` or `uvx`
-  servers), and later turns reuse that list.
+  Configured MCP servers are included: a group or sender deny of an MCP tool
+  (`bundle-mcp`, `group:plugins`, `<server>__*` or the exact tool name) keeps the
+  server connected and its tools listed, and refuses the denied sender's calls.
+  The first narrowed turn in a session, such as a read-only Talk consult, waits
+  for those servers to start and list their tools (about 0.35 s for a small local
+  stdio server, longer for `npx` or `uvx` servers), and later turns reuse that
+  list. CLI backends and the Codex harness still connect only the servers the
+  current turn allows.
 - Tools that need a client capability, such as `screen` and plugin tools with
   `requiredClientCaps`, are listed on every turn. A turn whose client lacks the
   capability refuses the call and names it. `ask_user` is listed on every turn
@@ -94,9 +98,17 @@ invited participant's turn lists only the tools its participation allows, becaus
 that list is the boundary between two people, so each switch between the owner and
 a participant starts the prompt cache again while every owner turn shares one list.
 
-An isolated cron run is the exception: it has one request series of its own, so
-its turn policy still narrows its list. On-demand promotion of a tool found
-through the catalog is the one way a tool joins a series after its first request.
+An isolated cron run and a Side chat question each start their own request series.
+They list only the tools allowed for that run. On-demand promotion can add a tool
+found through the catalog after the first request.
+
+With Tool Search and Code Mode off, the direct-tool list refreshes when the requester
+or their set of signed-in MCP servers changes. After sign-in, the account tools
+replace the sign-in action; in a shared chat, each person sees their own account's
+tool descriptions. Token refreshes and ordinary tool discovery do not restart the
+list. Internal continuations keep the same definitions but cannot use a person's
+account.
+
 A memory flush reuses matching session prompts and tools without widening what it
 can execute; overflow recovery and flushes without a usable pin keep their smaller
 request.
@@ -212,6 +224,18 @@ Configured instructions outside the marked conversation section remain in the
 system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
+Embedded sessions keep these instructions in full in the transcript. A full-history
+Chat Completions request with structured runtime-context carriers can explicitly renew
+an identical turn-instruction block instead of repeating it. Only that block
+applies again, not adjacent grants, delivery notes, or user text. If a fork,
+compaction, or retry omits the preceding block, the request sends the full
+instructions from its retained turn. It also sends the full block after intervening
+messages with quoted instruction delimiters or opaque content such as media or tool
+calls: a local template can render runtime and human content under the same role.
+Other transports, including Responses with
+server-side compaction checkpoints, do not use these references. Changed instructions
+are always sent in full.
+
 Returned `sessions_send` results carry their success, truncation, and failure
 guidance beside the receiving turn, including recovered deliveries, on embedded
 and CLI backends alike. These instructions keep their wording without changing
@@ -276,12 +300,10 @@ are the ones the normal request would carry, so the request writes only what tha
 request would have written, such as a new user message. On routes without prompt
 caching the request is still correct and costs ordinary input.
 
-This applies on every built-in route except the native ChatGPT sign-in route,
-which uses its provider checkpoint at the same boundary, and sessions whose
-compaction belongs to a context engine, a registered compaction provider, or a
-separate `agents.defaults.compaction.model`. Manual `/compact` and overflow
-recovery keep their existing paths. See
-[Compaction](/concepts/compaction#warm-request-compaction).
+This applies on every built-in route except sessions whose compaction belongs
+to a context engine, and memory-flush turns. Manual `/compact` and overflow
+recovery send a separate summary request that carries the full history. See
+[Compaction](/concepts/compaction#when-compaction-runs).
 
 <a id="idle-keep-warm" />
 

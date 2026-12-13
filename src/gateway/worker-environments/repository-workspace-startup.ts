@@ -1,6 +1,7 @@
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../../state/session-repository-workspaces.types.js";
+import { adoptPreparedRepositoryCheckpoint } from "./prepared-repository-checkpoint.js";
 import { prepareRepositoryGitHubIdentity } from "./repository-github-identity.js";
 import {
   stageSessionRepositoryCheckpoint,
@@ -132,6 +133,12 @@ export async function syncSessionRepositoryWorkspace(params: {
       throw new Error("Repository preparation did not restore the accepted checkpoint");
     }
     return synced;
+  }
+  if (prepared?.initialCheckpoint) {
+    params.markPhase?.("repositoryPreparedAcceptance");
+    if (await adoptPreparedRepositoryCheckpoint({ repository, prepared, assertCurrent })) {
+      return synced;
+    }
   }
   params.markPhase?.("repositoryQuiesce");
   const quiescence = await params.tunnel.quiesceWorkspace(synced.remoteWorkspaceDir);

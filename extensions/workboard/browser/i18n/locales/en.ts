@@ -9,6 +9,7 @@ export default {
     create: "Create",
     na: "n/a",
     save: "Save",
+    undo: "Undo",
   },
   sessionsView: {
     statusQueued: "Queued",
@@ -223,6 +224,8 @@ export default {
     boardName: "Name",
     boardAppearance: "Board appearance",
     boardAutomation: "Board automation",
+    unlinkAutomation: "Unlink",
+    noLinkedAutomation: "None linked",
     openBoardAutomation: "Open",
     automationLoading: "Loading linked automation…",
     automationUnavailable: "Automation unavailable",

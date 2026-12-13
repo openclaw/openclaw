@@ -507,6 +507,7 @@ export function registerBrowserAgentSnapshotRoutes(
                 .getObservedBrowserStateViaPlaywright({
                   ...playwrightTarget,
                   ...browserNavigationPolicyForProfile(ctx, profileCtx),
+                  signal,
                 })
                 .catch(() => undefined)
             : undefined;

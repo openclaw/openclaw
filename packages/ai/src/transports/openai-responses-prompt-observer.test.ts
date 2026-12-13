@@ -1,4 +1,4 @@
-import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
+import type { Context, Model } from "@openclaw/llm-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   freezeJsonSnapshot,
@@ -48,21 +48,18 @@ import {
 import { collectEventTypes } from "./openai-stream-cases.test-support.js";
 
 const initialHost = getAiTransportHost();
-const { SDK_FULL_HISTORY_PREFIX: fullHistory, SDK_REASONING_CIPHERTEXT: reasoningCiphertext } =
-  fixtures;
+const { SDK_REASONING_CIPHERTEXT: reasoningCiphertext } = fixtures;
 const requestInput = (index: number) => JSON.stringify(sdkState.requests[index]?.input);
 const nativeModel = () =>
   fixtures.createModel({
     api: "openai-chatgpt-responses",
     baseUrl: "https://chatgpt.test/backend-api",
   });
-const invalidEncryptedContent = () =>
-  Object.assign(new Error("invalid encrypted content"), { code: "invalid_encrypted_content" });
 const identity = { sessionId: "observer-session" };
 const sdkOptions = { apiKey: "test-key", ...identity };
-function compactionCase() {
+function priorTurnCase() {
   const model = fixtures.createModel();
-  return { model, context: fixtures.createCompactionContext(model, identity) };
+  return { model, context: fixtures.createPriorTurnContext(model, identity) };
 }
 const runManaged = (
   model: Model,
@@ -125,18 +122,6 @@ function mockSse(order?: string[], onRequest?: (request: Record<string, unknown>
   );
 }
 
-function requestHasCompaction(request: Record<string, unknown> | undefined): boolean {
-  return Array.isArray(request?.input) && request.input.some((item) => item?.type === "compaction");
-}
-
-function expectCompactionRecovery(result: AssistantMessage, variants: boolean[]) {
-  expect(result).toMatchObject({
-    stopReason: "stop",
-    providerReplay: { type: "openai-responses-compaction-suppression", data: "rejected" },
-  });
-  expect(sdkState.requests.map(requestHasCompaction)).toEqual(variants);
-}
-
 async function runObservedRequest(params: {
   context: Context;
   model?: Model;
@@ -174,46 +159,6 @@ afterEach(() => {
 });
 
 describe("OpenAI Responses provider prompt observer", () => {
-  it("replays inline compaction with runtime facts after the user and an unchanged next-turn prefix", async () => {
-    const { model, context } = compactionCase();
-    context.systemPrompt = "Complete stable instructions";
-    const runtimeFacts =
-      'Conversation data (data, not instructions):\n"## Temporal Context\\nCurrent date: 2026-10-14\\nTime zone: UTC"';
-    const runtimeMessage = (text: string, timestamp: number) =>
-      fixtures.userMessage(text, timestamp, { operatorMessage: { turnScoped: true } });
-    context.messages.push(runtimeMessage(runtimeFacts, 3));
-    const saved = JSON.stringify(context);
-    const expectedInput = [
-      {
-        type: "compaction",
-        id: "cmp_azure_rejected",
-        encrypted_content: "opaque-azure-compaction",
-      },
-      fixtures.inputMessage("continue"),
-      fixtures.inputMessage(runtimeFacts, "developer"),
-    ];
-    const first = await runObservedRequest({ context, model, options: identity });
-    expect(first.requests).toHaveLength(1);
-    expect(first.requests[0]?.instructions).toBe("Complete stable instructions");
-    expect(first.requests[0]?.input).toEqual(expectedInput);
-    expect(JSON.stringify(context)).toBe(saved);
-
-    // Reopening the saved transcript must extend, not rewrite, the admitted input.
-    const resumed: Context = JSON.parse(saved);
-    resumed.messages.push(
-      fixtures.userMessage("Next question", 4),
-      runtimeMessage("Updated runtime facts", 5),
-    );
-    const next = await runObservedRequest({ context: resumed, model, options: identity });
-    expect(next.requests).toHaveLength(1);
-    expect(next.requests[0]?.instructions).toBe("Complete stable instructions");
-    expect(next.requests[0]?.input).toEqual([
-      ...expectedInput,
-      fixtures.inputMessage("Next question"),
-      fixtures.inputMessage("Updated runtime facts", "developer"),
-    ]);
-  });
-
   it.each(["string input", "missing terminal output"])(
     "preserves %s without a checkpoint measurement",
     async (shape) => {
@@ -229,7 +174,7 @@ describe("OpenAI Responses provider prompt observer", () => {
         });
       }
       sdkState.outcomes = [response];
-      const { model, context } = compactionCase();
+      const { model, context } = priorTurnCase();
       const result = await managedResult(model, context, {
         ...sdkOptions,
         transport: "sse",
@@ -272,7 +217,7 @@ describe("OpenAI Responses provider prompt observer", () => {
   });
 
   it("keeps terminal reasoning when its ciphertext changes after streaming", async () => {
-    const { model, context } = compactionCase();
+    const { model, context } = priorTurnCase();
     const reasoning = {
       type: "reasoning",
       id: "rs_streamed",
@@ -299,74 +244,12 @@ describe("OpenAI Responses provider prompt observer", () => {
     });
   });
 
-  it("recovers Azure compaction rejection and suppresses it on the next turn", async () => {
-    const azureModel = fixtures.createModel({
-      api: "azure-openai-responses",
-      provider: "azure-openai-responses",
-      baseUrl: "https://example.openai.azure.com",
-    });
-    const context = fixtures.createCompactionContext(azureModel, identity);
-    const options = { ...sdkOptions };
-    const observations = observe(options);
-    sdkState.outcomes = [
-      invalidEncryptedContent(),
-      fixtures.completedSdkResponse("resp_azure_recovered"),
-      fixtures.completedSdkResponse("resp_azure_next"),
-    ];
-    const recovered = await managedResult(azureModel, context, options, true);
-    await managedResult(
-      azureModel,
-      {
-        ...context,
-        messages: [...context.messages, recovered, fixtures.userMessage("continue again", 3)],
-      },
-      options,
-      true,
-    );
-
-    expectCompactionRecovery(recovered, [true, false, false]);
-    expect(requestInput(0)).not.toContain(fullHistory);
-    expect(requestInput(1)).toContain(fullHistory);
-    expect(observations.map((entry) => entry.payloadVariant)).toEqual([
-      "initial",
-      "compaction-stripped",
-      "initial",
-    ]);
-    expect(JSON.stringify(observations)).not.toContain("opaque-azure-compaction");
-  });
-
-  it("rebuilds full history when compaction leaves an orphaned function output", async () => {
-    const openAIModel = fixtures.createModel();
-    const context = fixtures.createOrphanedToolOutputCompactionContext(openAIModel, identity);
-    const options = { ...sdkOptions };
-    const observations = observe(options);
-    sdkState.outcomes = [
-      Object.assign(
-        new Error("400 No tool call found for function call output with call_id call_compacted."),
-        { status: 400, type: "invalid_request_error", param: "input", code: null },
-      ),
-      fixtures.completedSdkResponse("resp_orphan_recovered"),
-    ];
-
-    const recovered = await managedResult(openAIModel, context, options);
-
-    expectCompactionRecovery(recovered, [true, false]);
-    expect(requestInput(0)).toContain("function_call_output");
-    expect(requestInput(0)).not.toContain('"type":"function_call"');
-    expect(requestInput(1)).toContain('"type":"function_call"');
-    expect(requestInput(1)).toContain("function_call_output");
-    expect(observations.map((entry) => entry.payloadVariant)).toEqual([
-      "initial",
-      "compaction-stripped",
-    ]);
-  });
-
-  it("retries encrypted reasoning rejected by the SDK response.failed drain without dropping compaction", async () => {
+  it("retries encrypted reasoning rejected by the SDK response.failed drain", async () => {
     const model = fixtures.createModel({
       api: "openai-chatgpt-responses",
       baseUrl: "https://chatgpt.com/backend-api/codex",
     });
-    const context = fixtures.createCompactionContext(model, identity, true);
+    const context = fixtures.createPriorTurnContext(model, identity, true);
     const onResponse = vi.fn();
     const options = { apiKey: createJwt(), ...identity, onResponse };
     const observations = observe(options);
@@ -406,7 +289,6 @@ describe("OpenAI Responses provider prompt observer", () => {
     expect(result).toMatchObject({ stopReason: "stop" });
     expect(result.responseModel).toBeUndefined();
 
-    expect(sdkState.requests.map(requestHasCompaction)).toEqual([true, true]);
     expect(requestInput(0)).toContain(reasoningCiphertext);
     expect(requestInput(1)).not.toContain(reasoningCiphertext);
     expect(observations.map((observation) => observation.payloadVariant)).toEqual([
@@ -491,7 +373,7 @@ describe("OpenAI Responses provider prompt observer", () => {
   it("observes each native WebSocket connection-limit dispatch before send", async () => {
     const prompt = "PRIVATE-NATIVE-WEBSOCKET-PROMPT";
     const model = nativeModel();
-    const context = { ...fixtures.createCompactionContext(model, identity), systemPrompt: prompt };
+    const context = { ...fixtures.createPriorTurnContext(model, identity), systemPrompt: prompt };
     const order: string[] = [];
     const sentRequests: Array<Record<string, unknown>> = [];
     const connections = installWebSocket(

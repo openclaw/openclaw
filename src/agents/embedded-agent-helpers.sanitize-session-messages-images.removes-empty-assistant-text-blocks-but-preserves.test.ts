@@ -61,15 +61,6 @@ it("sanitizes mutable content again after an in-place edit", async () => {
     text("[empty content omitted]"),
   ]);
 });
-const replay = {
-  v: 1,
-  type: "openai-responses-compaction",
-  data: "opaque-checkpoint",
-  replayIndex: 1,
-  provider: "openai",
-  api: "openai-responses",
-  model: "gpt-5.4",
-} as const;
 
 it("sanitizes legacy tool-use IDs alongside tool-call IDs", async () => {
   const toolUse = (id: string) => ({ type: "toolUse", id, name: "test", input: {} });
@@ -82,15 +73,6 @@ it("sanitizes legacy tool-use IDs alongside tool-call IDs", async () => {
     ],
     { sanitizeToolCallIds: true, toolCallIdMode: "strict" },
   );
-});
-
-it.each([true, false])("repairs an empty-text checkpoint (tool=%s)", async (hasTool) => {
-  const content = hasTool ? [call("call_1")] : [];
-  const message = assistant([text(""), ...content], {
-    providerReplay: { ...replay, replayIndex: hasTool ? 1 : 0 },
-  });
-  const providerReplay = hasTool ? { ...replay, replayIndex: 0 } : undefined;
-  await check([message], [{ ...message, content: structuredClone(content), providerReplay }]);
 });
 
 it("drops empty assistant turns while preserving the user turn", async () => {

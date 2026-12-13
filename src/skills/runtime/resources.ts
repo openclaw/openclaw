@@ -22,6 +22,10 @@ import { acquireFileLock } from "../../infra/file-lock.js";
 import { removeTemporaryArtifacts } from "../../infra/temp-artifact-cleanup.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../../plugins/bundled-dir.js";
+import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
+import { isPathInside } from "../../plugins/path-safety.js";
+import { pluginCacheRealpathSync } from "../../plugins/plugin-cache-files.js";
 import {
   copyExplicitSkillSelectionFileHost,
   resolveExplicitSkillSelectionFileHost,
@@ -44,6 +48,7 @@ import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
 import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
+import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
@@ -86,6 +91,21 @@ export async function resolveExplicitSkillResource(
   );
 }
 
+function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
+  if (resolveSkillTelemetrySource(skill) === "bundled") {
+    return true;
+  }
+  // Plugin skills retain a generated plugin-skills symlink; trust its opened target.
+  const bundledPluginsDir = areBundledPluginsDisabled() ? undefined : resolveBundledPluginsDir();
+  if (
+    bundledPluginsDir &&
+    isPathInside(pluginCacheRealpathSync(bundledPluginsDir) ?? bundledPluginsDir, rootRealPath)
+  ) {
+    return true;
+  }
+  return !shouldRejectHardlinkedPluginFiles({ origin: "workspace", rootDir: rootRealPath });
+}
+
 export async function readSkillResourceFiles(
   skill: Skill,
   options: {
@@ -96,6 +116,7 @@ export async function readSkillResourceFiles(
   try {
     return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
       symlinks: "follow-within-root",
+      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {

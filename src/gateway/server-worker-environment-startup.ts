@@ -324,11 +324,47 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     }
     return artifact;
   };
-  const prepareNodeArtifact = async (
+  const checkNodeArtifactTarget = async (
     profileSnapshot: WorkerProfile,
     signal?: AbortSignal,
     target?: NodeBootstrapTarget,
   ) => {
+    if (requireInstall({ profileSnapshot }) !== "bundle" || !target) {
+      return;
+    }
+    signal?.throwIfAborted();
+    const packageRoot = resolveOpenClawPackageRootSync({
+      moduleUrl: import.meta.url,
+      argv1: process.argv[1],
+      cwd: process.cwd(),
+    });
+    if (!packageRoot) {
+      throw new Error(
+        "Cloud node bootstrap requires the running build and plugin inventory; build OpenClaw and restart the Gateway",
+      );
+    }
+    const [{ collectNodeBootstrapDependencyTargets }, { readPackageManifest }] = await Promise.all([
+      import("./worker-environments/node-bootstrap-dependencies.js"),
+      import("./worker-environments/node-bootstrap-package.js"),
+    ]);
+    const platforms = await collectNodeBootstrapDependencyTargets(
+      packageRoot,
+      await readPackageManifest(packageRoot),
+    );
+    signal?.throwIfAborted();
+    if (
+      !platforms.some(
+        ({ platform, arch }) =>
+          platform === target.platform && (target.arch === undefined || arch === target.arch),
+      )
+    ) {
+      const label = target.arch ? `${target.platform}/${target.arch}` : target.platform;
+      throw new Error(
+        `Cloud worker runtime has no prepared dependencies for ${label}; prepare the matching runtime on the Gateway before provisioning`,
+      );
+    }
+  };
+  const prepareNodeArtifact = async (profileSnapshot: WorkerProfile, signal?: AbortSignal) => {
     const mode = profileSnapshot.executionMode === "remote-exec" ? "remote-exec" : "worker-turn";
     const install = requireInstall({ profileSnapshot });
     const artifactKey = `${mode}:${install}` as const;
@@ -375,22 +411,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         bootstrapProducers.set(artifactKey, generation);
       }
     }
-    const artifact = await generation.producer.prepare(signal);
-    signal?.throwIfAborted();
-    if (
-      install === "bundle" &&
-      target &&
-      !artifact.platforms?.some(
-        ({ platform, arch }) =>
-          platform === target.platform && (target.arch === undefined || arch === target.arch),
-      )
-    ) {
-      const label = target.arch ? `${target.platform}/${target.arch}` : target.platform;
-      throw new Error(
-        `Cloud worker runtime has no prepared dependencies for ${label}; prepare the matching runtime on the Gateway before provisioning`,
-      );
-    }
-    return artifact;
+    return generation.producer.prepare(signal);
   };
   const nodeWorkerBundleRetention: NodeWorkerBundleRetention = {
     isEnvironmentOwnedNode,
@@ -413,16 +434,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     getLocalTlsFingerprint: () => params.resolveGatewayContext()?.gatewayTlsFingerprint,
     resolveAvailability: deviceRuntime.resolveAvailability,
     transfer: nodeBootstrapTransfer,
-    prepareArtifact: async (record, signal) => {
-      const provider = resolveWorkerProvider(params.getPluginRegistry(), record.providerId);
-      const { machineClass, os } = readWorkerProfileSelection(record.profileSnapshot);
-      const target = provider?.resolveNodeRuntimeTarget?.(
-        requireWorkerProfile(record.profileSnapshot.settings),
-        machineClass,
-        os,
-      );
-      return prepareNodeArtifact(record.profileSnapshot, signal, target);
-    },
+    prepareArtifact: async (record, signal) => prepareNodeArtifact(record.profileSnapshot, signal),
   });
   let createGatewayTools: NonNullable<
     WorkerEnvironmentServiceOptions["createGatewayTools"]
@@ -451,6 +463,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     placementStore: params.startup.placementStore,
     getNodeTransport: () => deviceRuntime.getNodeTransport(),
     gatewayNamespace: nodeWorkerGatewayNamespace,
+    workspaceTransfer: nodeWorkspaceTransfer,
   });
   const workerEnvironmentService = createWorkerEnvironmentService({
     resolveGatewayContext: params.resolveGatewayContext,
@@ -502,6 +515,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         getRegistry: params.getPluginRegistry,
         getConfig: getRuntimeConfig,
         signal,
+        collectPreparedRepositorySnapshots: async (...args) => {
+          const { collectPreparedRepositorySnapshots } =
+            await import("./worker-environments/prepared-repository-checkpoint.js");
+          await collectPreparedRepositorySnapshots(...args);
+        },
         warn: (message) => workerEnvironmentLog.warn(message),
       }),
     // Plugin reload replaces the registry object; resolve against the live binding.
@@ -511,12 +529,23 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         : resolveWorkerProvider(params.getPluginRegistry(), providerId),
     prepareInstallation,
     ensureNodeWorkerBundle: nodeWorkerBundleInstaller,
+    checkNodeRuntimeTarget: async (record, signal) => {
+      const provider = resolveWorkerProvider(params.getPluginRegistry(), record.providerId);
+      const { machineClass, os } = readWorkerProfileSelection(record.profileSnapshot);
+      const target = provider?.resolveNodeRuntimeTarget?.(
+        requireWorkerProfile(record.profileSnapshot.settings),
+        machineClass,
+        os,
+      );
+      return checkNodeArtifactTarget(record.profileSnapshot, signal, target);
+    },
     prepareNodeBootstrap: nodeEnrollment.prepare,
     prepareNodeArtifacts: async (profileSnapshot, signal, target) => {
+      await checkNodeArtifactTarget(profileSnapshot, signal, target);
       // Cancellation releases the caller; the producers retain their shared work.
       const [bootstrapResult, bundleResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
-          prepareNodeArtifact(profileSnapshot, signal, target),
+          prepareNodeArtifact(profileSnapshot, signal),
           prepareInstallation("bundle", signal),
         ]),
         signal,
@@ -577,9 +606,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       await installProgress.stop();
       nodeWorkerBundleTransfer.closeAll();
     },
-    applyTranscriptCommit: createWorkerTranscriptCommitter({
-      getConfig: getRuntimeConfig,
-    }).commit,
+    applyTranscriptCommit: createWorkerTranscriptCommitter().commit,
     placementStore: placementGate,
     createGatewayTools: (request) => createGatewayTools(request),
     liveEvents: workerLiveEvents,

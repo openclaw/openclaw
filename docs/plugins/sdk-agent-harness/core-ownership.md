@@ -192,7 +192,7 @@ permission to remove a required sandbox or other configured restrictions.
 
 Set `conversationToolPolicySupport: "exact"` only when `runAttempt` enforces every
 explicit OpenClaw tool-policy layer across native and built-in tools, OpenClaw
-tools, requester and configured MCP servers, apps, delegation, and resumed
+tools, requester, configured and plugin bundle MCP servers, apps, delegation, and resumed
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 

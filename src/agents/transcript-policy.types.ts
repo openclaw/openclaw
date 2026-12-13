@@ -12,6 +12,8 @@ export type TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: boolean;
   repairToolUseResultPairing: boolean;
   preserveSignatures: boolean;
+  /** The transport sends the whole projected request; retained turn instructions may be referenced. */
+  supportsTurnInstructionReferences?: boolean;
   appendOnlyRuntimeContext?: boolean;
   /**
    * The route accepts mid-conversation system messages. Every session pins its system prompt

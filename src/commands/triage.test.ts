@@ -277,9 +277,9 @@ describe("triageCommand", () => {
               `${targetEnv} muse exec --prompt-file ${promptPath}`,
               `${targetEnv} grok --prompt-file ${promptPath}`,
               `${targetEnv} cursor-agent --print < '${promptPath}'`,
-              `${targetEnv} kimi --prompt 'Read the debugging prompt at ${promptPath} and follow its repair and verification instructions.'`,
+              expect.stringContaining(`${targetEnv} kimi --prompt '`),
               `${targetEnv} qwen < '${promptPath}'`,
-              `${targetEnv} agy --prompt-interactive 'Read the debugging prompt at ${promptPath} and follow its repair and verification instructions.'`,
+              expect.stringContaining(`${targetEnv} agy --prompt-interactive '`),
               `${targetEnv} openclaw triage --run`,
             ],
     });

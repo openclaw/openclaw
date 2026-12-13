@@ -400,10 +400,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
+      supportsTurnInstructionReferences: boolean | undefined,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
+          supportsTurnInstructionReferences,
           activeContextEngine,
           attempt: params,
           setup,

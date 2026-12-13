@@ -50,9 +50,11 @@ import type {
 } from "./chat-message-bubble-options.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
+import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 
 function prepareActivityGroup(
+  label: ReturnType<typeof createToolOperationCopy>["label"],
   opts: NativeMessageGroupOptions,
   source: {
     data: ActivityGroupData;
@@ -132,13 +134,14 @@ function prepareActivityGroup(
     : [];
   const summaryActivity = [...visibleActivity, ...rawSummaryActivity];
   const rawHeadlineActivity = activeGroup ? rawSummaryActivity : [];
+  const raw = { preparedByCard: summaryByCard, label };
   const headline = selectActivityHeadline(
     rawHeadlineActivity.length
       ? [...currentActivity, ...rawHeadlineActivity].toSorted(
           (left, right) => (left.sourceOrder ?? -1) - (right.sourceOrder ?? -1),
         )
       : currentActivity,
-    summaryByCard,
+    raw,
     opts.subagents?.subagentSessions,
     opts.subagents?.recordedStopNames,
   );
@@ -274,7 +277,7 @@ function prepareActivityGroup(
         rawHeadlineActivity.findLast((item) => (item.toolCallId ?? item.itemId) === key);
       return selectActivityHeadline(
         recorded ? [recorded] : [],
-        summaryByCard,
+        raw,
         opts.subagents?.subagentSessions,
         opts.subagents?.recordedStopNames,
       );
@@ -407,6 +410,7 @@ export type ActivityGroupContentProps = {
 };
 
 function ActivityOperationSegments(props: ActivityGroupContentProps & { data: ActivityGroupData }) {
+  const operationCopy = createToolOperationCopy();
   const segments = createMemo(() => {
     const { data, groups, options } = props;
     const source = segmentActivityGroup(groups, options, data);
@@ -438,7 +442,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         ),
       ]);
       const isTail = index === source.length - 1;
-      const prepared = prepareActivityGroup(context.options, {
+      const prepared = prepareActivityGroup(operationCopy.label, context.options, {
         data: context.state,
         cardGroups: operations,
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),

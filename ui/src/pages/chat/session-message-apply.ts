@@ -5,6 +5,7 @@ import {
   readSessionMessageSequence,
 } from "@openclaw/gateway-client/browser";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -46,7 +47,9 @@ export function applySessionMessagePayload(
       ? incoming.runId
       : null;
   let assistantOwnerRunId: string | null = null;
-  if (source.kind === "live" && incoming.role !== "user") {
+  // A plugin notice is an independent transcript row, never the active turn's reply.
+  const isLiveNotice = incoming.id && !incoming.isImported && readPluginNoticeView(sourceRecord);
+  if (source.kind === "live" && incoming.role !== "user" && !isLiveNotice) {
     const isPreviousRunAssistant =
       isAssistant &&
       incoming.sequence !== null &&

@@ -265,17 +265,18 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
   );
 
   const actions = ["started", "restarted", "native restart"] as const;
-  it.each(actions)("runs the saved command after unpinned Node removal: %s", async (action) => {
+  it.each(actions)("runs the saved command after an nvm install moves: %s", async (action) => {
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
     const { execPath } = stubNodeRuntime();
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const oldPrefix = path.join(home, ".nvm/versions/node/old");
-    const oldNode = path.join(oldPrefix, "bin/node");
+    const oldPrefix = path.join(home, ".nvm/versions/node/v24.22.1");
+    const nodePrefix = action === "started" ? path.join(home, "homebrew") : oldPrefix;
+    const oldNode = path.join(nodePrefix, "bin/node");
     const script = "lib/node_modules/openclaw/dist/index.js";
     const oldEntry = path.join(oldPrefix, script);
-    const newEntry = path.join(home, ".nvm/versions/node/new", script);
+    const newEntry = path.join(home, ".nvm/versions/node/v24.22.3", script);
     await fs.mkdir(path.dirname(oldNode), { recursive: true });
     await fs.symlink(execPath, oldNode);
     for (const [entry, marker] of [
@@ -295,7 +296,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       environment: { ...args.environment, ...env },
       programArguments: [oldNode, "--no-warnings", oldEntry, "gateway", "--port", "29123"],
     });
-    if (action === "started") {
+    if (action !== "native restart") {
       await fs.rm(oldPrefix, { recursive: true });
     } else {
       await fs.unlink(oldNode);
@@ -315,8 +316,11 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     const run = spawnSync(exe, argv, { encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toBe(
-      `started ${action === "started" ? "new" : "old"} gateway --port 29123\n`,
+      `started ${action === "native restart" ? "old" : "new"} gateway --port 29123\n`,
     );
+    if (action === "started") {
+      expect(argv).toContain(oldNode);
+    }
   });
 
   it("preserves the private environment when Program runs the generated wrapper", async () => {

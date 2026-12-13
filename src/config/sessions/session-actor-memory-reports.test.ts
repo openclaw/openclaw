@@ -297,7 +297,7 @@ describe("memory transcript reports and edits", () => {
   it("refuses a worker batch when placement authority closes during acquisition", async () => {
     const { hydrate } = await fixture();
     const before = await hydrate();
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => ({}) });
+    const committer = createWorkerTranscriptCommitter();
     let current = true;
     const commit = committer.commit({
       identity: createTranscriptCommitIdentity(scope.sessionId, 7),
@@ -317,7 +317,7 @@ describe("memory transcript reports and edits", () => {
 
   it("commits and replays ordered worker batches without creating a durable ledger", async () => {
     const { hydrate } = await fixture();
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => ({}) });
+    const committer = createWorkerTranscriptCommitter();
     const params = {
       identity: createTranscriptCommitIdentity(scope.sessionId, 7),
       sessionTarget: scope,

@@ -42,8 +42,8 @@ describeLive("retained native child continuation", () => {
         async ({ until, gateway, gates, start, record, waitForDescendantSettlement }) => {
           const id = randomUUID().replaceAll("-", "");
           const parent = "agent:main:dashboard:retained-parent-" + id;
-          const first = "INITIAL_" + id;
-          const continued = "CONTINUED_" + id;
+          const first = "CHILD_INITIAL";
+          const continued = "CHILD_CONTINUED";
           const parentInitial = await start(
             parent,
             [
@@ -80,7 +80,7 @@ describeLive("retained native child continuation", () => {
           );
           const childId = described.session.sessionId;
           const notify = async (age: "recent" | "aged") => {
-            const marker = "NOTIFY_" + age + "_" + id;
+            const marker = `NOTIFY_${age}`;
             const beforeMessages = await history(child);
             const beforeRuns = [...subagentRuns.values()]
               .filter((run) => run.childSessionKey === child)
@@ -245,7 +245,7 @@ describeLive("retained native child continuation", () => {
               { agentId: "main", sessionKey: child },
               { endedAt: agedAt, updatedAt: agedAt },
             );
-            const marker = "DENIED_" + change + "_" + id;
+            const marker = `DENIED_${change}`;
             const attempt = await start(
               parent,
               "Call sessions_send exactly once with " +
@@ -309,7 +309,7 @@ describeLive("retained native child continuation", () => {
                   runId: running.runId,
                   controller: foreign,
                 });
-                const temporaryMarker = "TEMPORARY_NOTIFY_" + id;
+                const temporaryMarker = "TEMPORARY_NOTIFY";
                 const temporary = await start(
                   foreign,
                   "Call sessions_send exactly once with " +
@@ -408,7 +408,7 @@ describeLive("retained native child continuation", () => {
             }
           }
           const scopedSource = "agent:main:dashboard:scoped-notify-" + id;
-          const scopedMarker = "SCOPED_NOTIFY_" + id;
+          const scopedMarker = "SCOPED_NOTIFY";
           let scopedResolutions = 0;
           using scopedGrant = {
             [Symbol.dispose]: createSessionVisibilityChecker.registerScopedAccessProvider(
@@ -464,7 +464,7 @@ describeLive("retained native child continuation", () => {
             queued: false,
           });
           scopedGrant[Symbol.dispose]();
-          const watchedReply = "WATCHED_" + id;
+          const watchedReply = "CHILD_WATCHED";
           const beforeWatch = (await history(parent)).length;
           const watchedAttempt = await start(
             parent,

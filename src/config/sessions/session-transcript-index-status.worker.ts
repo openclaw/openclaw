@@ -230,9 +230,9 @@ export function maintainSessionTranscriptIndexStatus(
             .select((eb) =>
               kysely
                 .selectFrom(
-                  selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull()).as(
-                    "status",
-                  ),
+                  selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull(), {
+                    leadingGap: true,
+                  }).as("status"),
                 )
                 .select("needs_reconcile")
                 .as("needs_reconcile"),

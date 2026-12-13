@@ -3,14 +3,8 @@ import {
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
 } from "@openclaw/ai/provider-types";
-import {
-  isAnthropicServerToolClearingEnabled,
-  isCompactionReplayCheckpoint,
-  resolveCompactionReplayEligibility,
-  stripCompactionReplayCheckpoint,
-} from "@openclaw/ai/transports";
+import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
-import type { ContextEngineInfo } from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
@@ -350,7 +344,6 @@ export async function settleEmbeddedAttemptStream(input: {
 export async function prepareEmbeddedAttemptTransport(input: {
   assertCronRootCurrent?: () => void;
   attempt: EmbeddedRunAttemptParams;
-  contextEngineInfo?: ContextEngineInfo;
   session: AgentSession;
   settingsManager: SettingsManager;
   providerThinkingLevel: ProviderThinkLevel | undefined;
@@ -422,10 +415,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ...(attempt.provider === "openai" && attempt.cyberAccessProgram !== undefined
       ? { accessPrograms: { cyber: attempt.cyberAccessProgram } }
       : {}),
-    // Memory extraction must see the original history, not a provider summary.
-    ...(attempt.trigger === "memory"
-      ? { anthropicServerCompaction: false, responsesServerCompaction: false }
-      : {}),
   };
   const selectedAuth = attempt.runtimePlan?.auth;
   const auth = selectedAuth?.selectedAuthMode
@@ -451,14 +440,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       agentDir: input.agentDir,
       auth,
     });
-  const ownsCompaction = input.contextEngineInfo?.ownsCompaction === true;
-  const suppressResponsesCompaction =
-    attempt.model.api === "openai-responses" &&
-    (attempt.trigger === "memory" ||
-      (ownsCompaction && resolvedExtraParams.responsesServerCompaction !== true));
-  const effectiveExtraParams = suppressResponsesCompaction
-    ? { ...resolvedExtraParams, responsesServerCompaction: false, responsesCompactEndpoint: false }
-    : resolvedExtraParams;
+  const effectiveExtraParams = resolvedExtraParams;
   const assertAccessCurrent = await prepareEmbeddedAccessProgramGuard(
     attempt,
     effectiveExtraParams,
@@ -689,19 +671,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   // Agent turns carry no credential, and provider wrappers classify auth from
   // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
-  if (suppressResponsesCompaction) {
-    // Checkpoints already stored by older builds must not replace the engine's selection.
-    session.agent.streamFn = wrapStreamFnWithMessageTransform(session.agent.streamFn, (messages) =>
-      messages.some(
-        (message) =>
-          message.role === "assistant" && isCompactionReplayCheckpoint(message.providerReplay),
-      )
-        ? messages.map((message) =>
-            message.role === "assistant" ? stripCompactionReplayCheckpoint(message) : message,
-          )
-        : messages,
-    );
-  }
   if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
     session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
       session.agent.streamFn,
@@ -724,12 +693,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   }
   return {
     serverToolClearingEnabled,
-    compactionReplayEnabled:
-      !suppressResponsesCompaction &&
-      resolveCompactionReplayEligibility(attempt.model, {
-        extraParams: effectiveExtraParams,
-        apiKey: transportApiKey,
-      }),
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,

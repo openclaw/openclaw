@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin, type ResolvedConfig } from "vite";
+import { MARKDOWN_MATH_CHUNK } from "../../scripts/lib/control-ui-optional-assets.ts";
 import {
   controlUiLocaleErrorNamespaces,
   resolvedLocaleConfigHintsModulePrefix,
@@ -88,6 +89,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "ui/src/components/markdown-math.runtime.ts":
+    case "ui/src/components/markdown-math-sanitizer.ts":
+      return MARKDOWN_MATH_CHUNK;
     case "ui/src/components/solid/registry-category-icon.tsx":
     case "ui/src/pages/plugins/catalog-grid.tsx":
     case "ui/src/pages/plugins/plugin-card.tsx":
@@ -576,6 +580,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
   // not share the parser/sanitizer chunk used by ordinary transcript prose.
   if (moduleIdIncludesPackage(id, "highlight.js")) {
     return "markdown-highlight-runtime";
+  }
+  if (moduleIdIncludesPackage(id, "katex")) {
+    return MARKDOWN_MATH_CHUNK;
   }
   if (moduleIdIncludesPackage(id, "remend")) {
     return "chat-transcript-runtime";

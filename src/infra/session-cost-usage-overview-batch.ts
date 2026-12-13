@@ -244,17 +244,17 @@ export function readUsageOverviewBatch(
     }
     const totals = withMissing(readTotals(values, base + TOTALS), row, "");
     const latencyCount = values[base + LATENCY]!;
-    const latency = (offset: number) => ({
+    const dayLatency = (offset: number) => ({
       count: values[offset]!,
       avgMs: values[offset + 1]! / values[offset]!,
-      // Each quarter retains its p95; merged p95 is the largest one.
-      p95Ms: values[offset + 4]!,
       timedMs: values[offset + 5] || undefined,
       timedTokens: values[offset + 6] || undefined,
       timedCost: values[offset + 7] || undefined,
       minMs: values[offset + 2]!,
       maxMs: values[offset + 3]!,
     });
+    // Largest stored quarter p95; SQLite readers replace it when the transcript has timed turns.
+    const latency = (offset: number) => ({ ...dayLatency(offset), p95Ms: values[offset + 4]! });
     const dayCount = values[base + DAY_COUNT]!;
     const modelCount = values[base + MODEL_COUNT]!;
     const toolCount = values[base + TOOL_COUNT]!;
@@ -285,7 +285,7 @@ export function readUsageOverviewBatch(
         errors: values[messages + 5]!,
       });
       if (values[cursor + DAY_LATENCY]! > 0) {
-        dailyLatency.push({ date, ...latency(cursor + DAY_LATENCY) });
+        dailyLatency.push({ date, ...dayLatency(cursor + DAY_LATENCY) });
       }
       cursor += DAY_WIDTH;
     }

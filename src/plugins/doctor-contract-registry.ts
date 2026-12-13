@@ -43,7 +43,10 @@ import {
   hasScopedProviderAuthAlias,
 } from "./doctor-contract-relevance.js";
 import type { DoctorSessionRouteStateOwner } from "./doctor-session-route-state-owner-types.js";
-import { isActivatedManifestOwner } from "./manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  isManifestOwnerTrustedForInspection,
+} from "./manifest-owner-policy.js";
 import { loadBundledPluginManifestRegistry } from "./manifest-registry-build.js";
 import type { PluginManifestRegistry } from "./manifest-registry.types.js";
 import type { PluginManifestDoctorContract } from "./manifest-types.js";
@@ -539,6 +542,16 @@ export function resolvePluginDoctorManifestRecords(
   params: PluginDoctorRegistryParams & { artifactPreservingReadOnly?: boolean },
   includeDeferred = false,
 ): PluginManifestRegistryRecord[] {
+  const normalizedConfig = normalizePluginsConfig(params.config?.plugins);
+  return selectPluginDoctorManifestRecords(params, includeDeferred).filter((plugin) =>
+    isManifestOwnerTrustedForInspection({ plugin, normalizedConfig, rootConfig: params.config }),
+  );
+}
+
+function selectPluginDoctorManifestRecords(
+  params: PluginDoctorRegistryParams & { artifactPreservingReadOnly?: boolean },
+  includeDeferred = false,
+): PluginManifestRegistryRecord[] {
   if (params?.pluginIds && params.pluginIds.length === 0) {
     return [];
   }
@@ -864,9 +877,9 @@ function filterPluginDoctorStateMigrationRecords(
       continue;
     }
     // Trusted bundled non-channel migrations remain available while plugins are globally disabled.
-    // Every non-bundled owner must pass normal activation before either artifact can execute.
+    // Disabled installed owners may be inspected; workspace owners always need activation.
     if (
-      !includeDisabled &&
+      (!includeDisabled || record.origin === "workspace") &&
       record.origin !== "bundled" &&
       !isActivatedManifestOwner({ plugin: record, normalizedConfig, rootConfig: config })
     ) {
@@ -955,7 +968,7 @@ export function resolvePluginDoctorStateMigrationInventory(params: {
     externallySelectedPluginIds = new Set(
       // Selection and activation differ: a disabled external winner still shadows
       // the bundled artifact, so its bundled actions cannot authorize a copied plan.
-      resolvePluginDoctorManifestRecords(params)
+      selectPluginDoctorManifestRecords(params)
         .filter((record) => record.origin !== "bundled")
         .map((record) => record.id),
     );

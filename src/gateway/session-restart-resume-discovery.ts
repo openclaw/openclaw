@@ -183,6 +183,8 @@ export function resolveStartupRestartMarker(
     selected.lifecycleRunId &&
     sameRunAsSnapshot &&
     selected.status === undefined &&
+    // Accepted limit: after a crash (kill -9) a running child is not resumed. It has no
+    // shutdown marker, and the registry sweep settles it once as interrupted.
     !skip &&
     !hasAgentRunContextExecutionOwner(selected.lifecycleRunId) &&
     (!selected.activeWriterRunId || !hasAgentRunContextExecutionOwner(selected.activeWriterRunId))

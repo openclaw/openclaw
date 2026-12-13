@@ -42,11 +42,7 @@ import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { claimAgentSessionWriter } from "./run/session-bootstrap.js";
 import { createEmbeddedRunSessionPromptState } from "./run/session-prompt-state.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
-import {
-  compactionAssistantFixture,
-  makeTerminalInput,
-  textAssistant,
-} from "./run/terminal-resolution.test-support.js";
+import { makeTerminalInput, textAssistant } from "./run/terminal-resolution.test-support.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 
 const assertActive = () => {};
@@ -428,10 +424,7 @@ describe("embedded run session prompt state", () => {
   it("retains compaction continuation across reasoning and empty retries", async () => {
     await using state = await createState();
     const retryState = createEmbeddedRunTerminalRetryState();
-    const compactionAssistant = compactionAssistantFixture("cmp-shared-state");
-    await expect(retryAssistant(state, compactionAssistant, retryState)).resolves.toEqual({
-      action: "retry",
-    });
+    state.activateCompactionContinuation("Continue from the compacted transcript.");
 
     const reasoningAssistant = buildEmbeddedRunnerAssistant({
       content: [

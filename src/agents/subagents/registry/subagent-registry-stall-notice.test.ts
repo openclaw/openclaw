@@ -1,9 +1,5 @@
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
-import {
-  registerAgentRunContext,
-  resetAgentRunRegistryForTest,
-} from "../../../infra/agent-run-registry.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -12,7 +8,6 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const mocks = vi.hoisted(() => ({
   waitingForCapacity: new Set<string>(),
-  updatedAt: new Map<string, number>(),
   deliver: vi.fn(async (_params: { text: string; noticeId: string }) => ({
     delivered: true,
     path: "direct" as const,
@@ -26,12 +21,6 @@ vi.mock("../../../infra/agent-run-capacity-wait.js", async (importOriginal) => (
 vi.mock("./subagent-run-liveness.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./subagent-run-liveness.js")>()),
   isSubagentRunLive: () => true,
-}));
-vi.mock("./subagent-session-reconciliation.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./subagent-session-reconciliation.js")>()),
-  loadSubagentSessionEntry: async (entry: { childSessionKey: string }) => ({
-    updatedAt: mocks.updatedAt.get(entry.childSessionKey),
-  }),
 }));
 vi.mock("./subagent-registry-deps.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./subagent-registry-deps.js")>()),
@@ -76,7 +65,6 @@ let authority: { requesterOrigin?: undefined; runWithRequester: () => never } | 
 
 beforeEach(() => {
   mocks.waitingForCapacity.clear();
-  mocks.updatedAt.clear();
   mocks.deliver.mockClear();
   authority = { runWithRequester: () => expect.fail("no requester origin") };
   vi.spyOn(subagentRuns, "runWithCompletionBatchAuthority").mockImplementation((_batch, work) =>
@@ -85,17 +73,14 @@ beforeEach(() => {
 });
 
 describe("noticeStalledSubagentRuns", () => {
-  it("sends one notice per requester listing queued and quiet children, once per run", async () => {
+  it("sends one notice per requester listing queued children, once per run", async () => {
     mocks.waitingForCapacity.add("queued-long").add("queued-short");
     const runs = [
       run("queued-long", { createdAt: now - 5 * MINUTE }),
       run("queued-short", { createdAt: now - 4 * MINUTE }),
-      run("quiet", { startedAt: now - 22 * MINUTE }),
-      run("active", { startedAt: now - 40 * MINUTE }),
+      run("running", { startedAt: now - 40 * MINUTE }),
       run("collector", { collect: true }),
     ];
-    mocks.updatedAt.set("agent:main:subagent:quiet", now - 16 * MINUTE);
-    mocks.updatedAt.set("agent:main:subagent:active", now - 2 * MINUTE);
 
     expect((await tick(runs)).mock.calls).toEqual([]);
 
@@ -104,45 +89,20 @@ describe("noticeStalledSubagentRuns", () => {
       requesterSessionKey: "agent:main:main",
       noticeId: "subagent-stall:queued-long",
       text: [
-        "2 subagent runs may be stalled. Nothing was stopped.",
+        "A subagent run may be stalled. Nothing was stopped.",
         "- queued-long (run queued-long): queued and not started for 5m.",
-        "- quiet (run quiet): no session activity for 16m, running 22m.",
         "Inspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.",
       ].join("\n"),
     });
 
     await tick(runs);
     expect(mocks.deliver).toHaveBeenCalledTimes(1);
-
-    // A child that becomes quiet later still gets its own single notice.
-    mocks.updatedAt.set("agent:main:subagent:active", now - 15 * MINUTE);
-    await tick(runs);
-    expect(mocks.deliver).toHaveBeenCalledTimes(2);
-    expect(mocks.deliver.mock.calls[1]?.[0].text).toContain(
-      "A subagent run may be stalled. Nothing was stopped.\n- active (run active): no session activity for 15m",
-    );
-  });
-
-  it("treats a started child that waits for capacity again by its session activity", async () => {
-    mocks.waitingForCapacity.add("requeued");
-    registerAgentRunContext("requeued", { lifecycleStartedAt: now - 30 * MINUTE });
-    onTestFinished(() => resetAgentRunRegistryForTest());
-    mocks.updatedAt.set("agent:main:subagent:requeued", now - MINUTE);
-    const runs = [run("requeued")];
-
-    await tick(runs);
-    expect(mocks.deliver).not.toHaveBeenCalled();
-
-    mocks.updatedAt.set("agent:main:subagent:requeued", now - 15 * MINUTE);
-    await tick(runs);
-    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
-      "- requeued (run requeued): no session activity for 15m, running 30m.",
-    );
   });
 
   it("sends nothing without the custody captured at spawn", async () => {
     authority = undefined;
-    const runs = [run("restored", { startedAt: now - 20 * MINUTE })];
+    mocks.waitingForCapacity.add("restored");
+    const runs = [run("restored")];
 
     await tick(runs);
     authority = { runWithRequester: () => expect.fail("no requester origin") };

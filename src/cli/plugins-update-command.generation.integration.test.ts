@@ -183,6 +183,7 @@ it("persists a missing-payload same-version reinstall and reports a plugin chang
   await withInstalledPlugin("npm", async ({ state, config, previous, root }) => {
     // Consent has separate staged-artifact coverage; keep this record identity unchanged.
     vi.spyOn(UpdateConsent, "preparePluginUpdateCapabilityConsent").mockReturnValue({
+      onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},
       acceptInstallRecord: (record) => record,
     });

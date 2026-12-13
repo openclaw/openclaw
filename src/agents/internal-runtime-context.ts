@@ -43,11 +43,19 @@ export type RuntimeContextFragment = {
   text: string;
 };
 
-/** Instructions for the current turn only, carried beside it instead of in the system prompt. */
-export function buildCurrentTurnInstructions(text: string): RuntimeContextFragment {
+export const TURN_INSTRUCTIONS_START = "This turn only:";
+export const TURN_INSTRUCTIONS_END = "End turn instructions.";
+
+/** Delimit just this instruction block, not the other facts or grants in the same carrier. */
+export function buildCurrentTurnInstructions(
+  text: string,
+  bounded = false,
+): RuntimeContextFragment {
   return {
     kind: "runtime-instruction",
-    text: `Current turn instructions (apply only to this turn):\n\n${text}`,
+    text: bounded
+      ? `${TURN_INSTRUCTIONS_START}\n${text}\n${TURN_INSTRUCTIONS_END}`
+      : `Current turn instructions (apply only to this turn):\n\n${text}`,
   };
 }
 

@@ -2834,6 +2834,7 @@ class ChatControllerOutboxTest {
   fun orphanedAcceptedHeadBlocksItsSessionUntilReconciliationParksIt() =
     outboxTest {
       val now = System.currentTimeMillis()
+      seed(id = "retry-a", text = "earlier failure", createdAtMs = now - 1, sessionKey = "agent:a:main", status = ChatOutboxStatus.Failed, ownerAgentId = "a")
       seed(
         id = "ambiguous-a",
         text = "unresolved head",
@@ -2857,6 +2858,10 @@ class ChatControllerOutboxTest {
         ownerAgentId = "b",
       )
       val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      chat.retryOutboxCommand("retry-a")
+      advanceUntilIdle()
       gateway.online = true
       chat.handleGatewayEvent("health", null)
       advanceUntilIdle()
@@ -2864,7 +2869,7 @@ class ChatControllerOutboxTest {
       // The unproven accepted head held its session while the unrelated session flowed first;
       // once reconciliation parked it for review, the released successor followed. Full virtual
       // idle also reaches both hidden runs' proof deadlines, so their accepted rows park too.
-      assertEquals(listOf("independent session", "blocked successor"), gateway.sentMessages)
+      assertEquals(listOf("independent session", "earlier failure", "blocked successor"), gateway.sentMessages)
       assertEquals(ChatOutboxStatus.Failed, outbox.rows().getValue("ambiguous-a").status)
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue("ambiguous-a").lastError)
       assertEquals(ChatOutboxStatus.Failed, outbox.rows().getValue("queued-a").status)

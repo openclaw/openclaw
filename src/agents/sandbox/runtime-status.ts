@@ -471,6 +471,8 @@ export function readSandboxRuntimeStatusesForDelivery(
     : Promise.resolve(classify([]));
 }
 
+export type PersistedSandboxSession = { sessionKey: string; entry: SandboxSessionEntry };
+
 /** Classifies durable canonical keys without admitting the same store once per session. */
 export async function resolveSandboxRuntimeStatusesForPersistedSessions(
   requests: readonly {
@@ -478,29 +480,33 @@ export async function resolveSandboxRuntimeStatusesForPersistedSessions(
     agentId: string;
     sessionKeys: readonly string[];
     env: NodeJS.ProcessEnv;
+    /** Upgrade discovery already inspected these policy fields in the source schema. */
+    entries?: readonly PersistedSandboxSession[];
   }[],
 ) {
   const results = await Promise.all(
-    requests.map(async (params) =>
-      params.sessionKeys.length === 0
-        ? { entries: [] }
-        : readSessionEntriesFromStoreInWorker({
-            agentId: params.agentId,
-            env: params.env,
-            storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
-              agentId: params.agentId,
-              env: params.env,
-            }),
-            projection: "list" as const,
-            sessionKeys: params.sessionKeys.map((sessionKey) =>
-              canonicalizeMainSessionAlias({ ...params, sessionKey }),
-            ),
-          }),
-    ),
+    requests.map(async (params) => {
+      if (params.entries || params.sessionKeys.length === 0) {
+        return params.entries ?? [];
+      }
+      const { entries } = await readSessionEntriesFromStoreInWorker({
+        agentId: params.agentId,
+        env: params.env,
+        storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+          agentId: params.agentId,
+          env: params.env,
+        }),
+        projection: "list",
+        sessionKeys: params.sessionKeys.map((sessionKey) =>
+          canonicalizeMainSessionAlias({ ...params, sessionKey }),
+        ),
+      });
+      return entries;
+    }),
   );
   return requests.map((params, index) => {
-    const result = expectDefined(results[index], "sandbox session read result");
-    const byKey = new Map(result.entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    const entries = expectDefined(results[index], "sandbox session read result");
+    const byKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
     // Retained or removed entries still need the configured mode classification.
     return params.sessionKeys.map((sessionKey) => {
       const classification = resolveSandboxClassification({ ...params, sessionKey });

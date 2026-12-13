@@ -758,7 +758,6 @@ export class SubagentsPanelData {
                   );
                 })
                 .map(([, item]) => item),
-              new Map(),
             )
           : undefined;
       const stopAccess = readChatSessionActionAccess(this.context.gateway.snapshot, true, {

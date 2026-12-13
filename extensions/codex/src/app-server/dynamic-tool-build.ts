@@ -37,11 +37,11 @@ import {
   resolveCodexToolConstructionPlan,
 } from "./dynamic-tool-construction-plan.js";
 import {
-  filterCodexDynamicTools,
   isForcedPrivateQaCodexRuntime,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
   normalizeCodexDynamicToolName,
 } from "./dynamic-tool-profile.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import {
   resolveCodexNodeExecToolOverrides,
   prepareCodexNativeExecutionPolicyForRun,
@@ -397,8 +397,10 @@ export async function buildDynamicTools(
         !isCodexMemoryFlushRun(params);
     }
     input.onPersistentWebSearchPolicyResolved?.(persistentWebSearchAllowed);
-    const allowedTools = new Set(
-      applyEmbeddedAttemptToolsAllow(visionFilteredTools, toolRunContext.runtimeToolAllowlist, {
+    const filteredTools = applyEmbeddedAttemptToolsAllow(
+      visionFilteredTools,
+      toolRunContext.runtimeToolAllowlist,
+      {
         toolMeta: getPluginToolMeta,
         toolAliases: (tool) => {
           const normalized = normalizeCodexDynamicToolName(tool.name);
@@ -411,11 +413,9 @@ export async function buildDynamicTools(
               ? ["exec", "process"]
               : [];
         },
-      }),
-    );
-    // The session's listing keeps a tool the turn already refused; its executor answers.
-    const filteredTools = visionFilteredTools.filter(
-      (tool) => allowedTools.has(tool) || !isCodexDynamicToolCallable(tool),
+        // A tool the turn already refused stays listed; its executor answers.
+        onDenied: (tool) => (isCodexDynamicToolCallable(tool) ? undefined : tool),
+      },
     );
     toolBuildStages.mark("allowlist-filter");
     const normalizedTools = normalizeAgentRuntimeTools({

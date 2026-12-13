@@ -126,7 +126,11 @@ it.each(["disabled", "load-error", "disposed"] as const)(
     }
     f.developmentProfile.readyWorkers = 0;
     f.nowMs = expiresAtMs + 1;
-    await expect(service.setHumanPresence(false)).rejects.toThrow();
+    effects.warn.mockClear();
+    await expect(service.setHumanPresence(false)).resolves.toBeUndefined();
+    expect(effects.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Prepared worker maintenance will retry:"),
+    );
     expect(f.store.get("finite-1")?.state).toBe("destroyed");
     expect(f.store.get("finite-2")?.state).toBe("destroyed");
     expect(effects.destroy).toHaveBeenCalledTimes(2);
@@ -420,7 +424,11 @@ it.each(["load-error", "disabled", "intent-validation"] as const)(
       policy.record.status = "error";
     }
     f.nowMs += 2;
-    await expect(service.setHumanPresence(false)).rejects.toThrow();
+    effects.warn.mockClear();
+    await expect(service.setHumanPresence(false)).resolves.toBeUndefined();
+    expect(effects.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Prepared worker maintenance will retry:"),
+    );
     for (const record of original) {
       expect(f.store.get(record.environmentId)).toMatchObject({
         state: "ready",

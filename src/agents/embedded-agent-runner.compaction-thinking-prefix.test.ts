@@ -14,6 +14,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 
@@ -184,7 +185,7 @@ it(
             requests.push({ label: "summary", payload });
             return reply(
               "msg_summary",
-              [{ type: "text", text: "Earlier turns summarized." }],
+              [{ type: "text", text: checkpointText({ Goal: "Earlier turns summarized." }) }],
               4_000,
             );
           }

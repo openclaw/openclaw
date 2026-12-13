@@ -597,6 +597,8 @@ export async function buildPreparedCompactionRuntime(
       runtimePlanModelContext,
       effectiveTools,
       allowedToolNames,
+      // No tool catalog here: every tool is direct, so the prompt-policy set is the callable set.
+      capabilityToolNames: promptAllowedToolNames,
       buildSystemPromptText,
       resolvedMessageProvider,
     };

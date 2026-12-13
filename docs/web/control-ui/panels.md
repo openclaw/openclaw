@@ -246,9 +246,10 @@ can contribute the same docked reader surface through the
 
 Click a GitHub issue, pull request, or commit link to read it in a browser-style
 tab beside the conversation. Each tab has a GitHub icon, a title, and a close
-control. Once an item loads, **Refresh** and **Open on GitHub** appear in the
-document header. A link to an item that already has a tab selects that tab, and
-links to other supported items inside the reader open in their own tab. Use
+control. If the title is cut off, hover over the tab to read it in full. Once
+an item loads, **Refresh** and **Open on GitHub** appear in the document header.
+A link to an item that already has a tab selects that tab, and links to other
+supported items inside the reader open in their own tab. Use
 **+** (or choose **Link reader** from the Chat side panel's **+** menu) to open
 an empty tab where you can enter a URL. Up to ten tabs stay in memory, keeping
 their loaded documents while you switch between them.

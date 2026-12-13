@@ -12,8 +12,9 @@ vi.mock("../agents/agent-scope.js", () => ({
   },
   tryResolveDefaultAgentId: () => undefined,
 }));
-vi.mock("../plugins/status.js", () => ({
-  buildPluginCompatibilityWarnings: () => {
+vi.mock("../plugins/status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/status.js")>()),
+  buildPluginCompatibilityNotices: () => {
     throw new Error("plugin drift evidence must not use compatibility warnings");
   },
   buildPluginRegistrySnapshotReport: () => {

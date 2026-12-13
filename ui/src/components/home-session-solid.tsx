@@ -73,11 +73,16 @@ export function HomeSession(input: Partial<Props>) {
         })
       : true;
   });
-  const [includeContext, setIncludeContext] = createSignal(true);
+  // Reset the context controls when the dock switches between Home and a plugin.
+  const [includeContext, setIncludeContext] = createSignal(() => {
+    void input.homeDock;
+    return true;
+  });
   const [selectionAvailable, setSelectionAvailable] = createSignal(false);
   const scope = createMemo(() =>
     JSON.stringify([
       app.gateway.connection.gatewayUrl,
+      input.homeDock,
       sessionKey(),
       agentId(),
       workContext().page,

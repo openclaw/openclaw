@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import type { SecretRef } from "../../config/types.secrets.js";
 import { WorkerProviderError, type WorkerProvider } from "../../plugins/types.js";
 import { assertWorkerResourceReceiptMatch } from "../../plugins/worker-resource-receipt.js";
@@ -9,6 +10,7 @@ import {
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { FORCED_WORKER_ABANDONMENT_ERROR } from "./placement-record.js";
+import { preparedRepositoryArtifactPath } from "./prepared-repository-checkpoint.js";
 import type {
   WorkerEnvironmentAbandonment,
   WorkerProviderLifecycleOptions,
@@ -279,6 +281,10 @@ export function createWorkerProviderOwnerLifecycle(
     if (destroying.nodeSetupId) {
       await options.retireNodeEnrollment?.(destroying);
     }
+    await fs.rm(preparedRepositoryArtifactPath(destroying.environmentId), {
+      recursive: true,
+      force: true,
+    });
     if (destroying.teardownTerminalState !== "failed") {
       return move(destroying, "destroyed");
     }

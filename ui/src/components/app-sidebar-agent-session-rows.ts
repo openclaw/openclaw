@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   filterVisibleSessionRows,
   sessionMatchesArchivedFilter,
@@ -37,6 +38,7 @@ import type { SessionDataOwner } from "./session-data.ts";
 import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 type AgentSessionRowsHost = {
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
   readonly sessionDataContext:
     | Pick<ApplicationContext, "agents" | "gateway" | "sessions">
     | undefined;
@@ -260,6 +262,7 @@ export function projectSidebarAgentSessionRows({
   // dropping a parent first would orphan or lose matching descendants.
   const projected = projectSessionTree({
     mainSessionKeys,
+    grouping: host.effectiveSessionsGrouping(),
     roots: orderedRootRows.filter((row) => !grouped || visibleRowsByKey.has(row.key)),
     rowsByKey: visibleRowsByKey,
     childKeysByParent,
@@ -287,6 +290,7 @@ export type SidebarHomeSession = SidebarRecentSession & {
 
 type ReferenceHost = Pick<
   AgentSessionRowsHost,
+  | "effectiveSessionsGrouping"
   | "sessionDataContext"
   | "sessionData"
   | "gatewayTimeForSavedPin"
@@ -379,6 +383,7 @@ export function projectSidebarSessionReference({
     : new Map(scope.rowsByKey).set(row.key, scopedRow);
   const projected = projectSessionTree({
     roots: [scopedRow],
+    grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,
     childKeysByParent: sharedLinks ? scope.childKeys() : undefined,

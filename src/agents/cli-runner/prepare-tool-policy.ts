@@ -145,6 +145,9 @@ export async function resolveCliRuntimeToolPolicy(input: {
         `CLI backend ${input.backendId} cannot enforce ${senderRestricted ? "conversation" : delegatedExecution ? "delegated execution" : params.trustedInternalHandoff ? "completion" : "workspace-only"} tool policy`,
       );
     }
+    if (params.cliMcpStartup) {
+      return { params, runtimeToolsAllowPolicy: undefined, managedNativeTools };
+    }
     // Only uncapped ordinary and verified completion turns reach this list, so both kinds
     // launch the same native surface. Restricted, delegated, and workspace-only runs keep none.
     managedNativeTools =
@@ -304,6 +307,7 @@ export function withCliToolSearch(
   const availability = params.cliToolAvailability;
   if (
     !nativeToolSearch ||
+    params.cliMcpStartup ||
     !availability ||
     params.disableTools ||
     availability.openClaw.length === 0 ||

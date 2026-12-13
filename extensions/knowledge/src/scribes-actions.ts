@@ -164,6 +164,9 @@ export async function startScribe(
       sessionKey,
       agentId,
       message: text,
+      ...(setup.scribe === "conversations" || setup.scribe === "memory"
+        ? { toolBindings: { knowledge_scribe: setup.scribe } }
+        : {}),
       idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
     });
     return;

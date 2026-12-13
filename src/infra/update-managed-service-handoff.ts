@@ -953,6 +953,9 @@ async function spawnManagedServiceUpdateHandoff(
     version: 1,
     meta: {
       ...params.meta,
+      ...(params.devTarget?.mode === "detached" && params.devTarget.cursor
+        ? { historicalDev: { sha: params.devTarget.ref, cursor: params.devTarget.cursor } }
+        : {}),
       ...(params.runId ? { runId: params.runId } : {}),
       root: rootIdentity,
       triageContextPath,

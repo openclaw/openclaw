@@ -116,10 +116,11 @@ it("registers as the Home dock selection target only while active as Home and wr
     assistantDock: dock,
   };
   const [homeDock, setHomeDock] = createSignal(true);
+  const [sessionKey, setSessionKey] = createSignal("agent:main:main");
   const view = mountSolid(() => (
     <ApplicationProvider value={context}>
       <HomeSession
-        sessionKey="agent:main:main"
+        sessionKey={sessionKey()}
         agentId="main"
         homeDock={homeDock()}
         workContext={{ page: "chat", title: "Active task" }}
@@ -151,8 +152,22 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(dock.canAttachHomeSelection()).toBe(true);
 
   // Plugin sessions rendered in the same dock do not claim Home selection handoff.
+  view.getByRole("button", { name: "Remove work context" }).click();
   setHomeDock(false);
-  await waitForSolid(() => expect(dock.canAttachHomeSelection()).toBe(false));
+  await waitForSolid(() => {
+    expect(dock.canAttachHomeSelection()).toBe(false);
+    expect(view.container.querySelector("openclaw-chat-pane")?.workContext).toEqual({
+      page: "chat",
+      title: "Active task",
+    });
+  });
+  view.getByRole("button", { name: "Remove work context" }).click();
+  setSessionKey("agent:main:card");
+  await waitForSolid(() => {
+    const pane = view.container.querySelector("openclaw-chat-pane");
+    expect(pane?.sessionKey).toBe("agent:main:card");
+    expect(pane?.workContext).toBeUndefined();
+  });
   setHomeDock(true);
   await waitForSolid(() => expect(dock.canAttachHomeSelection()).toBe(true));
 

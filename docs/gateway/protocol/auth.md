@@ -25,6 +25,11 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   auth check from request headers instead of `connect.params.auth.*`.
 - Private-ingress `gateway.auth.mode: "none"` skips shared-secret connect auth
   entirely; do not expose that mode on public/untrusted ingress.
+- While a browser waits for manual approval, `PAIRING_REQUIRED` can include
+  `waitForResolution: true` and `tickIntervalMs`. The Gateway sends `tick` events
+  on that socket but does not admit RPCs. A browser can reconnect after two
+  missed ticks. Without the interval, silence alone does not mean disconnection.
+  An explicit rejection or expiry still requires a manual retry.
 - After pairing, the gateway issues a device token scoped to the connection
   role + approved grant, returned in `hello-ok.auth.deviceToken`. Clients should
   persist it with `hello-ok.auth.scopes` after a successful connect when the token

@@ -545,6 +545,7 @@ it.each(dispatchCases)(
                 : {}),
             },
             thinkLevel: "off",
+            thinking: { kind: "resolved", level: "off" },
             apiKeyInfo: preparedAuth
               ? { apiKey: sourceApiKey, source: "fixture", mode: "api-key" }
               : null,

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { bundledDistPluginFile } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +28,7 @@ import {
 import { commandResult, resolveTarget } from "./update-global.test-support.js";
 import { resolvePnpmGlobalDirFromGlobalRoot } from "./update-native-package-owner.js";
 import {
+  probeNpmGlobalPrefix,
   resolveNpmGlobalPrefixLayoutFromGlobalRoot,
   resolveNpmGlobalPrefixLayoutFromPrefix,
 } from "./update-npm-prefix.js";
@@ -222,7 +224,7 @@ describe("update global helpers", () => {
     expect(explicitEnv?.COREPACK_ENABLE_DOWNLOAD_PROMPT).toBe("1");
   });
 
-  it("probes package-manager roots with the same non-interactive policy", async () => {
+  it("keeps global package-manager probes outside the invoking project", async () => {
     const base = dirs.make("openclaw-update-probe-policy-");
     const binDir = path.join(base, "bin");
     const globalRoot = path.join(base, "global", "node_modules");
@@ -236,12 +238,13 @@ describe("update global helpers", () => {
       probeScript,
       `const fs = require("node:fs");
 const prompt = process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT ?? null;
-fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ prompt }));
+const probe = { prompt, cwd: fs.realpathSync(process.cwd()), projectSpec: process.env.COREPACK_ENABLE_PROJECT_SPEC, envFile: process.env.COREPACK_ENV_FILE, home: process.env.COREPACK_HOME };
+fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(probe));
 if (prompt !== "0") {
   console.error("corepack download confirmation cannot be answered");
   process.exit(3);
 }
-console.log(${JSON.stringify(globalRoot)});
+console.log(process.argv.includes("--version") ? "12.1.0" : process.argv.includes("prefix") ? ${JSON.stringify(base)} : ${JSON.stringify(globalRoot)});
 `,
     );
     const executable = process.platform === "win32" ? ".cmd" : "";
@@ -258,8 +261,9 @@ console.log(${JSON.stringify(globalRoot)});
       { mode: 0o755 },
     );
 
-    envSnapshot = captureEnv(["COREPACK_ENABLE_DOWNLOAD_PROMPT", "PATH"]);
+    envSnapshot = captureEnv(["COREPACK_ENABLE_DOWNLOAD_PROMPT", "COREPACK_HOME", "PATH"]);
     delete process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT;
+    process.env.COREPACK_HOME = path.join(base, "operator-corepack");
     process.env.PATH = [binDir, process.env.PATH ?? ""].join(path.delimiter);
     const runCommand: CommandRunner = vi.fn(exec.runCommandWithTimeout);
 
@@ -275,7 +279,26 @@ console.log(${JSON.stringify(globalRoot)});
       // Corepack prompts only on a TTY; a probe must never wait for terminal input.
       expect(options.input).toBe("");
     }
-    await expect(fs.readFile(captureFile, "utf8")).resolves.toBe('{"prompt":"0"}');
+    const expectedProbe = {
+      prompt: "0",
+      cwd: await fs.realpath(os.homedir()),
+      projectSpec: "0",
+      envFile: "0",
+      home: process.env.COREPACK_HOME,
+    };
+    expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
+
+    // npm may also be a Corepack shim. Its prefix and version checks must use
+    // the same global context, including when an explicit command is selected.
+    const command = path.join(binDir, `pnpm${executable}`);
+    await expect(probeNpmGlobalPrefix(runCommand, 10_000, command)).resolves.toEqual(
+      resolveNpmGlobalPrefixLayoutFromPrefix(base),
+    );
+    expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
+    await expect(
+      resolveTarget(runCommand, undefined, { manager: { manager: "npm", command } }),
+    ).resolves.toMatchObject({ npmOwner: { version: "12.1.0", lifecyclePolicy: "allow-scripts" } });
+    expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
   });
 
   it("sets the package launcher under Bun", async () => {

@@ -45,7 +45,6 @@ import {
   handleDynamicToolCallWithTimeout,
   toCodexDynamicToolProtocolResponse,
 } from "./dynamic-tool-execution.js";
-import { filterCodexDynamicTools } from "./dynamic-tool-profile.js";
 import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
@@ -62,6 +61,7 @@ import {
   createDynamicToolCall,
   type BridgeOptions,
 } from "./dynamic-tools.test-support.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolCallResponse,

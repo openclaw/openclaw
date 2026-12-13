@@ -160,16 +160,24 @@ it("hydrates only requested snapshots while retaining exact-read lifecycle and a
       }
       expect(read().entries[0]?.entry).toMatchObject(entry);
     });
+    let unrelatedReads = 0;
     const transported = await readSessionEntriesFromStoreInWorker({
       agentId: target.agentId,
       storePath: target.path,
-      env,
+      env: {
+        ...env,
+        get OPENCLAW_TEST_UNRELATED() {
+          unrelatedReads++;
+          return "padding";
+        },
+      },
       sessionKeys: [sessionKey],
       snapshotFields: ["sessionDiffBaseline"],
     });
     expect(transported.entries[0]?.entry).toMatchObject(lineage);
     expect(transported.entries[0]?.entry.sessionDiffBaseline).toEqual(entry.sessionDiffBaseline);
     expect(transported.entries[0]?.entry.skillsSnapshot).toBeUndefined();
+    expect(unrelatedReads).toBe(0);
     expect(transported.entries[0]?.entry.systemPromptReport).toBeUndefined();
   }));
 

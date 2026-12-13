@@ -42,6 +42,8 @@ export type SessionIdentity = {
   sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
+  /** A running native child resumes itself instead of promoting its root. */
+  liveChild?: boolean;
   directChat?: boolean;
   /** The live root owns its captured requester, even before a backend run starts. */
   interruptedOperation?: ReplyOperation;
@@ -61,6 +63,7 @@ export async function selectLiveRestartResumeSessions(
   const chatRoots = new Set<string>();
   const inputs: Array<Partial<SessionIdentity> & { sessionKey: string }> = [];
   const add = (input: (typeof inputs)[number]) => inputs.push(input);
+  const liveChildren = [...listLiveSubagentSessions()];
   const select = async (input: (typeof inputs)[number]) => {
     const inputAgentId =
       input.agentId ??
@@ -74,8 +77,13 @@ export async function selectLiveRestartResumeSessions(
         cfg,
       ),
     };
+    // A running child resumes itself; admission refuses it if its requester source was not saved.
+    const liveChildRow = liveChildren.find(
+      (child) => child.sessionKey === input.sessionKey && child.agentId === inputAgentId,
+    );
+    const liveChild = liveChildRow !== undefined;
     const root: Awaited<ReturnType<typeof resolveRootSubagentRequester>> =
-      input.parked || input.directChat
+      input.parked || input.directChat || liveChild
         ? start
         : await resolveRootSubagentRequester(start, cfg, chatRoots);
     const { agentId, storePath } = root;
@@ -83,7 +91,7 @@ export async function selectLiveRestartResumeSessions(
       (resolveExplicitIncognitoAgentSqliteTarget(storePath, { agentId })
         ? "incognito"
         : undefined) ?? restartResumeSkipReason(root.sessionKey);
-    if (skip && !(skip === "subagent" && input.parked)) {
+    if (skip && !(skip === "subagent" && (input.parked || liveChild))) {
       summary.record(agentId, root.sessionKey, skip);
       return;
     }
@@ -94,11 +102,12 @@ export async function selectLiveRestartResumeSessions(
     const existing = sessions.get(key);
     const independentSource = root === start && input.interruptedOperation !== undefined;
     const operatorSource =
-      root === start
+      liveChildRow?.operatorSource ??
+      (root === start
         ? input.interruptedOperation && input.needsResume === false
           ? undefined
           : input.operatorSource
-        : root.operatorSource;
+        : root.operatorSource);
     if (!existing) {
       summary.record(agentId, root.sessionKey, "persistence-incomplete");
       sessions.set(key, {
@@ -109,6 +118,7 @@ export async function selectLiveRestartResumeSessions(
         needsResume: input.needsResume !== false,
         scheduledAutomation: root === start && input.scheduledAutomation,
         parked: input.parked,
+        liveChild,
         directChat: input.directChat,
         operatorSource,
       });
@@ -210,7 +220,7 @@ export async function selectLiveRestartResumeSessions(
       add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
-  inputs.push(...listLiveSubagentSessions(), ...listYieldWaitingSessions());
+  inputs.push(...liveChildren, ...listYieldWaitingSessions());
   // Register independent owners with their original custody before resolving delegated edges.
   for (const input of inputs.toSorted(
     (a, b) => Number(Boolean(b.directChat)) - Number(Boolean(a.directChat)),

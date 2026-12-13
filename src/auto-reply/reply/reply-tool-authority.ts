@@ -57,6 +57,7 @@ import {
   type ReplyMessageJoinObservation,
 } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
 import { MessageInjectionPolicyMismatchError } from "./message-injection-authority.js";
@@ -551,6 +552,14 @@ export function prepareReplyToolAuthority(
   const result = {
     close,
     requesterPrincipalKey,
+    // Only genuine human channel ingress opts into strict native answers. The
+    // delivery route can point at a channel even for a Gateway client turn.
+    questionAnswerPrincipalKey:
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel) &&
+      snapshot.run.config?.messages?.queue?.allowCollaborativeSteering === false
+        ? (requesterPrincipalKey ?? null)
+        : undefined,
     personalToolOwner: {
       operatorAuthority: snapshot.operatorAuthority,
       requesterOrigin: captureRequesterOrigin({

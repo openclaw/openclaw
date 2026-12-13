@@ -440,6 +440,7 @@ Script payloads can call configured MCP server tools as `MCP.<server>.<tool>({ .
 The script may return an object with these optional fields:
 
 - `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text becomes a system event.
+- `result`: A recorded dashboard outcome with the same shape as `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It does not send a message on its own; `notify` controls delivery.
 - `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value assigns the notice to an eligible scheduled automation; a missing target is reported.
 - `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`. It is valid only for jobs with pacing enabled and uses the same pacing clamp as agent-turn proposals.
@@ -462,6 +463,13 @@ the old script's returned state, including when completion is recovered after a
 Gateway restart. The completed run still retains its history.
 
 ## Authoring recurring jobs
+
+Choose the payload first. If a machine can tell whether anything changed (an HTTP
+status, a file, a command's output, a count), gate the job with a condition trigger
+and spend a model turn only when it fires. If every step is mechanical, use a
+[script payload](#script-payloads). Use a plain `agentTurn` only for work that needs
+judgment on every run, such as a summary or triage. The `automations` tool states
+this rule first and shows a trigger as its worked example.
 
 A recurring job re-runs the same instructions on every fire, so anything the model
 works out from scratch costs the same time and tokens each run. Keep the model for

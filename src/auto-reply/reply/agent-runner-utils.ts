@@ -216,28 +216,26 @@ export function resolveRunThinkingForFallbackCandidate(
     run.thinkLevelOverride === "default"
       ? undefined
       : (run.thinkLevelOverride ?? normalizeThinkLevel(sessionThinkLevel));
-  if (pinnedLevel !== undefined) {
-    return {
-      level: resolveCandidateThinkingLevel({ ...candidate, level: pinnedLevel }),
-      requestedLevel: pinnedLevel,
-      thinkingExplicit: true,
-    };
-  }
-
   const { cfg = run.config, agentId, provider, modelId: model, catalog } = candidate;
-  const configured = resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
-  const row = findModelInCatalog(catalog ?? [], provider, model);
-  const { level } = resolveThinkingSelectionForModel({
-    provider,
-    model,
-    level: configured,
-    ...(row
-      ? { catalogResolver: () => row }
-      : { catalog: buildThinkingCatalog({ cfg, provider, model }) }),
-    preparedModelProfile,
-    agentRuntime: resolveCandidateAgentRuntime(candidate),
-  });
-  return { level, requestedLevel: undefined, thinkingExplicit: configured !== undefined };
+  const request =
+    pinnedLevel ?? resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
+  const row =
+    findModelInCatalog(catalog ?? [], provider, model) ??
+    findModelInCatalog(buildThinkingCatalog({ cfg, provider, model }), provider, model);
+  const agentRuntime = resolveCandidateAgentRuntime(candidate);
+  // Don't clamp a preference against a missing row. The embedded attempt has the provider's model.
+  const level =
+    !row && request !== undefined && agentRuntime === "openclaw"
+      ? request
+      : resolveThinkingSelectionForModel({
+          provider,
+          model,
+          level: request,
+          catalogResolver: () => row,
+          preparedModelProfile,
+          agentRuntime,
+        }).level;
+  return { level, requestedLevel: pinnedLevel, thinkingExplicit: request !== undefined };
 }
 
 export function resolveRunFastModeForFallbackCandidate(params: {

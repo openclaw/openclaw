@@ -1,4 +1,3 @@
-import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import {
   mergeAgentRunAttemptTerminal,
@@ -15,7 +14,6 @@ import {
   isOpenClawSystemUpdateMessage,
   resolvePendingRuntimeContextReplay,
 } from "../../internal-runtime-context.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
@@ -34,19 +32,15 @@ import {
   prepareEmbeddedAttemptPromptAssembly,
   prepareEmbeddedAttemptPromptContext,
 } from "./attempt-prompt-build.js";
-import {
-  handleEmbeddedAttemptMidTurnPrecheck,
-  prepareEmbeddedAttemptPromptPreflight,
-} from "./attempt-prompt-preflight.js";
+import { prepareEmbeddedAttemptPromptPreflight } from "./attempt-prompt-preflight.js";
 import {
   handleEmbeddedAttemptPromptError,
   submitEmbeddedAttemptPrompt,
 } from "./attempt-prompt-submit.js";
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "./attempt-transcript-helpers.js";
+import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
-import type { MidTurnPrecheckRequest } from "./midturn-precheck.js";
 import {
   resolveCurrentUserTurnContextKey,
   sessionMessagesContainIdempotencyKey,
@@ -54,15 +48,14 @@ import {
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
 import {
   createRequestBoundaryCompaction,
-  resolveRequestBoundaryCompaction,
+  requestBoundaryOwnsCompaction,
 } from "./request-boundary-compaction.js";
+import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 
 type PromptPreflightState = Parameters<typeof prepareEmbeddedAttemptPromptPreflight>[0]["state"];
 
-export type EmbeddedAttemptPromptState = Pick<
-  PromptPreflightState,
-  "contextBudgetStatus" | "preflightRecovery"
-> & {
+export type EmbeddedAttemptPromptState = Pick<PromptPreflightState, "contextBudgetStatus"> & {
+  requestBoundaryCompacted?: true;
   finalPromptText?: string;
   yieldAborted: boolean;
 };
@@ -95,20 +88,18 @@ export async function runEmbeddedAttemptPromptPhase(
       setCurrentUserTimestampOverride,
     },
     cacheTrace,
-    contextGuards,
     preparedUserTurnMessage,
     sessionManager,
     sessionPromptState,
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext, inHistorySystemUpdates },
-    transport: {
-      effectiveAgentTransport,
-      effectiveExtraParams,
-      streamStrategy,
-      compactionReplayEnabled,
+    transcriptPolicy: {
+      appendOnlyRuntimeContext,
+      inHistorySystemUpdates,
+      supportsTurnInstructionReferences,
     },
+    transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
   const {
@@ -128,30 +119,13 @@ export async function runEmbeddedAttemptPromptPhase(
   let systemPromptText = sessionRuntimeState.systemPromptText;
   const toolSearchCompacted = prepared.toolCatalog.toolSearch.compacted;
   let skipPromptSubmission = false;
-  let providerBoundaryPrecheck: MidTurnPrecheckRequest | undefined;
-  const requestBoundaryCompaction = resolveRequestBoundaryCompaction({
-    config: attempt.config,
-    model: attempt.model,
-    extraParams: effectiveExtraParams,
+  let requestBoundaryCompacted = false;
+  const requestBoundaryOwns = requestBoundaryOwnsCompaction({
     compactionEnabled,
-    compactionReplayEnabled,
     contextEngineOwnsCompaction: activeContextEngine?.info.ownsCompaction,
     operation: attempt.operation,
     trigger: attempt.trigger,
   });
-  // The request boundary is our own client compaction. When it does not own this route,
-  // a provider-owned threshold (Anthropic, OpenAI server compaction) defers client
-  // maintenance, never the hard window guard.
-  const providerCompactionAtRequestBoundary = requestBoundaryCompaction !== undefined;
-  const previousThresholdDeferral = activeSession[agentSessionDeferThresholdCompaction];
-  if (
-    providerCompactionAtRequestBoundary ||
-    (compactionReplayEnabled &&
-      (attempt.model.api === "anthropic-messages" ||
-        resolveOpenAIResponsesServerCompactionPlan(attempt.model, effectiveExtraParams).enabled))
-  ) {
-    activeSession[agentSessionDeferThresholdCompaction] = true;
-  }
 
   const setFailure = (error: unknown, source: AgentRunAttemptFailureSource | null) => {
     input.state.terminal = setAgentRunAttemptTerminalFailure(
@@ -162,25 +136,7 @@ export async function runEmbeddedAttemptPromptPhase(
   const publishDispatchState = (state: PromptPreflightState) => {
     skipPromptSubmission = state.skipPromptSubmission;
     promptState.contextBudgetStatus = state.contextBudgetStatus;
-    promptState.preflightRecovery = state.preflightRecovery;
     setFailure(state.promptError, state.promptErrorSource);
-  };
-  const handleMidTurnPrecheckRequest = async (request: MidTurnPrecheckRequest) => {
-    const outcome = await handleEmbeddedAttemptMidTurnPrecheck({
-      attempt,
-      request,
-      sessionAgentId,
-      sessionManager,
-      toolResultPromptProjectionState,
-      prePromptMessageCount: sessionRuntimeState.prePromptMessageCount,
-      replaceSessionMessages: (messages) => {
-        activeSession.agent.state.messages = messages;
-      },
-    });
-    promptState.preflightRecovery = outcome.preflightRecovery;
-    if (outcome.promptError) {
-      setFailure(outcome.promptError, "precheck");
-    }
   };
 
   const promptStartedAt = Date.now();
@@ -230,6 +186,7 @@ export async function runEmbeddedAttemptPromptPhase(
     transcriptLeafId = promptAssembly.transcriptLeafId;
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt,
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
@@ -354,7 +311,6 @@ export async function runEmbeddedAttemptPromptPhase(
     const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
     let state: PromptPreflightState = {
       contextBudgetStatus: promptState.contextBudgetStatus,
-      preflightRecovery: promptState.preflightRecovery,
       promptError: terminal.promptError,
       promptErrorSource: terminal.promptErrorSource,
       skipPromptSubmission: observeEmbeddedAttemptPrompt({
@@ -456,8 +412,6 @@ export async function runEmbeddedAttemptPromptPhase(
 
     state = await prepareEmbeddedAttemptPromptPreflight({
       appendOnlyRuntimeContext,
-      compactionReplayEnabled,
-      providerCompactionAtRequestBoundary,
       contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
       includeBoundaryTimestamp,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
@@ -468,7 +422,6 @@ export async function runEmbeddedAttemptPromptPhase(
       contextTokenBudget: promptContext.contextTokenBudget,
       hookMessagesForCurrentPrompt: promptContext.hookMessagesForCurrentPrompt,
       promptForPrecheck: promptContext.llmBoundaryPromptForPrecheck,
-      pendingInputTokens: compactionRequestBudget?.pendingTokens,
       fixedTokenPressure,
       reserveTokens,
       sessionMessageCount: activeSession.messages.length,
@@ -491,13 +444,10 @@ export async function runEmbeddedAttemptPromptPhase(
         registration: preparedStreamRuntime.stream.registration,
         activeSession,
         contextTokenBudget: promptContext.contextTokenBudget,
-        compactionRequestBudget,
-        ...(requestBoundaryCompaction
+        ...(requestBoundaryOwns
           ? {
               compactBeforeRequest: createRequestBoundaryCompaction({
-                variant: requestBoundaryCompaction,
                 session: activeSession,
-                config: attempt.config,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
@@ -545,8 +495,8 @@ export async function runEmbeddedAttemptPromptPhase(
                   promptAssembly.assertHostActive?.();
                 },
                 withTranscriptWrite,
-                onPrecheck: (request) => {
-                  providerBoundaryPrecheck = request;
+                onCompacted: () => {
+                  requestBoundaryCompacted = true;
                 },
               }),
             }
@@ -618,7 +568,6 @@ export async function runEmbeddedAttemptPromptPhase(
       activeSession,
       attempt,
       error,
-      handleMidTurnPrecheckRequest,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
@@ -643,21 +592,17 @@ export async function runEmbeddedAttemptPromptPhase(
       setFailure(promptErrorOutcome.promptFailure.error, promptErrorOutcome.promptFailure.source);
     }
   } finally {
-    activeSession[agentSessionDeferThresholdCompaction] = previousThresholdDeferral;
     stopAcceptingSteerMessages();
   }
 
-  const pendingMidTurnPrecheckRequest =
-    providerBoundaryPrecheck ?? contextGuards.takePendingMidTurnPrecheckRequest();
-  if (pendingMidTurnPrecheckRequest) {
-    await withTranscriptWrite(async () => {
-      await removeTrailingMidTurnPrecheckAssistantError({ activeSession, sessionManager });
-      const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
-      if (!promptState.preflightRecovery && terminal.promptErrorSource !== "precheck") {
-        setFailure(null, null);
-        await handleMidTurnPrecheckRequest(pendingMidTurnPrecheckRequest);
-      }
-    });
+  // The boundary committed a compaction and stopped the loop; recovery continues the
+  // turn from the compacted transcript.
+  if (requestBoundaryCompacted) {
+    await withTranscriptWrite(() =>
+      removeTrailingRequestBoundaryCompactedMessage({ activeSession, sessionManager }),
+    );
+    promptState.requestBoundaryCompacted = true;
+    setFailure(new RequestBoundaryCompactedSignal(), "precheck");
   }
 
   return { promptStartedAt, transcriptLeafId };

@@ -235,31 +235,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
   };
 
-  const registerCompactionProvider = (
-    record: PluginRecord,
-    provider: Parameters<OpenClawPluginApi["registerCompactionProvider"]>[0],
-  ) => {
-    const id = normalizeOptionalString(provider?.id);
-    if (!id) {
-      reportRegistrationError(record, "compaction provider registration missing id");
-      return;
-    }
-    if (typeof provider?.summarize !== "function") {
-      reportRegistrationError(record, `compaction provider "${id}" registration missing summarize`);
-      return;
-    }
-    const existing = registry.compactionProviders.find((entry) => entry.provider.id.trim() === id);
-    if (existing) {
-      const ownerDetail = existing.ownerPluginId ? ` (owner: ${existing.ownerPluginId})` : "";
-      reportRegistrationError(
-        record,
-        `compaction provider already registered: ${id}${ownerDetail}`,
-      );
-      return;
-    }
-    registry.compactionProviders.push({ provider, ownerPluginId: record.id });
-  };
-
   const { createRegistration, registryParams, pluginsWithChannelRegistrationConflict } = state;
   const declaredToolNames = new WeakMap<PluginRecord, ReadonlySet<string>>();
 
@@ -637,7 +612,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     registerDecisionProvider,
     registerInteractiveHandler,
     registerContextEngine,
-    registerCompactionProvider,
     registerAgentToolResultMiddleware,
     registerTool,
     registerHook,

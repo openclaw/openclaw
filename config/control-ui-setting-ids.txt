@@ -148,6 +148,9 @@ local.sessionDeleteConfirm
 local.sessionKey
 local.sidebarLiveActivity
 local.tabIcon
+local.talkChimeEnd
+local.talkChimeReply
+local.talkChimeStart
 local.terminalFontFamily
 local.textScale
 local.theme

@@ -1043,6 +1043,43 @@ describe("capability cli", () => {
     },
   );
 
+  it("resolves the configured vision header before describing the image", async () => {
+    const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
+    mocks.loadConfig.mockReturnValue({
+      tools: { media: { image: { request: { headers: { Authorization: ref } } } } },
+    });
+    const { resolveCommandConfigWithSecrets } = await vi.importActual<
+      typeof import("./command-config-resolution.js")
+    >("./command-config-resolution.js");
+    const resolver = await import("./command-config-resolution.js");
+    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
+      resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
+    );
+    const { redactCaptureText } = await import("../proxy-capture/header-redaction.js");
+    const { captureSecretRedactionRegistrySnapshot, installSecretRedactionRegistrySnapshot } =
+      await import("../logging/secret-redaction-registry.js");
+    const previous = captureSecretRedactionRegistrySnapshot();
+    vi.stubEnv("TEST_VISION_HEADER", "Bearer fixture-vision-header");
+    try {
+      await runCapability(
+        "image",
+        "describe",
+        "--file",
+        "photo.jpg",
+        "--model",
+        "ollama/vision",
+        "--json",
+      );
+      expect(
+        firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
+      ).toBe("Bearer fixture-vision-header");
+      expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+    } finally {
+      installSecretRedactionRegistrySnapshot(previous);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("prepares input once before retrying explicit image models", async () => {
     primeImageFallback();
     mocks.describePreparedImageWithModel

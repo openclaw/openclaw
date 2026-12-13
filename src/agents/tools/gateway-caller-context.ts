@@ -69,8 +69,8 @@ type GatewayToolCallerIdentity = {
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  /** Exact transcript input for the caller's current turn, when already committed. */
-  userTurnEntryId?: string;
+  /** Native callers have a committed ID; the built-in runner commits after tool preparation. */
+  userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
@@ -178,6 +178,7 @@ type AdmittedGatewayToolCallerParams = {
   /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
   sessionEventModel?: ModelRef;
   sessionKey?: string;
+  userTurnEntryId?: GatewayToolCallerIdentity["userTurnEntryId"];
   runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
@@ -213,6 +214,7 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    userTurnEntryId: params.userTurnEntryId,
     runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
@@ -249,11 +251,16 @@ export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | unde
 
 export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
   const caller = getGatewayToolCallerIdentity();
-  if (caller?.sessionKey !== sessionKey || !caller.userTurnEntryId) {
+  if (caller?.sessionKey !== sessionKey) {
+    return undefined;
+  }
+  const entry = caller.userTurnEntryId;
+  const userEntryId = typeof entry === "function" ? entry() : entry;
+  if (!userEntryId) {
     return undefined;
   }
   return {
-    userEntryId: caller.userTurnEntryId,
+    userEntryId,
     run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
   };
 }

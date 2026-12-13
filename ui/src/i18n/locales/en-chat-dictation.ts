@@ -6,6 +6,8 @@ const enChatDictation = {
   chat: {
     dictation: {
       busy: "Dictation is busy finishing earlier recordings. Try again in a moment.",
+      notSetUp: "Dictation isn’t set up yet.",
+      setUp: "Set up dictation",
     },
   },
 } satisfies TranslationMap;

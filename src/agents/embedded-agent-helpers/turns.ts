@@ -312,7 +312,7 @@ function validateAnthropicTurnsWithAdapter<T, B>(
 }
 
 /** Shared decision owner for payload arrays and payload-free replay facts. */
-export function validateReplayTurnsWithAdapter<T, B>(
+function validateReplayTurnsWithAdapter<T, B>(
   messages: T[],
   policy: Pick<
     TranscriptPolicy,

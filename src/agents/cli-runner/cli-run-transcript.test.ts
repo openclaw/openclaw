@@ -152,11 +152,18 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
   );
   expect(priced.costUsd).toEqual(turnTotal ? expect.closeTo(turnCost, 12) : undefined);
   // Known rates cannot make an unmeasured turn free; a measured zero turn still prices at $0.
-  const turn = async (usage?: { input: number }) =>
-    (await buildCliAssistantTranscriptUsage({ runParams: pricedRunParams, modelId, usage }))
-      .costUsd;
-  expect(turnTotal ? await turn() : undefined).toBeUndefined();
-  expect(turnTotal ? await turn({ input: 0 }) : 0).toBe(0);
+  if (turnTotal) {
+    for (const reported of [undefined, { input: 0 }]) {
+      const empty = await buildCliAssistantTranscriptUsage({
+        runParams: pricedRunParams,
+        modelId,
+        usage: reported,
+      });
+      expect(empty.costUsd).toBe(reported ? 0 : undefined);
+      await persist({ runParams: pricedRunParams, modelId, text: "", usage: empty.usage });
+    }
+    expect(await transcriptMessages(target)).toHaveLength(1);
+  }
 });
 
 it.each([

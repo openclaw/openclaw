@@ -1,4 +1,5 @@
 import type {
+  ClosedPermanentPortal,
   EnvironmentSummary,
   PortalCloseResult,
   PortalListResult,
@@ -8,11 +9,17 @@ import type {
 import { onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { isLocalPortalHostname } from "../../lib/gateway-locality.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  findPortal,
+  portalPinKey,
+  portalSidebarEntry,
+} from "../../lib/portals/portal-directory.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { probePortalReachable, type PortalReachability } from "./portal-reachability.ts";
@@ -22,6 +29,10 @@ export type PortalsPresentation = {
   presented: boolean;
   requestedPortalId: string | null;
   requestedEnvironmentId: string | null;
+  /** Portals page route selection (`?portal=`); the side panel uses `requestedPortalId`. */
+  routePortalId: string | null;
+  /** Portals page route asks to fill the content area with `routePortalId` (`&view=expanded`). */
+  expanded: boolean;
 };
 type PortalProbeState = {
   key: string;
@@ -48,12 +59,19 @@ export function createPortals(
       presented: current.presented,
       requestedPortalId: current.requestedPortalId,
       requestedEnvironmentId: current.requestedEnvironmentId,
+      routePortalId: current.routePortalId,
+      expanded: current.expanded,
     };
   };
   let previousPresentation = snapshotPresentation();
   // Selection and pending facts are synchronous admission state; Solid only projects them.
   const state: {
     portals: PortalSummary[];
+    /** Config-declared portals an operator closed; each offers Reopen. */
+    closedPermanent: ClosedPermanentPortal[];
+    /** The closed permanent portal being reopened, by config name. */
+    reopeningName: string | null;
+    reopenFailure: string | null;
     selectedPortalId: string | null;
     loading: boolean;
     loaded: boolean;
@@ -72,8 +90,14 @@ export function createPortals(
     portalListSupported: boolean;
     canReadPortalState: boolean;
     canClosePortal: boolean;
+    canOpenPortal: boolean;
+    /** The rail's pins; a portal pin is one of these entries. */
+    sidebarEntries: readonly string[];
   } = {
     portals: [],
+    closedPermanent: [],
+    reopeningName: null,
+    reopenFailure: null,
     selectedPortalId: null,
     loading: false,
     loaded: false,
@@ -87,6 +111,7 @@ export function createPortals(
     pendingEnvironment: null,
     environmentRead: { result: Promise.resolve() },
     environmentFailure: null,
+    sidebarEntries: context.navigation.snapshot.sidebarEntries,
     get connected() {
       return context.gateway.snapshot.phase === "connected";
     },
@@ -106,6 +131,9 @@ export function createPortals(
     },
     get canClosePortal() {
       return canCallGatewayMethod(context.gateway.snapshot, "portal.close", "operator.write");
+    },
+    get canOpenPortal() {
+      return canCallGatewayMethod(context.gateway.snapshot, "portal.open", "operator.write");
     },
   };
   let presentationRequest: { requestId: string; portalId?: string } | null = null;
@@ -141,6 +169,10 @@ export function createPortals(
     }
     notify();
   });
+  const stopNavigation = context.navigation.subscribe((snapshot) => {
+    state.sidebarEntries = snapshot.sidebarEntries;
+    notify();
+  });
   const stopEvents = context.gateway.subscribeEvents((event) => {
     if (state.connected && event.event === "portal.changed") {
       void loadPresentation();
@@ -150,6 +182,7 @@ export function createPortals(
     active = false;
     stopGateway();
     stopEvents();
+    stopNavigation();
     lifecycle.dispose();
     resetGatewayState();
   });
@@ -203,7 +236,10 @@ export function createPortals(
             outcome = { status: "blocked", reason: "remote-ingress-required" };
             break;
           case "new-tab-required":
-            outcome = { status: "new-tab-required", reason: "new-tab-required" };
+            outcome = {
+              status: "new-tab-required",
+              reason: "new-tab-required",
+            };
             break;
           case "unreachable":
             outcome = { status: "blocked", reason: "network-unreachable" };
@@ -276,7 +312,10 @@ export function createPortals(
       pollEnvironment(environment.status === "starting");
     } catch (error) {
       if (isCurrent()) {
-        state.environmentFailure = { environmentId, message: formatUiError(error) };
+        state.environmentFailure = {
+          environmentId,
+          message: formatUiError(error),
+        };
         pollEnvironment(false);
       }
     } finally {
@@ -301,6 +340,8 @@ export function createPortals(
     resetPendingEnvironment();
     state.previewEpoch += 1;
     state.portals = [];
+    state.closedPermanent = [];
+    state.reopenFailure = null;
     state.selectedPortalId = null;
     state.loaded = false;
     state.listReady = false;
@@ -321,20 +362,28 @@ export function createPortals(
     pollEnvironment(false);
     state.loading = false;
     state.closingPortalIds.clear();
+    state.reopeningName = null;
     if (state.portalProbeState?.status === "probing") {
       state.portalProbeState = null;
     }
   }
 
-  function applyPortalSet(portals: readonly PortalSummary[]) {
+  function applyPortalSet(
+    portals: readonly PortalSummary[],
+    closedPermanent: readonly ClosedPermanentPortal[] = state.closedPermanent,
+  ) {
     state.portals = [...portals];
+    state.closedPermanent = [...closedPermanent];
     const previousPortalId = state.selectedPortalId;
+    const routePortalId = presentation().routePortalId;
+    // A deep link selects exactly one app, including when that app is closed or gone.
     const selectedPortalId = state.pendingEnvironmentId
       ? null
       : (presentation().requestedPortalId ??
-        (portals.some((portal) => portal.id === previousPortalId)
-          ? state.selectedPortalId
-          : (portals[0]?.id ?? null)));
+        (routePortalId
+          ? findPortal(portals, routePortalId)?.id
+          : (portals.find((portal) => portal.id === previousPortalId)?.id ?? portals[0]?.id)) ??
+        null);
     state.selectedPortalId = selectedPortalId;
     state.loaded = true;
     state.error = null;
@@ -370,7 +419,11 @@ export function createPortals(
       isLocalPortalHostname(portalAddress.hostname) &&
       !isLocalPortalHostname(new URL(context.gateway.connection.gatewayUrl).hostname)
     ) {
-      state.portalProbeState = { key, status: "ingress-required", result: Promise.resolve() };
+      state.portalProbeState = {
+        key,
+        status: "ingress-required",
+        result: Promise.resolve(),
+      };
       notify();
       return;
     }
@@ -381,13 +434,21 @@ export function createPortals(
       (controlUiAddress.protocol !== portalAddress.protocol ||
         controlUiAddress.hostname !== portalAddress.hostname)
     ) {
-      state.portalProbeState = { key, status: "new-tab-required", result: Promise.resolve() };
+      state.portalProbeState = {
+        key,
+        status: "new-tab-required",
+        result: Promise.resolve(),
+      };
       notify();
       return;
     }
     const cached = force ? undefined : portalProbeCache.get(key);
     if (cached !== undefined) {
-      state.portalProbeState = { key, status: cached, result: Promise.resolve() };
+      state.portalProbeState = {
+        key,
+        status: cached,
+        result: Promise.resolve(),
+      };
       notify();
       return;
     }
@@ -430,7 +491,9 @@ export function createPortals(
     }
     // A successful close needs a list sampled after it, even if an older list is in flight.
     const completion = Promise.withResolvers<void>();
-    const read = { result: Promise.race([completion.promise, listLifetime.promise]) };
+    const read = {
+      result: Promise.race([completion.promise, listLifetime.promise]),
+    };
     state.listRead = read;
     const isCurrent = () => lifecycle.isCurrent(scope) && state.listRead === read;
     state.loading = true;
@@ -440,11 +503,13 @@ export function createPortals(
       const result = await scope.client.request<PortalListResult>("portal.list", {});
       if (isCurrent()) {
         state.listReady = true;
-        applyPortalSet(result.portals);
+        applyPortalSet(result.portals, result.closedPermanent ?? []);
       }
     } catch (error) {
       if (isCurrent() && state.portalListSupported) {
-        state.error = t("portalsPage.loadFailed", { error: formatUiError(error) });
+        state.error = t("portalsPage.loadFailed", {
+          error: formatUiError(error),
+        });
         state.loaded = true;
       }
     } finally {
@@ -499,6 +564,9 @@ export function createPortals(
           state.portalProbeState = null;
           applyPortalSet(state.portals);
           void loadPresentation();
+        } else if (previous.routePortalId !== current.routePortalId && state.loaded) {
+          // Route selection reuses the held list; an unchanged selection keeps its live frame.
+          applyPortalSet(state.portals);
         } else if (current.presented && !previous.presented) {
           void loadPresentation();
         } else if (!current.presented) {
@@ -515,6 +583,7 @@ export function createPortals(
       state.selectedPortalId = portal.id;
       ensurePortalProbe(portal, true);
     },
+    /** Asks first, like other destructive actions; a reconnect while asking drops the request. */
     async closePortal(portal: PortalSummary) {
       if (!state.canClosePortal || state.closingPortalIds.has(portal.id)) {
         return;
@@ -523,12 +592,31 @@ export function createPortals(
       if (!scope) {
         return;
       }
+      const confirmed = await showConfirmDialog({
+        title: t("portalsPage.closePromptTitle", { title: portal.title }),
+        message: t(
+          portal.permanent ? "portalsPage.closePermanentPromptBody" : "portalsPage.closePromptBody",
+        ),
+        confirmLabel: t("portalsPage.closeConfirm"),
+        danger: true,
+        canConfirm: () => state.canClosePortal,
+      });
+      if (
+        !confirmed ||
+        !lifecycle.isCurrent(scope) ||
+        !state.canClosePortal ||
+        state.closingPortalIds.has(portal.id)
+      ) {
+        return;
+      }
       state.closingPortalIds.add(portal.id);
       state.error = null;
       state.closeFailures.delete(portal.id);
       notify();
       try {
-        await scope.client.request<PortalCloseResult>("portal.close", { id: portal.id });
+        await scope.client.request<PortalCloseResult>("portal.close", {
+          id: portal.id,
+        });
         if (lifecycle.isCurrent(scope)) {
           await loadPortals(true);
         }
@@ -545,6 +633,43 @@ export function createPortals(
         }
         notify();
       }
+    },
+    /** Reopens a closed permanent portal on its declared port; no Gateway restart needed. */
+    async reopenPortal(entry: ClosedPermanentPortal) {
+      const scope = lifecycle.capture();
+      if (!scope || !state.canOpenPortal || state.reopeningName) {
+        return;
+      }
+      state.reopeningName = entry.name;
+      state.reopenFailure = null;
+      notify();
+      try {
+        await scope.client.request("portal.open", { port: entry.port });
+        if (lifecycle.isCurrent(scope)) {
+          await loadPortals(true);
+        }
+      } catch (error) {
+        if (lifecycle.isCurrent(scope)) {
+          state.reopenFailure = t("portalsPage.reopenFailed", {
+            error: formatUiError(error),
+          });
+        }
+      } finally {
+        if (lifecycle.isCurrent(scope)) {
+          state.reopeningName = null;
+        }
+        notify();
+      }
+    },
+    /** Pins and unpins through the same rail preference as every other page. */
+    togglePin(portal: PortalSummary) {
+      const entry = portalSidebarEntry(portalPinKey(portal));
+      const entries = context.navigation.snapshot.sidebarEntries;
+      context.navigation.update({
+        sidebarEntries: entries.includes(entry)
+          ? entries.filter((value) => value !== entry)
+          : [...entries, entry],
+      });
     },
     loadPresentation,
     loadPendingEnvironment,

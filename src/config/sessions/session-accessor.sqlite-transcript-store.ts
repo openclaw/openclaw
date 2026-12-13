@@ -10,6 +10,7 @@ import {
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { applyTranscriptEventUsageInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   sqliteSessionIdWriteScope,
@@ -318,6 +319,14 @@ export function appendTranscriptEventInTransaction(
         touchWindow(deferWindowTouch);
         return false;
       }
+      applyTranscriptEventUsageInTransaction(
+        database.db,
+        scope,
+        seq,
+        persistedEvent,
+        (cursor.usage ??= {}),
+        () => readTranscriptGenerationInTransaction(database, scope.sessionId),
+      );
       if (projectionNeedsRebuild) {
         withoutSqliteDatabaseWriteScope(database.db, () => options.onProjectionReconcileNeeded?.());
       }

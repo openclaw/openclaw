@@ -146,7 +146,7 @@ export async function resolveRootSubagentRequester(
 
 /** Snapshot live delegated inputs; restart selection resolves their ancestry. */
 export function* listLiveSubagentSessions(): Generator<
-  SubagentRootRequester & { sessionId?: string }
+  SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
   for (const runId of listLiveAgentRunIds()) {
     const entry = subagentRuns.get(runId);
@@ -155,6 +155,7 @@ export function* listLiveSubagentSessions(): Generator<
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,
+        operatorSource: entry.requesterOperatorSource,
       };
     }
   }
@@ -192,8 +193,11 @@ function resolveYieldWaitingChild(
         ? owesRequesterCompletion(child)
           ? resolveSubagentYieldWaitSource(child, visited)
           : undefined
-        : owesRequesterCompletion(child) &&
-            (isSubagentRunLive(child) || child.execution.status === "terminal")
+        : // A row kept running across a graceful restart settles itself and wakes this requester.
+          owesRequesterCompletion(child) &&
+            (isSubagentRunLive(child) ||
+              child.execution.status === "running" ||
+              child.execution.status === "terminal")
           ? "waiting"
           : "resume";
     // Stopped descendants need root reconciliation, even beside a surviving wait.

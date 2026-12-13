@@ -612,6 +612,11 @@ cannot use Browser Relay Authentication v2. It
 works only while `browser.extensionRelay.allowLegacyAuth=true` and prints the
 legacy credential on request.
 
+Replacing or removing the host's relay key retires connections authenticated
+with that key. Re-pair the extension and reconnect CDP clients with the current
+key before sending more commands. For a suspected compromise, follow
+[Operator incident response](/gateway/security/operator-incident-response).
+
 ## Permissions
 
 The extension requests only:

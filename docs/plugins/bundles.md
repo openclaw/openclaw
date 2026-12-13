@@ -103,10 +103,10 @@ Reading these recommendations never executes bundle content.
 - Bundle skill roots load as normal OpenClaw skill roots.
 - Claude `commands/`, `agents/`, and `output-styles/` roots are treated as
   additional skill roots.
-- Cursor `.cursor/commands/` roots are treated as additional skill roots.
+- Cursor `commands/` and `.cursor/commands/` are also skill roots.
 
 Markdown files in a bundle's command directory appear as slash commands. For
-example, an enabled Cursor bundle's `.cursor/commands/triage.md` adds `/triage`
+example, an enabled Cursor bundle's `commands/triage.md` adds `/triage`
 to chat. No separate `SKILL.md` is required.
 
 #### Hook packs
@@ -410,9 +410,9 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
   <Accordion title="Cursor bundles">
     Markers: `.cursor-plugin/plugin.json`
 
-    Optional content: `skills/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/rules/`, `.cursor/hooks.json`, `.mcp.json`
+    Optional content: `skills/`, `commands/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/rules/`, `.cursor/hooks.json`, `.mcp.json`
 
-    - `.cursor/commands/` is treated as skill content
+    - Markdown files in `commands/` and `.cursor/commands/` appear as slash commands
     - `.cursor/rules/`, `.cursor/agents/`, and `.cursor/hooks.json` are detect-only
 
   </Accordion>

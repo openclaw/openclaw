@@ -394,10 +394,15 @@ async function startProof() {
   return { accounts, model, tempHome, workspaceDir, shared };
 }
 
-it.each(["backend", "browser"] as const)(
-  "signs each verified person in separately through %s chat",
+it.each([
+  ["private", "backend"],
+  ["private", "browser"],
+  ["shared", "backend"],
+  ["shared", "browser"],
+] as const)(
+  "uses each verified person's account in %s %s chat",
   { timeout: 120_000 },
-  async (surface) => {
+  async (scenario, surface) => {
     const { accounts, model, tempHome, workspaceDir, shared } = await startProof();
     let phase = "starting Gateway";
     onTestFailed(() => {
@@ -431,7 +436,7 @@ it.each(["backend", "browser"] as const)(
           definitions: {
             member: {
               agents: "*",
-              sessions: { others: "none" },
+              sessions: { others: scenario === "shared" ? "write" : "none" },
               scopes: ["operator.read", "operator.write"],
             },
             watcher: {
@@ -508,6 +513,35 @@ it.each(["backend", "browser"] as const)(
       (await client.request<{ key: string }>("sessions.create", { agentId: "main" })).key;
     const aliceSession = await session(alice);
     const bobSession = await session(bob);
+
+    if (scenario === "shared") {
+      phase = "calling personal accounts across chats";
+      const question = "Which account am I using?";
+      for (const [client, key, account] of [
+        [alice, aliceSession, "alice-account"],
+        [bob, bobSession, "bob-account"],
+      ] as const) {
+        const link = await signInLink(client, key, await ask(client, key, question));
+        await accounts.consent(link, account, gatewayOrigin);
+      }
+      const privateChat = await session(bob);
+      const sharedChat = await session(alice);
+      for (const [client, key, account] of [
+        [bob, privateChat, "bob-account"],
+        [alice, sharedChat, "alice-account"],
+        [bob, sharedChat, "bob-account"],
+        [bob, privateChat, "bob-account"],
+      ] as const) {
+        expect(await ask(client, key, question)).toContain(`signed in as ${account}`);
+      }
+      expect(accounts.toolCallAccounts).toEqual([
+        "bob-account",
+        "alice-account",
+        "bob-account",
+        "bob-account",
+      ]);
+      return;
+    }
 
     phase = "asking before sign-in";
     const aliceLink = await signInLink(

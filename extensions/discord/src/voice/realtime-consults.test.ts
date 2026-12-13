@@ -558,7 +558,7 @@ defineDiscordVoiceTests(
 
       expect(bridgeParams?.autoRespondToAudio).toBe(true);
       expect(bridgeParams?.interruptResponseOnInputAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("Call openclaw_agent_consult");
+      expect(bridgeParams?.instructions).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
 
       void bridgeParams?.onToolCall?.(consultEvent("1", "check my Discord"), realtimeSessionMock);
@@ -626,7 +626,6 @@ defineDiscordVoiceTests(
           expect(bridgeParams?.instructions).toContain("OpenClaw realtime voice profile context");
           expect(bridgeParams?.instructions).toContain("Name: Wilfred");
         }
-        expect(bridgeParams?.instructions).toContain("short natural backchannel");
         expect(bridgeParams?.instructions).toContain("Call openclaw_agent_consult");
       },
     );

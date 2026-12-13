@@ -237,7 +237,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           workspaceDir: turn.followupRun.run.workspaceDir,
         });
         params.state.maintenanceAuthProfile = undefined;
-        params.state.compactionRequestBudget = undefined;
         invalidateTurnCompactionContext(params.state.compaction);
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
@@ -446,7 +445,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               },
             });
             params.state.maintenanceAuthProfile = candidate.maintenanceAuthProfile;
-            params.state.compactionRequestBudget = candidate.compactionRequestBudget;
             result = candidate.result;
           }
           const thinking = result.meta.requestShaping?.thinking ?? candidateThinkLevel;

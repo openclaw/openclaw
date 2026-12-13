@@ -259,7 +259,6 @@ export function buildProviderStreamFamilyHooks(
             createOpenAIReasoningCompatibilityWrapper(
               createOpenAIThinkingLevelWrapper(nextStreamFn, ctx.thinkingLevel),
             ),
-            ctx.extraParams,
           );
         },
       };

@@ -4,6 +4,7 @@ export {
   loadCostUsageSummaryFromCache,
   loadSessionCostSummariesFromCache,
   loadSessionUsageOverviewFromCache,
+  loadUsageLatencyFromCache,
   loadUsageOverviewSqlFromCache,
 } from "./session-cost-usage-cache-runtime.js";
 export {

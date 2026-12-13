@@ -724,22 +724,16 @@ export class GatewayClient {
               Array.isArray(rawLocation) ? (rawLocation[0] ?? "") : rawLocation,
             )
           : undefined;
-        const message = `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"})${body ? `: ${body}` : ""}`;
         upgradeError = new GatewayClientRequestError({
           code: "UNAVAILABLE",
-          message,
+          message: `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"}). Check the gateway or proxy logs.`,
           retryable: true,
           details: {
             reason: "websocket-upgrade-rejected",
             ...(statusCode === undefined ? {} : { httpStatus: statusCode }),
             ...(location ? { location } : {}),
             ...(typeof gatewayError?.type === "string"
-              ? {
-                  gatewayErrorType: gatewayError.type,
-                  ...(typeof gatewayError.message === "string"
-                    ? { gatewayErrorMessage: gatewayError.message }
-                    : {}),
-                }
+              ? { gatewayErrorType: gatewayError.type }
               : {}),
           },
         });

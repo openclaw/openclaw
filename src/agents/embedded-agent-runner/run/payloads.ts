@@ -114,6 +114,7 @@ function renderNativeAssistantReply(
  */
 export function buildEmbeddedRunPayloads(params: {
   assistantTexts: string[];
+  cleanYield?: boolean;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   answerSegments?: EmbeddedAgentSubscribeState["answerSegments"];
   keptAnswer?: EmbeddedAgentSubscribeState["keptAnswer"];
@@ -428,9 +429,16 @@ export function buildEmbeddedRunPayloads(params: {
         ) {
           continue;
         }
+        const waitingCommentary =
+          params.cleanYield &&
+          !assistantForPayload &&
+          !mediaUrls?.length &&
+          !mediaFailures?.length &&
+          !delivery.audioAsVoice;
         const replyPayload = withAssistantReplySource(
           {
             text: cleanedText,
+            ...(waitingCommentary ? { isCommentary: true } : {}),
             ...(mediaUrls?.[0] ? { mediaUrl: mediaUrls[0] } : {}),
             ...(mediaUrls?.length ? { mediaUrls } : {}),
             ...(delivery.audioAsVoice ? { audioAsVoice: true } : {}),

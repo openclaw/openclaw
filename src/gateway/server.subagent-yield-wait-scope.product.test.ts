@@ -375,9 +375,17 @@ it.each([
     const parked = createDeferred();
     const closed = createDeferred();
     let child: SpawnReceipt | undefined;
-    const observeChild = () => {
+    const isParkedForMessage = () => {
       const row = child && getSubagentRunByRunId(child.runId);
-      if (row?.pauseReason === "sessions_yield") {
+      return (
+        row?.pauseReason === "sessions_yield" &&
+        row.waitForMessage === true &&
+        row.execution.status === "terminal" &&
+        row.execution.outcome === undefined
+      );
+    };
+    const observeChild = () => {
+      if (isParkedForMessage()) {
         parked.resolve();
       }
     };
@@ -457,15 +465,11 @@ it.each([
         status: "ok",
       });
       await within(parked.promise, 5_000, () => "child never published its accepted message wait");
-      expect(getSubagentRunByRunId(child.runId)).toMatchObject({
-        pauseReason: "sessions_yield",
-        execution: { status: "terminal" },
-      });
-      expect(getSubagentRunByRunId(child.runId)?.execution.outcome).toBeUndefined();
 
       if (order === "before") {
         await testing.sweepOnceForTests();
       } else {
+        expect(isParkedForMessage()).toBe(true);
         await finishRequester();
       }
       if (claimed) {

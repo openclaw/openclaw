@@ -172,6 +172,7 @@ export async function resolveSessionReadToolContext(
     creatorReads = {
       visibility: resolveSessionToolsVisibility(context.cfg),
       privateAudience: isPrivateSessionAudience(current?.session ?? {}),
+      config: context.cfg,
     };
   }
   // Creator rows are outside the spawn tree; discovery must not pre-drop them.
