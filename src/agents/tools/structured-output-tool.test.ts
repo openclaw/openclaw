@@ -111,6 +111,15 @@ describe("structured_output", () => {
     expect(retry.details).toMatchObject({ schemaError: "<root>: must be object" });
   });
 
+  it("keeps a string constraint error when a JSON scalar decodes to another type", async () => {
+    const { submit } = makeTool({ schema: { type: "string", minLength: 4 } });
+    const expected = "<root>: must not have fewer than 4 characters";
+    await expect(submit("12")).rejects.toThrow(expected);
+    const retry = await submit("12");
+    expectRejected(retry);
+    expect(retry.details).toMatchObject({ schemaError: expected });
+  });
+
   it.each([{ result: ["one", "two"] }, { result: '["one","two"]' }])(
     "accepts arrays (%j)",
     async ({ result }) => {

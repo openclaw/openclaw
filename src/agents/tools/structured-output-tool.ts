@@ -45,9 +45,14 @@ export function createStructuredOutputTool(params: {
   return {
     label: "Structured Output",
     name: "structured_output",
+    // Per-run collector contract: must be callable without discovery, and its
+    // schema-dump description would only pollute the search index.
     catalogMode: "direct-only",
     displaySummary: "Record the collector result.",
     description: `Call exactly once as {"result": ...}, where result matches this JSON Schema: ${requestedSchema}`,
+    // Runtime argument validation must reach execute so invalid attempts consume
+    // the durable one-retry budget. Providers still require every tool property to
+    // declare a JSON type before they will send the request.
     parameters: Type.Object(
       {
         result: Type.Unsafe({
@@ -63,6 +68,9 @@ export function createStructuredOutputTool(params: {
           throw new ToolInputError("structured_output already recorded for this run");
         }
         if (prior && prior.invalidAttempts >= 2) {
+          // The one-retry budget is spent, so this payload is not validated; the
+          // reply must say so instead of presenting the earlier attempt's error
+          // as a verdict on it.
           return jsonResult({
             status: "rejected",
             success: false,
@@ -78,13 +86,26 @@ export function createStructuredOutputTool(params: {
             value: (args as { result: unknown }).result,
           };
           validation = validateJsonSchemaValue(input);
+          // Preserve valid string results; decode only a rejected nested JSON string.
           if (!validation.ok && typeof input.value === "string") {
             try {
               const decoded = validateJsonSchemaValue({
                 ...input,
                 value: parseJsonPreservingUnsafeIntegers(input.value),
               });
-              if (decoded.ok) {
+              const rawSchemaError = validation.errors.map((error) => error.text).join("; ");
+              const decodedSchemaError = decoded.ok
+                ? undefined
+                : decoded.errors.map((error) => error.text).join("; ");
+              // A decoded field error is more useful than a root type mismatch, but
+              // decoding a string to another JSON scalar must not hide its constraint error.
+              if (
+                decoded.ok ||
+                (/^<root>: must be (?:object|array|string|number|integer|boolean|null)$/.test(
+                  rawSchemaError,
+                ) &&
+                  decodedSchemaError !== rawSchemaError)
+              ) {
                 validation = decoded;
               }
             } catch {
