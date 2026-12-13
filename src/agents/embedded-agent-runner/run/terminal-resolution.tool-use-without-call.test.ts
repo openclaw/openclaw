@@ -52,6 +52,41 @@ function toolUseStopWithoutCall(
 describe("terminal resolution for a tool-use stop without a tool call", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("reports an unrecovered empty tool-use stop as incomplete_turn when reply is optional", async () => {
+    const input = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+
+    const first = await resolveEmbeddedRunTerminal(input);
+    expect(first).toEqual({ action: "retry" });
+    expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledOnce();
+
+    const second = await resolveEmbeddedRunTerminal(input);
+    expectComplete(second);
+    expect(second.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+    expect(second.result.meta.stopReason).toBe("error");
+    expect(second.result.sourceReplyDeliveryState).toBe("missing");
+  });
+
+  it("succeeds when an optional empty tool-use stop recovers on retry and keeps NO_REPLY silent", async () => {
+    const retryInput = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("", { stopReason: "toolUse", content: [] })),
+      runParams: { terminalReplyExpectation: "optional" },
+    });
+    expect(await resolveEmbeddedRunTerminal(retryInput)).toEqual({ action: "retry" });
+
+    const recoveredInput = makeTerminalInput({
+      ...toolUseStopWithoutCall(textAssistant("NO_REPLY", { stopReason: "stop" })),
+      runParams: { terminalReplyExpectation: "optional" },
+      retryState: retryInput.retryState,
+    });
+    const recovered = await resolveEmbeddedRunTerminal(recoveredInput);
+    expectComplete(recovered);
+    expect(recovered.result.meta.error).toBeUndefined();
+    expect(recovered.result.meta.stopReason).toBe("stop");
+  });
+
   it.each(["pseudo", "toolUse", "length"] as const)("recovers %s", async (kind) => {
     const pseudo = kind === "pseudo";
     const sessionKey = "agent:main:telegram:direct:user";
