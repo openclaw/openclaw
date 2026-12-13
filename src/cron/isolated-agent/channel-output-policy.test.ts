@@ -21,6 +21,7 @@ const channelPluginMocks = vi.hoisted(() => ({
       },
       outbound: {
         preferFinalAssistantVisibleText: true,
+        extractMarkdownImages: true,
       },
     };
   }),
@@ -38,6 +39,7 @@ describe("cron channel output policy", () => {
   it("reads final visible text preference from the channel plugin", async () => {
     await expect(resolveCronChannelOutputPolicy("topicchat")).resolves.toEqual({
       preferFinalAssistantVisibleText: true,
+      extractMarkdownImages: true,
     });
     await expect(resolveCronChannelOutputPolicy("plainchat")).resolves.toEqual({
       preferFinalAssistantVisibleText: false,

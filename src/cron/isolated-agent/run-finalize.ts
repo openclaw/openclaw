@@ -19,6 +19,8 @@ import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delive
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -238,11 +240,21 @@ export async function finalizeCronRun(params: {
     failureSignal: finalRunResult.meta?.failureSignal,
     finalAssistantVisibleText:
       replyDisposition === "visible" ? finalRunResult.meta?.finalAssistantVisibleText : undefined,
-    preferFinalAssistantVisibleText: (
-      await resolveCronChannelOutputPolicy(prepared.resolvedDelivery.channel, {
-        deliveryRequested: prepared.deliveryRequested,
-      })
-    ).preferFinalAssistantVisibleText,
+    ...(await resolveCronChannelOutputPolicy(prepared.resolvedDelivery.channel, {
+      deliveryRequested: prepared.deliveryRequested,
+    })),
+    ttsEnabled:
+      replyDisposition === "visible" &&
+      prepared.resolvedDelivery.ok &&
+      payloads.some((payload) => payload.text?.includes("[[")) &&
+      (await shouldCleanTtsDirectiveText({
+        cfg: prepared.cfgWithAgentDefaults,
+        preparedTtsPreferences: await prepareTtsPreferences(),
+        ttsAuto: prepared.cronSession.sessionEntry.ttsAuto,
+        agentId: prepared.agentId,
+        channelId: prepared.resolvedDelivery.channel,
+        accountId: prepared.resolvedDelivery.accountId,
+      })),
   });
   if (finalRunResult.meta?.aborted === true && !cronPayloadOutcome.hasFatalErrorPayload) {
     const metaErrorMessage = normalizeOptionalString(finalRunResult.meta.error?.message);

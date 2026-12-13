@@ -9,6 +9,7 @@ import {
 } from "../../agents/agent-terminal-snapshot.js";
 import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyPayload,
@@ -111,9 +112,15 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
   );
 }
 
+type CronDirectivePolicy = {
+  ttsEnabled?: boolean;
+  extractMarkdownImages?: boolean;
+};
+
 function selectFinalDeliveryPayloads(
   payloads: DeliveryPayload[],
   finalPayload: { text: string },
+  policy: CronDirectivePolicy,
 ): DeliveryPayload[] {
   const selected: DeliveryPayload[] = [];
   for (const [index, payload] of payloads.entries()) {
@@ -126,13 +133,24 @@ function selectFinalDeliveryPayloads(
     if (!omitted) {
       continue;
     }
-    const parsed = parseReplyDirectives(omitted);
+    const speech = extractTtsDirectiveFacts(omitted);
+    const media = parseReplyDirectives(speech.cleanedText, {
+      extractMarkdownImages: policy.extractMarkdownImages,
+    });
     if (
-      parsed.mediaUrls?.length ||
-      parsed.mediaFailures?.length ||
-      extractTtsDirectiveFacts(omitted).facts
+      media.mediaUrls?.length ||
+      media.mediaFailures?.length ||
+      (policy.ttsEnabled && speech.facts)
     ) {
-      selected.push(payload);
+      // Disabled TTS passes payloads through verbatim, including any hidden speech beside media.
+      selected.push(
+        !policy.ttsEnabled && speech.facts
+          ? copyReplyPayloadMetadata(payload, {
+              ...payload,
+              text: (speech.cleanedText + (includesFinal ? finalPayload.text : "")).trim(),
+            })
+          : payload,
+      );
       if (includesFinal) {
         return selected;
       }
@@ -180,14 +198,16 @@ function isSuccessfulCronPayload(payload: DeliveryPayload | undefined): boolean 
   );
 }
 
-export function resolveCronPayloadOutcome(params: {
-  payloads: DeliveryPayload[];
-  runLevelError?: unknown;
-  failureSignal?: CronFailureSignal | undefined;
-  finalAssistantVisibleText?: string | undefined;
-  preferFinalAssistantVisibleText?: boolean;
-  terminalReplyDisposition?: "visible" | "silent" | "empty";
-}): CronPayloadOutcome {
+export function resolveCronPayloadOutcome(
+  params: CronDirectivePolicy & {
+    payloads: DeliveryPayload[];
+    runLevelError?: unknown;
+    failureSignal?: CronFailureSignal | undefined;
+    finalAssistantVisibleText?: string | undefined;
+    preferFinalAssistantVisibleText?: boolean;
+    terminalReplyDisposition?: "visible" | "silent" | "empty";
+  },
+): CronPayloadOutcome {
   const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
   const fallbackSummary = pickSummaryFromOutput(fallbackOutputText);
   const deliveryPayload =
@@ -280,7 +300,7 @@ export function resolveCronPayloadOutcome(params: {
     }
   }
   const resolvedDeliveryPayloads = finalDeliveryPayload
-    ? selectFinalDeliveryPayloads(successfulDeliveryPayloads, finalDeliveryPayload)
+    ? selectFinalDeliveryPayloads(successfulDeliveryPayloads, finalDeliveryPayload, params)
     : selectedDeliveryPayloads.length > 0
       ? selectedDeliveryPayloads
       : synthesizedText

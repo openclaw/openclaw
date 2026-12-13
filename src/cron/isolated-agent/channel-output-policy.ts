@@ -12,15 +12,17 @@ export async function resolveCronChannelOutputPolicy(
   opts?: { deliveryRequested?: boolean },
 ): Promise<{
   preferFinalAssistantVisibleText: boolean;
+  extractMarkdownImages?: boolean;
 }> {
   const channelId = normalizeOptionalLowercaseString(channel);
   if (!channelId) {
     return { preferFinalAssistantVisibleText: opts?.deliveryRequested !== true };
   }
   const { getChannelPlugin } = await channelPluginRuntimeLoader.load();
+  const outbound = getChannelPlugin(channelId)?.outbound;
   return {
-    preferFinalAssistantVisibleText:
-      getChannelPlugin(channelId)?.outbound?.preferFinalAssistantVisibleText === true,
+    preferFinalAssistantVisibleText: outbound?.preferFinalAssistantVisibleText === true,
+    extractMarkdownImages: outbound?.extractMarkdownImages,
   };
 }
 

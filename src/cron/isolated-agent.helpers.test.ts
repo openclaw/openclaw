@@ -8,7 +8,12 @@ import { resolveCronPayloadOutcome } from "./isolated-agent/helpers.js";
 import { resolveCronRunTimeoutOverrideMs } from "./isolated-agent/run-timeout.js";
 
 function finalOutput(payloads: ReplyPayload[], text = "Final report") {
-  return { payloads, finalAssistantVisibleText: text, preferFinalAssistantVisibleText: true };
+  return {
+    payloads,
+    finalAssistantVisibleText: text,
+    preferFinalAssistantVisibleText: true,
+    ttsEnabled: true,
+  };
 }
 
 function expectOutcome(
@@ -210,6 +215,45 @@ it.each([
   );
 });
 
+it.each([true, false])("omits speech when disabled (separate reply: %s)", (separate) => {
+  const speech = "[[tts:text]]Three orders are due today.[[/tts:text]]";
+  const final = { text: "Done." };
+  const replies = separate ? [{ text: speech }, final] : [{ text: `${speech}\n\n${final.text}` }];
+  expectOutcome(
+    { ...finalOutput(replies, final.text), ttsEnabled: false },
+    { summary: final.text },
+    [final],
+  );
+});
+
+it("keeps media without exposing disabled speech from the same reply", () => {
+  const image = "MEDIA:https://example.com/orders.png";
+  const final = { text: "Done." };
+  const report = { text: `[[tts:text]]Private.[[/tts:text]]\n${image}` };
+  expectOutcome(
+    { ...finalOutput([report, final], final.text), ttsEnabled: false },
+    { summary: final.text },
+    [{ text: image }, final],
+  );
+});
+
+it.each([true, false])(
+  "follows destination Markdown image extraction (%s)",
+  (extractMarkdownImages) => {
+    const final = { text: "Done." };
+    const report = { text: `![Orders](https://example.com/orders.png)\n\n${final.text}` };
+    expectOutcome(
+      {
+        ...finalOutput([{ text: "Reading back." }, report], final.text),
+        extractMarkdownImages,
+        ttsEnabled: false,
+      },
+      { summary: final.text },
+      [extractMarkdownImages ? report : final],
+    );
+  },
+);
+
 it("keeps authored speech but omits the recovered exec warning on a default route", () => {
   const report = { text: "[[tts:text]]Three orders are due today.[[/tts:text]]\n\nDone." };
   const warning = setReplyPayloadMetadata(
@@ -217,7 +261,11 @@ it("keeps authored speech but omits the recovered exec warning on a default rout
     { toolErrorWarning: { toolName: "exec" } },
   );
   expectOutcome(
-    { payloads: [{ text: "Reading back." }, report, warning], finalAssistantVisibleText: "Done." },
+    {
+      payloads: [{ text: "Reading back." }, report, warning],
+      finalAssistantVisibleText: "Done.",
+      ttsEnabled: true,
+    },
     {
       summary: "Done.",
       outputText: "Done.",
