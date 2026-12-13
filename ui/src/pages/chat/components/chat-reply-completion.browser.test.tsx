@@ -16,7 +16,7 @@ it.each([
     name: "the same oversized text",
     live: largePlainText,
     content: largePlainText,
-    selector: ".markdown-plain-text-fallback",
+    selector: ".markdown-plain-text-source",
   },
   { name: "a correction", live: source, content: "Corrected **answer**", selector: "strong" },
 ])("finishes a live reply with $name", async ({ live, content, selector }) => {
@@ -114,7 +114,10 @@ it.each([
     view.container
       .querySelector<HTMLButtonElement>('button[aria-label="Reply to message"]')!
       .click();
-    expect(onReply.mock.calls[0]?.[0]).toMatchObject({ sourceMessageId: "answer", text: content });
+    expect(onReply.mock.calls[0]?.[0]).toMatchObject({
+      sourceMessageId: "answer",
+      text: content.slice(0, 500),
+    });
     const group = completed.parts[0]!;
     if (group.kind !== "group") {
       throw new Error("Expected an answer group");
