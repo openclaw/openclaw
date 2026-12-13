@@ -12,9 +12,11 @@ import { resolveBrewOpenClawPath } from "../../infra/brew.js";
 import { hasErrnoCode } from "../../infra/errors.js";
 import { UPDATE_GIT_RETRY_DELAYS_MS, withGitNetworkRetry } from "../../infra/git-network-retry.js";
 import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
-import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import {
+  resolveOpenClawInstallationRootSync,
+  resolveOpenClawPackageRoot,
+} from "../../infra/openclaw-root.js";
 import { readPackageName, readPackageVersion } from "../../infra/package-json.js";
-import { resolvePackageReleaseSlotForRootSync } from "../../infra/package-release-slot-path.js";
 import { normalizePackageTagInput } from "../../infra/package-tag.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
@@ -228,18 +230,10 @@ export async function resolveUpdateRoot(context?: { root: string }): Promise<str
   if (context) {
     return path.resolve(context.root);
   }
-  // Preserve the lexical package path from the invoking shim. pnpm 11 package
-  // modules realpath into a shared store, which is not the install owner.
-  const invocationRoot = process.argv[1]
-    ? await resolveOpenClawPackageRoot({ cwd: path.dirname(path.resolve(process.argv[1])) })
-    : null;
   const root =
-    invocationRoot ??
     (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, cwd: process.cwd() })) ??
     process.cwd();
-  // Node starts a release by its real path. Update the release link, never the
-  // release behind it; other links and plain directories keep the root found above.
-  return resolvePackageReleaseSlotForRootSync(root) ?? root;
+  return resolveOpenClawInstallationRootSync(root, process.argv[1]);
 }
 
 export async function runUpdateStep(
