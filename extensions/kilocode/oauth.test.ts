@@ -1127,7 +1127,7 @@ describe("plugin wiring", () => {
     expect(error).toBeInstanceOf(ProviderAuthFailure);
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
-      /custom baseUrl.*kilocode-api-key/u,
+      /custom baseUrl.*open Models and choose Kilo Gateway API key/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
@@ -1148,7 +1148,7 @@ describe("plugin wiring", () => {
     expect(error).toBeInstanceOf(ProviderAuthFailure);
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
-      /OrganizationId.*kilocode-api-key/u,
+      /OrganizationId.*open Models and choose Kilo Gateway API key/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
@@ -1169,7 +1169,58 @@ describe("plugin wiring", () => {
     expect(error).toBeInstanceOf(ProviderAuthFailure);
     expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect((error as ProviderAuthFailure).providerDetail).toMatch(
-      /OrganizationId.*kilocode-api-key/u,
+      /OrganizationId.*open Models and choose Kilo Gateway API key/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects an exact kilocode row over a mixed-case row before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          providers: {
+            KiloCode: { baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
+            kilocode: { baseUrl: "https://custom.example/v1" },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /custom baseUrl.*open Models and choose Kilo Gateway API key/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request auth organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        models: {
+          providers: {
+            kilocode: {
+              request: {
+                auth: {
+                  mode: "header",
+                  headerName: "X-KiloCode-OrganizationId",
+                  value: "org-123",
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /OrganizationId.*open Models and choose Kilo Gateway API key/u,
     );
     expect(guardedFetch).not.toHaveBeenCalled();
   });
