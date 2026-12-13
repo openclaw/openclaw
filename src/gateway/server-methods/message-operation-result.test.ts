@@ -39,7 +39,8 @@ it.each(["handoff", "authorization"] as const)(
 
 it("does not warn when a final send intentionally targets another chat", async () => {
   const warn = vi.fn();
-  const context = { ...makeContext(), logGateway: { warn } };
+  const baseContext = makeContext();
+  const context = { ...baseContext, logGateway: { ...baseContext.logGateway, warn } };
   await scheduleDeliveredSourceReplyTranscriptMirror({
     context,
     mirror: {
@@ -64,7 +65,8 @@ it("does not warn when a final send intentionally targets another chat", async (
 
 it("still warns when an eligible final source reply cannot be mirrored", async () => {
   const warn = vi.fn();
-  const context = { ...makeContext(), logGateway: { warn } };
+  const baseContext = makeContext();
+  const context = { ...baseContext, logGateway: { ...baseContext.logGateway, warn } };
   await scheduleDeliveredSourceReplyTranscriptMirror({
     context,
     mirror: {
