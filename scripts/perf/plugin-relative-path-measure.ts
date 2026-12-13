@@ -1,12 +1,3 @@
-/**
- * Plugin source relative-path owner benchmark, 40 synthetic plugin roots.
- * Run base/candidate owners alternately, with timing and allocation in separate passes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-relative-path-measure.ts
- *   --owner src/plugins/path-safety.ts --iterations 10000 [--allocations]
- * A supplied owner must retain its original relative import resolution.
- * Warmup/forced GC are excluded. Reports main-thread CPU and sampled bytes per call;
- * this is not a whole-Gateway latency or production-frequency measurement.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

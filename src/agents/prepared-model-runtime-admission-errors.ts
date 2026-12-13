@@ -30,7 +30,6 @@ export class PreparedModelRuntimePublicationSupersededError extends PreparedMode
   readonly code = PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE;
 }
 
-/** A publication superseded attempt preparation before the attempt sent any provider request. */
 export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedModelRuntimePublicationSupersededError {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), {

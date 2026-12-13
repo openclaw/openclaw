@@ -1,14 +1,3 @@
-/**
- * Cold post-activation ledger verification against synthetic shared state and a live writer.
- * Prepare the baseline with: git show <base>:src/state/openclaw-state-db-existing-write.ts > <baseline.ts>
- * nice -n 19 node --expose-gc --import ./scripts/tsx.mjs scripts/perf/update-bookkeeping-contention.ts \
- *   --state-dir <fresh-directory> --baseline-source <baseline.ts>
- * Defaults: 12,000 MiB of plugin blobs, 100k audit events across 6k sessions; warm filesystem,
- * fresh process admission per sample. The owner never visits agent DBs or workspaces.
- * One warmup, two baseline A/A controls, then five counterbalanced pairs, separately with heap sampling.
- * Acceptance: every candidate writer wait and immediate hold <250ms; full checks retained,
- * no material owner CPU/allocation regression. Entirely synthetic; no btrfs/cold-cache claim.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

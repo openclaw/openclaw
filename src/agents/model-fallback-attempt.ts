@@ -5,7 +5,6 @@ import { isCronTerminalAbortReasonText } from "../cron/service/execution-errors.
 import { renewAgentRunDeadline } from "../infra/agent-run-deadline.js";
 import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import { isCommandLaneTaskTimeoutError } from "../process/command-queue.js";
-import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { findAgentRunTerminalOutcome } from "./agent-run-terminal-error.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
 import { readAgentTerminalSnapshot, withAgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
@@ -92,22 +91,6 @@ export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
 };
-
-export function canDispatchFallbackCandidate(
-  authority: AdmittedRunOperatorAuthority | undefined,
-  candidate: ModelCandidate,
-  probe?: ModelFallbackProbeOptions,
-): boolean {
-  let allowed = false;
-  try {
-    allowed = authority?.modelPolicy?.allows(candidate) !== false;
-    return allowed;
-  } finally {
-    if (!allowed) {
-      probe?.releaseUnstartedProbe?.();
-    }
-  }
-}
 
 export function resolveFallbackAuthScope(params: {
   userLockedAuthProfileId?: string;

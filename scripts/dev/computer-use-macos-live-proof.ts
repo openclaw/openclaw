@@ -49,7 +49,6 @@ type JsonRecord = Record<string, unknown>;
 type ActionOutcome = { kind: "result"; result: ToolResult } | { kind: "error"; error: JsonRecord };
 
 const expectedProviderId = provider === "cua" ? "cua-computer" : "peekaboo";
-// Gateway helpers read the published runtime config instead of cold-loading it.
 await captureRuntimeConfigAsyncReader()();
 const computerNodes = (await listNodes({ timeoutMs: 30_000 })).filter(
   (node) =>
@@ -124,9 +123,7 @@ function wireResult(result: ToolResult): JsonRecord {
       if (parsed) {
         return parsed;
       }
-    } catch {
-      // Mutating actions prefix their follow-up screenshot with one JSON result line.
-    }
+    } catch {}
   }
   throw new Error(`missing structured result: ${resultText(result)}`);
 }
@@ -187,7 +184,6 @@ type FrontmostState = { kind: "application" | "window"; name: string };
 
 async function frontmostState(): Promise<FrontmostState> {
   if (process.platform === "darwin") {
-    // LaunchServices answers without the Automation consent that System Events requires.
     const { stdout: asn } = await execFileAsync("/usr/bin/lsappinfo", ["front"]);
     const { stdout } = await execFileAsync("/usr/bin/lsappinfo", [
       "info",
@@ -233,7 +229,6 @@ function observation(result: ToolResult): JsonRecord {
 function selectElement(result: ToolResult): JsonRecord {
   const elements = records(observation(result).elements);
   const editable = elements.filter((element) =>
-    // Peekaboo reports ElementType raw values; text areas collapse into textField.
     ["AXTextArea", "AXTextField", "text_area", "text_field", "textField"].includes(
       stringValue(element.role),
     ),

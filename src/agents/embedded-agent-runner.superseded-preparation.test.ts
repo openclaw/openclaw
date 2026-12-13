@@ -24,7 +24,6 @@ import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.j
 const attemptPreparation = vi.hoisted(() => ({
   beforeSkills: undefined as (() => Promise<void>) | undefined,
 }));
-// Each attempt prepares its skills first, after admission and before its account catalog read.
 vi.mock("./embedded-agent-runner/skill-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./embedded-agent-runner/skill-runtime.js")>();
   return {
@@ -51,10 +50,6 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
   return next;
 }
 
-/**
- * A settle wake prepares its parent turn, then a configuration publication retires the account
- * catalog it captured before any model request. The turn must reprepare, not fail.
- */
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   modelOnlyPrompt?: string;
@@ -127,13 +122,11 @@ async function runWithPublicationDuringPreparation(params: {
         const turn = requests.length;
         const retryScript = params.publishDuringInPlaceRetry === true;
         if (retryScript && turn === 2) {
-          // A retryable provider failure after the tool ran; the run loop retries in place.
           return new Response(
             JSON.stringify({ error: { message: "synthetic overload", type: "server_error" } }),
             { status: 500, headers: { "content-type": "application/json" } },
           );
         }
-        // Like a real model, the scripted one calls the tool again when its result is missing.
         const needsTool = retryScript && !JSON.stringify(payload).includes("function_call_output");
         return providerResponse({
           api: "openai-responses",
@@ -190,7 +183,6 @@ async function runWithPublicationDuringPreparation(params: {
         timeoutMs: 60_000,
         prompt: params.modelOnlyPrompt ?? "Children finished.",
         toolsAllow: ["preparation_probe"],
-        // Runtime admission has completed; attempt setup has not read the account catalog yet.
         onExecutionStarted: async () => {
           preparations += 1;
           if (

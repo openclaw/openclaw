@@ -1,4 +1,3 @@
-// Run on the approved benchmark host with --expose-gc --trace-gc-nvp.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync, writeSync } from "node:fs";
@@ -121,7 +120,6 @@ const registrations = ["scope-one", "scope-two"].map((pluginId) => {
   assert(instance);
   return { entry, context, instance };
 });
-// Match the request fields installed by Gateway method dispatch, including optional fields.
 const gatewayScope = {
   context: undefined,
   resolveGatewayContext: () => undefined,
@@ -168,7 +166,6 @@ async function run(count: number, latencies?: number[]) {
 }
 
 async function countEntries(invoke: () => unknown) {
-  // Instrument only this probe; the allocation and CPU passes use native methods.
   const probe = mock.method(AsyncLocalStorage.prototype, "enterWith");
   try {
     await invoke();
