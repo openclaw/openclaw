@@ -336,6 +336,13 @@ describe("session workspace file reference resolution", () => {
       sibling: "./archive/report.md",
     },
     {
+      label: "POSIX-rooted UNC-like",
+      root: "/work",
+      document: "/work/\\\\archive/index.md",
+      expected: "/work/\\\\archive/report.md",
+      sibling: "/work/archive/report.md",
+    },
+    {
       label: "POSIX-rooted",
       root: "/work",
       document: "/work/docs\\archive/index.md",

@@ -883,6 +883,41 @@ it("opens home-relative files in a device folder below an @ directory", async ()
   );
 });
 
+it("opens a home-relative @ file on a Windows device whatever the folder's case", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-windows-home-case";
+  placementDir = "C:\\Users\\Alex\\Project";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: placementDir },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  writeFile("@report.txt", "literal at\n");
+  writeFile("report.txt", "sibling\n");
+  const currentReader = run.getMockImplementation()!;
+  run.mockImplementation(async (command) => {
+    const input = JSON.parse(command.input!);
+    const home = /^~[\\/]+project[\\/]/i;
+    return currentReader(
+      typeof input.path === "string" && home.test(input.path)
+        ? {
+            ...command,
+            input: JSON.stringify({ ...input, path: input.path.replace(home, "./") }),
+          }
+        : command,
+    );
+  });
+  expect((await files.ok("get", "~/project/@report.txt")).file.content).toBe("literal at\n");
+  const download = await files.ok("download", "~/project/@report.txt", undefined, connection);
+  expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+    "literal at\n",
+  );
+});
+
 it("opens a home reference that leaves home for the device folder", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-home-parent";

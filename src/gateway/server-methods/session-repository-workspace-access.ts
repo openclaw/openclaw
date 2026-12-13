@@ -285,23 +285,23 @@ export async function resolveDeviceFolderWorkspaceAccess(
       ? literalPath
       : path.posix.normalize(literalPath.replace(/^~\/*/, "")).replace(/^(?:\.\.\/)+/, "");
     const marker = selected && "marker" in selected ? selected.marker : "@";
+    const comparable = (value: string) =>
+      devicePaths === path.win32 ? value.replaceAll("\\", "/").toLowerCase() : value;
+    const expected = comparable(expectedPath);
     const assertOpened = (file: { missing?: boolean; workspacePath?: string } | undefined) => {
-      const opened = (
-        devicePaths === path.win32
-          ? file?.workspacePath?.replaceAll("\\", "/")
-          : file?.workspacePath
-      )?.replace(/^\.\//, "");
-      const folderPath = (
-        devicePaths === path.win32 ? folder.path.replaceAll("\\", "/") : folder.path
-      ).replace(/\/+$/, "");
+      const opened =
+        file?.workspacePath === undefined
+          ? undefined
+          : comparable(file.workspacePath).replace(/^\.\//, "");
+      const folderPath = comparable(folder.path).replace(/\/+$/, "");
       const matches = selected?.relative
-        ? opened === literalPath
+        ? opened === comparable(literalPath)
         : Boolean(
             opened &&
-            (expectedPath === opened ||
-              opened.endsWith(`/${expectedPath}`) ||
-              (expectedPath.endsWith(`/${opened}`) &&
-                folderPath.endsWith(`/${expectedPath.slice(0, -opened.length - 1)}`))),
+            (expected === opened ||
+              opened.endsWith(`/${expected}`) ||
+              (expected.endsWith(`/${opened}`) &&
+                folderPath.endsWith(`/${expected.slice(0, -opened.length - 1)}`))),
           );
       if (file && !file.missing && !matches) {
         throw new DeviceFolderLiteralNameError(literalPath, marker);
@@ -319,7 +319,8 @@ export async function resolveDeviceFolderWorkspaceAccess(
     }
     if (preparing && marker === "~" && "status" in result) {
       if (result.status === "ok") {
-        if (!openedRealPath(result.identity)?.endsWith(`/${expectedPath}`)) {
+        const realPath = openedRealPath(result.identity);
+        if (!realPath || !comparable(realPath).endsWith(`/${expected}`)) {
           throw new DeviceFolderLiteralNameError(literalPath, "~");
         }
       } else if (!("reason" in result && result.reason)) {
