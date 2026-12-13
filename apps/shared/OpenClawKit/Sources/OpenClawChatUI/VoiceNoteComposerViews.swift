@@ -68,7 +68,12 @@ private struct VoiceNoteMeter: View {
 struct PhoneVoiceNoteRecordingRow: View {
     let recorder: OpenClawVoiceNoteRecorder
     let canSend: Bool
+    let sessionKey: String
     let send: () -> Void
+
+    private var canAct: Bool {
+        self.recorder.isRecording || self.recorder.completedRecording != nil
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -82,7 +87,8 @@ struct PhoneVoiceNoteRecordingRow: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Cancel voice note")
-            .disabled(!self.recorder.isRecording && self.recorder.completedRecording == nil)
+            .disabled(!self.canAct)
+            .opacity(self.canAct ? 1 : 0.4)
 
             if self.recorder.isRecording {
                 HStack(spacing: 10) { VoiceNoteMeter(recorder: self.recorder) }
@@ -95,21 +101,20 @@ struct PhoneVoiceNoteRecordingRow: View {
                     .foregroundStyle(.secondary)
             }
 
-            Button(action: self.send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: OpenClawChatTypography.scaled(18), weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(
-                        width: CleanChatComposerMetrics.primaryVisualSize,
-                        height: CleanChatComposerMetrics.primaryVisualSize)
-                    .background(OpenClawChatTheme.accent, in: Circle())
-                    .frame(
-                        width: CleanChatComposerMetrics.controlTouchSize,
-                        height: CleanChatComposerMetrics.controlTouchSize)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Send voice note")
-            .disabled(!self.canSend || (!self.recorder.isRecording && self.recorder.completedRecording == nil))
+            let enabled = self.canSend && self.canAct
+            ChatComposerPrimaryButton(
+                role: .send,
+                send: .init(
+                    isEnabled: enabled, isReplyRunning: false, keepsReply: true,
+                    fill: OpenClawChatTheme.accent, disabledFill: OpenClawChatTheme.accent.opacity(0.4),
+                    ink: .white.opacity(enabled ? 1 : 0.7), borderOpacity: enabled ? 0.18 : 0,
+                    queueModes: [], action: { _ in self.send() }),
+                stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
+                talkControl: nil, sessionKey: self.sessionKey,
+                controlSize: CleanChatComposerMetrics.controlTouchSize,
+                visualSize: CleanChatComposerMetrics.primaryVisualSize)
+                .accessibilityLabel("Send voice note")
+                .accessibilityIdentifier("chat-voice-note-send")
         }
         .buttonStyle(.plain)
     }

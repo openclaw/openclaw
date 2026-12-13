@@ -864,6 +864,13 @@ extension OpenClawSnapshotUITests {
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Remove attachment:"))
                 .firstMatch.exists)
             self.attachScreenshot(named: "voice-note-sent-" + appearance)
+            mic.press(forDuration: 0.8)
+            record.tap()
+            XCTAssertTrue(send.waitForExistence(timeout: 5))
+            XCTAssertFalse(send.isEnabled)
+            self.attachScreenshot(named: "voice-note-send-unavailable-" + appearance)
+            cancel.tap()
+            self.waitForEnabled(stop)
             stop.tap()
         }
     }

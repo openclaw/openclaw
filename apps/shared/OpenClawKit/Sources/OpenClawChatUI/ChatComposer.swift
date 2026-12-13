@@ -1532,6 +1532,7 @@ extension OpenClawChatComposer {
             recorder: recorder,
             canSend: self.isComposerEnabled && self.isAttachmentInputEnabled && self.viewModel
                 .canSendSeparateAttachment,
+            sessionKey: self.viewModel.sessionKey,
             send: {
                 if recorder.isRecording {
                     recorder.finish()
