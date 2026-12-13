@@ -260,6 +260,22 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
   });
 
+  it("keeps radicals and function arguments distinct in Find", async () => {
+    const content = String.raw`\(3\sqrt{2}+\sqrt{2}3+\sin{30}\)`;
+    const host = mount(content);
+    await typeset(host);
+    const message = { role: "assistant", content };
+    for (const digits of ["32", "23"]) {
+      const search = compileTranscriptSearch(digits);
+      expect(search.matches!(message)).toBe(false);
+      expect(search.highlightMatcher!.firstMatch(host)).toBeNull();
+    }
+    expect(compileTranscriptSearch("3√2").matches!(message)).toBe(true);
+    const search = compileTranscriptSearch("sin 30");
+    expect(search.matches!(message)).toBe(true);
+    expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe("sin30");
+  });
+
   it("finds and highlights a visible phrase across equation markup", async () => {
     const ready = mount(String.raw`\(ready\)`);
     await typeset(ready);

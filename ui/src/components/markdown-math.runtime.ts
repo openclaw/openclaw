@@ -173,6 +173,12 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
         ? " "
         : "";
     const text = Array.from(node.childNodes, read).join(separator);
+    if (node.localName === "msqrt") {
+      return `√${text} `;
+    }
+    if (node.localName === "mo" && text === "\u2061") {
+      return " ";
+    }
     if (separator) {
       return ` ${text} `;
     }

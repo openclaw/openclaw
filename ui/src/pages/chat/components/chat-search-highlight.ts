@@ -151,18 +151,6 @@ function detach(pane: PaneHighlight, element: HTMLElement): void {
   }
 }
 
-function visitElements(node: Node, visit: (element: HTMLElement) => void): void {
-  if (node instanceof HTMLElement) {
-    visit(node);
-  }
-  const walker = node.ownerDocument?.createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
-  while (walker?.nextNode()) {
-    if (walker.currentNode instanceof HTMLElement) {
-      visit(walker.currentNode);
-    }
-  }
-}
-
 export function registerChatSearchTextBlock(element: HTMLElement): () => void {
   textBlocks.add(element);
   for (const [root, pane] of panes) {
@@ -194,6 +182,7 @@ function syncChatSearchHighlight(
       if (!current) {
         return;
       }
+      let membershipChanged = false;
       for (const record of records) {
         current.geometryDirty = true;
         if (
@@ -213,15 +202,18 @@ function syncChatSearchHighlight(
           }
           parent = parent.parentElement;
         }
-        for (const removed of record.removedNodes) {
-          visitElements(removed, (element) => detach(current, element));
+        membershipChanged ||= record.type === "childList";
+      }
+      if (membershipChanged) {
+        for (const element of current.blocks.keys()) {
+          if (!root.contains(element) || element.parentElement?.closest(".chat-text")) {
+            detach(current, element);
+          }
         }
-        for (const added of record.addedNodes) {
-          visitElements(added, (element) => {
-            if (textBlocks.has(element)) {
-              attach(root, current, element);
-            }
-          });
+        for (const element of textBlocks) {
+          if (!current.blocks.has(element)) {
+            attach(root, current, element);
+          }
         }
       }
       if (current.geometryDirty || current.dirty.size) {

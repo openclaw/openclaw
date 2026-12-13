@@ -82,6 +82,14 @@ it("updates changed text without replacing other blocks or panes and retires clo
   await Promise.resolve();
   await nextFrame();
   expect(inBlock(added)).toEqual([]);
+  second.append(added);
+  await Promise.resolve();
+  await nextFrame();
+  expect(inBlock(added)).toHaveLength(1);
+  first.append(added);
+  await Promise.resolve();
+  await nextFrame();
+  expect(inBlock(added)).toHaveLength(1);
 
   firstSearch.close();
   expect(ranges()).toEqual([siblingRange]);
