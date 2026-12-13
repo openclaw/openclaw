@@ -6890,7 +6890,7 @@ try {
         })
       : undefined;
   const measurementStartedAt = Date.now();
-  sreFaults?.beginProbeWindow(measurementStartedAt);
+  sreFaults?.beginMeasurementWindow(measurementStartedAt);
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
   const wholeChatDiagnosticsEnabled =

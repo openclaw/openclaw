@@ -126,6 +126,7 @@ export function resolveRefusedCallStormOptions(values: {
     throw new Error("A refused-call storm needs connections, methods and scopes");
   }
   requireReadOnlyObservation(methods, scopes);
+  requireTimerDelay(intervalMs);
   const connections = baseConnections * multiplier;
   if (connections > 2_000) {
     throw new Error("--refused-call-storm connections x multiplier must not exceed 2000");
@@ -142,6 +143,14 @@ export function resolveRefusedCallStormOptions(values: {
 }
 
 const ROOT_SAMPLE_INTERVAL_MS = 60_000;
+const MAX_RECORDED_SAMPLES = 100_000;
+const MAX_TIMER_MS = 2_147_483_647;
+
+function requireTimerDelay(value: number) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_TIMER_MS) {
+    throw new Error("observation interval must fit a Node timer (1..2147483647 ms)");
+  }
+}
 
 type CallStats = {
   latenciesMs: number[];
@@ -157,6 +166,9 @@ const newStats = (): CallStats => ({
 
 function recordCall(stats: CallStats, durationMs: number | null, code: string, message?: string) {
   if (durationMs !== null) {
+    if (stats.latenciesMs.length >= MAX_RECORDED_SAMPLES) {
+      throw new Error("observation sample budget exhausted");
+    }
     stats.latenciesMs.push(durationMs);
   }
   stats.codes[code] = (stats.codes[code] ?? 0) + 1;
@@ -248,6 +260,7 @@ export type SreFaultSummary = {
   startedAtEpochMs: number;
   stoppedAtEpochMs: number;
   storm?: RefusedCallStormOptions & {
+    window: { start: number; end: number } | null;
     grantedScopes: string[];
     /** True only when every storm call was answered with a missing-scope FORBIDDEN. */
     valid: boolean;
@@ -258,7 +271,10 @@ export type SreFaultSummary = {
   };
   probes?: {
     window: { start: number; end: number } | null;
-    coverage: Record<string, { first: number; last: number; longestGapMs: number }>;
+    coverage: Record<
+      string,
+      { first: number; last: number; completed: number; longestGapMs: number }
+    >;
     intervalMs: number;
     byMethod: Record<string, ReturnType<typeof summarize>>;
     /** Set when a probe misbehaved; the run is then not judged. */
@@ -308,6 +324,8 @@ export async function startSreFaultModes(params: {
   probes?: { intervalMs: number; stopSessionKey: string };
   paramsFor: (method: string, connectionIndex: number) => unknown;
 }) {
+  if (params.storm) requireTimerDelay(params.storm.intervalMs);
+  if (params.probes) requireTimerDelay(params.probes.intervalMs);
   const startedAtEpochMs = Date.now();
   // Loop sleeps end at stop(), so stopping never waits out a 60 s sampling pause.
   const stopController = new AbortController();
@@ -336,7 +354,10 @@ export async function startSreFaultModes(params: {
   let probeFailure: string | undefined;
   const probeStart = Promise.withResolvers<number>();
   let probeStartAt: number | undefined;
-  const coverage: Record<string, { first: number; last: number; longestGapMs: number }> = {};
+  const coverage: Record<
+    string,
+    { first: number; last: number; completed: number; longestGapMs: number }
+  > = {};
   const rootSamples: Array<{ elapsedMs: number; count: number | null }> = [];
   let rootObservationsAfterCutoff = 0;
   const readRoots = async (client: WsClient) => {
@@ -363,10 +384,16 @@ export async function startSreFaultModes(params: {
   ) => {
     const observed = coverage[method];
     if (observed) {
-      observed.longestGapMs = Math.max(observed.longestGapMs, issuedAt - observed.last);
+      observed.longestGapMs = Math.max(observed.longestGapMs, issuedAt - observed.completed);
       observed.last = issuedAt;
+      observed.completed = Date.now();
     } else {
-      coverage[method] = { first: issuedAt, last: issuedAt, longestGapMs: 0 };
+      coverage[method] = {
+        first: issuedAt,
+        last: issuedAt,
+        completed: Date.now(),
+        longestGapMs: 0,
+      };
     }
     const valid =
       result.ok &&
@@ -432,6 +459,7 @@ export async function startSreFaultModes(params: {
           observeLoop(
             "storm",
             (async () => {
+              await probeStart.promise;
               // Spread first calls over one interval, like tabs opened at different times.
               await pause(Math.floor((connectionIndex / storm.connections) * storm.intervalMs));
               while (running()) {
@@ -480,40 +508,38 @@ export async function startSreFaultModes(params: {
           const from = await probeStart.promise;
           while (running()) {
             const count = await readRoots(client);
-            if (running()) rootSamples.push({ elapsedMs: Date.now() - from, count });
-            else rootObservationsAfterCutoff++;
+            if (running()) {
+              if (rootSamples.length >= MAX_RECORDED_SAMPLES)
+                throw new Error("observation sample budget exhausted");
+              rootSamples.push({ elapsedMs: Date.now() - from, count });
+            } else rootObservationsAfterCutoff++;
             if (running()) {
               await pause(ROOT_SAMPLE_INTERVAL_MS);
             }
           }
         })(),
       );
-      observeLoop(
-        "probe",
-        (async () => {
-          await probeStart.promise;
-          while (running()) {
-            const healthAt = Date.now();
-            const health = await timedRequest(client, "health", {}, 60_000);
-            recordProbe("health", health, healthAt);
-            if (!running()) {
-              break;
+      for (const method of ["health", "chat.abort"] as const) {
+        observeLoop(
+          "probe",
+          (async () => {
+            await probeStart.promise;
+            while (running()) {
+              const issuedAt = Date.now();
+              const result = await timedRequest(
+                client,
+                method,
+                method === "health"
+                  ? {}
+                  : { sessionKey: probes.stopSessionKey, runId: "sre-probe-no-such-run" },
+                60_000,
+              );
+              recordProbe(method, result, issuedAt);
+              if (running()) await pause(probes.intervalMs);
             }
-            // An exact run id that matches no run: the Stop path runs, nothing is stopped.
-            const stopAt = Date.now();
-            const stop = await timedRequest(
-              client,
-              "chat.abort",
-              { sessionKey: probes.stopSessionKey, runId: "sre-probe-no-such-run" },
-              60_000,
-            );
-            recordProbe("chat.abort", stop, stopAt);
-            if (running()) {
-              await pause(probes.intervalMs);
-            }
-          }
-        })(),
-      );
+          })(),
+        );
+      }
     }
   } catch (error) {
     stopController.abort();
@@ -525,7 +551,7 @@ export async function startSreFaultModes(params: {
   setupClients.clear();
   let stoppedAtEpochMs = 0;
   return {
-    beginProbeWindow(start: number) {
+    beginMeasurementWindow(start: number) {
       if (probeStartAt !== undefined || stoppedAtEpochMs)
         throw new Error("probe window already decided");
       probeStartAt = start;
@@ -578,6 +604,8 @@ export async function startSreFaultModes(params: {
               : undefined);
         summary.storm = {
           ...params.storm,
+          window:
+            probeStartAt === undefined ? null : { start: probeStartAt, end: stoppedAtEpochMs },
           grantedScopes: stormGrantedScopes,
           valid: !failure,
           ...(failure ? { invalidReason: failure } : {}),
@@ -648,9 +676,37 @@ function failedProbeCodes(entry: unknown, successCode: string): string[] {
   return failures;
 }
 
-export function stormEvidenceProblem(storm: unknown): string | undefined {
+export function stormEvidenceProblem(
+  storm: unknown,
+  requested: RefusedCallStormOptions | undefined,
+  window: StressRun["workloadWindow"],
+): string | undefined {
   if (!isRecord(storm) || storm.valid !== true) {
     return "missing or invalid storm evidence";
+  }
+  if (!requested) return "unexpected storm evidence";
+  for (const key of [
+    "preset",
+    "baseConnections",
+    "multiplier",
+    "connections",
+    "intervalMs",
+    "methods",
+    "scopes",
+  ] as const) {
+    if (JSON.stringify(storm[key]) !== JSON.stringify(requested[key]))
+      return "storm evidence does not match requested specification";
+  }
+  if (
+    !window ||
+    !isCount(window.start) ||
+    !isCount(window.end) ||
+    window.end <= window.start ||
+    !isRecord(storm.window) ||
+    storm.window.start !== window.start ||
+    storm.window.end !== window.end
+  ) {
+    return "storm evidence does not match workload window";
   }
   // The v1 recorder has only aggregate counters. They cannot prove participation
   // across multiple clients, even when the total happens to match the request.
@@ -732,7 +788,7 @@ function measuredRoots(roots: unknown, windowMs: number): UsabilityMeasurements[
 /** Maps one stress run plus its sre-faults.json onto the shared judge's measurements. */
 export function usabilityMeasurementsForRun(
   run: StressRun,
-  requested = { stormRequested: false, preloadRequested: false },
+  requested: { storm?: RefusedCallStormOptions; preloadRequested?: boolean } = {},
 ): UsabilityMeasurements {
   const problems: string[] = [];
   let faults: unknown;
@@ -755,8 +811,8 @@ export function usabilityMeasurementsForRun(
   if (!summary && faults !== undefined) {
     problems.push("invalid SRE summary format or measurement window");
   }
-  if (requested.stormRequested || summary?.data.storm !== undefined) {
-    const problem = stormEvidenceProblem(summary?.data.storm);
+  if (requested.storm || summary?.data.storm !== undefined) {
+    const problem = stormEvidenceProblem(summary?.data.storm, requested.storm, run.workloadWindow);
     if (problem) {
       problems.push(problem);
     }
@@ -791,8 +847,10 @@ export function usabilityMeasurementsForRun(
       span.first >= window.start &&
       span.last >= span.first &&
       span.last <= window.end &&
+      isCount(span.completed) &&
+      span.completed >= span.last &&
       span.first - window.start <= gap &&
-      window.end - span.last <= gap &&
+      window.end - span.completed <= gap &&
       isCount(span.longestGapMs) &&
       span.longestGapMs <= gap
     );

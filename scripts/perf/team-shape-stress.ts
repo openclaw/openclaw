@@ -22,6 +22,7 @@ import {
   resolveRefusedCallStormOptions,
   stormEvidenceProblem,
   usabilityMeasurementsForRun,
+  type RefusedCallStormOptions,
 } from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import {
@@ -402,21 +403,21 @@ export async function stressBuildDigest(directory: string): Promise<string | nul
 }
 
 export function comparisonProblem(
-  resultDir: string,
-  requiresFaultEvidence: boolean,
+  run: Pick<StressRun, "resultDir" | "workloadWindow">,
+  storm: RefusedCallStormOptions | undefined,
   preload = false,
 ): string | undefined {
   if (preload) return "requested preload effect not verified";
-  if (!requiresFaultEvidence) return undefined;
+  if (!storm) return undefined;
   let evidence: unknown;
   try {
-    evidence = JSON.parse(readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+    evidence = JSON.parse(readFileSync(path.join(run.resultDir, "sre-faults.json"), "utf8"));
   } catch {
     return "missing or unreadable fault evidence";
   }
   if (!isRecord(evidence) || evidence.format !== "openclaw-team-sre-faults-v1")
     return "invalid fault evidence";
-  return stormEvidenceProblem(evidence.storm);
+  return stormEvidenceProblem(evidence.storm, storm, run.workloadWindow);
 }
 
 async function freePort(excluded: Set<number>) {
@@ -732,15 +733,6 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
           throw new Error(`Expected one measurement output in ${state}`);
         }
         const resultDir = path.join(state, outputs[0]!);
-        const issue = comparisonProblem(
-          resultDir,
-          options.refusedCallStorm !== undefined,
-          Boolean(options.gatewayPreload),
-        );
-        if (issue) {
-          comparisonIssues[runName] = issue;
-          console.log(`INVALID FAULT ${runName}: ${issue}; measurements retained`);
-        }
         runs.push(
           summarizeStressRun({
             resultDir,
@@ -751,6 +743,15 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             smoke: options.smoke,
           }),
         );
+        const issue = comparisonProblem(
+          runs.at(-1)!,
+          options.refusedCallStorm,
+          Boolean(options.gatewayPreload),
+        );
+        if (issue) {
+          comparisonIssues[runName] = issue;
+          console.log(`INVALID FAULT ${runName}: ${issue}; measurements retained`);
+        }
         writeFileSync(
           path.join(options.output, "campaign.json"),
           JSON.stringify(manifest, null, 2),
@@ -762,7 +763,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
         );
         if (options.sreTargets) {
           measurements[runName] = usabilityMeasurementsForRun(runs.at(-1)!, {
-            stormRequested: options.refusedCallStorm !== undefined,
+            storm: options.refusedCallStorm,
             preloadRequested: options.gatewayPreload !== undefined,
           });
           if (!options.smoke) {

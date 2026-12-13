@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 
 export function parseStressSpawnReceipt(text: string) {
@@ -37,7 +38,7 @@ function hasBodyContent(value: unknown) {
   );
 }
 
-function hasNonemptyProjection(message: Record<string, unknown>) {
+function bodyProjectionHash(message: Record<string, unknown>) {
   let content = message.content ?? message.text;
   if (message.customType === "openclaw.nested-tool.v1") {
     if (isRecord(message.details) && isRecord(message.details.result)) {
@@ -47,7 +48,18 @@ function hasNonemptyProjection(message: Record<string, unknown>) {
       content = isRecord(result) ? result.content : undefined;
     }
   }
-  return (typeof content === "string" || Array.isArray(content)) && content.length !== 0;
+  const nonempty =
+    typeof content === "string"
+      ? content.length > 0
+      : Array.isArray(content) &&
+        content.some(
+          (block: unknown) =>
+            isRecord(block) &&
+            (block.type === "text"
+              ? typeof block.text === "string" && block.text.length > 0
+              : true),
+        );
+  return nonempty ? createHash("sha256").update(JSON.stringify(content)).digest("hex") : undefined;
 }
 
 function nestedToolBody(message: Record<string, unknown>) {
@@ -116,7 +128,7 @@ export function createTeamStressFanoutReceipts(
   const injectionSessions = new Set(injectionKeys);
   const sessionReceipts = new Map<string, Map<string, number[]>>();
   const optionalToolBodies = new Map<string, number[]>();
-  const nonemptyRequiredBodies = new Map<string, number[]>();
+  const nonemptyRequiredBodies = new Map<string, Map<string, number[]>>();
   const missingRequiredBody = new Set<string>();
   const injected = new Map<string, number[]>();
   const expectedInjections = new Set<string>();
@@ -182,12 +194,17 @@ export function createTeamStressFanoutReceipts(
           if (options.requiresBody?.(client, sessionKey) && body === "missing") {
             missingRequiredBody.add(sessionKey);
           }
-          if (
-            body !== "missing" &&
-            isRecord(payload.message) &&
-            hasNonemptyProjection(payload.message)
-          ) {
-            record(nonemptyRequiredBodies, identity, client);
+          const projection =
+            body !== "missing" && isRecord(payload.message)
+              ? bodyProjectionHash(payload.message)
+              : undefined;
+          if (projection) {
+            let projections = nonemptyRequiredBodies.get(identity);
+            if (!projections) {
+              projections = new Map();
+              nonemptyRequiredBodies.set(identity, projections);
+            }
+            record(projections, projection, client);
           }
           if (body === "optional" && options.optionalRosterClient) {
             record(optionalToolBodies, identity, client);
@@ -235,8 +252,7 @@ export function createTeamStressFanoutReceipts(
           const required = counts.findIndex(
             (_, client) => !options.optionalRosterClient?.(client, key),
           );
-          const bodyCounts = nonemptyRequiredBodies.get(identity);
-          if (bodyCounts) {
+          for (const bodyCounts of nonemptyRequiredBodies.get(identity)?.values() ?? []) {
             const requiredCounts = bodyCounts.filter((_, i) => options.requiresBody?.(i, key));
             const witnessed = Math.max(...bodyCounts);
             if (requiredCounts.some((count) => count !== witnessed)) {

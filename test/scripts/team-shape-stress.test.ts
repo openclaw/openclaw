@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { teamShapeStressUnarchivedRootCount } from "../../scripts/perf/team-shape-sessions.ts";
 import {
   startSreFaultModes,
+  resolveRefusedCallStormOptions,
   usabilityMeasurementsForRun,
 } from "../../scripts/perf/team-shape-sre.ts";
 import {
@@ -167,6 +168,26 @@ it("checks empty projections and optional-only delivery without trusting client 
     receipts.assertComplete();
   };
   const nonempty = { ...real, content: [{ type: "text", text: "fixture" }] };
+  for (const text of ["", "different"]) {
+    expect(() =>
+      check(
+        [
+          [0, nonempty],
+          [1, { ...real, content: [{ type: "text", text }] }],
+        ],
+        true,
+      ),
+    ).toThrow("body lost");
+  }
+  expect(() =>
+    check(
+      [
+        [0, real],
+        [1, real],
+      ],
+      true,
+    ),
+  ).not.toThrow();
   expect(() =>
     check(
       [
@@ -283,7 +304,7 @@ it("rejects a malformed health payload despite a successful transport envelope",
       },
     }),
   });
-  monitor.beginProbeWindow(Date.now());
+  monitor.beginMeasurementWindow(Date.now());
   await sampled.promise;
   await monitor.stop();
   expect((await monitor.summarize(0)).probes).toMatchObject({
@@ -335,6 +356,70 @@ it("refuses an unaudited method before creating any client", async () => {
   expect(createClient).not.toHaveBeenCalled();
 });
 
+it("rejects overflowing timer intervals before connecting", async () => {
+  const createClient = vi.fn((): never => {
+    throw new Error("must not connect");
+  });
+  for (const intervalMs of [2_147_483_648, Number.MAX_SAFE_INTEGER]) {
+    expect(() =>
+      resolveRefusedCallStormOptions({
+        preset: "workboard-forbidden",
+        intervalMs: String(intervalMs),
+      }),
+    ).toThrow("Node timer");
+    await expect(
+      startSreFaultModes({
+        createClient,
+        connectParams: {},
+        paramsFor: () => ({}),
+        probes: { intervalMs, stopSessionKey: "fixture" },
+      }),
+    ).rejects.toThrow("Node timer");
+    await expect(
+      startSreFaultModes({
+        createClient,
+        connectParams: {},
+        paramsFor: () => ({}),
+        storm: {
+          ...resolveRefusedCallStormOptions({ preset: "workboard-forbidden" })!,
+          intervalMs,
+        },
+      }),
+    ).rejects.toThrow("Node timer");
+  }
+  expect(createClient).not.toHaveBeenCalled();
+});
+
+it("never treats setup-only replies as measured fault evidence", async () => {
+  const request = vi.fn(async (method: string) => ({
+    type: "res" as const,
+    id: "fixture",
+    ok: true,
+    payload: method === "connect" ? { auth: { scopes: [] } } : {},
+  }));
+  const recorder = await startSreFaultModes({
+    createClient: () => ({ request, waitOpen: async () => {}, close: () => {} }),
+    connectParams: {},
+    paramsFor: () => ({}),
+    storm: {
+      preset: null,
+      baseConnections: 1,
+      multiplier: 1,
+      connections: 1,
+      methods: ["workboard.boards.list"],
+      intervalMs: 1,
+      scopes: [],
+    },
+  });
+  await recorder.stop();
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["connect"]);
+  expect((await recorder.summarize(0)).storm).toMatchObject({
+    calls: 0,
+    valid: false,
+    window: null,
+  });
+});
+
 it("accounts for a call already issued when submissions stop", async () => {
   const issued = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<{ type: "res"; id: string; ok: boolean }>();
@@ -368,6 +453,7 @@ it("accounts for a call already issued when submissions stop", async () => {
       },
     }),
   });
+  recorder.beginMeasurementWindow(Date.now());
   await issued.promise;
   const stopping = recorder.stop();
   expect(closed).toBe(false);
@@ -412,8 +498,8 @@ it("never awards passing latency for failed probes or a Stop without positive id
           intervalMs: 500,
           window: run.workloadWindow,
           coverage: {
-            health: { first: 251, last: 751, longestGapMs: 500 },
-            "chat.abort": { first: 251, last: 751, longestGapMs: 500 },
+            health: { first: 251, last: 751, completed: 753, longestGapMs: 500 },
+            "chat.abort": { first: 251, last: 751, completed: 753, longestGapMs: 500 },
           },
           byMethod: { health, "chat.abort": stop },
           rootRequests: roots,
@@ -425,6 +511,16 @@ it("never awards passing latency for failed probes or a Stop without positive id
   const baseline = usabilityMeasurementsForRun(run);
   expect(baseline.invalidFault).toBeUndefined();
   expect(baseline.stop).toEqual({ count: 2, p99Ms: 2 });
+  const slow = JSON.parse(fs.readFileSync(path.join(resultDir, "sre-faults.json"), "utf8"));
+  slow.probes.byMethod.health = { count: 1, p99Ms: 1000, codes: { OK: 1 } };
+  slow.probes.coverage.health = { first: 1, last: 1, completed: 1001, longestGapMs: 0 };
+  fs.writeFileSync(path.join(resultDir, "sre-faults.json"), JSON.stringify(slow));
+  expect(
+    judgeUsabilityTargets(usabilityMeasurementsForRun(run), baseline).find(
+      (row) => row.id === "T3a",
+    )?.verdict,
+  ).toBe("FAIL");
+  save(good("OK"), good("IDLE"));
   const mismatch = usabilityMeasurementsForRun({
     ...run,
     workloadWindow: { start: 1, end: 600_001 },
@@ -443,8 +539,8 @@ it("never awards passing latency for failed probes or a Stop without positive id
     expect(rows.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
   }
   for (const requested of [
-    { stormRequested: true, preloadRequested: false },
-    { stormRequested: false, preloadRequested: true },
+    { storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden" }) },
+    { preloadRequested: true },
   ]) {
     expect(usabilityMeasurementsForRun(run, requested).invalidFault).toBeTruthy();
   }
@@ -461,19 +557,46 @@ it("never awards passing latency for failed probes or a Stop without positive id
   }
 });
 
-it("withholds comparative output for missing or invalid evidence without requiring targets", () => {
-  const output = temporary.make("team-comparison-evidence-");
-  expect(comparisonProblem(output, false)).toBeUndefined();
-  expect(comparisonProblem(output, false, true)).toContain("not verified");
-  expect(comparisonProblem(output, true)).toBeTruthy();
-  fs.writeFileSync(
-    path.join(output, "sre-faults.json"),
-    JSON.stringify({
-      format: "openclaw-team-sre-faults-v1",
-      storm: { valid: false },
-    }),
-  );
-  expect(comparisonProblem(output, true)).toBeTruthy();
+it("withholds comparative output for missing or mismatched fault evidence", () => {
+  const resultDir = temporary.make("team-comparison-evidence-");
+  const run = { resultDir, workloadWindow: { start: 1, end: 1001 } };
+  const storm = resolveRefusedCallStormOptions({
+    preset: "workboard-forbidden",
+    connections: "1",
+  })!;
+  expect(comparisonProblem(run, undefined)).toBeUndefined();
+  expect(comparisonProblem(run, undefined, true)).toContain("not verified");
+  expect(comparisonProblem(run, storm)).toBeTruthy();
+  const valid = {
+    ...storm,
+    valid: true,
+    window: run.workloadWindow,
+    grantedScopes: storm.scopes,
+    calls: 2,
+    byMethod: Object.fromEntries(
+      storm.methods.map((method) => [
+        method,
+        { count: 1, p99Ms: 2, codes: { FORBIDDEN: 1 }, messages: { "missing scope:": 1 } },
+      ]),
+    ),
+  };
+  const save = (evidence: unknown) =>
+    fs.writeFileSync(
+      path.join(resultDir, "sre-faults.json"),
+      JSON.stringify({ format: "openclaw-team-sre-faults-v1", storm: evidence }),
+    );
+  save(valid);
+  expect(comparisonProblem(run, storm)).toBeUndefined();
+  expect(comparisonProblem(run, { ...storm, connections: 27 })).toContain("specification");
+  for (const evidence of [
+    { ...valid, valid: false },
+    { ...valid, window: undefined },
+    { ...valid, window: { start: 0, end: 1 } },
+    { ...valid, calls: 0 },
+  ]) {
+    save(evidence);
+    expect(comparisonProblem(run, storm)).toBeTruthy();
+  }
 });
 
 it("selects the matching S0 arm and rejects unrelated or unverifiable campaigns", () => {

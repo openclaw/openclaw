@@ -15,7 +15,7 @@ const USABILITY_TARGETS = {
   baselineFactor: 2,
   /** LOAD_DEGRADATION_DELAY_COEVIDENCE_MS in src/gateway/server/event-loop-health.ts. */
   baselineFloorMs: 25,
-  /** T2: EVENT_LOOP_UTILIZATION_WARN in src/gateway/server/event-loop-health.ts. */
+  /** Provisional CPU target for this harness, not event-loop utilization. */
   mainThreadBusyPercent: 95,
   /** Reference only, not a target: DEFAULT_WS_SLOW_MS in src/gateway/ws-logging.ts. */
   slowCallLogMs: 1_000,
@@ -49,7 +49,7 @@ export type UsabilityMeasurements = {
   /** Set when the injected fault did not behave as designed; no target is judged then. */
   invalidFault?: string;
   chatSend?: Latency;
-  /** busyPercent: main-thread CPU or event loop utilization, in percent of one core. */
+  /** busyPercent: main-thread CPU, in percent of one core; not event-loop utilization. */
   eventLoop?: { p99Ms: number; busyPercent: number; scope: string };
   health?: Latency;
   healthUnavailable?: boolean;
@@ -149,7 +149,7 @@ export function judgeUsabilityTargets(
     : undefined;
   rows.push({
     id: "T2a",
-    target: `main thread busy < ${USABILITY_TARGETS.mainThreadBusyPercent} % (product line)`,
+    target: `main-thread CPU < ${USABILITY_TARGETS.mainThreadBusyPercent} % (provisional harness target)`,
     measured: m.eventLoop
       ? `busy ${m.eventLoop.busyPercent.toFixed(1)} % (${m.eventLoop.scope})`
       : "no sample",
