@@ -176,6 +176,16 @@ it("checks empty projections and optional-only delivery without trusting client 
       true,
     ),
   ).toThrow("body lost");
+  expect(() =>
+    check(
+      [
+        [0, real],
+        [1, real],
+        [2, nonempty],
+      ],
+      true,
+    ),
+  ).toThrow("body lost");
   for (const msg of [{}, { role: "assistant" }, { ...real, content: undefined }]) {
     expect(() =>
       check(
@@ -302,6 +312,26 @@ it("refuses an unaudited method before creating any client", async () => {
       },
     }),
   ).rejects.toThrow("audited read-only method");
+  for (const spec of [
+    { methods: ["workboard.boards.list"], scopes: ["fixture.privileged"] },
+    { methods: ["workboard.boards.list", "workboard.boards.list"], scopes: [] },
+  ]) {
+    await expect(
+      startSreFaultModes({
+        createClient,
+        connectParams: {},
+        paramsFor: () => ({}),
+        storm: {
+          preset: null,
+          baseConnections: 1,
+          multiplier: 1,
+          connections: 1,
+          intervalMs: 1,
+          ...spec,
+        },
+      }),
+    ).rejects.toThrow(/unaudited requested scopes|audited read-only method/);
+  }
   expect(createClient).not.toHaveBeenCalled();
 });
 

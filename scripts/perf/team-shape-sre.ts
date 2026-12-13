@@ -56,9 +56,16 @@ const REFUSED_CALL_STORM_PRESETS: Record<
 // Only operations already audited for the built-in read-only scenario may be submitted.
 const allowedMethods = new Set(REFUSED_CALL_STORM_PRESETS["workboard-forbidden"]!.methods);
 const allowedGrants = new Set(REFUSED_CALL_STORM_PRESETS["workboard-forbidden"]!.scopes);
-function requireReadOnlyMethods(methods: readonly string[]) {
-  if (!methods.length || methods.some((method) => !allowedMethods.has(method))) {
+function requireReadOnlyObservation(methods: readonly string[], scopes: readonly string[]) {
+  if (
+    !methods.length ||
+    new Set(methods).size !== methods.length ||
+    methods.some((method) => !allowedMethods.has(method))
+  ) {
     throw new Error("refused-call observation requires an audited read-only method");
+  }
+  if (scopes.some((scope) => !allowedGrants.has(scope))) {
+    throw new Error("refused-call observation rejects unaudited requested scopes");
   }
 }
 
@@ -118,7 +125,7 @@ export function resolveRefusedCallStormOptions(values: {
   if (!baseConnections || !methods.length || !scopes.length) {
     throw new Error("A refused-call storm needs connections, methods and scopes");
   }
-  requireReadOnlyMethods(methods);
+  requireReadOnlyObservation(methods, scopes);
   const connections = baseConnections * multiplier;
   if (connections > 2_000) {
     throw new Error("--refused-call-storm connections x multiplier must not exceed 2000");
@@ -258,6 +265,7 @@ export type SreFaultSummary = {
     failure?: string;
     rootRequests: {
       samples: Array<{ elapsedMs: number; count: number | null }>;
+      completedAfterCutoff: number;
       quiesce: { afterMs: number; count: number | null } | null;
     };
   };
@@ -314,6 +322,12 @@ export async function startSreFaultModes(params: {
   const running = () => !stopController.signal.aborted;
   const loops: Array<Promise<void>> = [];
   const clients: WsClient[] = [];
+  const setupClients = new Set<WsClient>();
+  const createSetupClient = () => {
+    const client = params.createClient();
+    setupClients.add(client);
+    return client;
+  };
   const stormStats = new Map<string, CallStats>();
   const probeStats = new Map<string, CallStats>();
   let stormGrantedScopes: string[] = [];
@@ -324,6 +338,7 @@ export async function startSreFaultModes(params: {
   let probeStartAt: number | undefined;
   const coverage: Record<string, { first: number; last: number; longestGapMs: number }> = {};
   const rootSamples: Array<{ elapsedMs: number; count: number | null }> = [];
+  let rootObservationsAfterCutoff = 0;
   const readRoots = async (client: WsClient) => {
     const result = await timedRequest(client, "status", {}, 60_000);
     return result.ok ? readRootRequests(result.payload) : null;
@@ -380,128 +395,134 @@ export async function startSreFaultModes(params: {
     }
   };
 
-  if (params.storm) {
-    const storm = params.storm;
-    requireReadOnlyMethods(storm.methods);
-    for (const method of storm.methods) {
-      stormStats.set(method, newStats());
-    }
-    const observeScopes = (scopes: string[] | null) => {
-      if (
-        !scopes ||
-        scopes.some((scope) => !allowedGrants.has(scope) || !storm.scopes.includes(scope))
-      ) {
-        invalidReason ??= "unverified or unexpected connection privileges";
-        stopController.abort();
-      } else if (running()) {
-        stormGrantedScopes = scopes;
-      }
-    };
-    // Connect in small batches: a connect burst is not the fault under test.
-    for (let index = 0; index < storm.connections && running(); index += 8) {
-      const batch = await Promise.all(
-        Array.from({ length: Math.min(8, storm.connections - index) }, () =>
-          connectClient(
-            params.createClient,
-            { ...params.connectParams, scopes: storm.scopes },
-            running,
-            observeScopes,
-          ),
-        ),
-      );
-      clients.push(...batch);
-    }
-    clients.forEach((client, connectionIndex) => {
+  try {
+    if (params.storm) {
+      const storm = params.storm;
+      requireReadOnlyObservation(storm.methods, storm.scopes);
       for (const method of storm.methods) {
-        observeLoop(
-          "storm",
-          (async () => {
-            // Spread first calls over one interval, like tabs opened at different times.
-            await pause(Math.floor((connectionIndex / storm.connections) * storm.intervalMs));
-            while (running()) {
-              const result = await timedRequest(
-                client,
-                method,
-                params.paramsFor(method, connectionIndex),
-                60_000,
-              );
-              if (!running() && result.code === "TRANSPORT") {
-                recordCall(stormStats.get(method)!, null, "CUTOFF");
-                invalidReason ??= "request unresolved at measurement cutoff";
-                break;
-              }
-              recordCall(stormStats.get(method)!, result.durationMs, result.code, result.message);
-              if (
-                !invalidReason &&
-                (result.ok ||
-                  result.code !== "FORBIDDEN" ||
-                  !result.message?.startsWith("missing scope:"))
-              ) {
-                invalidReason = "unexpected response to a measured request";
-                stopController.abort();
-              }
-              if (running()) {
-                await pause(storm.intervalMs);
-              }
-            }
-          })(),
-        );
+        stormStats.set(method, newStats());
       }
-    });
-  }
-
-  if (params.probes && running()) {
-    const probes = params.probes;
-    for (const method of ["health", "chat.abort"]) {
-      probeStats.set(method, newStats());
-    }
-    probeClient = await connectClient(params.createClient, params.connectParams, running);
-    const client = probeClient;
-    // Open root requests once a minute; the first sample is the in-load floor.
-    observeLoop(
-      "probe",
-      (async () => {
-        const from = await probeStart.promise;
-        while (running()) {
-          const count = await readRoots(client);
-          rootSamples.push({
-            elapsedMs: Date.now() - from,
-            count: running() ? count : null,
-          });
-          if (running()) {
-            await pause(ROOT_SAMPLE_INTERVAL_MS);
-          }
+      const observeScopes = (scopes: string[] | null) => {
+        if (
+          !scopes ||
+          scopes.some((scope) => !allowedGrants.has(scope) || !storm.scopes.includes(scope))
+        ) {
+          invalidReason ??= "unverified or unexpected connection privileges";
+          stopController.abort();
+        } else if (running()) {
+          stormGrantedScopes = scopes;
         }
-      })(),
-    );
-    observeLoop(
-      "probe",
-      (async () => {
-        await probeStart.promise;
-        while (running()) {
-          const healthAt = Date.now();
-          const health = await timedRequest(client, "health", {}, 60_000);
-          recordProbe("health", health, healthAt);
-          if (!running()) {
-            break;
-          }
-          // An exact run id that matches no run: the Stop path runs, nothing is stopped.
-          const stopAt = Date.now();
-          const stop = await timedRequest(
-            client,
-            "chat.abort",
-            { sessionKey: probes.stopSessionKey, runId: "sre-probe-no-such-run" },
-            60_000,
+      };
+      // Connect in small batches: a connect burst is not the fault under test.
+      for (let index = 0; index < storm.connections && running(); index += 8) {
+        const batch = await Promise.all(
+          Array.from({ length: Math.min(8, storm.connections - index) }, () =>
+            connectClient(
+              createSetupClient,
+              { ...params.connectParams, scopes: storm.scopes },
+              running,
+              observeScopes,
+            ),
+          ),
+        );
+        clients.push(...batch);
+      }
+      clients.forEach((client, connectionIndex) => {
+        for (const method of storm.methods) {
+          observeLoop(
+            "storm",
+            (async () => {
+              // Spread first calls over one interval, like tabs opened at different times.
+              await pause(Math.floor((connectionIndex / storm.connections) * storm.intervalMs));
+              while (running()) {
+                const result = await timedRequest(
+                  client,
+                  method,
+                  params.paramsFor(method, connectionIndex),
+                  60_000,
+                );
+                if (!running() && result.code === "TRANSPORT") {
+                  recordCall(stormStats.get(method)!, null, "CUTOFF");
+                  invalidReason ??= "request unresolved at measurement cutoff";
+                  break;
+                }
+                recordCall(stormStats.get(method)!, result.durationMs, result.code, result.message);
+                if (
+                  !invalidReason &&
+                  (result.ok ||
+                    result.code !== "FORBIDDEN" ||
+                    !result.message?.startsWith("missing scope:"))
+                ) {
+                  invalidReason = "unexpected response to a measured request";
+                  stopController.abort();
+                }
+                if (running()) {
+                  await pause(storm.intervalMs);
+                }
+              }
+            })(),
           );
-          recordProbe("chat.abort", stop, stopAt);
-          if (running()) {
-            await pause(probes.intervalMs);
-          }
         }
-      })(),
-    );
-  }
+      });
+    }
 
+    if (params.probes && running()) {
+      const probes = params.probes;
+      for (const method of ["health", "chat.abort"]) {
+        probeStats.set(method, newStats());
+      }
+      probeClient = await connectClient(createSetupClient, params.connectParams, running);
+      const client = probeClient;
+      // Open root requests once a minute; the first sample is the in-load floor.
+      observeLoop(
+        "probe",
+        (async () => {
+          const from = await probeStart.promise;
+          while (running()) {
+            const count = await readRoots(client);
+            if (running()) rootSamples.push({ elapsedMs: Date.now() - from, count });
+            else rootObservationsAfterCutoff++;
+            if (running()) {
+              await pause(ROOT_SAMPLE_INTERVAL_MS);
+            }
+          }
+        })(),
+      );
+      observeLoop(
+        "probe",
+        (async () => {
+          await probeStart.promise;
+          while (running()) {
+            const healthAt = Date.now();
+            const health = await timedRequest(client, "health", {}, 60_000);
+            recordProbe("health", health, healthAt);
+            if (!running()) {
+              break;
+            }
+            // An exact run id that matches no run: the Stop path runs, nothing is stopped.
+            const stopAt = Date.now();
+            const stop = await timedRequest(
+              client,
+              "chat.abort",
+              { sessionKey: probes.stopSessionKey, runId: "sre-probe-no-such-run" },
+              60_000,
+            );
+            recordProbe("chat.abort", stop, stopAt);
+            if (running()) {
+              await pause(probes.intervalMs);
+            }
+          }
+        })(),
+      );
+    }
+  } catch (error) {
+    stopController.abort();
+    probeStart.resolve(Date.now());
+    for (const client of setupClients) client.close();
+    await Promise.all(loops);
+    throw error;
+  }
+  setupClients.clear();
   let stoppedAtEpochMs = 0;
   return {
     beginProbeWindow(start: number) {
@@ -575,7 +596,11 @@ export async function startSreFaultModes(params: {
             [...probeStats].map(([method, stats]) => [method, summarize(stats)]),
           ),
           ...(probeFailure ? { failure: probeFailure } : {}),
-          rootRequests: { samples: rootSamples, quiesce: quiesce ?? null },
+          rootRequests: {
+            samples: rootSamples,
+            completedAfterCutoff: rootObservationsAfterCutoff,
+            quiesce: quiesce ?? null,
+          },
         };
       }
       return summary;

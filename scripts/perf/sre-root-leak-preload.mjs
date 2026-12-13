@@ -36,6 +36,8 @@ async function loadAdmission() {
 if (isMainThread) {
   const leases = [];
   let timer;
+  let started = false;
+  let stopped = false;
   let output;
   let refused = 0;
   const record = (phase, extra = {}) =>
@@ -48,10 +50,12 @@ if (isMainThread) {
     if (message?.channel !== "team-shape-stress") {
       return;
     }
-    if (message.action === "start" && !timer) {
+    if (message.action === "start" && !started && !stopped) {
+      started = true;
       output = message.output;
       void loadAdmission()
         .then(({ begin, chunk }) => {
+          if (stopped) return;
           record("start", { chunk, everyMs: OPEN_EVERY_MS, origin: ORIGIN });
           let ticks = 0;
           timer = setInterval(() => {
@@ -71,8 +75,9 @@ if (isMainThread) {
         .catch((/** @type {unknown} */ error) =>
           record("error", { message: error instanceof Error ? error.message : String(error) }),
         );
-    } else if (message.action === "stop" && timer) {
-      clearInterval(timer);
+    } else if (message.action === "stop" && !stopped) {
+      stopped = true;
+      if (timer) clearInterval(timer);
       record("stop");
     }
   });

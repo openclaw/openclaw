@@ -179,11 +179,15 @@ export function createTeamStressFanoutReceipts(
         record(receipts, identity, client);
         if (event === "session.message" && (options.requiresBody || options.optionalRosterClient)) {
           const body = messageBody(payload);
-          if (options.requiresBody?.(client, sessionKey)) {
-            if (body === "missing") missingRequiredBody.add(sessionKey);
-            else if (isRecord(payload.message) && hasNonemptyProjection(payload.message)) {
-              record(nonemptyRequiredBodies, identity, client);
-            }
+          if (options.requiresBody?.(client, sessionKey) && body === "missing") {
+            missingRequiredBody.add(sessionKey);
+          }
+          if (
+            body !== "missing" &&
+            isRecord(payload.message) &&
+            hasNonemptyProjection(payload.message)
+          ) {
+            record(nonemptyRequiredBodies, identity, client);
           }
           if (body === "optional" && options.optionalRosterClient) {
             record(optionalToolBodies, identity, client);
@@ -234,7 +238,8 @@ export function createTeamStressFanoutReceipts(
           const bodyCounts = nonemptyRequiredBodies.get(identity);
           if (bodyCounts) {
             const requiredCounts = bodyCounts.filter((_, i) => options.requiresBody?.(i, key));
-            if (requiredCounts.some((count) => count !== requiredCounts[0])) {
+            const witnessed = Math.max(...bodyCounts);
+            if (requiredCounts.some((count) => count !== witnessed)) {
               throw new Error("incomplete foreground fanout: required message body lost");
             }
           }
