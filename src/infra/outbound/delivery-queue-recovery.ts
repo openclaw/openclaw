@@ -675,6 +675,19 @@ async function drainQueuedEntry(
     return "already-gone";
   }
   owner.claimId = recoveryPlatformAttemptId(entry, producerClaimId);
+  if (entry.deliveryCompletion?.kind === "conversation" && entry.deliveryCompletion.roomHandoff) {
+    const error = "Room handoff interrupted; check the destination before starting a new request.";
+    opts.onFailed?.(entry, error);
+    return settleQueuedFailure(
+      {
+        ...opts,
+        error,
+        claimedAttemptId: producerClaimId,
+        ...(needsUnknownSendReconciliation(entry) ? {} : { rejectionError: error }),
+      },
+      stateContext,
+    );
+  }
   // Recovery keeps its media lease until the adapter settles, even if the
   // canonical post-send marker has to finalize the queue with a direct ack.
   const persistPostSendState = () =>
