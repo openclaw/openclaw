@@ -273,7 +273,7 @@ export function createCodexAttemptNotificationController(
                 read && instructionReads.size === 1 && resumeSources.includes(read)
                   ? resumeSources.length === 1
                     ? resumeSources
-                    : { observedPath: read }
+                    : { observedPaths: [read] }
                   : [];
               prompt.adoptThreadBaseInstructions(resourceState.thread);
             }

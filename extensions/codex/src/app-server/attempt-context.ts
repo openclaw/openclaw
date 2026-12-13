@@ -323,19 +323,16 @@ function matchInstructionSource(
       return "unlisted";
     }
   }
-  const observed = "observedPath" in instructionSources;
-  const sources = (observed ? [instructionSources.observedPath] : instructionSources).map(
+  const observed = "observedPaths" in instructionSources;
+  const sources = (observed ? instructionSources.observedPaths : instructionSources).map(
     instructionPathKey,
   );
   const index = sources.lastIndexOf(instructionPathKey(target));
   if (index >= 0) {
-    if (observed) {
-      return "observed";
+    if (index !== sources.length - 1) {
+      return "earlier";
     }
-    if (sources.length === 1) {
-      return "only";
-    }
-    return index === sources.length - 1 ? "last" : "earlier";
+    return observed ? "observed" : index === 0 ? "only" : "last";
   }
   const override = target.replace(/AGENTS\.md$/iu, "AGENTS.override.md");
   return sources.includes(instructionPathKey(override)) ? "overridden" : "unlisted";

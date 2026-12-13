@@ -41,8 +41,7 @@ export function isThreadBackgroundOnly(
  * cold-resumed; persistent threads fingerprint it instead and omit it here.
  */
 export type CodexEphemeralThreadPolicy = {
-  /** Null means the execution scope changed after Codex selected its sources. */
-  instructionSources?: readonly string[] | { observedPath: string } | null;
+  instructionSources?: readonly string[] | { observedPaths: readonly string[] } | null;
   autoCompactTokenLimit?: number;
   autoCompactTokenLimitScope?: string;
   /** OpenClaw's rendered base, in the base or developer carrier. */

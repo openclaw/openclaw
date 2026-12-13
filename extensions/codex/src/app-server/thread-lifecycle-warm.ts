@@ -380,9 +380,17 @@ export async function tryReuseCodexLiveThread(
     throwIfAborted,
   } = options;
   const incognito = isIncognitoSessionKey(params.params.sessionKey);
-  const sameInstructionScope =
-    binding.cwd === params.cwd &&
-    binding.environmentSelectionFingerprint === environmentSelectionFingerprint;
+  const reuseInstructionSources = (
+    sources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"],
+  ) => {
+    if (
+      binding.cwd !== params.cwd ||
+      binding.environmentSelectionFingerprint !== environmentSelectionFingerprint
+    ) {
+      return null;
+    }
+    return sources && !("observedPaths" in sources) ? { observedPaths: sources } : sources;
+  };
   const creationPolicy = incognito
     ? readCodexLiveThreadEphemeralPolicy(params.client, binding.threadId)
     : undefined;
@@ -425,9 +433,7 @@ export async function tryReuseCodexLiveThread(
           // Nothing is sent to this live thread, so report the base it got at creation,
           // never a render of current inputs.
           preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
-          preparedInstructionSources: sameInstructionScope
-            ? creationPolicy?.instructionSources
-            : null,
+          preparedInstructionSources: reuseInstructionSources(creationPolicy?.instructionSources),
           lifecycle: { action: "resumed" },
         },
       };
@@ -747,7 +753,7 @@ export async function tryReuseCodexLiveThread(
     });
     const liveThreadEphemeralPolicy = ephemeralPolicy && {
       ...ephemeralPolicy,
-      instructionSources: sameInstructionScope ? ephemeralPolicy.instructionSources : null,
+      instructionSources: reuseInstructionSources(ephemeralPolicy.instructionSources),
       refreshableInstructions: params.refreshableInstructions,
     };
     ownershipTransferred = true;

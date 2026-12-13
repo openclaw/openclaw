@@ -2319,6 +2319,49 @@ describe("runCodexAppServerAttempt", () => {
 
   registerCodexMemoryInstructionTests();
 
+  it.each(["added", "removed"])(
+    "rechecks the workspace count when global instructions are %s on a warm thread",
+    async (change) => {
+      const { sessionFile, workspaceDir } = createRunPaths();
+      const file = path.join(workspaceDir, "AGENTS.md");
+      const added = change === "added";
+      const text = added ? "Use tabs.\n\n--- project-doc ---\n\nUse tabs." : "Use tabs.";
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(file, text);
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "thread/start"
+          ? {
+              ...threadStartResult("thread-1", { cwd: workspaceDir }),
+              instructionSources: added ? [file] : ["/global/AGENTS.md", file],
+            }
+          : undefined,
+      );
+      await finishRun(runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)), harness);
+      vi.spyOn(
+        await import("./native-model-context.js"),
+        "readCodexNativeModelContext",
+      ).mockResolvedValueOnce({
+        agentsMd: { directory: workspaceDir, text },
+      });
+      const run = runCodexAppServerAttempt(
+        createParams(sessionFile, workspaceDir, { runId: "second" }),
+      );
+      await vi.waitFor(
+        () => expect(requestsFor(harness.requests, "turn/start")).toHaveLength(2),
+        fastWait,
+      );
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      const result = await run;
+      expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
+      expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
+      expect(
+        result.systemPromptReport?.injectedWorkspaceFiles.find(
+          (entry) => entry.name === "AGENTS.md",
+        )?.injectedChars,
+      ).toBe(added ? null : text.length);
+    },
+  );
+
   it.each(["start", "resume", "changed", "blank prefix", "layered resume", "complete resume"])(
     "checks mounted workspace instructions on %s",
     async (scenario) => {
