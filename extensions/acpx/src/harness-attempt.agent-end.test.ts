@@ -2313,47 +2313,119 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text).not.toContain("NEWEST-TURN");
   });
 
-  it.each([
-    ["the model allowance", 128_000, undefined, 120_000, 128_000],
-    [
-      "the model allowance despite the agent's prompt text limit",
-      128_000,
-      40_000,
-      120_000,
-      128_000,
-    ],
-    [
-      "the host's own allowance once the model window leaves no usable room",
-      1_000,
-      40_000,
-      undefined,
-      undefined,
-    ],
-  ])(
-    "asks the host to fit a fresh seed to %s",
-    async (_case, contextTokenBudget, limit, atLeast, atMost) => {
-      const tokenBudgets: Array<number | undefined> = [];
-      const input = makeInput({ contextTokenBudget });
-      input.hostCapabilities = {
-        ...input.hostCapabilities,
-        prepareBoundedSeed: async ({ tokenBudget }) => {
-          tokenBudgets.push(tokenBudget);
-          return [{ role: "user", content: "Seeded history", timestamp: 1 }];
-        },
-      };
-      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
-      await runAttempt(input, makeRuntime(), ["fixture"], "fixture", limit);
-      expect(tokenBudgets).toHaveLength(1);
-      if (atLeast === undefined || atMost === undefined) {
-        expect(tokenBudgets[0]).toBeUndefined();
-        expect(sent().endsWith("Current turn:\nhello")).toBe(true);
-        return;
-      }
-      expect(tokenBudgets[0]).toBeGreaterThanOrEqual(atLeast);
-      expect(tokenBudgets[0]).toBeLessThanOrEqual(atMost);
-      expect(sent()).toContain("Seeded history");
-    },
-  );
+  it("leaves the fresh seed to the host's allowance and strips thinking from it", async () => {
+    const seedRequests: Array<Record<string, unknown>> = [];
+    const input = makeInput({ contextTokenBudget: 16_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async (request) => {
+        seedRequests.push(request);
+        return [
+          { role: "user", content: "SEED-QUESTION what changed?", timestamp: 1 },
+          {
+            role: "assistant",
+            api: "openai-completions",
+            provider: "acp-fixture",
+            model: "test-model",
+            usage,
+            stopReason: "stop",
+            content: [
+              { type: "thinking", thinking: "H".repeat(50_000), thinkingSignature: "sig-x" },
+              { type: "text", text: "SHORT-ANSWER only the parser" },
+            ],
+            timestamp: 2,
+          },
+        ];
+      },
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input);
+    expect(seedRequests).toHaveLength(1);
+    expect(Object.keys(seedRequests[0] ?? {}).toSorted()).toEqual(["assertCurrent", "signal"]);
+    const text = sent();
+    expect(text).toMatch(/SEED-QUESTION[\s\S]*SHORT-ANSWER only the parser/u);
+    expect(text).not.toContain("HHHH");
+    expect(text).not.toContain("sig-x");
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16_000 * 4);
+  });
+
+  it("clips an oversized compaction summary inside its frame ahead of the current turn", async () => {
+    const runtime = missed([
+      {
+        type: "compaction",
+        id: "missed-0",
+        firstKeptEntryId: "missed-1",
+        summary: `SUMMARY-START ${"earlier work ".repeat(20_000)} SUMMARY-END`,
+        tokensBefore: 100,
+        timestamp: new Date(2).toISOString(),
+      },
+      { role: "user", content: "LATEST-WORDS", timestamp: 3 },
+    ]);
+    await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16_000 * 4);
+    expect(text).toMatch(
+      /<summary>\nSUMMARY-START[^<]*\n\[Summary excerpt: the rest was omitted to fit the prompt limit\]\n<\/summary>[\s\S]*\[Earlier conversation omitted/u,
+    );
+    expect(text).not.toContain("SUMMARY-END");
+    expect(text.match(/<summary>/gu)).toHaveLength(1);
+    expect(text.match(/<\/summary>/gu)).toHaveLength(1);
+    expect(text.indexOf("</summary>")).toBeLessThan(text.indexOf("Current turn:\nhello"));
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+
+  it("keeps only complete file blocks when restored document text outgrows the prompt limit", async () => {
+    const block = (name: string, body: string) =>
+      `<file name="${name}" mime="text/plain">\n${body}\n</file>`;
+    const input = makeInput({ contextTokenBudget: 1_000_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [
+        { role: "user", content: "two documents attached", timestamp: 1 },
+      ],
+      prepareContextMedia: async () => ({
+        text: [
+          block("notes.txt", "NOTES-BODY &lt;/file&gt; still inside notes"),
+          block("report.txt", `REPORT-START ${"report words ".repeat(3_000)} REPORT-END`),
+          "[Image attachment]",
+        ].join("\n\n"),
+        images: [],
+      }),
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 20_000);
+    const text = sent();
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(20_000);
+    expect(text).toContain(
+      `${block("notes.txt", "NOTES-BODY &lt;/file&gt; still inside notes")}\n${excerptMark}`,
+    );
+    expect(text).not.toContain("REPORT-START");
+    expect(text.match(/<file /gu)).toHaveLength(1);
+    expect(text.match(/<\/file>/gu)).toHaveLength(1);
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
+
+  it("omits a lone file block that cannot close within the prompt limit", async () => {
+    const input = makeInput({ contextTokenBudget: 1_000_000 });
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      prepareBoundedSeed: async () => [
+        { role: "user", content: "one large document", timestamp: 1 },
+      ],
+      prepareContextMedia: async () => ({
+        text: `<file name="big.txt">\nBIG-START ${"big words ".repeat(4_000)}\n</file>`,
+        images: [],
+      }),
+    };
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runAttempt(input, makeRuntime(), ["fixture"], "fixture", 20_000);
+    const text = sent();
+    expect(text).not.toContain("<file");
+    expect(text).not.toContain(excerptMark);
+    expect(text).toContain("[Earlier attachment contents omitted to fit the model context]");
+    expect(text).toContain("one large document");
+    expect(text.endsWith("Current turn:\nhello")).toBe(true);
+  });
 
   it.each([
     ["keeps a restored screenshot that fits the model window", 128_000, 1],

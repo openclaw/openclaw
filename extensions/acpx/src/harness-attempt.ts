@@ -94,20 +94,51 @@ const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
 const HISTORY_OMITTED = "[Earlier conversation omitted to fit the prompt limit]";
-const MIN_SEED_TOKENS = 1_024;
 const ATTACHMENT_EXCERPT = "[Attachment excerpt: the rest was omitted to fit the prompt limit]";
+const SUMMARY_EXCERPT = "[Summary excerpt: the rest was omitted to fit the prompt limit]";
 
-function isSummaryMessage(message: AgentMessage) {
+type SummaryMessage = Extract<AgentMessage, { role: "compactionSummary" | "branchSummary" }>;
+
+function isSummaryMessage(message: AgentMessage): message is SummaryMessage {
   return message.role === "compactionSummary" || message.role === "branchSummary";
 }
 
+function serializeMessages(selected: AgentMessage[]) {
+  return selected.length ? serializeConversation(convertToLlm(selected)).trim() : "";
+}
+
 function serializeReplay(messages: readonly AgentMessage[]) {
-  const serialize = (selected: AgentMessage[]) =>
-    selected.length ? serializeConversation(convertToLlm(selected)).trim() : "";
+  const summaries = messages.filter(isSummaryMessage);
   return {
-    summary: serialize(messages.filter(isSummaryMessage)),
-    turns: serialize(messages.filter((message) => !isSummaryMessage(message))),
+    summaries,
+    summary: serializeMessages(summaries),
+    turns: serializeMessages(messages.filter((message) => !isSummaryMessage(message))),
   };
+}
+
+function clipSummary(summary: SummaryMessage, size: number) {
+  return serializeMessages([
+    { ...summary, summary: `${truncateUtf8Prefix(summary.summary, size)}\n${SUMMARY_EXCERPT}` },
+  ]);
+}
+
+function completeFileBlocksPrefix(text: string) {
+  let depth = 0;
+  let safe = 0;
+  for (const match of text.matchAll(/<file\b|<\/file>/g)) {
+    if (match[0] === "</file>") {
+      depth -= 1;
+      if (depth < 0) {
+        return text.slice(0, match.index);
+      }
+      if (depth === 0) {
+        safe = match.index + match[0].length;
+      }
+    } else if (depth++ === 0) {
+      safe = match.index;
+    }
+  }
+  return depth === 0 ? text : text.slice(0, safe);
 }
 
 function estimateTextTokens(text: string) {
@@ -129,7 +160,7 @@ function largestFitting(length: number, fits: (size: number) => boolean) {
 }
 
 function boundReplayContext(
-  replay: { summary: string; turns: string },
+  replay: { summaries: SummaryMessage[]; summary: string; turns: string },
   maxBytes: number,
   maxTokens: number,
 ): string | undefined {
@@ -143,10 +174,15 @@ function boundReplayContext(
   if (!fits(HISTORY_OMITTED)) {
     return undefined;
   }
-  const summaryBytes = largestFitting(Buffer.byteLength(replay.summary), (size) =>
-    fits(join(truncateUtf8Prefix(replay.summary, size), HISTORY_OMITTED)),
-  );
-  const head = join(truncateUtf8Prefix(replay.summary, summaryBytes), HISTORY_OMITTED);
+  const latest = replay.summaries.at(-1);
+  const clippedFits = (size: number) =>
+    latest !== undefined && fits(join(clipSummary(latest, size), HISTORY_OMITTED));
+  const summary = fits(join(replay.summary, HISTORY_OMITTED))
+    ? replay.summary
+    : latest && clippedFits(0)
+      ? clipSummary(latest, largestFitting(Buffer.byteLength(latest.summary), clippedFits))
+      : "";
+  const head = join(summary, HISTORY_OMITTED);
   const turnBytes = largestFitting(Buffer.byteLength(replay.turns), (size) =>
     fits(join(head, truncateUtf8Suffix(replay.turns, size))),
   );
@@ -640,14 +676,9 @@ export async function runAcpHarnessAttempt(params: {
       estimateTextTokens(`${CONTEXT_HEADER}${PART_SEPARATOR}${fixedText}`);
     const historyTokens = (occupiedTokens: number) =>
       Math.max(0, textAllowanceTokens(occupiedTokens) - noticeTokens);
-    const seedTokens = historyTokens(0);
     const previous = (
       !lastRequestId && input.hostCapabilities.prepareBoundedSeed
-        ? await input.hostCapabilities.prepareBoundedSeed({
-            assertCurrent: assertActive,
-            signal,
-            ...(seedTokens >= MIN_SEED_TOKENS ? { tokenBudget: seedTokens } : {}),
-          })
+        ? await input.hostCapabilities.prepareBoundedSeed({ assertCurrent: assertActive, signal })
         : buildReplayMessages(entries, previousIndex, admission?.entryId)
     ).filter(
       (message) =>
@@ -717,12 +748,13 @@ export async function runAcpHarnessAttempt(params: {
         let mediaText = media.text ? `${mediaHeader}${media.text}` : undefined;
         if (media.text && mediaText && !textFits(mediaText)) {
           const sourceText = media.text;
-          const excerpt = (size: number) =>
-            `${mediaHeader}${truncateUtf8Prefix(sourceText, size)}\n${ATTACHMENT_EXCERPT}`;
+          const body = (size: number) =>
+            completeFileBlocksPrefix(truncateUtf8Prefix(sourceText, size)).trimEnd();
+          const excerpt = (size: number) => `${mediaHeader}${body(size)}\n${ATTACHMENT_EXCERPT}`;
           const excerptBytes = largestFitting(Buffer.byteLength(sourceText), (size) =>
             textFits(excerpt(size)),
           );
-          mediaText = excerptBytes > 0 ? excerpt(excerptBytes) : undefined;
+          mediaText = body(excerptBytes) ? excerpt(excerptBytes) : undefined;
           mediaOmitted ||= mediaText === undefined;
         }
         const textSize = mediaText ? Buffer.byteLength(mediaText) + separatorBytes : 0;
