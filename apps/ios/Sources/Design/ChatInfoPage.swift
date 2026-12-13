@@ -121,23 +121,37 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            if let environment = self.visit.environment {
+            let machine = self.visit.isProfile ? nil : ChatInfoMachine(session: self.session)
+            if self.visit.environment != nil || machine != nil {
                 ChatInfoSection("Environment") {
-                    if self.visit.reviewsChanges {
-                        Button { self.showsChanges = true } label: {
-                            ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
-                                .contentShape(.rect)
+                    VStack(spacing: 0) {
+                        if let environment = self.visit.environment {
+                            if self.visit.reviewsChanges {
+                                Button { self.showsChanges = true } label: {
+                                    ChatInfoEnvironmentRow(
+                                        environment: environment,
+                                        changes: self.visit.checkoutChanges)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(Text("Shows the changed files"))
+                                .accessibilityIdentifier("chat-info-changes-open")
+                                .sheet(isPresented: self.$showsChanges) {
+                                    ChatChangesSheet(read: ChatChangesRead(
+                                        target: self.visit.catalogTarget,
+                                        gatewayID: self.visit.catalogGatewayID))
+                                }
+                            } else {
+                                ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint(Text("Shows the changed files"))
-                        .accessibilityIdentifier("chat-info-changes-open")
-                        .sheet(isPresented: self.$showsChanges) {
-                            ChatChangesSheet(read: ChatChangesRead(
-                                target: self.visit.catalogTarget,
-                                gatewayID: self.visit.catalogGatewayID))
+                        if let machine {
+                            if self.visit.environment != nil { Divider().padding(.leading, 47) }
+                            ChatInfoMachineRow(
+                                machine: machine,
+                                current: { ChatInfoMachine(session: self.session) },
+                                disabled: self.disabled)
                         }
-                    } else {
-                        ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
                     }
                 }
             }
