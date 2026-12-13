@@ -1,0 +1,164 @@
+#if os(iOS)
+import Foundation
+import Testing
+@testable import OpenClawChatUI
+
+@Suite(.timeLimit(.minutes(1)))
+@MainActor
+struct ChatMessageQueueTests {
+    private func row(_ role: String, run: String, _ text: String) -> OpenClawChatMessage {
+        OpenClawChatMessage(
+            role: role,
+            content: [OpenClawChatMessageContent(type: "text", text: text)],
+            timestamp: 0,
+            idempotencyKey: role == "user" ? "\(run):user" : run)
+    }
+
+    @Test func `every message waits while another reply runs or the connection is closed`() {
+        let first = self.row("user", run: "q1", "Review the navigation changes.")
+        let second = self.row("user", run: "q2", "Check the mobile layout.")
+        for (offline, replyAhead) in [(true, false), (false, true), (true, true)] {
+            let queue = ChatMessageQueue(waiting: [first, second], offline: offline, replyAhead: replyAhead)
+            #expect(queue.held.map(\.id) == [first.id, second.id])
+            #expect(queue.holds(first.id) && queue.holds(second.id))
+        }
+    }
+
+    @Test func `the oldest message is the next turn once the reply ahead ends`() {
+        let first = self.row("user", run: "q1", "Review the navigation changes.")
+        let second = self.row("user", run: "q2", "Check the mobile layout.")
+        let queue = ChatMessageQueue(waiting: [first, second], offline: false, replyAhead: false)
+        #expect(queue.held.map(\.id) == [second.id])
+        #expect(!queue.holds(first.id))
+        #expect(ChatMessageQueue(waiting: [], offline: false, replyAhead: false) == .empty)
+    }
+
+    @Test func `waiting messages stay out of the transcript`() {
+        let question = self.row("user", run: "a", "Summarize the release notes.")
+        let queued = self.row("user", run: "q1", "Then draft the announcement.")
+        let partial = self.row("assistant", run: "a", "The release adds three fixes")
+        let queue = ChatMessageQueue(waiting: [queued], offline: false, replyAhead: true)
+        #expect(queue.transcript([question, queued, partial]).map(\.id) == [question.id, partial.id])
+    }
+
+    @Test func `a released message follows the reply it waited for`() {
+        let question = self.row("user", run: "a", "Summarize the release notes.")
+        let queued = self.row("user", run: "q1", "Then draft the announcement.")
+        let next = self.row("user", run: "q2", "And a short version for chat.")
+        let answer = self.row("assistant", run: "a", "The release adds three fixes.")
+        let queue = ChatMessageQueue(waiting: [queued, next], offline: false, replyAhead: false)
+        #expect(queue.transcript([question, queued, next, answer]).map(\.id) == [question.id, answer.id, queued.id])
+    }
+
+    @Test func `a released message stays ahead of its own reply`() {
+        let question = self.row("user", run: "a", "Summarize the release notes.")
+        let queued = self.row("user", run: "q1", "Then draft the announcement.")
+        let answer = self.row("assistant", run: "a", "The release adds three fixes.")
+        let reply = self.row("assistant", run: "q1", "Here is a draft.")
+        let queue = ChatMessageQueue(waiting: [queued], offline: false, replyAhead: false)
+        #expect(queue.transcript([question, queued, answer, reply]).map(\.id) ==
+            [question.id, answer.id, queued.id, reply.id])
+        #expect(ChatMessageQueue.empty.transcript([question, answer]).map(\.id) == [question.id, answer.id])
+    }
+
+    @Test func `one message shows as itself and more show their count`() {
+        #expect(ChatQueuedMessagesStrip.caption(count: 1) == String(localized: "Queued"))
+        #expect(ChatQueuedMessagesStrip.caption(count: 3) ==
+            String(format: String(localized: "%lld queued"), Int64(3)))
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+@MainActor
+struct ChatMessageQueueViewModelTests {
+    @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var session = outboxSessionEntry(key: "agent:main:main", thinkingLevels: [])
+        session.effectiveQueueMode = "followup"
+        let transport = OutboxTestTransport(healthy: true, sessions: [session])
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages }
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.input = "Then draft the announcement."
+        let send = try #require(model.send(queueMode: nil))
+        let shown = try #require(model.messages.last { $0.role == "user" })
+        #expect(model.messageQueue.holds(shown.id))
+        await send.value
+        await gate.waitUntilStarted()
+        let message = try #require(model.messages.last { $0.role == "user" })
+        #expect(model.messageQueue.held.map(\.id) == [message.id])
+        #expect(model.messageQueue.transcript(model.messages).allSatisfy { $0.id != message.id })
+        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .queued)
+
+        try await finishOutboxFlush(model, at: gate)
+        #expect(model.messageQueue.holds(message.id))
+        model.updateActiveSessionRunWithoutChatSnapshot(false)
+        #expect(model.messageQueue.held.isEmpty)
+        #expect(model.messageQueue.transcript(model.messages).contains { $0.id == message.id })
+        #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .sending)
+    }
+
+    @Test func `a steer send never waits in the queue`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true, sessions: [outboxSessionEntry(
+            key: "agent:main:main",
+            thinkingLevels: [])])
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages }
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.input = "Use the shorter title instead."
+        try await #require(model.send(queueMode: .steer)).value
+        await gate.waitUntilStarted()
+        #expect(model.messageQueue == .empty)
+        try await finishOutboxFlush(model, at: gate)
+        #expect(model.messageQueue == .empty)
+    }
+
+    @Test func `an ordinary send with nothing running never waits in the queue`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        let command = outboxTestCommand(id: UUID().uuidString, text: "Hello", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(command))
+        model.load()
+        await gate.waitUntilStarted()
+        #expect(model.messageQueue == .empty)
+        try await finishOutboxFlush(model, at: gate)
+        #expect(model.messageQueue == .empty)
+    }
+}
+#endif

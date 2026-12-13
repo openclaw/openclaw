@@ -477,6 +477,8 @@ extension OpenClawChatViewModel {
                     durationSeconds: tile.durationSeconds)
             }
         self.optimisticSendMessageID = messageID
+        self.optimisticSendWaitsForReply = outbox != nil &&
+            (!healthOK || self.sendWaitsForReply(runID: draft.sendID, queueMode: draft.queueMode))
         appendMessage(OpenClawChatMessage(
             id: messageID,
             role: "user",
@@ -521,6 +523,7 @@ extension OpenClawChatViewModel {
             return
         }
         self.optimisticSendMessageID = nil
+        self.optimisticSendWaitsForReply = false
         self.heldAttachmentIDs = []
     }
 
@@ -538,6 +541,7 @@ extension OpenClawChatViewModel {
     private func giveBackOptimisticSend(_ draft: SendDraft) {
         guard let messageID = draft.optimisticMessageID, self.optimisticSendMessageID == messageID else { return }
         self.optimisticSendMessageID = nil
+        self.optimisticSendWaitsForReply = false
         self.heldAttachmentIDs = []
         self.removeMessage(id: messageID)
         if !draft.isDraftStored, self.visibleComposerKey == draft.composerSessionKey,

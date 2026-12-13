@@ -955,6 +955,13 @@ extension OpenClawChatViewModel {
             idempotencyKey: self.outboxUserIdempotencyKey(command.id))
     }
 
+    /// A send made now waits for another reply to end, unless it steers or interrupts that reply.
+    func sendWaitsForReply(runID: String, queueMode: OpenClawChatQueueMode?) -> Bool {
+        let mode = queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
+        let otherReply = self.liveUsageRunID.map { $0 != runID } ?? self.hasActiveSessionRunWithoutChatSnapshot
+        return otherReply && mode != "steer" && mode != "interrupt"
+    }
+
     private func mapOutboxCommand(_ command: OpenClawChatOutboxCommand, to messageID: UUID) {
         self.outboxCommandIDsByMessageID[messageID] = command.id
         self.outboxMessageIDsByCommandID[command.id] = messageID
@@ -963,11 +970,9 @@ extension OpenClawChatViewModel {
         // reason for dimming on this row instead of consulting the current run at render time.
         let context = self.outboxSendContextByMessageID[messageID]
         if context == nil || (command.status == .queued && context?.waitsForReply == false) {
-            let mode = command.queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
-            let otherReply = self.liveUsageRunID.map { $0 != command.id } ?? self.hasActiveSessionRunWithoutChatSnapshot
             self.outboxSendContextByMessageID[messageID] = (
                 command.queueMode,
-                otherReply && mode != "steer" && mode != "interrupt")
+                self.sendWaitsForReply(runID: command.id, queueMode: command.queueMode))
         }
         if command.status == .failed {
             let version = OpenClawChatOutboxRetryExpectation(
