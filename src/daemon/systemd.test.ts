@@ -2362,10 +2362,14 @@ describe("uninstallLegacySystemdUnits", () => {
       await fs.writeFile(launcher, "process.exit(0)\n");
     }
     const unitPath = path.join(home, ".config/systemd/user/clawdbot-gateway.service");
-    const definition = legacyCleanupUnit(`ExecStart=${process.execPath} ${launcher} gateway run`);
+    const definition = legacyCleanupUnit(
+      `Environment=OPENCLAW_STATE_DIR=${env.OPENCLAW_STATE_DIR}`,
+      `ExecStart=${process.execPath} ${launcher} gateway run`,
+    );
     await writeUnit(unitPath, definition);
     vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
       programArguments: [process.execPath, launcher, "gateway", "run"],
+      environment: env,
       sourcePath: unitPath,
     });
     execFileMock.mockResolvedValue(nativeExit());
