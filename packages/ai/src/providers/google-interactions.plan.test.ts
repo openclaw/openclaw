@@ -36,6 +36,13 @@ function sseResponse(body: BodyInit): Response {
   return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
+function mockSse(body: BodyInit): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => sseResponse(body)),
+  );
+}
+
 function requestJson(body: BodyInit | null | undefined): unknown {
   if (typeof body !== "string") {
     throw new Error("expected a JSON string request body");
