@@ -57,6 +57,8 @@ import type { AnyAgentTool } from "../../tools/common.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
+import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
+import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 
 const mocks = vi.hoisted(() => ({
@@ -619,7 +621,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(tool.execute).toHaveBeenCalledTimes(1);
   });
 
-  it("restores MCP identity before preparing the initial prompt", async () => {
+  it("keeps the prompt and executor on the restored MCP operation", async () => {
     const fixture = createHistoryFixture();
     const config = {
       tools: {
@@ -671,28 +673,40 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         abortSignal: fixture.input.runAbortSignal,
         executeCodeModeTool: async () => ({ content: [], details: {} }),
       });
-      fixture.input.prepareSystemPrompt = async (_, readTurnInstructionReferenceSupport) => {
-        await readTurnInstructionReferenceSupport();
-        const restored = surface.toolSearchCatalogRef?.current?.entries.find(
-          (entry) => getPluginToolMeta(entry.tool)?.mcp?.toolName === "weather.probe",
-        );
-        expect(
-          fixture.input.toolCatalog.effectiveTools.some(
-            (tool) => getPluginToolMeta(tool)?.mcp?.toolName === "weather.probe",
-          ),
-        ).toBe(true);
-        if (restored) {
-          expect(restored.directVisible).toBe(true);
-        }
-        return {
-          runtimeChannel: undefined,
-          runtimeInfo: { model: "test-model" },
-          systemPromptReport: undefined,
-          systemPromptText: "Use the retained weather probe.",
-        };
-      };
+      fixture.input.prepareSystemPrompt = (getUsageRanking, readTurnInstructionReferenceSupport) =>
+        prepareEmbeddedAttemptSystemPrompt({
+          attempt: fixture.input.attempt,
+          setup: fixture.input.setup,
+          activeContextEngine: undefined,
+          bootstrap: createEmptyPromptBootstrap(),
+          referencePaths: { docsPath: "/repo/docs", sourcePath: "/repo" },
+          getUsageRanking,
+          readTurnInstructionReferenceSupport,
+          effectiveTools: fixture.input.toolCatalog.effectiveTools,
+          capabilityToolNames: fixture.input.toolCatalog.toolSearchRunPlan.capabilityToolNames,
+          isRawModelRun: false,
+          modelToolsEnabled: true,
+          skillsPrompt: "",
+          toolSearchCatalogRef: surface.toolSearchCatalogRef,
+          toolSearchDirectoryEnabled: true,
+          toolSearchConfig: surface.plan.toolSearchConfig,
+          toolSearchRuntimeConfig: config,
+        });
       const runtime = await fixture.prepare();
-      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const {
+        initialSystemPrompt,
+        clientToolPreparation: { pinTools },
+      } = mocks.prepareAgentSession.mock.calls.at(-1)![0];
+      if (rawNames.length > 1) {
+        expect(initialSystemPrompt).toContain("mcp:weather:weather__weather-probe");
+        expect(initialSystemPrompt).not.toContain("mcp:weather:weather__weather-probe-2");
+      }
+      const restored = surface.toolSearchCatalogRef?.current?.entries.find(
+        (entry) => getPluginToolMeta(entry.tool)?.mcp?.toolName === "weather.probe",
+      );
+      if (restored) {
+        expect(restored.directVisible).toBe(true);
+      }
       const listed: AnyAgentTool[] = pinTools(fixture.input.toolCatalog.effectiveTools);
       const direct = expectDefined(
         listed.find((tool) => tool.name === "weather__weather-probe"),
@@ -700,7 +714,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       );
       expect(getPluginToolMeta(direct)?.mcp?.toolName).toBe("weather.probe");
       await direct.execute("probe", {});
-      const prompt = await runtime.prepareSystemPromptUpdate!("Use the retained weather probe.");
+      const prompt = await runtime.prepareSystemPromptUpdate!(initialSystemPrompt);
       prompt.commit?.();
       await fixture.persist(runtime);
       return {

@@ -332,26 +332,21 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     ] as const);
     return { preparedMemoryPrompt, preparedWatchedSessions };
   };
-  const prepareInitialToolContext = async () => {
-    const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
-    const sections = await prepareToolContextSections(
-      params.effectiveTools,
-      params.capabilityToolNames,
-      sandboxInfo?.enabled === true,
-    );
-    return { ...sections, supportsTurnInstructionReferences };
-  };
   phases.mark("attempt.system-prompt.context");
   const activeProjectKeys = attempt.preparedModelRuntime?.activeProjectKeys ?? [];
   const projectMemoryBudget = attempt.projectMemoryBudget ?? new ProjectMemoryBudget();
   // These owners read independent prompt facts. Budgeted project recall may settle
   // later; it retains the turn's live authority checks and owns its provider cleanup.
   const [
-    { preparedMemoryPrompt, preparedWatchedSessions, supportsTurnInstructionReferences },
+    { preparedMemoryPrompt, preparedWatchedSessions },
     projectMemoryBootstrap,
     preparedTtsPreferences,
   ] = await settleCurrentReadPreparations([
-    prepareInitialToolContext(),
+    prepareToolContextSections(
+      params.effectiveTools,
+      params.capabilityToolNames,
+      sandboxInfo?.enabled === true,
+    ),
     effectivePromptMode === "full" && activeProjectKeys.length > 0
       ? prepareProjectMemoryBootstrap({
           cfg: attempt.config ?? {},
@@ -381,6 +376,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
   phases.mark("attempt.system-prompt.transcript-inputs");
+  const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
   const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");

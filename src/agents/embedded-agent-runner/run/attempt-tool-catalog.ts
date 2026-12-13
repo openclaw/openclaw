@@ -461,9 +461,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           );
         }
       }
-      if (catalogChanged || pin(tools, false) !== tools) {
-        await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
+      if (!catalogChanged && pin(tools, false) === tools) {
+        return false;
       }
+      await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
+      return true;
     },
     readLegacyRefusalAliases: () => legacyRefusalAliases,
     applyPromptToolPolicy: (allowedNames: ReadonlySet<string>) => {
