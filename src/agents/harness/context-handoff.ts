@@ -357,7 +357,8 @@ function replayMessageBytes(message: AgentMessage): number {
 
 /**
  * Images a request sends for one message: inline blocks with no fact, plus each image fact the
- * media loader hydrates (one an inline block already copies counts once).
+ * media loader hydrates (one an inline block already copies counts once). Images a session's
+ * earlier image decisions omit still count, so the estimate errs toward a smaller view.
  */
 function replayImageCount(message: AgentMessage, content: unknown): number {
   const inline = Array.isArray(content)
@@ -382,7 +383,7 @@ function replayImageCount(message: AgentMessage, content: unknown): number {
   }
   const untied = Math.max(0, inline - blockFacts.filter((index) => index !== null).length);
   for (const index of blockFacts) {
-    if (index !== null) {
+    if (index !== null && !suppressed.has(index)) {
       facts.add(index);
     }
   }

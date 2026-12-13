@@ -188,6 +188,7 @@ export async function runEmbeddedAttemptPromptPhase(
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
       capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
+      ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;

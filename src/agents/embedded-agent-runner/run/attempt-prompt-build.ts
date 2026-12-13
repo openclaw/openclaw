@@ -397,6 +397,8 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   includeBoundaryTimestamp: boolean;
   isRawModelRun: boolean;
   messages: AgentMessage[];
+  /** The messages are a model-switch view, not the session's history. */
+  projectedHistory?: boolean;
   preparedUserTurnMessage?: AgentMessage;
   prompt: PromptAssemblyContext;
   replaceSessionMessages: (messages: AgentMessage[]) => void;
@@ -422,9 +424,9 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   } else {
     sessionMessages = input.messages;
   }
-  // Raw probes temporarily hide durable history; only normal prepared history
-  // is authoritative for reclaiming session-owned provider projections.
-  if (!input.isRawModelRun) {
+  // Raw probes and switch views temporarily hide durable history; only normal prepared
+  // history is authoritative for reclaiming session-owned provider projections.
+  if (!input.isRawModelRun && !input.projectedHistory) {
     reconcileToolResultPromptProjectionState(
       sessionMessages,
       input.toolResultPromptProjectionState,
