@@ -43,42 +43,6 @@ function runPowerShell(
   return spawnSync(engine, [...POWERSHELL_ARGS, ...args], { ...options, encoding: "utf8" });
 }
 
-const runPowerShellAsync = (args: string[]) => {
-  if (!powershell) {
-    throw new Error("PowerShell is not available");
-  }
-  return new Promise<{ status: number | null; stderr: string; stdout: string }>(
-    (resolve, reject) => {
-      const child = spawn(powershell, [...POWERSHELL_ARGS, ...args], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8");
-      child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
-        stdout += chunk;
-      });
-      child.stderr.on("data", (chunk: string) => {
-        stderr += chunk;
-      });
-      child.once("error", reject);
-      child.once("close", (status) => resolve({ status, stderr, stdout }));
-    },
-  );
-};
-async function runFixtureFile(fixture: string) {
-  const tempDir = mkdtempSync(join(tmpdir(), "openclaw-install-ps1-"));
-  const scriptPath = join(tempDir, "install.ps1");
-  try {
-    writeFileSync(scriptPath, fixture);
-    chmodSync(scriptPath, 0o755);
-    return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath]);
-  } finally {
-    rmSync(tempDir, { force: true, recursive: true });
-  }
-}
-
 function installerFunctions(names: string[]): string {
   return names
     .map((name) => `function ${name} {\n${extractFunctionBody(source, name)}}`)
@@ -178,6 +142,42 @@ describe("install.ps1 failure handling", () => {
     runPowerShell(["-NonInteractive", "-File", SCRIPT_PATH, ...args], {
       env: { ...process.env, ...env },
     });
+  const runPowerShellAsync = (args: string[]) => {
+    if (!powershell) {
+      throw new Error("PowerShell is not available");
+    }
+    return new Promise<{ status: number | null; stderr: string; stdout: string }>(
+      (resolve, reject) => {
+        const child = spawn(powershell, [...POWERSHELL_ARGS, ...args], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.once("error", reject);
+        child.once("close", (status) => resolve({ status, stderr, stdout }));
+      },
+    );
+  };
+  async function runFixtureFile(fixture: string) {
+    const tempDir = mkdtempSync(join(tmpdir(), "openclaw-install-ps1-"));
+    const scriptPath = join(tempDir, "install.ps1");
+    try {
+      writeFileSync(scriptPath, fixture);
+      chmodSync(scriptPath, 0o755);
+      return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+    } finally {
+      rmSync(tempDir, { force: true, recursive: true });
+    }
+  }
+
   const gitVerificationFixture = "pnpm-source-bootstrap-lifecycle";
   const windowsOnlyFixtures = new Set([gitVerificationFixture, "portable-node-tar-fallback"]);
   const legacyFixtureNames = [
@@ -341,6 +341,8 @@ function node {
         try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
         if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
         [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
+    } elseif ($args[0] -eq $npmEntry -and $script:UninstallFails -and $env:OS -eq 'Windows_NT') {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c 'echo npm CLI warning 1>&2 & exit /b 0'
     } elseif ($args[0] -notin @($script:GitEntry, $npmEntry) -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
 }
 function Get-NpmCommandPath { return 'npm' }
@@ -455,7 +457,7 @@ try {
             $threw = $false
             try { Complete-Install } catch { $threw = $true }
             if (-not $threw) { throw 'Hosted installer did not surface the retirement failure' }
-            if ((Get-OpenClawCommandPath) -ne $npmShim -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or -not (Test-Path -LiteralPath $npmEntry)) { throw 'Failed npm uninstall lost the selected runnable npm shim' }
+            if ((Get-OpenClawCommandPath) -ne $npmShim -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or -not (Test-Path -LiteralPath $npmEntry)) { throw "Failed npm uninstall lost the selected runnable npm shim: $failedOutput" }
             $script:UninstallFails = $false
             $script:InstallExitCode = 0
         }
@@ -1985,7 +1987,7 @@ describe("install.ps1 stale Winget repair", () => {
       ]),
     ),
   };
-  runIfPowerShell.each(Object.entries(cases))("%s", async (_name, overrides) => {
+  runIfPowerShell.each(Object.entries(cases))("%s", (_name, overrides) => {
     const fixtureNode = join(createTempDir("openclaw-winget-node-"), "node.ps1");
     writeFileSync(fixtureNode, "$input | Invoke-FixtureNode @args\n");
     const options = { ...defaults, ...overrides };
@@ -2110,7 +2112,7 @@ $healthy = @{ advanced = $global:Advanced; calls = $global:WingetCalls.Count }
 Write-Output ('RESULT:' + (@{ direct = $direct; main = $main; healthy = $healthy } | ConvertTo-Json -Depth 8 -Compress))
 `,
     ].join("\n");
-    const result = await runFixtureFile(fixture);
+    const result = runPowerShell(["-NonInteractive", "-Command", fixture]);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     const line = result.stdout.split(/\r?\n/u).find((value) => value.startsWith("RESULT:"));
     expect(line, result.stdout).toBeDefined();
