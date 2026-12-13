@@ -477,9 +477,14 @@ export function reserveSteerCandidate(
   const queue = input.mailbox;
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
-  if (!receipt) {
-    retainQueuedHistory(run);
+  const settleOverflow = (fallback: boolean) => {
     reapplyDeferredOverflow(queue);
+    if (fallback && !input.custody.completed) {
+      retainQueuedHistory(run);
+    }
+  };
+  if (!receipt) {
+    settleOverflow(true);
     queue.dispatchEnabled = true;
     queue.wake();
     return undefined;
@@ -497,11 +502,10 @@ export function reserveSteerCandidate(
         completeFollowupRunLifecycle(run, disposition);
       }
       if (!consume) {
-        retainQueuedHistory(run);
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);
-      reapplyDeferredOverflow(queue);
+      settleOverflow(!consume);
     } finally {
       queue.clearing = wasClearing;
       queue.wake();

@@ -14,7 +14,7 @@ import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work
 import { createDeferredCore } from "../../shared/deferred.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
-import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { enqueueFollowupRun, reserveSteerCandidate, scheduleFollowupDrain } from "./queue.js";
 import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
@@ -359,6 +359,45 @@ it.each([1, 2])(
       expect(onSettled).toHaveBeenCalledOnce();
     } finally {
       gate.resolve();
+      clearFollowupQueue(key, "reset");
+    }
+  },
+);
+
+it.each([1, 2])(
+  "retains steering fallback history only when the queue admits it (cap=%i)",
+  async (cap) => {
+    const key = "agent:main:whatsapp:group:steer-history-" + cap;
+    const settings = { mode: "steer", cap, dropPolicy: "new", debounceMs: 0 } as const;
+    const first = createRun({ prompt: "protected", messageId: "first" });
+    const disposition = vi.fn();
+    const fallback = createRun({
+      prompt: "fallback",
+      messageId: "next",
+      onQueueDisposition: disposition,
+    });
+    const retain = vi.fn(() => (entry: { body: string }) => entry.body);
+    bindQueuedGroupHistory(fallback, {
+      key,
+      owner: Symbol("history"),
+      includesSender: () => true,
+      own: [{ line: "Delivery: Thursday", senderIds: ["alice"] }],
+      carried: [],
+      spare: 0,
+      retainQueuedRows: retain,
+    });
+    try {
+      expect(
+        enqueueFollowupRun(key, first, settings, "message-id", undefined, false, {
+          position: "front",
+        }),
+      ).toBe(true);
+      const reservation = reserveSteerCandidate(key, fallback, settings, async () => {});
+      await expect(reservation?.admit()).resolves.toBe("steer");
+      reservation!.fallback();
+      expect(disposition.mock.calls).toEqual(cap === 1 ? [["queue-cap"]] : []);
+      expect(retain).toHaveBeenCalledTimes(cap === 1 ? 0 : 1);
+    } finally {
       clearFollowupQueue(key, "reset");
     }
   },
