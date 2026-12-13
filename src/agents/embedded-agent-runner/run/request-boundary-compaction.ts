@@ -5,6 +5,7 @@ import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-ch
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../../sessions/compaction-attempt-receipt.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -309,7 +310,8 @@ export function createRequestBoundaryCompaction(params: {
           const entry = manager[sessionManagerReadTranscriptEntry](id);
           return entry?.type === "custom" &&
             (entry.customType === "openclaw.system-prompt" ||
-              entry.customType === "openclaw.cache-ttl")
+              entry.customType === "openclaw.cache-ttl" ||
+              entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE)
             ? entry.parentId
             : undefined;
         });

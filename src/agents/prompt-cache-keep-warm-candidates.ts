@@ -9,7 +9,7 @@ import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routin
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { CompactionResult } from "./runtime/index.js";
+import type { CheckpointCompactionResult } from "./sessions/compaction/checkpoint.js";
 
 /**
  * Keep-warm candidates: sessions whose transcript changed recently, with the plan derived the
@@ -38,7 +38,7 @@ export type PromptCacheIdleCompaction = {
   route: { provider: string; model: string; authProfileId?: string };
   expiresAt: number;
   endedAt: number;
-  result: CompactionResult;
+  result: CheckpointCompactionResult;
   applicationAttempted?: true;
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
 };

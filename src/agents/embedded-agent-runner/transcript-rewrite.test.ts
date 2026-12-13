@@ -34,6 +34,7 @@ import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
+import { withSessionCompactionEntryUsage } from "../sessions/session-compaction-persistence.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
@@ -673,19 +674,29 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
       output: 20,
       cacheRead: 0,
       cacheWrite: 0,
-      total: 620,
-      cost: { total: 0.00064, status: "complete" as const },
+      totalTokens: 620,
+      cost: {
+        input: 0.0006,
+        output: 0.00004,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 0.00064,
+        status: "complete" as const,
+      },
     };
-    await manager.appendCompactionAsync(
-      "summary",
-      keptAssistantEntryId,
-      123,
-      undefined,
-      undefined,
-      { runId: "run-original" },
-      45,
-      undefined,
+    await withSessionCompactionEntryUsage(
+      manager,
       { usage, provider: "proof", model: "proof-model" },
+      () =>
+        manager.appendCompactionAsync(
+          "summary",
+          keptAssistantEntryId,
+          123,
+          undefined,
+          undefined,
+          { runId: "run-original" },
+          45,
+        ),
     );
     await waitForSessionTranscriptProjection(target);
 

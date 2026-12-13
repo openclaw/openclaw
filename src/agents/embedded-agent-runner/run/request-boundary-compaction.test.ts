@@ -1,6 +1,6 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
+import type { Model, ProviderReplayState, StreamFn, Usage } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import * as transcriptAnchors from "../../../config/sessions/session-transcript-
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../../sessions/compaction-attempt-receipt.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -48,6 +49,7 @@ import { checkpointText } from "../../sessions/compaction/checkpoint.test-suppor
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { setSessionModelUsageSink } from "../../sessions/session-model-usage.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import {
   createToolResultPromptProjectionState,
@@ -703,17 +705,42 @@ describe("warm text compaction at the request boundary", () => {
   it("continues without compacting when warm and cold both fail", async () => {
     replies = ["length", "done", "done"];
     const f = await fixture();
+    const runUsage: Usage[] = [];
+    setSessionModelUsageSink(f.sessionManager, (usage) => runUsage.push(usage));
     const before = f.sessionManager.getEntries().length;
     await f.submit();
     expect(requests.map(isSummaryRequest)).toEqual([true, true, true, false]);
     expect(f.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    const added = f.sessionManager.getEntries().slice(before);
     expect(
-      f.sessionManager
-        .getEntries()
-        .slice(before)
-        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
+      added.flatMap((entry) =>
+        entry.type === "message"
+          ? [entry.message.role]
+          : entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+            ? []
+            : [entry.type],
+      ),
     ).toEqual(["user", "assistant"]);
     expect(hookCalls).toEqual(["hooks:before"]);
+
+    expect(runUsage).toHaveLength(3);
+    const receipts = added.flatMap((entry) =>
+      entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+        ? [entry.data]
+        : [],
+    );
+    expect(receipts).toEqual([
+      {
+        provider: model.provider,
+        model: model.id,
+        usage: expect.objectContaining({
+          input: runUsage.reduce((sum, usage) => sum + usage.input, 0),
+          output: runUsage.reduce((sum, usage) => sum + usage.output, 0),
+        }),
+      },
+    ]);
+    const lastRequest = JSON.stringify(requests.at(-1));
+    expect(lastRequest).not.toContain(COMPACTION_ATTEMPT_CUSTOM_TYPE);
   });
 
   it("abandons a cold summary request that never answers at the compaction timeout", async () => {
@@ -732,8 +759,14 @@ describe("warm text compaction at the request boundary", () => {
       f.sessionManager
         .getEntries()
         .slice(before)
-        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
+        .map((entry) =>
+          entry.type === "message"
+            ? entry.message.role
+            : entry.type === "custom"
+              ? entry.customType
+              : entry.type,
+        ),
+    ).toEqual(["user", COMPACTION_ATTEMPT_CUSTOM_TYPE, "assistant"]);
   });
 
   it("keeps a summary that streams past the compaction timeout while output arrives", async () => {

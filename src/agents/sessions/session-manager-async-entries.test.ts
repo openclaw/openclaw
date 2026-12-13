@@ -25,7 +25,10 @@ import { SessionManager } from "../../plugin-sdk/agent-sessions.js";
 import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRunToolUsageRecorder } from "../tool-usage-recorder.js";
-import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
+import {
+  withSessionCompactionEntryUsage,
+  withSessionCompactionPersistenceAsync,
+} from "./session-compaction-persistence.js";
 import * as actorAppend from "./session-manager-actor-append.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as persistenceReceipt from "./session-manager-persistence-error.js";
@@ -188,17 +191,18 @@ it("commits every awaited entry family in call order with stable ids, ancestry, 
 
 it("persists the summary calls' provider accounting on a compaction entry", async () => {
   await withFixture("compaction-usage", async ({ manager, seed, reopen }) => {
-    const usage = { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, total: 125 };
-    const billed = await manager.appendCompactionAsync(
-      "Summary",
-      seed,
-      120,
-      undefined,
-      false,
-      undefined,
-      20,
-      undefined,
+    const usage = {
+      input: 100,
+      output: 20,
+      cacheRead: 5,
+      cacheWrite: 0,
+      totalTokens: 125,
+      cost: { input: 0.004, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+    };
+    const billed = await withSessionCompactionEntryUsage(
+      manager,
       { usage, provider: "anthropic", model: "claude-fixture" },
+      () => manager.appendCompactionAsync("Summary", seed, 120, undefined, false, undefined, 20),
     );
     expect(manager.getEntry(billed)).toMatchObject({
       type: "compaction",

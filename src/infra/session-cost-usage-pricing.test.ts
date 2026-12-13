@@ -1,10 +1,12 @@
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../sessions/compaction-attempt-receipt.js";
 import {
   applyUsageCostEstimate,
   needsUsageCostEstimate,
   parseUsageCostTranscriptRecord,
   readLargeUsageCostTranscriptRecord,
 } from "./session-cost-usage-pricing.js";
+import { usageEntryTotals } from "./session-cost-usage-rollup-scan.js";
 
 const flatPricing = { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0 };
 const tier = (rate: number, range: [number, number]) => ({
@@ -120,64 +122,114 @@ it.each([
   expect(total).toEqual(expected === undefined ? undefined : expect.closeTo(expected, 8));
 });
 
-it("prices a committed compaction's persisted summary usage without a message row", () => {
-  const entry = parseUsageCostTranscriptRecord({
-    type: "compaction",
-    timestamp: "2026-01-01T00:00:00.000Z",
-    provider: "anthropic",
-    model: "claude-fixture",
-    usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, total: 125 },
-  });
-  expect(entry).toMatchObject({
-    role: undefined,
-    provider: "anthropic",
-    model: "claude-fixture",
+const summaryUsage = {
+  input: 100,
+  output: 20,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 120,
+  cost: { input: 0.1, output: 0.04, cacheRead: 0, cacheWrite: 0, total: 0.14, status: "complete" },
+};
+
+it.each([
+  [
+    "a committed compaction",
+    { type: "compaction", provider: "fixture", model: "summary-model", usage: summaryUsage },
+  ],
+  [
+    "a compaction that committed nothing",
+    {
+      type: "custom",
+      customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+      data: { provider: "fixture", model: "summary-model", usage: summaryUsage },
+    },
+  ],
+])("bills the summary requests of %s without counting a message", (_name, event) => {
+  const record = { id: "entry", timestamp: "2026-01-01T00:00:00.000Z", ...event };
+  const parsed = parseUsageCostTranscriptRecord(record);
+  expect(parsed?.role).toBeUndefined();
+  expect(parsed).toMatchObject({
+    provider: "fixture",
+    model: "summary-model",
+    costTotal: 0.14,
+    usage: { input: 100, output: 20 },
     toolNames: [],
     toolResultCounts: { total: 0, errors: 0 },
   });
-  expect(entry?.usage).toMatchObject({ input: 100, output: 20, cacheRead: 5, total: 125 });
+  const large = { ...record, summary: "s".repeat(300 * 1024) };
+  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(large)).usage).toEqual(
+    parseUsageCostTranscriptRecord(large),
+  );
 });
 
-it("ignores a compaction row that persisted no summary usage", () => {
-  expect(
-    parseUsageCostTranscriptRecord({
-      type: "compaction",
-      timestamp: "2026-01-01T00:00:00.000Z",
-      summary: "Prepared summary.",
-    }),
-  ).toBeNull();
+it.each([
+  ["a compaction without usage", { type: "compaction", summary: "Prepared summary." }],
+  [
+    "an attempt receipt without usage",
+    { type: "custom", customType: COMPACTION_ATTEMPT_CUSTOM_TYPE, data: { provider: "fixture" } },
+  ],
+  [
+    "another custom entry carrying usage-shaped data",
+    { type: "custom", customType: "openclaw.cache-ttl", data: { usage: summaryUsage } },
+  ],
+])("ignores %s", (_name, event) => {
+  expect(parseUsageCostTranscriptRecord(event)).toBeNull();
+  const large = { ...event, padding: "p".repeat(300 * 1024) };
+  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(large)).usage).toBeNull();
 });
 
-it("counts a large compaction record's persisted usage without a message row", () => {
-  const event = {
+it("counts an idle summary without a call price as missing cost, not as free", () => {
+  const parsed = parseUsageCostTranscriptRecord({
     type: "compaction",
-    timestamp: "2026-01-01T00:00:00.000Z",
-    provider: "anthropic",
-    model: "claude-fixture",
-    summary: "s".repeat(300 * 1024),
-    usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, total: 125 },
-  };
-  const parsed = parseUsageCostTranscriptRecord(event);
-  expect(parsed?.usage).toMatchObject({ input: 100, output: 20, cacheRead: 5, total: 125 });
-  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toEqual(parsed);
+    provider: "openai",
+    model: "gpt-5.6",
+    usage: {
+      ...summaryUsage,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, status: "unavailable" },
+    },
+  });
+  expect(needsUsageCostEstimate(parsed)).toBe(false);
+  assert(parsed);
+  expect(usageEntryTotals(parsed)).toMatchObject({
+    totalTokens: 120,
+    totalCost: 0,
+    missingCostEntries: 1,
+    missingCostByModel: { "openai/gpt-5.6": 1 },
+  });
 });
+
+const unbilledCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
 it.each([
   [
     "estimates a compaction's cost from the catalog when the provider billed none",
-    { input: 1_000, output: 20, total: 1_020 },
+    { input: 1_000, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 1_020, cost: unbilledCost },
     flatPricing,
     0.00104,
   ],
   [
     "keeps a multi-call compaction sum explicitly unpriced across a tier boundary",
-    { input: 1_200, output: 40, total: 1_240, cost: { total: 0, status: "unavailable" } },
+    {
+      input: 1_200,
+      output: 40,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 1_240,
+      cost: { ...unbilledCost, status: "unavailable" },
+    },
     tieredPricing,
     0,
   ],
   [
     "keeps an interrupted compaction's retry price unavailable",
-    { input: 600, output: 20, total: 620, cost: { total: 0, status: "unavailable" } },
+    {
+      input: 600,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 620,
+      cost: { ...unbilledCost, status: "unavailable" },
+    },
     flatPricing,
     0,
   ],

@@ -5,6 +5,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
   Tool,
+  Usage,
 } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -25,18 +26,9 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import {
-  createUsageAccumulator,
-  mergeUsageIntoAccumulator,
-  toNormalizedUsage,
-} from "../../embedded-agent-runner/usage-accumulator.js";
-import {
-  hasBillableUsage,
-  hasRecordedUsageCost,
-  normalizeUsage,
-  type NormalizedUsage,
-} from "../../usage.js";
+import { hasNonzeroUsage, hasRecordedUsageCost, normalizeUsage } from "../../usage.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
+import type { CompactionEntryUsage } from "../session-compaction-persistence.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 /** Default checkpoint budget stated in the request; replies up to 1.5x pass validation. */
@@ -107,6 +99,8 @@ export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | 
   Partial<Pick<AssistantMessage, "usage" | "provider" | "model">> & {
     historyDropped?: boolean;
   };
+
+export type CheckpointCompactionResult = CompactionResult & { summaryUsage?: CompactionEntryUsage };
 /**
  * Sends one summary request carrying `instruction` as its last user item; `onProgress` is called
  * on each streamed event.
@@ -116,12 +110,6 @@ export type CheckpointRequest = (
   signal: AbortSignal,
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
-
-export type CheckpointCompactionResult = CompactionResult & {
-  usage?: NormalizedUsage;
-  provider?: string;
-  model?: string;
-};
 
 /**
  * Citable messages of the compacted region. `entryOf` maps each prepared message to the
@@ -604,14 +592,74 @@ export function createColdCheckpointRequest(params: {
 /** Thrown when neither variant produced a usable checkpoint; nothing was committed. */
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
+  readonly summaryUsage: CompactionEntryUsage | undefined;
+
+  constructor(message: string, summaryUsage?: CompactionEntryUsage) {
+    super(message);
+    this.summaryUsage = summaryUsage;
+  }
 }
 
 type Attempt = { text: string; historyDropped: boolean } | { failure: string };
+
+function sumCheckpointUsage(replies: readonly CheckpointReply[]): CompactionEntryUsage | undefined {
+  const measured = replies.flatMap((reply) => {
+    const usage = normalizeUsage(reply.usage);
+    return usage?.usageReport?.state === "available" ||
+      hasNonzeroUsage(usage) ||
+      hasRecordedUsageCost(reply.usage?.cost)
+      ? [reply]
+      : [];
+  });
+  const last = measured.at(-1);
+  if (!last?.usage) {
+    return undefined;
+  }
+  const route = {
+    ...(last.provider ? { provider: last.provider } : {}),
+    ...(last.model ? { model: last.model } : {}),
+  };
+  if (measured.length === 1 && replies.length === 1) {
+    return { usage: last.usage, ...route };
+  }
+  const usage: Usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  let priced = measured.length === replies.length;
+  let providerBilled = true;
+  for (const { usage: call } of measured) {
+    if (!call) {
+      continue;
+    }
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+      usage[key] += call[key];
+      usage.cost[key] += call.cost[key];
+    }
+    usage.totalTokens += call.totalTokens;
+    usage.cost.total += call.cost.total;
+    priced &&=
+      call.cost.status !== "unavailable" &&
+      call.cost.status !== "partial" &&
+      (call.cost.status === "complete" || hasRecordedUsageCost(call.cost));
+    providerBilled &&= call.cost.totalOrigin === "provider-billed";
+  }
+  usage.cost.status = priced ? "complete" : "unavailable";
+  if (priced && providerBilled) {
+    usage.cost.totalOrigin = "provider-billed";
+  }
+  return { usage, ...route };
+}
 
 async function ask(
   request: CheckpointRequest,
   instruction: string,
   signal: AbortSignal,
+  replies: CheckpointReply[],
 ): Promise<Attempt> {
   let reply: CheckpointReply;
   try {
@@ -620,6 +668,7 @@ async function ask(
     signal.throwIfAborted();
     return { failure: formatErrorMessage(error) };
   }
+  replies.push(reply);
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
     return {
@@ -660,29 +709,6 @@ export async function runCheckpointCompaction(params: {
   signal: AbortSignal;
 }): Promise<CheckpointCompactionResult> {
   const { preparation, source, signal } = params;
-  const usageTotals = createUsageAccumulator();
-  let measuredUsageCalls = 0;
-  let unpricedAttempt = false;
-  let usageProvider: string | undefined;
-  let usageModel: string | undefined;
-  const trackUsage =
-    (request: CheckpointRequest): CheckpointRequest =>
-    async (summaryInstruction, requestSignal, onProgress) => {
-      const reply = await request(summaryInstruction, requestSignal, onProgress);
-      const usage = normalizeUsage(reply.usage);
-      if (usage?.usageReport?.state === "unavailable") {
-        usageTotals.cost = "unavailable";
-        unpricedAttempt = true;
-      } else {
-        mergeUsageIntoAccumulator(usageTotals, usage);
-        if (hasBillableUsage(usage)) {
-          measuredUsageCalls += 1;
-        }
-      }
-      usageProvider = reply.provider ?? usageProvider;
-      usageModel = reply.model ?? usageModel;
-      return reply;
-    };
   const previous =
     source.previousSummary === undefined
       ? undefined
@@ -732,12 +758,10 @@ export async function runCheckpointCompaction(params: {
     additional: params.additionalInstructions,
     budgetTokens,
   });
+  const replies: CheckpointReply[] = [];
   const finish = (checkpoint: string, qualityDegraded: boolean): CheckpointCompactionResult => {
     const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
-    const usage = toNormalizedUsage(usageTotals);
-    if (usage && !hasRecordedUsageCost(usage.cost) && (measuredUsageCalls > 1 || unpricedAttempt)) {
-      usage.cost = { total: 0, status: "unavailable" };
-    }
+    const summaryUsage = sumCheckpointUsage(replies);
     return {
       summary: renderCheckpointSummary({
         checkpoint,
@@ -756,32 +780,24 @@ export async function runCheckpointCompaction(params: {
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
       },
-      ...(hasBillableUsage(usage)
-        ? {
-            usage,
-            ...(usageProvider ? { provider: usageProvider } : {}),
-            ...(usageModel ? { model: usageModel } : {}),
-          }
-        : {}),
+      ...(summaryUsage ? { summaryUsage } : {}),
     };
   };
   const failures: string[] = [];
-  const cold = params.cold ? trackUsage(params.cold) : undefined;
-  const warm = params.warm ? trackUsage(params.warm) : undefined;
-  const attempts = warm
+  const attempts = params.warm
     ? ([
-        ["warm", warm],
-        ["cold", cold],
+        ["warm", params.warm],
+        ["cold", params.cold],
       ] as const)
     : ([
-        ["cold", cold],
-        ["second cold", cold],
+        ["cold", params.cold],
+        ["second cold", params.cold],
       ] as const);
   for (const [variant, request] of attempts) {
     if (!request) {
       continue;
     }
-    let attempt = await ask(request, instruction, signal);
+    let attempt = await ask(request, instruction, signal, replies);
     if ("failure" in attempt) {
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
@@ -794,6 +810,7 @@ export async function runCheckpointCompaction(params: {
       request,
       `${instruction}\n\nYour previous reply was not accepted: ${first.problems.join("; ")}. Write the complete checkpoint again.`,
       signal,
+      replies,
     );
     if ("failure" in attempt) {
       failures.push(`${variant} summary retry: ${attempt.failure}`);
@@ -807,5 +824,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
+    sumCheckpointUsage(replies),
   );
 }

@@ -9,6 +9,8 @@ import { SqliteTranscriptMutationConflictError } from "../../config/sessions/ses
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../sessions/compaction-attempt-receipt.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import {
@@ -35,6 +37,7 @@ import {
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
+  CheckpointSummaryError,
   collectCheckpointMessages,
   createColdCheckpointRequest,
   readCheckpointReplyText,
@@ -52,6 +55,10 @@ import {
   estimateCompactedRequestTokens,
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
+import {
+  withSessionCompactionEntryUsage,
+  type CompactionEntryUsage,
+} from "./session-compaction-persistence.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
@@ -63,6 +70,8 @@ import type { SettingsManager } from "./settings-manager.js";
  * appended user item. Resolves to the provider's reply, whatever its stop reason.
  */
 export type WarmCheckpointSummary = CheckpointRequest;
+
+const log = createSubsystemLogger("agents/session");
 
 const unselectedCheckpoint = {
   status: "skipped",
@@ -550,6 +559,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           }),
         ),
         signal: options.signal,
+      }).catch(async (error: unknown) => {
+        if (error instanceof CheckpointSummaryError && error.summaryUsage) {
+          await this.appendCompactionAttemptReceipt({
+            provider: model.provider,
+            model: model.id,
+            ...error.summaryUsage,
+          });
+        }
+        throw error;
       });
     }
     options.onSummaryReady?.();
@@ -637,23 +655,25 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         assertContextReplacementActive?.();
       };
       const preparedIdle = completedCompaction === idle?.result ? idle : undefined;
+      const summaryUsage = fromExtension
+        ? undefined
+        : completedCompaction.summaryUsage && {
+            provider: model.provider,
+            model: model.id,
+            ...completedCompaction.summaryUsage,
+          };
       const append = () =>
-        this.sessionManager.appendCompactionAsync(
-          completedCompaction.summary,
-          completedCompaction.firstKeptEntryId,
-          completedCompaction.tokensBefore,
-          completedCompaction.details,
-          fromExtension,
-          { itemId: options.itemId },
-          tokensAfter,
-          preparedIdle ? options.itemId : undefined,
-          completedCompaction.usage
-            ? {
-                usage: completedCompaction.usage,
-                provider: completedCompaction.provider ?? model.provider,
-                model: completedCompaction.model ?? model.id,
-              }
-            : undefined,
+        withSessionCompactionEntryUsage(this.sessionManager, summaryUsage, () =>
+          this.sessionManager.appendCompactionAsync(
+            completedCompaction.summary,
+            completedCompaction.firstKeptEntryId,
+            completedCompaction.tokensBefore,
+            completedCompaction.details,
+            fromExtension,
+            { itemId: options.itemId },
+            tokensAfter,
+            preparedIdle ? options.itemId : undefined,
+          ),
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -724,6 +744,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     await this.notifyCompactionExtension(entryId, fromExtension, recoveredEntry);
 
     return { status: "completed", result: completedCompaction, tokensAfter };
+  }
+
+  private async appendCompactionAttemptReceipt(receipt: CompactionEntryUsage): Promise<void> {
+    try {
+      await withSessionManagerWrite(this.sessionManager, () =>
+        this.sessionManager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt),
+      );
+    } catch (error) {
+      log.warn(`compaction attempt receipt was not recorded: ${String(error)}`);
+    }
   }
 
   /** Runs one automatic compaction and reports whether it committed. */

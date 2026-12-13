@@ -74,7 +74,7 @@ export type UsageLike = UsageTokenFields & {
 };
 
 export type NormalizedUsage = UsageTokenFields & {
-  cost?: Pick<Usage["cost"], "total" | "totalOrigin" | "status"> &
+  cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
   /** Aggregated candidate prices are authoritative, including zero and unavailable totals. */
   costStatus?: "complete" | "unavailable";

@@ -25,7 +25,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
-import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage, Usage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
@@ -60,7 +60,6 @@ import {
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
 } from "./prompt-cache-keep-warm-candidates.js";
-import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
   isSteeredTurnInput,
@@ -80,6 +79,7 @@ import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import {
   collectCheckpointMessages,
   runCheckpointCompaction,
+  type CheckpointCompactionResult,
   type CheckpointReply,
 } from "./sessions/compaction/checkpoint.js";
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
@@ -88,7 +88,7 @@ import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
-import type { NormalizedUsage } from "./usage.js";
+import { hasBillableUsage, type NormalizedUsage } from "./usage.js";
 
 /**
  * Keep-warm for idle interactive sessions: shortly before the provider's known prompt-cache
@@ -563,6 +563,35 @@ function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number
   return read > 0 && (usage?.cacheWrite ?? 0) <= read && read >= promptTokens / 2;
 }
 
+function forkRunUsage(usage: NormalizedUsage | undefined): Usage | undefined {
+  if (!hasBillableUsage(usage)) {
+    return undefined;
+  }
+  const input = usage.input ?? 0;
+  const output = usage.output ?? 0;
+  const cacheRead = usage.cacheRead ?? 0;
+  const cacheWrite = usage.cacheWrite ?? 0;
+  const unpriced = !usage.cost || usage.costStatus === "unavailable";
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens: usage.total ?? input + output + cacheRead + cacheWrite,
+    ...(usage.contextUsage ? { contextUsage: usage.contextUsage } : {}),
+    cost: {
+      input: usage.cost?.input ?? 0,
+      output: usage.cost?.output ?? 0,
+      cacheRead: usage.cost?.cacheRead ?? 0,
+      cacheWrite: usage.cost?.cacheWrite ?? 0,
+      total: usage.cost?.total ?? 0,
+      ...(unpriced ? { status: "unavailable" as const } : {}),
+      ...(usage.costStatus === "complete" ? { status: "complete" as const } : {}),
+      ...(usage.cost?.totalOrigin ? { totalOrigin: usage.cost.totalOrigin } : {}),
+    },
+  };
+}
+
 type SlotOutcome =
   | { ok: false; error: unknown; cancelled: boolean }
   | {
@@ -570,7 +599,7 @@ type SlotOutcome =
       usage: NormalizedUsage | undefined;
       /** An idle summary that passed validation, and when its last response ended. */
       summary?: {
-        result: CompactionResult;
+        result: CheckpointCompactionResult;
         endedAt: number;
         expiresAt: number;
         personalProfile?: string;
@@ -677,10 +706,12 @@ async function summarizeIdleSession(params: {
       }
       const { meta } = outcome.result;
       const text = meta.finalAssistantMessageRawText ?? "";
+      const billed = forkRunUsage(meta.agentMeta?.usage);
       return {
         content: text ? [{ type: "text", text }] : [],
         stopReason: meta.stopReason === "stop" ? "stop" : "error",
         errorMessage: meta.stopReason,
+        ...(billed ? { usage: billed, provider: model.provider, model: model.model } : {}),
       };
     },
     signal,

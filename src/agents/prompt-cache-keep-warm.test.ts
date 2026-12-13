@@ -12,6 +12,7 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../sessions/compaction-attempt-receipt.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
@@ -1931,6 +1932,11 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, foregroundScope)).toBeUndefined();
           }
           expect(foreground.getLeafId()).toBe(anchorEntryId);
+          await foreground.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 },
+            provider: "openai",
+            model: "gpt-5.6",
+          });
           const model = resolvedTestModel(200_000).model;
           const { createTestSession, createAutoCompactionSettings } =
             await import("./sessions/agent-session-loop-correctness.test-support.js");
@@ -1993,9 +1999,20 @@ describe("keep-warm eligibility", () => {
               transcriptLeafId: foreground.getLeafId(),
             });
             expect(send).not.toHaveBeenCalled();
-            expect(
-              foreground.getEntries().findLast((entry) => entry.type === "compaction")?.summary,
-            ).toContain("Answer the greeting.");
+            const committed = foreground
+              .getEntries()
+              .findLast((entry) => entry.type === "compaction");
+            expect(committed?.summary).toContain("Answer the greeting.");
+            expect(committed).toMatchObject({
+              provider: "openai",
+              model: "gpt-5.6",
+              usage: {
+                input: 10,
+                output: 5,
+                cacheRead: row.promptTokens - 10,
+                cost: { total: 0, status: "unavailable" },
+              },
+            });
             expect(forkSpy).toHaveBeenCalledTimes(1);
           } finally {
             session.dispose();
@@ -2026,6 +2043,15 @@ describe("keep-warm eligibility", () => {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
           }
           expect(held?.result.summary).toContain("Answer the greeting.");
+          expect(held?.result.summaryUsage?.usage).toMatchObject(
+            "noUsage" in row
+              ? {}
+              : {
+                  input: "retryHit" in row ? 20 : 10,
+                  output: "retryHit" in row ? 10 : 5,
+                  cost: { status: "unavailable" },
+                },
+          );
           expect(held?.endedAt).toBe(
             "late" in row
               ? lateAt

@@ -4,7 +4,7 @@ import {
   type Model,
   type StreamFn,
 } from "@openclaw/llm-core";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { createFileOps } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
@@ -59,6 +59,96 @@ function run(options: {
     signal: new AbortController().signal,
   });
 }
+
+const callUsage = (tokens: number, cost: number): AssistantMessage["usage"] => ({
+  input: tokens,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: tokens,
+  cost: { input: cost, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+});
+
+const billed = (text: string, usage: AssistantMessage["usage"], stopReason?: "error") => ({
+  ...reply(text, stopReason),
+  usage,
+  provider: "fixture",
+  model: "summary-model",
+});
+
+describe("checkpoint summary usage", () => {
+  it("keeps a single summary call's usage as reported", async () => {
+    const usage = callUsage(40, 0.4);
+    usage.cost.status = "partial";
+    const warm = vi.fn<CheckpointRequest>(async () => billed(checkpointText({}), usage));
+
+    const { summaryUsage } = await run({ warm });
+
+    expect(summaryUsage).toEqual({ usage, provider: "fixture", model: "summary-model" });
+  });
+
+  it("sums every billed attempt, including a rejected reply and its retry", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => billed("", callUsage(5, 0.05), "error"));
+    const cold = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(billed("## Goal\nShip it.", callUsage(10, 0.1)))
+      .mockResolvedValueOnce(billed(checkpointText({}), callUsage(20, 0.2)));
+
+    const { summaryUsage } = await run({ warm, cold });
+
+    expect(summaryUsage?.usage).toMatchObject({
+      input: 35,
+      totalTokens: 35,
+      cost: { status: "complete" },
+    });
+    expect(summaryUsage?.usage.cost.total).toBeCloseTo(0.35);
+  });
+
+  it("leaves the sum unpriced when one call has no recorded price", async () => {
+    const cold = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(billed("## Goal\nShip it.", callUsage(10, 0)))
+      .mockResolvedValueOnce(billed(checkpointText({}), callUsage(20, 0.2)));
+
+    const { summaryUsage } = await run({ cold });
+
+    expect(summaryUsage?.usage).toMatchObject({
+      totalTokens: 30,
+      cost: { total: 0.2, status: "unavailable" },
+    });
+  });
+
+  it("reports every failed attempt's usage when no checkpoint is produced", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => billed("", callUsage(5, 0.05), "error"));
+    const cold = vi.fn<CheckpointRequest>(async () =>
+      billed("## Goal\nShip it.", callUsage(10, 0.1)),
+    );
+
+    const failure = await run({ warm, cold }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    assert(failure instanceof CheckpointSummaryError);
+    const { summaryUsage } = failure;
+    expect(cold).toHaveBeenCalledTimes(2);
+    expect(summaryUsage).toMatchObject({
+      provider: "fixture",
+      model: "summary-model",
+      usage: { input: 25, totalTokens: 25, cost: { status: "complete" } },
+    });
+    expect(summaryUsage?.usage.cost.total).toBeCloseTo(0.25);
+  });
+
+  it("reports no usage for a failure whose replies reported none", async () => {
+    const cold = vi.fn<CheckpointRequest>(async () => reply("## Goal\nShip it."));
+
+    await expect(run({ cold })).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof CheckpointSummaryError && error.summaryUsage === undefined,
+    );
+  });
+});
 
 describe("checkpoint compaction", () => {
   it("regenerates once with the concrete structural problem", async () => {
@@ -668,21 +758,15 @@ describe("checkpoint compaction", () => {
   });
 
   it.each([
-    [
-      "a measured warm reply",
-      false,
-      false,
-      { total: 0.005 },
-      { input: 100, output: 20, total: 125 },
-    ],
+    ["a measured warm reply", false, false, { total: 0.005 }, { input: 100, totalTokens: 125 }],
     [
       "an unavailable warm attempt followed by a measured cold reply",
       true,
       false,
-      { total: 0, status: "unavailable" },
-      { input: 100, output: 20, total: 125 },
+      { total: 0.005, status: "unavailable" },
+      { input: 100, totalTokens: 125 },
     ],
-    ["a cost-only warm reply", false, true, { total: 0.005 }, { cost: { total: 0.005 } }],
+    ["a cost-only warm reply", false, true, { total: 0.005 }, { input: 0, totalTokens: 0 }],
   ])(
     "carries the summary call's provider accounting onto the committed checkpoint after %s",
     async (_name, warmUnavailable, costOnlyReply, expectedCost, expectedUsage) => {
@@ -730,19 +814,15 @@ describe("checkpoint compaction", () => {
       );
       const cold = vi.fn<CheckpointRequest>(async () => measured);
 
-      const result = await run({ warm, cold });
+      const { summaryUsage } = await run({ warm, cold });
 
       expect(warm).toHaveBeenCalledOnce();
       expect(cold).toHaveBeenCalledTimes(warmUnavailable ? 1 : 0);
-      if (costOnlyReply) {
-        expect(result.usage?.input).toBeUndefined();
-        expect(result.usage?.total).toBeUndefined();
-      } else {
-        expect(result.usage).toMatchObject(expectedUsage);
-      }
-      expect(result.usage?.cost).toEqual(expectedCost);
-      expect(result.provider).toBe("anthropic");
-      expect(result.model).toBe("claude-fixture");
+      expect(summaryUsage).toMatchObject({
+        provider: "anthropic",
+        model: "claude-fixture",
+        usage: { ...expectedUsage, cost: expect.objectContaining(expectedCost) },
+      });
     },
   );
 
@@ -765,19 +845,17 @@ describe("checkpoint compaction", () => {
       .mockResolvedValueOnce(billed("## Goal\nShip the flag rename."))
       .mockResolvedValueOnce(billed(checkpointText()));
 
-    const result = await run({ warm });
+    const { summaryUsage } = await run({ warm });
 
     expect(warm).toHaveBeenCalledTimes(2);
-    expect(result.usage).toMatchObject({ input: 200, output: 40, total: 240 });
-    expect(result.usage?.cost?.total).toBeCloseTo(0.01);
+    expect(summaryUsage?.usage).toMatchObject({ input: 200, output: 40, totalTokens: 240 });
+    expect(summaryUsage?.usage.cost.total).toBeCloseTo(0.01);
   });
 
   it("omits provider accounting when no summary call reported usage", async () => {
     const result = await run({ warm: async () => reply(checkpointText()) });
 
-    expect(result.usage).toBeUndefined();
-    expect(result.provider).toBeUndefined();
-    expect(result.model).toBeUndefined();
+    expect(result.summaryUsage).toBeUndefined();
   });
 });
 

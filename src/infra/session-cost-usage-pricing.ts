@@ -5,6 +5,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
 import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
+import {
+  isCompactionAttemptReceiptEntry,
+  readCompactionAttemptReceipt,
+} from "../sessions/compaction-attempt-receipt.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { scanJsonObjectFields } from "../state/json-predicate-fields.js";
 import type { CostBreakdown, ParsedTranscriptEntry } from "./session-cost-usage.types.js";
@@ -72,6 +76,8 @@ const usageEventFields = [
   "supersedesEntryId",
   "inheritedThrough",
   "timestamp",
+  "customType",
+  "data",
   "message",
   "usage",
   "provider",
@@ -105,8 +111,13 @@ export function readLargeUsageCostTranscriptRecord(json: string) {
   const readFields = (fields: typeof root.last) =>
     Object.fromEntries([...fields].map(([key, token]) => [key, JSON.parse(token.text) as unknown]));
   const message = root.last.get("message");
+  const data = root.last.get("data");
   root.last.delete("message");
+  root.last.delete("data");
   const event: Record<string, unknown> = readFields(root.last);
+  if (data?.kind === "object" && isCompactionAttemptReceiptEntry(event)) {
+    event.data = JSON.parse(data.text) as unknown;
+  }
   if (message?.kind !== "object") {
     return { event, usage: parseUsageCostTranscriptRecord(event) };
   }
@@ -154,12 +165,13 @@ export const parseUsageCostTranscriptRecord = (
   entry: Record<string, unknown>,
   visitContent?: (visit: (block: unknown) => void) => void,
 ): ParsedTranscriptEntry | null => {
-  const rawMessage = entry.message as Record<string, unknown> | undefined;
-  const isCompactionUsageRow =
-    (!rawMessage || typeof rawMessage !== "object") &&
-    entry.type === "compaction" &&
-    asOptionalObjectRecord(entry.usage) !== undefined;
-  const message = isCompactionUsageRow ? {} : rawMessage;
+  const receipt = readCompactionAttemptReceipt(entry);
+  const compactionSummary =
+    receipt !== undefined ||
+    (entry.type === "compaction" && asOptionalObjectRecord(entry.usage) !== undefined);
+  const message: Record<string, unknown> | undefined = compactionSummary
+    ? {}
+    : (entry.message as Record<string, unknown> | undefined);
   if (!message || typeof message !== "object") {
     return null;
   }
@@ -177,12 +189,14 @@ export const parseUsageCostTranscriptRecord = (
   }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
-  if (!role && !isStandaloneToolResult && !isCompactionUsageRow) {
+  if (!role && !isStandaloneToolResult && !compactionSummary) {
     return null;
   }
 
   const usageRaw =
-    (message.usage as UsageLike | undefined) ?? (entry.usage as UsageLike | undefined);
+    (message.usage as UsageLike | undefined) ??
+    (receipt?.usage as UsageLike | undefined) ??
+    (entry.usage as UsageLike | undefined);
   // Usage reports count only measured turns. A turn whose provider usage is unknown (a failed or
   // interrupted request) adds no tokens or cost; it still counts as a message.
   const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
@@ -190,9 +204,11 @@ export const parseUsageCostTranscriptRecord = (
 
   const provider =
     (typeof message.provider === "string" ? message.provider : undefined) ??
+    receipt?.provider ??
     (typeof entry.provider === "string" ? entry.provider : undefined);
   const model =
     (typeof message.model === "string" ? message.model : undefined) ??
+    receipt?.model ??
     (typeof entry.model === "string" ? entry.model : undefined);
 
   const costBreakdown = extractCostBreakdown(reported);
