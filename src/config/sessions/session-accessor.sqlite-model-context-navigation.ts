@@ -20,12 +20,15 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
+import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
@@ -86,6 +89,7 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
+  fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>,
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
@@ -93,27 +97,34 @@ export function readCompactedModelContextNavigation(
       if (projection.hasUnindexedPrefix) {
         return undefined;
       }
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context");
-      // Resets use paired retention; absent boundaries still need exact prefix byte costs.
-      if (boundary?.event_type !== "compaction") {
+      if (fence && projection.state.indexedSeq - fence.beforeRawSeq > MODEL_CONTEXT_PAGE_SIZE) {
+        return undefined;
+      }
+      const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
+      if (
+        boundary?.event_type !== "reset" &&
+        (boundary?.event_type !== "compaction" || fence !== undefined)
+      ) {
         return undefined;
       }
       const boundaryRow = Array.from(readRows(boundary.seq - 1, boundary.seq))[0];
-      if (boundaryRow?.entry.type !== "compaction") {
+      if (boundaryRow?.entry.type !== boundary.event_type) {
         return undefined;
       }
+      const reset = boundary.event_type === "reset";
       const sessionId = resolved.sessionId;
       const keepId = boundaryRow.entry.firstKeptEntryId;
-      const start =
+      const kept =
         keepId === undefined
-          ? boundary.active_position
+          ? undefined
           : executeSqliteQueryTakeFirstSync(
               database.db,
               selectActiveTranscriptIdentityRows(database)
-                .select("active.active_position")
+                .select(["active.active_position", "active.event_seq"])
                 .where("identity.session_id", "=", sessionId)
                 .where("identity.event_id", "=", keepId),
-            )?.active_position;
+            );
+      const start = keepId === undefined ? boundary.active_position : kept?.active_position;
       // Unknown/off-branch keep markers retain the canonical reader's behavior.
       if (start === undefined || start > boundary.active_position) {
         return undefined;
@@ -137,9 +148,52 @@ export function readCompactedModelContextNavigation(
       const window = Array.from(
         iterateSqliteQuerySync(
           database.db,
-          activeRows.where("active.active_position", ">=", start),
+          activeRows
+            .where("active.active_position", ">=", start)
+            .$if(fence !== undefined, (query) =>
+              query.where("active.event_seq", "<=", fence!.beforeRawSeq),
+            ),
         ),
       );
+      if (
+        window.some(
+          (row) =>
+            row.active_position > boundary.active_position &&
+            (row.event_type === "compaction" || row.event_type === "reset"),
+        )
+      ) {
+        return undefined;
+      }
+      if (fence) {
+        if (window.some((row, index) => row.active_position !== start + index)) {
+          return undefined;
+        }
+        const admitted = window.pop();
+        const parent = window.at(-1);
+        if (
+          admitted?.event_seq !== fence.beforeRawSeq ||
+          admitted.event_id !== fence.admission.entryId ||
+          parent?.event_seq !== fence.beforeRawSeq - 1 ||
+          parent.event_id !== fence.admission.effectiveParentId
+        ) {
+          return undefined;
+        }
+        const laterUnclassified = executeSqliteQueryTakeFirstSync(
+          database.db,
+          getSessionKysely(database.db)
+            .selectFrom("transcript_events")
+            .select("seq")
+            .where("session_id", "=", sessionId)
+            .where("seq", ">=", fence.beforeRawSeq)
+            .where((eb) =>
+              eb.or([eb("navigation_last_type", "is", null), eb("navigation_valid", "=", 0)]),
+            )
+            .limit(1),
+        );
+        if (laterUnclassified) {
+          return undefined;
+        }
+      }
       const dependency = /* kysely-allow-raw: fixed stored dependency navigation column. */ sql.ref(
         "facts.dependency_navigation_json",
       );
@@ -194,7 +248,7 @@ export function readCompactedModelContextNavigation(
       // Mirror canonical pending-result retention over the discarded prefix.
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
-      for (const row of prefix) {
+      for (const row of reset ? [] : prefix) {
         if (row.event_id === null || row.event_type === null) {
           return undefined;
         }
@@ -229,6 +283,39 @@ export function readCompactedModelContextNavigation(
       }
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
+      } else if (reset) {
+        const gap = executeSqliteQueryTakeFirstSync(
+          database.db,
+          activeRows
+            .where("active.active_position", "<", start)
+            .where((eb) =>
+              fence
+                ? eb.or([
+                    eb("identity.seq", "is", null),
+                    eb("active.event_seq", ">=", fence.beforeRawSeq),
+                  ])
+                : eb("identity.seq", "is", null),
+            )
+            .limit(1),
+        );
+        if (gap) {
+          return undefined;
+        }
+        thinking = executeSqliteQueryTakeFirstSync(
+          database.db,
+          selectActiveTranscriptIdentityRows(database)
+            .select([
+              "active.event_seq",
+              "active.active_position",
+              "identity.event_id",
+              "identity.event_type",
+            ])
+            .where("identity.session_id", "=", sessionId)
+            .where("identity.event_type", "=", "thinking_level_change")
+            .where("active.active_position", "<", start)
+            .orderBy("active.active_position", "desc")
+            .limit(1),
+        );
       }
       const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
         (left, right) => left.active_position - right.active_position,
@@ -245,6 +332,17 @@ export function readCompactedModelContextNavigation(
         )) {
           rows.set(row.entry.seq, row);
         }
+      }
+      if (reset && kept && !isIndexedSessionEntry(rows.get(kept.event_seq)?.entry)) {
+        return undefined;
+      }
+      const fenceParent = fence ? rows.get(window.at(-1)!.event_seq)?.entry : undefined;
+      if (
+        fence &&
+        (!isIndexedSessionEntry(fenceParent) ||
+          ("appendMode" in fenceParent && fenceParent.appendMode === "side"))
+      ) {
+        return undefined;
       }
       const hasModel = window.some((identity) => {
         const entry = rows.get(identity.event_seq)?.entry;
@@ -279,6 +377,9 @@ export function readCompactedModelContextNavigation(
         }
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
+      }
+      if (reset) {
+        return { rows, entries, observedSeqs: [...carried, ...window].map((row) => row.event_seq) };
       }
       return {
         rows,
