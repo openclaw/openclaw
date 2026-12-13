@@ -224,7 +224,9 @@ it.each(
         expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(2);
         return;
       }
-      if (rejectSend === undefined) expect(runtimeErrors).toEqual([]);
+      if (rejectSend === undefined) {
+        expect(runtimeErrors).toEqual([]);
+      }
       expect(downstream).toHaveBeenCalledOnce();
       const attempts = fixture.requests.filter(({ method }) => method === "sendMessage");
       const sends = rejectSend === 1 ? attempts.slice(1) : attempts;
