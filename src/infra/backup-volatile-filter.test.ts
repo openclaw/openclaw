@@ -43,73 +43,60 @@ it.each([
 });
 
 it.each([
-  // `browser.extraArgs` is appended after OpenClaw's own `--user-data-dir`, and Chromium
-  // keeps the last switch, so an operator can relocate the data root onto — or below — a
-  // cache position. Either way that position holds durable profile data.
+  // A forwarded `user-data-dir` puts the data root under operator control, and the launch
+  // arguments describe the next start rather than what already sits on disk. Chromium
+  // accepts either hyphen count, an inline or a following value, and trims each argument,
+  // so the filter cannot pin the effective root closely enough to call any position a
+  // cache — every position in that profile stays archived.
   [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`],
-  [`--user-data-dir=${browserRoot}/Default/Cache/profile-data`, `${browserRoot}/Default/Cache`],
   [
     `--user-data-dir=${browserRoot}/Default/Cache/profile-data`,
     `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
   ],
-  // Chromium's command-line parser accepts a single hyphen for any switch, so the
-  // forwarded spelling may drop one and still relocate the data root.
   [`-user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Cache`],
   [
     `-user-data-dir=${browserRoot}/Default/Cache/profile-data`,
     `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
   ],
   ["-user-data-dir", `${browserRoot}/Default/Cache`],
-  [
-    `-user-data-dir ${browserRoot}/Default/Cache/profile-data`,
-    `${browserRoot}/Default/Cache/profile-data/Default/Bookmarks`,
-  ],
-  // A value the backup cannot resolve is not evidence that the tree is disposable.
+  [`-user-data-dir ${browserRoot}/Default/Cache/profile-data`, `${browserRoot}/Default/Cache`],
   ["--user-data-dir", `${browserRoot}/Default/Cache`],
   ["--user-data-dir=relative-profile", `${browserRoot}/Default/Cache`],
+  // Whitespace and an explicit default root still say the root is operator-controlled.
+  [`  --user-data-dir=${browserRoot}  `, `${browserRoot}/Default/Cache/file`],
+  [`--user-data-dir=${browserRoot}`, `${browserRoot}/Default/Code Cache/js/abc.123`],
+  // A redirect aimed elsewhere is no better evidence: the profile may predate the switch.
+  ["--user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
+  ["-user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/GPUCache/file_0`],
 ])("keeps the cache position archived for extraArgs %s", (arg, p) => {
-  const extraArgs = arg.includes(" ") ? arg.split(" ") : [arg];
-  expect(classifyCache(p, extraArgs)).toEqual({
-    root: `${browserRoot}/Default/Cache`,
-    prunable: false,
-  });
+  const extraArgs = arg.includes(" ") ? arg.split(" ").filter(Boolean) : [arg];
+  const expectedRoot = p.startsWith(`${browserRoot}/Default/Code Cache`)
+    ? `${browserRoot}/Default/Code Cache`
+    : p.startsWith(`${browserRoot}/Default/GPUCache`)
+      ? `${browserRoot}/Default/GPUCache`
+      : `${browserRoot}/Default/Cache`;
+  expect(classifyCache(p, extraArgs)).toEqual({ root: expectedRoot, prunable: false });
 });
 
 it.each([
-  ["--window-size=1920,1080", `${browserRoot}/Default/GPUCache/file_0`],
-  // Spelling the default root out explicitly selects the same layout OpenClaw launches.
-  [`--user-data-dir=${browserRoot}`, `${browserRoot}/Default/Cache/file`],
-  [`--user-data-dir=${browserRoot}/`, `${browserRoot}/Default/Code Cache/js/abc.123`],
-  [`-user-data-dir=${browserRoot}`, `${browserRoot}/Default/GPUCache/file_0`],
-  // The redirect lands outside this profile, so nothing below the cache position is live.
-  ["--user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
-  // A sibling cache is still a cache when the redirect names another cache directory.
-  [`--user-data-dir=${browserRoot}/Default/Cache`, `${browserRoot}/Default/Code Cache/js/abc.123`],
-  // Neither spelling changes what an unrelated redirect means for this profile.
-  ["-user-data-dir=/srv/chrome-profile", `${browserRoot}/Default/Cache/file`],
-])("still prunes the default layout for extraArgs %s", (arg, p) => {
-  expect(classifyCache(p, [arg]).prunable).toBe(true);
+  // Without a `user-data-dir` switch the managed launcher's own flag selects the layout the
+  // filter was written against, so the caches under it are regenerable by construction.
+  [`${browserRoot}/Default/Cache/file`, ["--window-size=1920,1080"]],
+  [`${browserRoot}/Default/GPUCache/file_0`, ["--no-first-run", "--disable-gpu"]],
+  [`${browserRoot}/Default/Code Cache/js/abc.123`, []],
+])("still prunes the managed layout for extraArgs %p", (p, extraArgs) => {
+  expect(classifyCache(p, extraArgs).prunable).toBe(true);
 });
 
-it("honors the last --user-data-dir the launcher forwards", () => {
-  const last = `${browserRoot}/Default/Cache`;
+it("treats a fragment that only looks like a switch as ordinary argv", () => {
+  // `--user-data-dir-extra=x` names no Chromium switch, so the managed layout still holds.
   expect(
-    classifyCache(`${last}/Default/Bookmarks`, [
-      `--user-data-dir=${browserRoot}`,
-      `--user-data-dir=${last}`,
-    ]).prunable,
-  ).toBe(false);
-  // The spellings are interchangeable, so a later single-hyphen switch still wins.
-  expect(
-    classifyCache(`${last}/Default/Bookmarks`, [
-      `-user-data-dir=${browserRoot}`,
-      `-user-data-dir=${last}`,
-    ]).prunable,
-  ).toBe(false);
+    classifyCache(`${browserRoot}/Default/Cache/file`, ["--user-data-dir-extra=x"]).prunable,
+  ).toBe(true);
 });
 
 it.runIf(process.platform !== "win32")(
-  "compares a redirect through a symlinked state alias in the backup root's namespace",
+  "keeps a redirected profile through a symlinked state alias archived",
   async () => {
     await withTempDir("backup-volatile-alias-", async (root) => {
       const actualState = path.join(root, "actual-state");
@@ -129,13 +116,14 @@ it.runIf(process.platform !== "win32")(
         prunable: false,
       });
       expect(isVolatileBackupPath(bookmarks, aliasPlan)).toBe(false);
-      // A sibling cache is still disposable: only the redirected position is live data.
+      // The alias never has to be resolved: the presence of the switch alone is enough to
+      // keep the whole profile, so a symlink cannot make a cache look disposable either.
       expect(
         isVolatileBackupPath(
           path.join(canonicalState, "browser/openclaw/user-data/Default/Code Cache/js/x"),
           aliasPlan,
         ),
-      ).toBe(true);
+      ).toBe(false);
     });
   },
 );

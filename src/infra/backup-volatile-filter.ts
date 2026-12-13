@@ -1,6 +1,5 @@
 import path from "node:path";
 import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
-import { realpathExistingAncestorSync } from "./path-existence.js";
 
 // These live-mutation paths are transient or have durable equivalents in state;
 // archiving their changing bytes would race the size captured by the tar header.
@@ -84,107 +83,24 @@ function relativePathParts(filePosix: string, root: string): string[] {
     : [];
 }
 
-/** The Chromium data root the forwarded `user-data-dir` switch would select. */
-type ResolvedUserDataDir =
-  /** No forwarded switch: every profile keeps its default root beneath the state dir. */
-  | Readonly<{ kind: "default" }>
-  /** An absolute value, already resolved through whatever links its prefix contains. */
-  | Readonly<{ kind: "path"; posix: string }>
-  /** A value the backup cannot place, so no tree may be called a regenerable cache. */
-  | Readonly<{ kind: "unknown" }>;
-
 /**
- * Resolves the `user-data-dir` switch Chromium would honor. Chromium's `base::CommandLine`
- * accepts a switch behind one hyphen or two and keeps the last occurrence, while the managed
- * launcher appends `browser.extraArgs` after its own flag. Reading both spellings is what
- * keeps a forwarded redirect from being mistaken for an unmodified data root.
+ * Whether `browser.extraArgs` carries a `user-data-dir` switch in any spelling Chromium
+ * accepts. Chromium trims each argument, accepts a switch behind one hyphen or two, reads a
+ * value from the same token after `=`, takes a following token as the value, and stops at a
+ * bare `--`; the backup cannot mirror all of that closely enough to name the effective root.
+ * It does not have to: any such token means the launch configuration is not the managed
+ * layout, which is the only case this filter treats as a regenerable cache. Checking for the
+ * switch instead of its value is what keeps whitespace, `--` handling, and single-token
+ * values from deciding whether profile bytes are dropped.
  */
-function resolveChromiumUserDataDirOverride(extraArgs: readonly string[]): ResolvedUserDataDir {
-  let value: string | undefined;
-  for (let index = 0; index < extraArgs.length; index += 1) {
-    const arg = extraArgs[index] ?? "";
-    const prefixLength = arg.startsWith("--") ? 2 : arg.startsWith("-") ? 1 : 0;
-    if (prefixLength === 0) {
-      continue;
-    }
-    const body = arg.slice(prefixLength);
-    const separator = body.indexOf("=");
-    if ((separator === -1 ? body : body.slice(0, separator)) !== "user-data-dir") {
-      continue;
-    }
-    if (separator !== -1) {
-      value = body.slice(separator + 1);
-      continue;
-    }
-    const next = extraArgs[index + 1];
-    if (next !== undefined && !next.startsWith("-")) {
-      value = next;
-      index += 1;
-    } else {
-      value = "";
+function hasForwardedUserDataDirSwitch(extraArgs: readonly string[] | undefined): boolean {
+  for (const arg of extraArgs ?? []) {
+    const body = arg.trim().replace(/^--?/u, "");
+    if (body === "user-data-dir" || body.startsWith("user-data-dir=")) {
+      return true;
     }
   }
-  return value === undefined ? { kind: "default" } : resolveUserDataDirValue(value);
-}
-
-/**
- * Places the switch value in the namespace the backup root uses. A relative, empty, or
- * link-unresolvable value is not evidence that a directory is disposable, so it keeps the
- * tree archived; a redirect spelled through a symlinked alias still compares correctly
- * because both sides resolve links in their existing prefix.
- */
-function resolveUserDataDirValue(value: string): ResolvedUserDataDir {
-  const trimmed = value.trim();
-  if (!trimmed || !path.isAbsolute(trimmed)) {
-    return { kind: "unknown" };
-  }
-  const resolved = realpathExistingAncestorSync(path.resolve(trimmed));
-  return resolved ? { kind: "path", posix: normalizePosix(resolved) } : { kind: "unknown" };
-}
-
-type ChromiumLayout = Readonly<{
-  /** `<state>/browser` in the spelling traversal uses, so reported roots share it. */
-  browserRootPosix: string;
-  /** The same root with links resolved: the namespace canonical backup roots use. */
-  canonicalBrowserRootPosix: string;
-}>;
-
-type ChromiumClassificationPlan = Readonly<{
-  layouts: readonly ChromiumLayout[];
-  dataDir: ResolvedUserDataDir;
-}>;
-
-// The plan object is the policy's identity, so resolving state roots and the forwarded
-// switch once per plan keeps links and argv parsing out of the per-path hot loop.
-const classificationPlans = new WeakMap<VolatileFilterPlan, ChromiumClassificationPlan>();
-
-function canonicalizeBrowserRoot(browserRootPosix: string): string {
-  const resolved = realpathExistingAncestorSync(browserRootPosix);
-  return resolved ? normalizePosix(resolved) : browserRootPosix;
-}
-
-function chromiumClassificationPlan(plan: VolatileFilterPlan): ChromiumClassificationPlan {
-  const cached = classificationPlans.get(plan);
-  if (cached) {
-    return cached;
-  }
-  const layouts: ChromiumLayout[] = [];
-  for (const stateDir of plan.stateDirs) {
-    if (!stateDir) {
-      continue;
-    }
-    const browserRootPosix = path.posix.join(normalizePosix(stateDir), "browser");
-    layouts.push({
-      browserRootPosix,
-      canonicalBrowserRootPosix: canonicalizeBrowserRoot(browserRootPosix),
-    });
-  }
-  const computed = {
-    layouts,
-    dataDir: resolveChromiumUserDataDirOverride(plan.chromiumExtraArgs ?? []),
-  };
-  classificationPlans.set(plan, computed);
-  return computed;
+  return false;
 }
 
 /** The browser-owned thing a path under `<state>/browser` is, if any. */
@@ -195,57 +111,15 @@ export type ChromiumBrowserPathClassification =
       /** The `<user-data>/<profileDir>/<cache>` directory that contains the path. */
       root: string;
       /**
-       * Whether the tree may be omitted. A cache position is only disposable while the
-       * browser's effective data root sits outside it; everything beneath a real
-       * user-data root is durable.
+       * Whether the tree may be omitted. Only the managed layout — no forwarded
+       * `user-data-dir` switch — proves the bytes are a cache, because a launch argument
+       * cannot say which profile wrote a directory at an earlier start.
        */
       prunable: boolean;
     }>
   | Readonly<{ kind: "none" }>;
 
 const BROWSER_PATH_NONE: ChromiumBrowserPathClassification = { kind: "none" };
-
-/** Whether this cache position is regenerable rather than live profile data. */
-function isCachePositionDisposable(
-  dataDir: ResolvedUserDataDir,
-  canonicalDefaultRoot: string,
-  canonicalCacheRoot: string,
-): boolean {
-  // Both sides live in the resolved namespace, so a redirect spelled through an alias of
-  // the state directory still compares against the right cache position.
-  const effectiveRoot =
-    dataDir.kind === "default"
-      ? canonicalDefaultRoot
-      : dataDir.kind === "path"
-        ? dataDir.posix
-        : null;
-  // Without a forwarded switch the default root is the ancestor of every profile cache, so
-  // the ordinary layout stays prunable. A redirect that lands on this position or above it
-  // makes these bytes the live profile; an unresolvable value is no proof either.
-  return effectiveRoot !== null && !isUnder(effectiveRoot, canonicalCacheRoot);
-}
-
-/**
- * Splits a path below the browser root, accepting either the spelling traversal produced or
- * the fully resolved one. Backup roots are canonical while operators configure whatever
- * alias they like, and a directory symlinked along either path would otherwise hide the
- * profile layout entirely.
- */
-function browserRelativeParts(
-  filePosix: string,
-  layout: ChromiumLayout,
-): Readonly<{ base: string; parts: string[] }> | undefined {
-  const bases =
-    layout.browserRootPosix === layout.canonicalBrowserRootPosix
-      ? [layout.browserRootPosix]
-      : [layout.browserRootPosix, layout.canonicalBrowserRootPosix];
-  for (const base of bases) {
-    if (isUnder(filePosix, base)) {
-      return { base, parts: relativePathParts(filePosix, base) };
-    }
-  }
-  return undefined;
-}
 
 /**
  * Classifies a path against the managed Chromium layout in one pass: the singleton files,
@@ -264,13 +138,17 @@ export function classifyChromiumBrowserPath(
     return BROWSER_PATH_NONE;
   }
   const filePosix = normalizePosix(absolutePath);
-  const { layouts, dataDir } = chromiumClassificationPlan(plan);
-  for (const layout of layouts) {
-    const match = browserRelativeParts(filePosix, layout);
-    if (!match) {
+  // Resolved once per call rather than per state root: the answer is a property of the
+  // launch configuration, and only the managed layout may call a directory a cache.
+  let prunable: boolean | undefined;
+  for (const stateDir of plan.stateDirs) {
+    if (!stateDir) {
       continue;
     }
-    const browserParts = match.parts;
+    const browserParts = relativePathParts(
+      filePosix,
+      path.posix.join(normalizePosix(stateDir), "browser"),
+    );
     // [profileName, "user-data", profileDir, cache, ...rest]
     if (browserParts[1] !== "user-data") {
       continue;
@@ -288,27 +166,14 @@ export function classifyChromiumBrowserPath(
     if (!CHROMIUM_PROFILE_CACHE_DIRECTORIES.has(cacheDirectory)) {
       continue;
     }
-    const profileName = browserParts[0] ?? "";
-    const profileDirectory = browserParts[2] ?? "";
+    prunable ??= !hasForwardedUserDataDirSwitch(plan.chromiumExtraArgs);
     const root = path.posix.join(
-      match.base,
-      profileName,
+      normalizePosix(stateDir),
+      "browser",
+      browserParts[0] ?? "",
       "user-data",
-      profileDirectory,
+      browserParts[2] ?? "",
       cacheDirectory,
-    );
-    // A redirect may name this very directory or something deeper inside it, and then
-    // these bytes are the live profile rather than a cache.
-    const prunable = isCachePositionDisposable(
-      dataDir,
-      path.posix.join(layout.canonicalBrowserRootPosix, profileName, "user-data"),
-      path.posix.join(
-        layout.canonicalBrowserRootPosix,
-        profileName,
-        "user-data",
-        profileDirectory,
-        cacheDirectory,
-      ),
     );
     return { kind: "cache", root, prunable };
   }
@@ -319,8 +184,9 @@ type VolatileFilterPlan = {
   /** Canonical state directories the filter should treat as volatile anchors. */
   stateDirs: string[];
   /**
-   * Chrome launch arguments from `browser.extraArgs`. A `--user-data-dir` switch here
-   * relocates the browser's data root and protects the cache position it covers.
+   * Chrome launch arguments from `browser.extraArgs`. A `user-data-dir` switch here means
+   * the browser's data root is operator-controlled, so no cache position is provably
+   * regenerable and every one of them stays archived.
    */
   chromiumExtraArgs?: readonly string[];
 };

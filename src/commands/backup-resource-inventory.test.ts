@@ -112,12 +112,13 @@ it.each(["plan", "inventory"] as const)(
       for (const durable of ["Bookmarks", "Cookies"]) {
         expect(policy.isVolatile(path.join(stateDir, redirected, "Default", durable))).toBe(false);
       }
-      // A sibling cache is not the redirected root, so it stays disposable.
+      // The switch alone keeps the whole profile archived, so the alias never has to be
+      // resolved and a cache beside the redirect can never look disposable.
       expect(
         policy.isVolatile(
           path.join(stateDir, "browser/openclaw/user-data/Default/Code Cache/js/index.bin"),
         ),
-      ).toBe(true);
+      ).toBe(false);
     });
   },
 );

@@ -814,7 +814,8 @@ describe("createBackupArchive", () => {
         const redirected = "browser/openclaw/user-data/Default/Cache";
         await state.writeText(`${redirected}/Default/Bookmarks`, "bookmarks\n");
         await state.writeText(`${redirected}/Default/Preferences`, "preferences\n");
-        // A normal cache sitting beside it is still pruned.
+        // A cache beside it keeps its directory name but may already hold bytes from the
+        // profile that ran before this switch, so the whole profile stays archived.
         await state.writeText(
           "browser/openclaw/user-data/Default/Code Cache/js/index.bin",
           "code cache\n",
@@ -832,8 +833,9 @@ describe("createBackupArchive", () => {
         expectArchivePath(
           entries,
           "/state/browser/openclaw/user-data/Default/Code Cache/js/index.bin",
-          false,
+          true,
         );
+        expect(result.skippedVolatileCount).toBe(0);
 
         await expectVerified(result.archivePath);
         const restored = await backupRestoreCommand(createTestRuntime(), {
@@ -983,8 +985,8 @@ describe("createBackupArchive", () => {
         // siblings.
         for (const profileNamedLikeCache of ["Cache/Bookmarks", "GPUCache/Preferences"]) {
           const entry = expectDefined(
-            entries.find((archiveEntry) =>
-              archiveEntry.endsWith(`browser/openclaw/user-data/${profileNamedLikeCache}`),
+            entries.find((entryPath) =>
+              entryPath.endsWith(`browser/openclaw/user-data/${profileNamedLikeCache}`),
             ),
             profileNamedLikeCache,
           );
