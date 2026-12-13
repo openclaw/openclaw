@@ -355,7 +355,6 @@ function scrubSecretsConfigBackupSource(
     const existing = restored.secrets?.providers?.[ref.provider];
     const provider =
       params.providerUpserts?.[ref.provider] ?? authored?.secrets?.providers?.[ref.provider];
-    let needsRootProvider = false;
     if (root) {
       resolveRecoveryConfigKey(config, params.source.path, "secrets", params.env, {
         onIncludeResolved: (ownership) => {
@@ -366,8 +365,8 @@ function scrubSecretsConfigBackupSource(
                   replacement: { path: source.path, raw },
                 });
                 const historicalProvider = historical.secrets?.providers?.[ref.provider];
-                needsRootProvider ||= historicalProvider === undefined && !isBuiltInDefaultSecretProviderRef(historical, ref);
-                if (historicalProvider !== undefined && !isDeepStrictEqual(historicalProvider, provider)) {
+                if (!isBuiltInDefaultSecretProviderRef(historical, ref) &&
+                  (historicalProvider === undefined || !isDeepStrictEqual(historicalProvider, provider))) {
                   throw new ConfigBackupInspectionError(
                     `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. A managed secrets include has incompatible recovery settings. Reconcile its backup generations before applying this plan.`,
                   );
@@ -380,14 +379,12 @@ function scrubSecretsConfigBackupSource(
       });
     }
     if (
-      !needsRootProvider &&
-      (isBuiltInDefaultSecretProviderRef(restored, ref) ||
-      (provider && isDeepStrictEqual(existing, provider)))
+      isBuiltInDefaultSecretProviderRef(restored, ref) ||
+      (provider && isDeepStrictEqual(existing, provider))
     ) {
       return;
     }
-    if (root && provider?.source === ref.source &&
-      (existing === undefined || (needsRootProvider && isDeepStrictEqual(existing, provider)))) {
+    if (root && provider?.source === ref.source && existing === undefined) {
       if (
         provider.source === "exec" &&
         "env" in provider &&
@@ -443,21 +440,24 @@ function scrubSecretsConfigBackupSource(
       if (source === params.source) {
         continue;
       }
-      const selected = (historical: ReturnType<typeof discoverSecretsConfigBackup>) =>
-        selectSecretsConfigBackupCredentials(historical, params.backupRefs).length > 0;
-      let relevant = selected(parseSecretsConfigBackup({
-        ...params, source, raw: fs.readFileSync(source.path, "utf8"), backupPath: source.path,
+      const selectKeys = (historical: ReturnType<typeof discoverSecretsConfigBackup>) => {
+        for (const { target } of selectSecretsConfigBackupCredentials(historical, params.backupRefs)) {
+          const key = source.prefix[0] ?? target.sourcePath[0];
+          if (key) {
+            relevantKeys.add(key);
+          }
+        }
+      };
+      selectKeys(parseSecretsConfigBackup({
+        ...params, source, raw: readConfigIncludeFileWithGuards({
+          includePath: source.path, resolvedPath: source.path, rootRealDir: fs.realpathSync(path.dirname(source.path)),
+        }), backupPath: source.path,
       }));
       for (const backupBase of source.backupPaths) {
         rewriteConfigBackups(backupBase, (raw, backupPath) => {
-          relevant ||= selected(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
+          selectKeys(parseSecretsConfigBackup({ ...params, source, raw, backupPath }));
           return raw;
         }, false);
-      }
-      if (relevant) {
-        for (const key of source.prefix.length ? [source.prefix[0]!] : Object.keys(config)) {
-          relevantKeys.add(key);
-        }
       }
     }
     for (const key of relevantKeys) {

@@ -442,15 +442,26 @@ async function projectPlanState(params: {
     changedFiles,
     warnings,
   };
-  const providerPreparation = providerOnlyConfig &&
+  const needsProviderPreparation = providerOnlyConfig &&
     snapshot.includeProvenance?.length &&
     resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig: credentialConfig, writeOptions, io }) &&
-    !resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
-      ? providerOnlyConfig
-      : undefined;
+    !resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io });
+  if (needsProviderPreparation && (
+    (params.plan.providerDeletes?.length ?? 0) > 0 ||
+    Object.keys(params.plan.providerUpserts ?? {}).some((alias) =>
+      snapshot.config.secrets?.providers?.[alias] !== undefined,
+    ) ||
+    !isDeepStrictEqual(providerOnlyConfig?.plugins, snapshot.config.plugins)
+  )) {
+    throw new Error("Cannot replace an existing provider while migrating an include-owned credential. Add a distinct provider first, then rerun this plan.");
+  }
+  const providerPreparation = needsProviderPreparation ? providerOnlyConfig : undefined;
   const authoredIncludes = createSecretsAuthoredIncludeTransforms(configBackups);
   if ((liveFilesChanged || authoredIncludes.size > 0) && backupRefs.size) {
     const transform = createSecretsConfigBackupTransform(configBackups);
+    if (snapshot.raw !== null) {
+      transform(snapshot.raw, configBackups.sources[0]!.path);
+    }
     const include = snapshot.includeProvenance?.length
       ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
       : null;
@@ -469,8 +480,6 @@ async function projectPlanState(params: {
       if (raw !== null) {
         transform(raw, file.absolutePath);
       }
-    } else if (snapshot.raw !== null) {
-      transform(snapshot.raw, configBackups.sources[0]!.path);
     }
   }
   scrubSecretsConfigBackups(configBackups, false);
