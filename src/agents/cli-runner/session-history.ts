@@ -242,7 +242,7 @@ export async function prepareCliSessionHistoryInput(
       const at = end - caption.reference.length;
       const size = tailRaw.length + caption.content.length + 1;
       if (size > tailBudget && size - at + truncationMarker.length + 1 > tailBudget) {
-        break;
+        continue;
       }
       tailRaw = tailRaw.slice(0, at) + caption.content + "\n" + tailRaw.slice(at);
       captions[i] = { ...caption, content: "" };

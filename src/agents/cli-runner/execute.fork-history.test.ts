@@ -223,14 +223,14 @@ it.for([1, 2])(
       assert(quoted);
       const captions: { content: string }[] = JSON.parse(quoted);
       const correction = retry ? "Final correction" : "Use these instead";
+      if (retry) {
+        expect(request.prompt, "earlier caption fits in full").toContain(openingRequest);
+      } else {
+        expect(captions[0]?.content).toBe(openingRequest);
+      }
       if (retry && split === 1) {
         expect(request.prompt, "full correction fits in transcript").toContain(correctionText);
-        expect(request.prompt).toContain(openingRequest);
       } else {
-        expect(captions[0]?.content).toEqual(
-          retry ? expect.stringContaining("Inspect the table.") : openingRequest,
-        );
-        expect(captions[0]?.content).toContain(directive);
         expect(captions[1]?.content).toContain(correction);
       }
       expect(captions).toMatchObject([
