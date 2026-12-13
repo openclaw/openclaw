@@ -76,6 +76,30 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
+type UpdateDryRunPreview = {
+  runId?: string;
+  run?: ReturnType<typeof getUpdateRun>;
+  dryRun: true;
+  root: string;
+  installKind: ExternalSupervisorPreview["preview"]["installKind"];
+  mode: Parameters<typeof printResult>[0]["mode"];
+  updateInstallKind: ExternalSupervisorPreview["preview"]["installKind"];
+  switchToGit: boolean;
+  switchToPackage: boolean;
+  restart: boolean;
+  requestedChannel: UpdateChannel | null;
+  storedChannel: UpdateChannel | null;
+  effectiveChannel: UpdateChannel | null;
+  tag: string | null;
+  currentVersion: string | null | undefined;
+  targetVersion: string | null | undefined;
+  targetVersionReason?: string;
+  downgradeRisk: boolean | null;
+  actions: string[];
+  notes: string[];
+  failures?: readonly UpdateDryRunFailure[];
+};
+
 export async function previewExternalSupervisorUpdateCommand(
   prepared: ExternalSupervisorPreview["preview"],
   opts: UpdateCommandOptions,
@@ -91,53 +115,31 @@ export async function previewExternalSupervisorUpdateCommand(
     readPackageVersion(root),
     resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs, runCommand }),
   ]);
-  const targetVersionReason =
-    "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.";
-  const notes = [
-    formatExternalSupervisorUpdateRequired(),
-    ...(nodeSecurityWarning ? [`SECURITY WARNING: ${nodeSecurityWarning}`] : []),
-  ];
-  if (opts.json) {
-    defaultRuntime.writeJson({
-      dryRun: true,
-      root,
-      installKind,
-      mode,
-      updateInstallKind: installKind,
-      switchToGit: false,
-      switchToPackage: false,
-      restart: false,
-      requestedChannel: prepared.requestedChannel,
-      storedChannel: null,
-      effectiveChannel: null,
-      tag: null,
-      currentVersion,
-      targetVersion: null,
-      targetVersionReason,
-      downgradeRisk: null,
-      actions: [] as string[],
-      notes,
-    });
-    return;
-  }
-  [
-    theme.heading("Update dry-run"),
-    theme.muted("No changes were applied."),
-    "",
-    `  Root: ${theme.muted(root)}`,
-    `  Install kind: ${theme.muted(installKind)}`,
-    `  Mode: ${theme.muted(mode)}`,
-    `  Current version: ${currentVersion ? theme.muted(currentVersion) : "unknown"}`,
-    `  Target version: unresolved (${targetVersionReason})`,
-    "",
-    theme.heading("Planned actions:"),
-    `  - ${theme.muted("None (updates are managed by an external supervisor).")}`,
-    "",
-    theme.heading("Notes:"),
-    ...notes.map((line) => `  - ${theme.muted(line)}`),
-  ].forEach((line) => defaultRuntime.log(line));
-  const result = { status: "skipped" as const, mode, reason: "dry-run", steps: [], durationMs: 0 };
-  await printResult(result, opts, { readHistory: false });
+  const preview: UpdateDryRunPreview = {
+    dryRun: true,
+    root,
+    installKind,
+    mode,
+    updateInstallKind: installKind,
+    switchToGit: false,
+    switchToPackage: false,
+    restart: false,
+    requestedChannel: prepared.requestedChannel,
+    storedChannel: null,
+    effectiveChannel: null,
+    tag: null,
+    currentVersion,
+    targetVersion: null,
+    targetVersionReason:
+      "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.",
+    downgradeRisk: null,
+    actions: [],
+    notes: [
+      formatExternalSupervisorUpdateRequired(),
+      ...(nodeSecurityWarning ? [`SECURITY WARNING: ${nodeSecurityWarning}`] : []),
+    ],
+  };
+  await renderUpdateDryRun(preview, opts, false, true, { readHistory: false });
 }
 
 export async function previewUpdateCommand(params: {
@@ -172,6 +174,9 @@ export async function previewUpdateCommand(params: {
       expectedForeground:
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
+  let preview: UpdateDryRunPreview | undefined;
+  let run: ReturnType<typeof getUpdateRun>;
+  let canReadHistory = false;
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
     if (prepared.nodeSecurityWarning) {
@@ -279,8 +284,8 @@ export async function previewUpdateCommand(params: {
       );
     }
 
-    const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
-    const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
+    canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
+    run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const serving = preflight.releaseTag
       ? await readGitPinInstallation(target.root, opts.run?.env)
       : null;
@@ -297,7 +302,7 @@ export async function previewUpdateCommand(params: {
         : canResolveRegistryVersionForPackageTarget(target.packageInstallSpec ?? target.tag)
           ? "The package target version could not be resolved."
           : "The package artifact is not staged during a dry-run.";
-    const preview = {
+    preview = {
       runId: params.runId,
       run,
       dryRun: true,
@@ -322,6 +327,21 @@ export async function previewUpdateCommand(params: {
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };
+  }
+  await renderUpdateDryRun(preview, opts, true, Boolean(preflight?.releaseTag), {
+    record: run,
+    ...(!canReadHistory ? { readHistory: false } : {}),
+  });
+}
+
+async function renderUpdateDryRun(
+  preview: UpdateDryRunPreview | undefined,
+  opts: UpdateCommandOptions,
+  planned: boolean,
+  showUnknownCurrentVersion: boolean,
+  history?: Parameters<typeof printResult>[2],
+): Promise<void> {
+  if (preview) {
     if (opts.json) {
       defaultRuntime.writeJson(preview);
     } else {
@@ -331,9 +351,13 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Root: ${theme.muted(preview.root)}`);
       defaultRuntime.log(`  Install kind: ${theme.muted(preview.installKind)}`);
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
-      defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
-      defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preflight.releaseTag && !preview.currentVersion) {
+      if (preview.effectiveChannel !== null) {
+        defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
+      }
+      if (preview.tag !== null) {
+        defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
+      }
+      if (showUnknownCurrentVersion && !preview.currentVersion) {
         defaultRuntime.log("  Current version: unknown");
       } else if (preview.currentVersion) {
         defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
@@ -343,13 +367,13 @@ export async function previewUpdateCommand(params: {
       } else if (preview.targetVersionReason) {
         defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
       }
-      if (preview.downgradeRisk === null) {
+      if (planned && preview.downgradeRisk === null) {
         defaultRuntime.log(
           theme.warn(
             "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
           ),
         );
-      } else if (preview.downgradeRisk) {
+      } else if (planned && preview.downgradeRisk) {
         defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
       }
 
@@ -360,24 +384,25 @@ export async function previewUpdateCommand(params: {
           defaultRuntime.log(`  - ${format(line)}`);
         }
       };
-      printSection("Planned actions:", preview.actions);
+      printSection(
+        "Planned actions:",
+        planned ? preview.actions : ["None (updates are managed by an external supervisor)."],
+        planned ? undefined : theme.muted,
+      );
       if (preview.notes.length > 0) {
         printSection("Notes:", preview.notes, theme.muted);
       }
       await printResult(
         {
-          runId: params.runId,
+          ...(preview.runId !== undefined ? { runId: preview.runId } : {}),
           status: "skipped",
-          mode,
+          mode: preview.mode,
           reason: "dry-run",
           steps: [],
           durationMs: 0,
         },
         opts,
-        {
-          record: run,
-          ...(!canReadHistory ? { readHistory: false } : {}),
-        },
+        history,
       );
     }
   }

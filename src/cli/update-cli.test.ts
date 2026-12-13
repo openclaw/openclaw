@@ -79,6 +79,7 @@ describe("update-cli", () => {
     expect(check.getLogOutput()).toMatch(
       /2026\.12\.10[\s\S]*None \(updates are managed by an external supervisor\)\.[\s\S]*external supervisor's update workflow/,
     );
+    expect(check.getLogOutput()).not.toMatch(/Downgrade (?:risk is unknown|confirmation)/);
     check.expectNoSideEffects(gitUpdate, cli.readConfigFileSnapshot, cli.replaceConfigFile);
   });
 
