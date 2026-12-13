@@ -206,7 +206,10 @@ function installChunk(
       }
     }
   }
-  const fileId = recoveryFileId && fs.existsSync(destination) ? recoveryFileId : input.requestId;
+  const fileId =
+    recoveryFileId && fs.lstatSync(destination, { throwIfNoEntry: false })
+      ? recoveryFileId
+      : input.requestId;
   const relative = `artifacts/${fileId}/${input.filename}`;
   const target =
     fileId === input.requestId ? destination : files.guard(`${scope}/${relative}`, true);

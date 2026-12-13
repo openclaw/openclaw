@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
@@ -191,9 +191,13 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(checkpoint).toContain("agent:main:quiet");
 });
 
-it.each(["attachment-after-link", "attachment-after-receipt"])(
-  "retries an unpublished conversation after %s without overwriting an edited excerpt",
-  async (stage) => {
+it.each([
+  ["attachment-after-link", "edit"],
+  ["attachment-after-receipt", "edit"],
+  ["attachment-after-link", "dangling symlink"],
+])(
+  "retries an unpublished conversation after %s without overwriting a local %s",
+  async (stage, change) => {
     const f = await fixture();
     const text = "The harbor office opens on Monday.";
     const input = {
@@ -210,11 +214,20 @@ it.each(["attachment-after-link", "attachment-after-receipt"])(
       "artifacts",
       f.files().find((p) => p.endsWith("excerpt.txt"))!,
     );
-    await writeFile(file, "external edit");
+    if (change === "dangling symlink") {
+      await unlink(file);
+      await symlink("missing", file);
+    } else {
+      await writeFile(file, "external edit");
+    }
     const saved = await f.service.finish_conversation(input, f.owner);
     const claim = await f.record(saved.items![1]!.id);
     expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
-    expect(await readFile(file, "utf8")).toBe("external edit");
+    if (change === "dangling symlink") {
+      expect(await readlink(file)).toBe("missing");
+    } else {
+      expect(await readFile(file, "utf8")).toBe("external edit");
+    }
     expect(f.retainedChunks()).toBe(0);
   },
 );
