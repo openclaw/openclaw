@@ -161,8 +161,6 @@ export async function prepareSessionPrincipalRunAuthority(
     participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   }
 > {
-  params.assertCurrent?.();
-  const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
   let admitted = params.restored;
   let identity: PreparedUserProfileIdentity | undefined;
   let sharing: ReturnType<typeof resolveSessionMutationAuthorization>["authorization"];
@@ -174,6 +172,8 @@ export async function prepareSessionPrincipalRunAuthority(
   };
   try {
     const assertCurrent = () => params.assertCurrent?.();
+    assertCurrent();
+    const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
     const recap = params.operation === "activity-summary";
     if (!admitted && !recap && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
