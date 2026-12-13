@@ -353,19 +353,18 @@ function createBackupPathPolicy({
     const ownedPath = protectedPaths.some((protectedPath) =>
       isPathInside(protectedPath, candidate),
     );
-    // A protected owner may live inside a Chromium cache root — an operator can point
-    // a workspace there. Skipping the ancestor would drop the owner with it, so this
-    // one volatile family stays traversable when it contains a protected path. Every
-    // other volatile rule keeps pruning ancestors so unrelated staged paths (`.tmp`
-    // config captures, for example) are not resurrected.
-    const ancestorOfChromiumCacheOwner =
-      isChromiumCacheBackupPath(candidate, volatilePlan) &&
-      protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath));
+    // A selected owner may sit below a pruned Chromium cache root, because an
+    // operator can point agents.defaults.workspace anywhere. The cache rule alone
+    // gets an ancestor exemption; borrowing it for transient names would drop a
+    // workspace whose own name merely looks transient (`projects.tmp`).
+    const ancestorOfProtectedPath = protectedPaths.some((protectedPath) =>
+      isPathInside(candidate, protectedPath),
+    );
+    const ancestorOfCacheOwner =
+      ancestorOfProtectedPath && isChromiumCacheBackupPath(candidate, volatilePlan);
     return (
-      (candidate !== stateDir &&
-        !ancestorOfChromiumCacheOwner &&
-        isTransientBackupPath(candidate)) ||
-      (!ownedPath && !ancestorOfChromiumCacheOwner && isVolatileBackupPath(candidate, volatilePlan))
+      (candidate !== stateDir && !ancestorOfProtectedPath && isTransientBackupPath(candidate)) ||
+      (!ownedPath && !ancestorOfCacheOwner && isVolatileBackupPath(candidate, volatilePlan))
     );
   };
 

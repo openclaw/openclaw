@@ -16,6 +16,10 @@ const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "S
 // offline app data must survive a verified backup. Those roots stay archived, as does any
 // cache-named directory nested deeper (`<profile>/Extensions/<id>/Cache`).
 //
+// Every name here is one Chromium writes inside a profile directory. `ShaderCache` and
+// `GrShaderCache` are deliberately absent: Chromium creates those process-wide, directly
+// under `user-data/`, which is exactly the ambiguous position above, so they stay archived.
+//
 // `Service Worker/CacheStorage` is deliberately absent: it backs the Cache API, so an
 // application's offline response has no other copy and must stay in the archive.
 // `WebStorage/<bucket>/CacheStorage` stays too.
@@ -23,9 +27,8 @@ const CHROMIUM_PROFILE_CACHE_DIRECTORIES = new Set([
   "Cache",
   "Code Cache",
   "GPUCache",
-  "ShaderCache",
-  "GrShaderCache",
   "DawnWebGPUCache",
+  "DawnGraphiteCache",
 ]);
 const VOLATILE_DIRECTORY_RULES = [
   // Older installs keep the obsolete Control UI cache until Doctor removes it.

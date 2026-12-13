@@ -810,9 +810,8 @@ describe("createBackupArchive", () => {
           `${profile}/Cache`,
           `${profile}/Code Cache`,
           `${profile}/GPUCache`,
-          `${profile}/ShaderCache`,
-          `${profile}/GrShaderCache`,
           `${profile}/DawnWebGPUCache`,
+          `${profile}/DawnGraphiteCache`,
         ];
         const pruned = cacheRoots.map((cacheRoot) => `${cacheRoot}/entry`);
         const retained = [
@@ -823,6 +822,9 @@ describe("createBackupArchive", () => {
           // Cache API storage is the only copy of an app's offline response.
           `${profile}/Service Worker/CacheStorage/index.txt`,
           `${profile}/Extensions/abc/manifest.json`,
+          // Chromium writes these process-wide under user-data/, so they stay archived.
+          "browser/openclaw/user-data/ShaderCache/cache.dat",
+          "browser/openclaw/user-data/GrShaderCache/log.txt",
           // `browser.extraArgs` can name a profile after a cache; it is a profile.
           "browser/openclaw/user-data/Cache/Bookmarks",
           "browser/openclaw/user-data/GPUCache/Preferences",
@@ -878,6 +880,50 @@ describe("createBackupArchive", () => {
             `${path.basename(profileNamedLikeCache)} payload\n`,
           );
         }
+      },
+    );
+  });
+
+  it("keeps a workspace whose own name looks transient", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-workspace-transient-name-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await fs.mkdir(outputDir, { recursive: true });
+        // `projects.tmp` matches the transient filename rule, but the operator selected
+        // it as the workspace, and a selected root stays reachable.
+        const workspaceDir = state.statePath("projects.tmp");
+        await fs.mkdir(workspaceDir, { recursive: true });
+        await fs.writeFile(path.join(workspaceDir, "notes.txt"), "workspace notes\n");
+        await state.writeConfig({
+          agents: { defaults: { workspace: workspaceDir } },
+        });
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: true,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        expectArchivePath(entries, "/state/projects.tmp/notes.txt", true);
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const notesEntry = expectDefined(
+          entries.find((entry) => entry.endsWith("/projects.tmp/notes.txt")),
+          "workspace notes",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, notesEntry), "utf8")).toBe(
+          "workspace notes\n",
+        );
       },
     );
   });

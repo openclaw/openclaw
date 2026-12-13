@@ -15,9 +15,10 @@ it.each([
   [`${stateDir}/browser/openclaw/user-data/Default/Cache`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/Cache/project/notes.txt`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
-  // Only the managed-profile position counts; a cache-shaped profile root and a
-  // deeper cache-named directory are ordinary archived data.
+  // Only the managed-profile position counts; a cache-shaped profile root, a
+  // process-wide shader cache, and a deeper cache-named directory are all archived.
   [`${stateDir}/browser/openclaw/user-data/Cache/Bookmarks`, false],
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, false],
   [`${stateDir}/browser/openclaw/user-data/Default/Extensions/abc/Cache/file`, false],
   [`${stateDir}/browser/openclaw/user-data/Default/Bookmarks`, false],
   [`${stateDir}/agents/main/notes.txt`, false],
@@ -52,9 +53,13 @@ it.each([
   [`${stateDir}/browser/openclaw/user-data/Default/Code Cache`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/Code Cache/js/abc.123`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/GPUCache/file_0`, true],
-  [`${stateDir}/browser/openclaw/user-data/Default/ShaderCache/cache.dat`, true],
-  [`${stateDir}/browser/openclaw/user-data/Default/GrShaderCache/log.txt`, true],
+  [`${stateDir}/browser/openclaw/user-data/Default/DawnGraphiteCache/data_0`, true],
   [`${stateDir}/browser/openclaw/user-data/Default/DawnWebGPUCache/entry`, true],
+  // Chromium writes ShaderCache/GrShaderCache process-wide under user-data/, the
+  // ambiguous position, so they stay archived there and are never a profile cache.
+  [`${stateDir}/browser/openclaw/user-data/ShaderCache/cache.dat`, false],
+  [`${stateDir}/browser/openclaw/user-data/GrShaderCache/log.txt`, false],
+  [`${stateDir}/browser/openclaw/user-data/Default/ShaderCache/cache.dat`, false],
   // A second profile shares the same cache rules.
   [`${stateDir}/browser/other/user-data/Default/Cache/file`, true],
   // `browser.extraArgs` is forwarded and Chromium accepts any `--profile-directory`,
