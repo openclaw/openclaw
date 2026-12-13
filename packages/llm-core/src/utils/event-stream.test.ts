@@ -83,7 +83,7 @@ describe("EventStream", () => {
       stream.push(1);
       stream.end();
       expect(await collect(stream)).toEqual([1]);
-      await setImmediate(); // Let any unhandled rejection surface.
+      await setImmediate();
       expect(rejections).toEqual([]);
       const error = "event stream ended without a terminal event or final result";
       await expect(stream.result()).rejects.toThrow(error);

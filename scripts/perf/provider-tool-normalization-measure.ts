@@ -1,11 +1,3 @@
-/**
- * Frozen, unpublished tool-schema reuse at the native OpenAI provider hook.
- * Run each revision with node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/provider-tool-normalization-measure.ts --mode cpu (or allocation).
- * Defaults: 100 tools, 2,000 requests/sample, five samples. --mutable is a control.
- * Counterbalance base/candidate launch order; compare CPU and allocation separately.
- * This measures the schema owner, not Gateway or provider latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";

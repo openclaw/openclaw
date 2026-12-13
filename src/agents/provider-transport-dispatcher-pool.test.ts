@@ -46,8 +46,6 @@ it("keeps request credentials separate and closes reused sockets at host shutdow
       expect(sockets.size).toBeLessThan(5);
 
       const closing = closeProviderTransportDispatcherPool();
-      // Capture the closing generation before shutdown settles; this request
-      // must use a caller-owned dispatcher instead of publishing another pool.
       const duringClosing = request("synthetic-key-during-shutdown");
       const [, reusedDuringClosing] = await Promise.all([closing, duringClosing]);
       expect(reusedDuringClosing).toBeUndefined();

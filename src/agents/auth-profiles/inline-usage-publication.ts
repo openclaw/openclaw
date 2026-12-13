@@ -39,7 +39,6 @@ import type {
   PreparedAuthProfileStoreOwner,
 } from "./types.js";
 
-/** Reconcile committed facts through the existing snapshot owner, without native host rereads. */
 export async function publishInlineAuthFailure(
   owner: PreparedAuthProfileStoreOwner,
   receipt: Pick<InlineAuthFailureReceipt, "publication">,
@@ -54,7 +53,6 @@ export async function publishInlineAuthFailure(
   const agentDir = path.dirname(owner.databasePath);
   const shared = owner.databasePath === owner.sharedDatabasePath;
   const current = getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath(owner.databasePath);
-  // Capture affected owners before mutation notification; overlays are selected again at publication.
   const entries = [
     ...(current ? [current] : []),
     ...(shared ? listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner) : []),

@@ -63,7 +63,6 @@ it("bounds Doctor workspace snapshots without repeatedly rebuilding the fleet re
   expect(read(workspaces.at(-1)!)).toBe(read(workspaces.at(-1)!));
   expect(read(workspaces[0]!)).not.toBe(first);
   expect(first?.plugins.map((plugin) => plugin.id)).toEqual(["shared"]);
-  // The fleet merge reuses its first workspace; reloading it adds one read, not a fleet scan.
   expect(loadRegistry).toHaveBeenCalledTimes(workspaces.length * 2);
 });
 

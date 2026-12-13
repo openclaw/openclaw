@@ -57,7 +57,6 @@ export function buildCronCommandSummary(params: {
   const missing = new Set(preserved);
   for (const line of tail?.split(/\r?\n/) ?? []) {
     const normalized = line.trim();
-    // Check the short action list first so unrelated long lines never need hashing.
     if (preserved.includes(normalized)) {
       missing.delete(normalized);
       if (missing.size === 0) {
@@ -65,7 +64,6 @@ export function buildCronCommandSummary(params: {
       }
     }
   }
-  // Retain stream order and repeated actions from different output streams.
   const actionLines = preserved.filter((line) => missing.has(line));
   const actionBlock = `action-required output preserved:\n${actionLines.join("\n")}`;
   return tail ? `${actionBlock}\n\n${tail}` : actionBlock;

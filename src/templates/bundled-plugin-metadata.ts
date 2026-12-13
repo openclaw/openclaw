@@ -8,7 +8,6 @@ import {
   materializeTemplateDependencyDirectory,
   type TemplateDirectorySnapshot,
 } from "./dependency-directory.js";
-/** Native manifest readers own display identity; Template paths are never plugin IDs. */
 export async function inspectTemplateBundledPlugin(
   rootDir: string,
   path: string,
@@ -20,7 +19,6 @@ export async function inspectTemplateBundledPlugin(
 
 export function inspectTemplateBundledPluginDirectory(directory: string) {
   const packageJson = readPluginCacheJsonFile(join(directory, "package.json"));
-  // Match native installation: supported package entries outrank companion manifests.
   const nativePackage =
     packageJson.ok &&
     isRecord(packageJson.value) &&

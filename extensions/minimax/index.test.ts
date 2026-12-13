@@ -444,8 +444,8 @@ describe("minimax provider hooks", () => {
               });
         const selectedThinkingLevel =
           thinkingLevel ?? profile?.requestedDefaultLevel ?? profile?.defaultLevel ?? undefined;
-        if (selectedThinkingLevel === "ultra") {
-          throw new Error("MiniMax does not expose ultra effort");
+        if (selectedThinkingLevel === "ultra" || selectedThinkingLevel === "persistent") {
+          throw new Error(`MiniMax does not expose ${selectedThinkingLevel} mode`);
         }
         const expectedEffort =
           profileDefault !== undefined && provider.id === "minimax-portal" && !thinkingLevel
@@ -502,7 +502,6 @@ describe("minimax provider hooks", () => {
               apiKey: "synthetic-minimax-key",
               maxTokens: requestedMaxTokens,
               reasoning: selectedThinkingLevel === "adaptive" ? undefined : selectedThinkingLevel,
-              // M3.1 uses adaptive effort; manual budgets must not disable signed replay.
               thinkingBudgets:
                 modelMaxTokens === m31Model.maxTokens
                   ? { low: 0, medium: 0, high: 0, max: 0 }

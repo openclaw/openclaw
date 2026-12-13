@@ -17,7 +17,6 @@ const SERVICE_ENV = { ...LAUNCHD_ENV, OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gatew
 const RESPAWNED_SERVICE_ENV = { ...SERVICE_ENV, OPENCLAW_NODE_UPDATE_RESPAWNED: "1" };
 const result = (stdout: string) => ({ code: 0, stdout, stderr: "", termination: "exit" });
 const failed = (code: number, stderr: string) => ({ ...result(""), code, stderr });
-// Nested coalition states must not mask the job's own state.
 const printed = (state: string, fields: string) =>
   result(
     `system/ai.openclaw.gateway = {\n\tactive count = 1\n\ttype = LaunchDaemon\n\tstate = ${state}\n\n${fields}\tresource coalition = {\n\t\tID = 18110\n\t\tstate = active\n\t}\n\n\tjetsam coalition = {\n\t\tID = 18111\n\t\tstate = active\n\t}\n\n\tjob state = running\n}\n`,

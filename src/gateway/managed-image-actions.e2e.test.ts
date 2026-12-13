@@ -83,7 +83,6 @@ async function expectArtifactNotFound(request: Promise<unknown>) {
       "type" in error.details &&
       error.details.type === "artifact_not_found";
   }
-  // Never print a successful response: it may contain a bearer URL.
   expect(rejected).toBe(true);
 }
 
@@ -123,7 +122,6 @@ describe("managed image actions Gateway E2E", () => {
           const sourceDir = path.join(stateDir, "scoped-artifact-sources");
           const sourcePath = path.join(sourceDir, name);
           if (kind === "document") {
-            // Documents use trusted file ingestion; data URLs admit image/audio/video only.
             await fs.mkdir(sourceDir, { recursive: true });
             await fs.writeFile(sourcePath, bytes);
           }
@@ -176,8 +174,6 @@ describe("managed image actions Gateway E2E", () => {
               filename: name,
             },
           };
-          // Source-derived v2026.9.4 row/block format, not an old-binary upgrade.
-          // Keep the old writer's omitted agent ID and literal columns independent of today's codec.
           runOpenClawStateWriteTransaction(
             ({ db }) => {
               executeSqliteQuerySync(
@@ -464,7 +460,6 @@ describe("managed image actions Gateway E2E", () => {
           thumbnailUrl.search = fullUrl.search;
 
           const scope = { agentId: "main", sessionKey: SESSION_KEY, sessionId, storePath };
-          // Retire the imported fixture: archive selection must not see an obsolete active file.
           await fs.rm(transcriptPath);
           await replaceTranscriptEvents(scope, transcriptEvents.slice(0, 1));
           const archiveDirectory = path.dirname(storePath);

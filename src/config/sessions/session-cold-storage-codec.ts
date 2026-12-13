@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -58,7 +58,6 @@ export async function readVerifiedSessionColdArchive(params: {
   return verifySessionColdArchiveBytes(bytes, archive);
 }
 
-/** The restoration transaction consumes one immutable file or embedded chunk at a time. */
 export function readVerifiedSessionColdArchiveSync(params: {
   storePath: string;
   archive: SessionColdFile;
@@ -132,6 +131,11 @@ export const sessionColdRecordSchema = z.discriminatedUnion("kind", [
 ]);
 export type SessionColdRecord = z.infer<typeof sessionColdRecordSchema>;
 
+export function sessionColdFileRevision(filename: string): string {
+  const { dev, ino, mtimeNs, ctimeNs, size } = statSync(filename, { bigint: true });
+  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}:${size}`;
+}
+
 export function verifyPublishedSessionColdArchive(
   storePath: string,
   archive: Pick<SessionColdArchive, "archive_name" | "archive_sha256" | "archive_bytes">,
@@ -145,7 +149,6 @@ export function verifyPublishedSessionColdArchive(
   }
 }
 
-/** Exhaust before publication, or consume inside a transaction that rolls back on failure. */
 export function* decodeSessionColdRecords(
   bytes: Uint8Array,
   archive: Pick<
@@ -164,7 +167,6 @@ export function* decodeSessionColdRecords(
     const newline = decoded.indexOf(10, offset);
     const end = newline < 0 ? decoded.length : newline;
     const line = decoded.toString("utf8", offset, end);
-    // Preserve the envelope's trailing-whitespace allowance without copying all its text.
     if (!line.trim() && !decoded.toString("utf8", offset).trimEnd()) {
       break;
     }

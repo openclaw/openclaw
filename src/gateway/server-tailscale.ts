@@ -131,7 +131,6 @@ export async function startGatewayTailscaleExposure(params: {
     throw err;
   }
 
-  // Startup retires after handoff; the returned cleanup owns resident recovery.
   const recoveryAbort = new AbortController();
   const recoverySignal = recoveryAbort.signal;
   let recoveryFailure: AggregateError | undefined;
@@ -166,7 +165,6 @@ export async function startGatewayTailscaleExposure(params: {
     }
   })().catch((error: unknown) => {
     if (error instanceof AggregateError) {
-      // Unconfirmed cleanup must remain visible to the shutdown owner.
       recoveryFailure = error;
     }
     if (!recoverySignal.aborted || recoveryFailure) {

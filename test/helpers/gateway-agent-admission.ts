@@ -2,7 +2,6 @@ import { expect } from "vitest";
 import type { AgentsListResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import type { GatewayClient } from "../../src/gateway/client.js";
 
-/** Gateway readiness can precede a selected agent's database inspection. */
 export async function assertGatewayAgentsAdmitted(
   client: Pick<GatewayClient, "request">,
   expectedAgentIds: readonly string[],

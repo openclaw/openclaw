@@ -82,7 +82,6 @@ async function readStringList(repoRoot: string, relativePath: string): Promise<s
   return [...parsed];
 }
 
-/** Read the public entrypoint inventory owned by one repository revision. */
 export async function readPluginSdkApiEntrypoints(repoRoot: string): Promise<string[]> {
   const [entrypoints, privateSubpaths] = await Promise.all([
     readStringList(repoRoot, ENTRYPOINTS_PATH),
@@ -92,7 +91,6 @@ export async function readPluginSdkApiEntrypoints(repoRoot: string): Promise<str
   return entrypoints.filter((entrypoint) => !privateEntrypoints.has(entrypoint));
 }
 
-/** Render the public SDK surface using the inventory from that same repository revision. */
 export async function renderPluginSdkApiRoot(repoRoot: string): Promise<PluginSdkApiDiffSurface> {
   return renderPluginSdkApiBaseline({
     entrypoints: await readPluginSdkApiEntrypoints(repoRoot),
@@ -153,7 +151,6 @@ function isExportKind(value: unknown): value is PluginSdkApiExport["kind"] {
   );
 }
 
-/** Validate and project the renderer artifact consumed across the subprocess boundary. */
 export function parsePluginSdkApiDiffSurface(content: string): PluginSdkApiDiffSurface {
   const parsed: unknown = JSON.parse(content);
   if (!isRecord(parsed) || !Array.isArray(parsed.modules)) {
@@ -264,7 +261,6 @@ function exportMap(moduleSurface: PluginSdkApiDiffModule): Map<string, PluginSdk
   );
 }
 
-/** Compare two rendered SDK surfaces without consulting committed approval state. */
 export function diffPluginSdkApi(
   before: PluginSdkApiDiffSurface,
   after: PluginSdkApiDiffSurface,
@@ -329,8 +325,6 @@ export function diffPluginSdkApi(
     }
   }
 
-  // Exports already carry the complete affected surface. Keep the v1 declaration detail in
-  // its first canonical export instead of multiplying shared closure text across every export.
   const firstExport = payload.exports[0];
   if (firstExport) {
     firstExport.declarationChanges = collectDeclarationChanges(
@@ -410,7 +404,6 @@ function collectDeclarationReportChanges(
   );
 }
 
-/** Format a bounded PR/release summary. The full machine-readable diff stays in JSON. */
 export function formatPluginSdkApiDiffReport(params: {
   baseLabel: string;
   diff: PluginSdkApiDiff;

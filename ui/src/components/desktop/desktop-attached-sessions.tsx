@@ -23,7 +23,6 @@ export function createAttachedSessionName(client: () => GatewayBrowserClient | n
   );
   const byGeneration = createMemo(
     () => {
-      // Inventory contains generation IDs, not reusable routing keys.
       const index = new Map<string, GatewaySessionRow>();
       for (const row of rows() ?? []) {
         if (row.sessionId) {

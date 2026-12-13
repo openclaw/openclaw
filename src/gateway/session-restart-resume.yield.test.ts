@@ -1,6 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import {
   addSession,
   createProcessSession,
@@ -116,7 +116,6 @@ it.for([
         event: { ...event, runId, sessionId: target.sessionId },
       });
     }
-    // A current-version graceful snapshot already captured this admitted requester's source.
     replaceSessionEntrySync(target, {
       ...loadExactSessionEntry(target)!.entry,
       resumeAfterRestart: { sourceRunId: runId, operatorSource: requesterSource },
@@ -241,7 +240,6 @@ it.for([
             "nested-lost",
             "stale-requester",
             "current-completed",
-            // A child row left running settles itself: the restart sweep or its own resume.
             "interrupted",
           ].includes(source)
             ? [[expect.stringContaining(target.sessionKey)]]
@@ -261,8 +259,6 @@ it.for([
         expect(restored.lastRunError).toBeUndefined();
       }
       if (source === "interrupted") {
-        // The restart sweep ends the parked wait: it settles the running row once, which wakes
-        // the parent with the interruption.
         const complete = vi.fn(async () => {});
         await expect(
           settleRestartInterruptedSubagentRun({
@@ -362,18 +358,9 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
             130,
           );
       }
-      const reachedReplay = createDeferred();
-      const releaseReplay = createDeferred();
-      const continueQueuedInputs = queuedInputs.continueSessionQueuedInputs;
       const logs = createDiagnosticLogRecordCapture();
       setLoggerOverride({ level: "info", consoleLevel: "silent" });
-      using replay = vi
-        .spyOn(queuedInputs, "continueSessionQueuedInputs")
-        .mockImplementation(async (...args) => {
-          reachedReplay.resolve();
-          await releaseReplay.promise;
-          return continueQueuedInputs(...args);
-        });
+      using replay = vi.spyOn(queuedInputs, "continueSessionQueuedInputs");
       const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
       const warn = vi.fn();
       const completedKey = "agent:main:completed-before-startup";
@@ -400,8 +387,8 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
         log: { warn },
       });
       try {
+        await withinTest(recovery, test.signal);
         if (wakeKind === "owed-exec") {
-          await withinTest(Promise.race([reachedReplay.promise, recovery]), test.signal);
           expect(replay).toHaveBeenCalledOnce();
           await logs.flush();
           const messages = logs.records.map(({ message }) => message);
@@ -430,8 +417,6 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
               ]),
             );
         }
-        releaseReplay.resolve();
-        await recovery;
         expect(resume).not.toHaveBeenCalled();
         expect(
           warn.mock.calls.filter(([message]) => String(message).includes("Skipped restart resume")),
@@ -444,7 +429,6 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
         expect(restored.status).toBeUndefined();
         expect(restored.lastRunError).toBeUndefined();
       } finally {
-        releaseReplay.resolve();
         await Promise.allSettled([recovery]);
         logs.cleanup();
         setLoggerOverride(null);
@@ -615,14 +599,12 @@ it("preserves requester custody and resumes a subagent yielded on a background e
         operatorSource: requesterSource,
       });
 
-      // Simulate Gateway restart: ordinary background exec is gone and completion authority retires.
       proc.exited = true;
       proc.notifyOnExit = false;
       resetProcessRegistryForTests();
       child.execution.lifecycleGeneration = "previous-gateway";
       subagentRuns.retireCompletionAuthority(child);
 
-      // An early startup sweep before prepareRestartCompletionCustody must not settle the child.
       const earlyComplete = vi.fn(async () => {});
       await expect(
         settleUnreachableYieldedSubagentRun({
@@ -653,7 +635,6 @@ it("preserves requester custody and resumes a subagent yielded on a background e
           operatorSource: requesterSource,
         },
       ]);
-      // Parent stays parked awaiting the resumed child's completion.
       expect(
         warn.mock.calls.filter(([message]) => String(message).includes("(yield-waiting)")),
       ).toEqual([[expect.stringContaining(parentTarget.sessionKey)]]);

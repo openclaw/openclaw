@@ -80,8 +80,6 @@ function mergeStreamingFinalText(
   return `${previousText}\n\n${nextText}`;
 }
 
-/** Maximum age (ms) for a message to receive a typing indicator reaction.
- * Messages older than this are likely replays after context compaction. */
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
 const MS_EPOCH_MIN = 1_000_000_000_000;
 const STREAMING_START_FAILURE_BACKOFF_MS = 60_000;
@@ -104,8 +102,6 @@ function normalizeEpochMs(timestamp: number | undefined): number | undefined {
   if (!Number.isFinite(timestamp) || timestamp === undefined || timestamp <= 0) {
     return undefined;
   }
-  // Defensive normalization: some payloads use seconds, others milliseconds.
-  // Values below 1e12 are treated as epoch-seconds.
   return timestamp < MS_EPOCH_MIN ? timestamp * 1000 : timestamp;
 }
 
@@ -119,19 +115,14 @@ type CreateFeishuReplyDispatcherParams = {
   allowReasoningPreview?: boolean;
   replyToMessageId?: string;
   typingTargetMessageId?: string;
-  /** When true, omit reply metadata from visible messages while keeping typing on its target. */
   skipReplyToInMessages?: boolean;
   replyInThread?: boolean;
-  /** True when inbound message is already inside a thread/topic context */
   threadReply?: boolean;
   rootId?: string;
   accountId?: string;
   identity?: OutboundIdentity;
   mentionTargets?: MentionTarget[];
-  /** Mentions required on every mention-capable text/card reply, used for bot-authored ingress. */
   requiredMentionTargets?: MentionTarget[];
-  /** Epoch ms when the inbound message was created. Used to suppress typing
-   *  indicators on old/replayed messages after context compaction. */
   messageCreateTimeMs?: number;
   sessionKey?: string;
 };
@@ -173,7 +164,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
   const account = resolveFeishuRuntimeAccount({ cfg, accountId });
   let typingState: TypingIndicatorState | null = null;
-  // Reply text and card attribution share the same selected-model context.
   const { typingCallbacks, responsePrefix, responsePrefixContextProvider, onModelSelected } =
     createChannelMessageReplyPipeline({
       cfg,
@@ -188,8 +178,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           if (!typingTargetMessageId) {
             return;
           }
-          // Skip typing indicator for old messages — likely replays after context
-          // compaction that would flood users with stale notifications.
           const messageCreateTimeMs = normalizeEpochMs(params.messageCreateTimeMs);
           if (
             messageCreateTimeMs !== undefined &&
@@ -197,9 +185,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           ) {
             return;
           }
-          // Feishu reactions persist until explicitly removed, so skip keepalive
-          // re-adds when a reaction already exists. Re-adding the same emoji
-          // triggers a new push notification for every call.
           if (typingState?.reactionId) {
             return;
           }
@@ -245,8 +230,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   const chunkMode = core.channel.text.resolveChunkMode(cfg, "feishu", accountId);
   const tableMode = core.channel.text.resolveMarkdownTableMode({ cfg, channel: "feishu" });
   const renderMode = account.config?.renderMode ?? "auto";
-  // Streaming cards cannot attach native mention recipients. Bot-authored ingress
-  // therefore uses normal cards/posts so every emitted unit reaches the peer bot.
   const streamingEnabled =
     !requiredMentionTargets?.length &&
     resolveChannelPreviewStreamMode(account.config, "partial") !== "off" &&
@@ -255,8 +238,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   const modifyingHooksRegistered =
     (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
     (hookRunner?.hasHooks("message_sending") ?? false);
-  // A preview exists before modifying hooks accept the logical payload, so suppress all eager
-  // CardKit activity whenever either hook could rewrite or cancel the eventual send.
   const previewStreamingEnabled = streamingEnabled && !modifyingHooksRegistered;
   const coreBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(account.config) === true;
   const reasoningPreviewEnabled = previewStreamingEnabled && params.allowReasoningPreview === true;
@@ -271,7 +252,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let modelWaitLine = "";
   let snapshotBaseText = "";
   const snapshotPrefixLengths = new Map<number, number>();
-  // Partial previews are replaceable; only committed final text may precede an error notice.
   let hasStreamingFinalText = false;
   const deliveredFinalTexts = new Set<string>();
   type StreamingDisposition = "closed" | "discarded";
@@ -340,9 +320,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       return;
     }
     if (mode === "delta") {
-      // Consume completed blocks in preview order, never by suffix overlap.
       let offset = previewBlockOffset;
-      // Sentence chunks can omit the gap retained in the cumulative preview.
       if (!previewText.startsWith(nextText, offset)) {
         while (/\s/u.test(previewText.charAt(offset))) {
           offset++;
@@ -480,8 +458,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         if (result.visibleReplySent) {
           visibleReplySent = true;
         }
-        // Only a retained final can satisfy a duplicate text payload. Requested removal
-        // and actual accepted content are separate facts when provider cleanup fails.
         if (
           disposition === "closed" &&
           result.visibleReplySent &&
@@ -511,8 +487,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     if (inFlightStreamingClose) {
       return inFlightStreamingClose;
     }
-    // Replies are serialized. Keep the latest receipt for media and duplicate
-    // final text; overlapping independent closes are best effort.
     closingStreamingText = streamText;
     inFlightStreamingClose = performStreamingClose(disposition).then((outcome) => {
       lastStreamingSettlement = outcome;
@@ -699,7 +673,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             ? undefined
             : async ({ error, mediaUrl }) => {
                 if (isChannelPartialDeliveryError(error)) {
-                  // The attachment is already visible; text recovery would duplicate delivery.
                   visibleReplySent = true;
                   throw toFeishuError(error);
                 }
@@ -763,8 +736,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     content: string | undefined,
     infoKind?: string,
   ): Promise<FeishuReplyDeliveryResult | undefined> => {
-    // A visible card whose final write was rejected only shows a stale preview; the
-    // completed answer still has to reach the chat through a static card/message.
     if (
       (result?.visibleReplySent === true && result.finalTextAccepted !== false) ||
       !content?.trim()
@@ -803,8 +774,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     const nextIdleSideEffects = idleSideEffectsPromise.then(async () => {
       try {
         do {
-          // Include deliveries appended while CardKit close is in flight; every returned
-          // finalization promise must be owned by this idle pass or a later loop iteration.
           const completions = pendingStreamingDeliveries.splice(0);
           const closeOutcome: StreamingCloseOutcome =
             streaming || inFlightStreamingClose
@@ -863,7 +832,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               );
               continue;
             }
-            // The finalized card is the public identity; each logical payload retains its own text.
             const settledResult = mergeFeishuReplyDeliveryResults(
               [...(providerFinalized ? [providerFinalized] : []), completion.result],
               deliveryError === undefined
@@ -1004,8 +972,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
     },
     beforeDeliver: (payload, info) => {
-      // Enqueue-time silence may be newer than this queued block. Reset before either
-      // modifying hook, since cancellation skips native delivery entirely.
       const preservesNewerSilence =
         replyOutcome?.kind === "skipped" &&
         replyOutcome.reason === "silent" &&
@@ -1040,13 +1006,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
   const handleDeliveryError = async (error: unknown, info: { kind: string }) => {
     if (info.kind === "final") {
-      // Later suppression cannot erase a failed final; accepted visibility still
-      // prevents recovery from duplicating any native reply.
       replyOutcome = { kind: "failed" };
     }
     if (isChannelPartialDeliveryError(error)) {
-      // Core invokes this before no-visible recovery; keep accepted sends visible even
-      // when their normal success bookkeeping could not run.
       visibleReplySent = true;
     }
     params.runtime.error(
@@ -1082,12 +1044,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
     },
     deliver: async (inputPayload: ReplyPayload, info) => {
-      // Delivery runs after modifying hooks. Render here so native cards carry the
-      // accepted prose, and a canceled payload never creates a card.
       const prepared = await renderFeishuReplyPayload(inputPayload, {
         to: sendTarget,
         identity,
-        // Cards notify only required bot recipients; incoming user mentions remain context.
         mentions: requiredMentionTargets,
       });
       const rendered = consumeFeishuPresentationFallbackMarker(prepared.payload);
@@ -1099,7 +1058,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       const payloadText =
         payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText;
       const reply = resolveSendableOutboundReplyParts({ ...payload, text: payloadText });
-      // A retained final belongs to the earlier answer, not to its silent continuation.
       const prefixLength =
         info.assistantMessageIndex === undefined
           ? undefined
@@ -1129,8 +1087,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         );
       const finalTextExceedsStreamingLimit =
         info?.kind === "final" && hasText && text.length > textChunkLimit;
-      // Feishu's table ceiling applies to static card elements, not CardKit's streamed markdown.
-      // Keep the intents separate so an active preview cannot fork into an independent post.
       const cardRenderingRequested =
         renderMode === "card" ||
         (info?.kind === "block" && coreBlockStreamingEnabled && renderMode !== "raw") ||
@@ -1148,8 +1104,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         deliveredFinalTexts.has(text);
       const shouldDeliverText =
         hasText && (!hasVoiceMedia || hasPresentationFallback) && !skipTextForDuplicateFinal;
-      // Error controls supplement a committed answer. Only a replacement final may
-      // discard it; block/tool controls also leave the earlier reply owned by idle.
       const shouldDiscardStreamingPreview =
         info?.kind === "final" &&
         !(hasIndependentPresentation && payload.isError === true && hasStreamingFinalText) &&
@@ -1190,8 +1144,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           ]);
           throw createFeishuPartialReplyDeliveryError(
             partial && error instanceof Error ? (error.cause ?? error) : error,
-            // Media-only acceptance has no caption; omission would make core report
-            // the rejected card's original prose as delivered.
             { ...accumulated, content: accumulated.content ?? "" },
           );
         }
@@ -1202,7 +1154,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
 
       if (presentationCard) {
-        // A logical card owns its controls and attachments even when its prose repeats.
         if (hasMedia) {
           await collectDelivery(sendMediaReplies(payload));
         }
@@ -1225,15 +1176,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
 
       if (shouldDeliverText) {
-        // Later finals replace stream text. Each presentation fallback owns a
-        // separate message; ordinary blocks retain their streaming policy.
         if (hasPresentationFallback || (info?.kind === "block" && !useStreamingCard)) {
           if (hasPresentationFallback || coreBlockStreamingEnabled || hasMedia) {
             const firstChunkMentions =
               info?.kind === "final" || (info?.kind === "block" && !sentIndependentBlockText)
                 ? mentionTargets
                 : undefined;
-            // Explicit card mode renders completed blocks like non-streaming finals.
             const useCard = !hasPresentationFallback && renderMode === "card" && useStaticCard;
             await collectDelivery(sendTextReply(text, info?.kind, firstChunkMentions, useCard));
             if (info?.kind === "block") {
@@ -1261,19 +1209,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         if (shouldStreamText && (streaming?.isActive() || matchingClosingStream)) {
           if (!matchingClosingStream) {
             if (info?.kind === "block") {
-              // Some runtimes emit block payloads without onPartial/final callbacks.
-              // Mirror block text into streamText so onIdle close still sends content.
               queueStreamingUpdate(text, "delta");
             }
             if (info?.kind === "final") {
-              // Final payloads can be cumulative snapshots or independent
-              // notices. Preserve both when the latter arrives after an answer.
               streamText = text;
               hasStreamingFinalText = true;
               flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
             }
           }
-          // Send media even when streaming handled the text
           if (hasMedia) {
             try {
               await collectDelivery(sendMediaReplies(payload));
@@ -1291,8 +1234,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           );
         }
 
-        // Streaming eligibility can still fall back to a static card, so the provider ceiling
-        // also applies when startup is unavailable or another generation is closing.
         const useFallbackCard =
           useStaticCard ||
           (useStreamingCard &&
@@ -1332,7 +1273,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
       return result;
     },
-    // The shipped SDK declaration stays void; core still awaits the runtime promise.
     onError: handleDeliveryError as NonNullable<ChannelInboundTurnPlan["delivery"]["onError"]>,
   };
 
@@ -1355,15 +1295,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     ) {
       return undefined;
     }
-    // Claim before any await so parallel final sends cannot overwrite one another.
     if (activeReplyKey) {
       activeFeishuReplySenders.delete(activeReplyKey);
     }
     let result = await delivery.deliver({ text: send.text }, { kind: "final" });
     if (result?.finalization) {
       const finalization = result.finalization;
-      // The tool needs the finalized provider receipt before it can complete the run.
-      // Close errors are retained in that receipt, not replaced with a second send.
       void queueIdleSideEffects().catch(() => {});
       result = await finalization;
     }
@@ -1465,8 +1402,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         : undefined,
       onAssistantMessageStart: previewStreamingEnabled
         ? (assistantMessageIndex?: number) => {
-            // Snapshots cover one assistant message. Freeze earlier prose at the
-            // source boundary so tool continuations cannot replace it.
             snapshotBaseText = streamText ? `${streamText}\n\n` : "";
             if (assistantMessageIndex !== undefined) {
               snapshotPrefixLengths.set(assistantMessageIndex, snapshotBaseText.length);

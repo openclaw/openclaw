@@ -4,7 +4,6 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
-/** Creation replay uses the existing reader and physical store selection, never host SQL. */
 export async function readSessionCreationReceiptInWorker(
   scope: { agentId: string; storePath: string },
   digest: string,

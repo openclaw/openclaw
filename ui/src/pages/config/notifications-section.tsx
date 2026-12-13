@@ -119,18 +119,14 @@ function NativeNotificationSection(props: {
   const sendTest = async () => {
     const retired = props.actions.presentationRetired();
     const pending = props.actions.onNativeNotificationsSendTest?.();
-    // The native owner can return the same in-flight receipt to multiple callers.
     if (!pending || pending === presentedTest) {
       return;
     }
     presentedTest = pending;
     const completion = Promise.race([pending, retired]);
-    // Let the synchronous owner's pending outcome publish before joining its transition.
     await Promise.resolve();
     const [outcome] = await Promise.all([completion, presentTest(completion, retired)]);
     if (outcome?.state === "error" && retired === props.actions.presentationRetired()) {
-      // TestNotificationAction.send() in the Mac app emits this fixed recovery
-      // message, not the underlying system error. No other bridge text is shown.
       const fallback = errorText("notificationErrors.testFailed");
       showToast({
         severity: "error",
@@ -227,7 +223,6 @@ function WebPushSection(props: {
       | { scope: "user"; value: WebPushNotificationPreferences }
       | { scope: "device"; value: WebPushDevicePreferences },
   ) => {
-    // Admission, including a browser permission prompt, stays in the event tick.
     if (completion) {
       onSettled(() => {
         void present(completion, edit).catch(() => {});

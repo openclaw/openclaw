@@ -67,7 +67,6 @@ installGatewayTestHooks();
 registerAgentSessionLoopTestLifecycle();
 const temporaryDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
-    // External store leases must retire before the per-case Gateway home.
     for (const dir of temporaryDirs.dirs) {
       await releaseGatewaySessionStoreFixture(dir);
     }
@@ -161,7 +160,6 @@ async function createHostedChildFixture({
   const signal = new AbortController();
   const beforeInputCommit = vi.fn(() => {});
   const registry = getTestPluginRegistry();
-  // Keep the real input commit hook so origin closure must fence the write itself.
   registry.typedHooks.push({
     pluginId: "child-custody-fixture",
     hookName: "before_message_write",
@@ -180,7 +178,6 @@ async function createHostedChildFixture({
     await releaseDispatch.promise;
     if (toolInvocation && !system) {
       const allow = ["read"];
-      // Reply tool-policy preparation runs before the child binds its own tool caller.
       renamePolicy(
         prepareSandboxSessionTools({
           policy: { allow, deny: [], [SANDBOX_DEFAULT_TOOL_ALLOW]: allow },
@@ -189,7 +186,6 @@ async function createHostedChildFixture({
         }),
       );
     }
-    // Committed input survives origin closure, but later effects still need live authority.
     const input = expectDefined(readReplySourceInput(replyOptions), "accepted child source");
     input.abortSignal.throwIfAborted();
     input.sourceAdapter?.authority?.assertCurrent?.();
@@ -239,7 +235,6 @@ async function createHostedChildFixture({
     );
   const parent = prepareParent("parent-run", captured?.authority);
   const admitted = await parent.admit("embedded");
-  // Only the parent, and later the accepted child, retain the issued source.
   captured?.release();
   bindGatewayContextResolver(admitted, () => (current.gateway ? context : undefined));
   const caller = expectDefined(
@@ -275,7 +270,6 @@ async function createHostedChildFixture({
         parentSessionKey: requesterSessionKey,
         spawnDepth,
         task: "Continue independently.",
-        // Automatic naming has its own lifecycle tests; custody must not await a title model.
         displayName: "Custody fixture",
       },
       {
