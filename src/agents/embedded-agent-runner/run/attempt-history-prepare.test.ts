@@ -397,9 +397,14 @@ it("sends a switch view that the configured transcript byte limit's later cut ke
   }
 });
 
-it.each([16_000, 30_000])(
-  "sends a fallback's admitted %i-byte tool turn once beside the history the final cut bounds",
-  async (pendingBytes) => {
+it.each([
+  { pendingBytes: 16_000, turns: 40 },
+  { pendingBytes: 30_000, turns: 40 },
+  // The history before it fits, so nothing is packed; the admitted turn still bypasses the cut.
+  { pendingBytes: 30_000, turns: 2 },
+])(
+  "sends a fallback's admitted $pendingBytes-byte tool turn once after $turns turns",
+  async ({ pendingBytes, turns }) => {
     const fixture = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
@@ -408,7 +413,7 @@ it.each([16_000, 30_000])(
       content: "GOAL: ship the handoff",
       timestamp: 1,
     });
-    for (let turn = 0; turn < 40; turn++) {
+    for (let turn = 0; turn < turns; turn++) {
       const assistant = createAssistantOutput(previous);
       assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(1_000)}` }];
       fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
@@ -452,9 +457,13 @@ it.each([16_000, 30_000])(
     });
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const sent = fixture.agent.state.messages;
-    // The final cut kept the pointer and the goal, and the admitted turn follows once, whole.
-    expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
-    expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+    // The final cut kept the pointer (when packed) and the goal, and the admitted turn follows
+    // once, whole.
+    const packed = turns > 2;
+    if (packed) {
+      expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+    }
+    expect(JSON.stringify(sent[packed ? 1 : 0])).toContain("GOAL: ship the handoff");
     expect(sent.slice(-pending.length)).toEqual([
       user,
       call,

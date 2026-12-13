@@ -177,6 +177,8 @@ type Series = {
   copiedChat: boolean;
   /** Whether this route's next request replays these messages whole, not a switch view. */
   replaysWhole: (messages: readonly AgentMessage[]) => boolean;
+  /** Whether the foreground history window keeps every one of these messages. */
+  windowCovers: (messages: readonly AgentMessage[]) => boolean;
 };
 
 // Omit tool result bodies: the plan reads usage and timestamps only.
@@ -491,12 +493,15 @@ async function readPlan(
   // warm that view, and an idle summary would read the whole history instead.
   // The summary request reads the foreground window, but its cut replaces all history before
   // the kept tail, so a window that leaves out earlier messages only pings.
-  const filtered = filterHeartbeatTranscriptArtifacts([...contextMessages]);
-  const windowCoversHistory =
-    limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns }).length ===
-    filtered.length;
+  const windowCovers = (messages: readonly AgentMessage[]) => {
+    const filtered = filterHeartbeatTranscriptArtifacts([...messages]);
+    return (
+      limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns }).length ===
+      filtered.length
+    );
+  };
   let compaction: Series["compaction"];
-  if (summaryCandidate && !switchView && windowCoversHistory) {
+  if (summaryCandidate && !switchView && windowCovers(contextMessages)) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,
@@ -526,6 +531,7 @@ async function readPlan(
     interactive,
     copiedChat,
     replaysWhole,
+    windowCovers,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
   return { series, touchAt: Math.max(anchorAt, pingedAt), source };
@@ -666,8 +672,11 @@ type SlotOutcome =
       ok: false;
       error: unknown;
       cancelled: boolean;
-      /** A summary was refused because the session's requests use a switch view. */
-      switchView?: true;
+      /**
+       * The full source refused the summary: the session's requests use a switch view, or the
+       * history window leaves out messages its cut would replace.
+       */
+      refusedOnSource?: true;
     }
   | {
       ok: true;
@@ -694,19 +703,29 @@ async function summarizeIdleSession(params: {
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
-  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole">;
+  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole" | "windowCovers">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
-  // requests a switch view, which a whole-history summary request would not reuse.
-  if (!params.series.replaysWhole(manager.buildSessionContext().messages)) {
+  // requests a switch view, which a whole-history summary request would not reuse, and older
+  // turns before it can fall outside the window the summary request reads.
+  const sourceMessages = manager.buildSessionContext().messages;
+  if (!params.series.replaysWhole(sourceMessages)) {
     return {
       ok: false,
       error: "the history uses a switch view",
       cancelled: true,
-      switchView: true,
+      refusedOnSource: true,
+    };
+  }
+  if (!params.series.windowCovers(sourceMessages)) {
+    return {
+      ok: false,
+      error: "the history window leaves out messages the summary would replace",
+      cancelled: true,
+      refusedOnSource: true,
     };
   }
   const pin = await readSessionForkPin(manager, source, model, signal);
@@ -1094,10 +1113,16 @@ async function processCandidate(
         signal,
       })
     : await ping();
-  // The full source can show a switch view the bounded plan missed: an interactive session
-  // pings instead; an automation-driven one was eligible only for the summary, and a copied
-  // chat's view cannot be rebuilt.
-  if (summarize && !outcome.ok && outcome.switchView && series.interactive && !series.copiedChat) {
+  // The full source can refuse a summary the bounded plan allowed: an interactive session pings
+  // instead; an automation-driven one was eligible only for the summary, and a copied chat's
+  // view cannot be rebuilt.
+  if (
+    summarize &&
+    !outcome.ok &&
+    outcome.refusedOnSource &&
+    series.interactive &&
+    !series.copiedChat
+  ) {
     summarize = undefined;
     outcome = await ping();
   }

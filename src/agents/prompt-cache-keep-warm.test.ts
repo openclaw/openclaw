@@ -1630,6 +1630,15 @@ describe("keep-warm eligibility", () => {
       historyLimit: 1,
       slot: "ping",
     },
+    // The plan's bounded suffix fits the window; the full source the summary would cut does not.
+    {
+      name: "a large group session whose window covers only the planned suffix",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "openai", bytes: 9_000_000 },
+      historyLimit: 3,
+      slot: "ping",
+    },
     {
       name: "a large group session whose history window covers its history",
       promptTokens: 160_000,

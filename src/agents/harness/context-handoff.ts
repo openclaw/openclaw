@@ -146,6 +146,21 @@ export function mayUseSwitchView(
   return firstReply !== route;
 }
 
+/** Another model answered in `messages` before `end`: the next request on `route` is a switch. */
+export function answeredByAnotherRoute(
+  messages: readonly AgentMessage[],
+  route: string,
+  end = messages.length,
+): boolean {
+  for (let index = 0; index < end; index++) {
+    const replyRoute = messageRoute(messages[index]!);
+    if (replyRoute !== undefined && replyRoute !== route) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether the next request on `route` replays `messages` whole, the decision `selectSwitchView`
  * makes: a history this route read from its start, one it returned to warm, or one that fits.
