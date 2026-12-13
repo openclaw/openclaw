@@ -373,6 +373,7 @@ function publicationReuseFixture(
   changedReceipt = false,
   withPayloads = false,
   wrongQualifiedPackage = false,
+  dockerUploadScenario?: "valid" | "wrong attempt" | "failed upload",
 ) {
   const workflowRef = `release-ci/${TOOLING_SHA.slice(0, 12)}-123`;
   const test = fixture(SOURCE_SHA, workflowRef);
@@ -465,6 +466,19 @@ function publicationReuseFixture(
     },
     architectures: ["amd64", "arm64"].map((architecture, index) => ({
       architecture,
+      ...(dockerUploadScenario
+        ? {
+            producer: {
+              runId: "91",
+              runAttempt: "1",
+              workflowSha: TOOLING_SHA,
+              workflowRef: `${REPOSITORY}/${WORKFLOW}@${fullRef}`,
+              preparationWorkflowRef: `${REPOSITORY}/.github/workflows/docker-release-prepare.yml@${fullRef}`,
+              jobId: String(904 + index),
+              jobName: `Prepare Docker artifacts / Prepare Docker images (${architecture})`,
+            },
+          }
+        : {}),
       artifact: {
         id: String(601 + index),
         name: `${artifactName}-${architecture}`,
@@ -492,6 +506,32 @@ function publicationReuseFixture(
       601 + index,
     );
     entry.artifact.digest = archive.metadata.digest;
+    if (entry.producer) {
+      Object.assign(entry.artifact, { sizeBytes: archive.metadata.size_in_bytes });
+      const createdAt = "2026-08-01T00:00:01Z";
+      test.api(`actions/artifacts/${archive.metadata.id}`, {
+        ...archive.metadata,
+        created_at: createdAt,
+      });
+      test.api(`actions/jobs/${entry.producer.jobId}`, {
+        id: Number(entry.producer.jobId),
+        name: entry.producer.jobName,
+        run_id: 91,
+        run_attempt: index === 0 && dockerUploadScenario === "wrong attempt" ? 2 : 1,
+        head_sha: TOOLING_SHA,
+        ...completed,
+        steps: [
+          {
+            name: "Upload immutable OCI payload",
+            ...completed,
+            conclusion:
+              index === 0 && dockerUploadScenario === "failed upload" ? "failure" : "success",
+            started_at: "2026-08-01T00:00:00Z",
+            completed_at: "2026-08-01T00:00:02Z",
+          },
+        ],
+      });
+    }
     return archive;
   });
   const docker = {
@@ -759,6 +799,35 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       Object.entries(result.apiCalls).filter(([path]) => path.includes("/artifacts?name=")),
     ).toHaveLength(1);
   });
+
+  it.each(["valid", "wrong attempt", "failed upload"] as const)(
+    "requires sealed Docker upload proof in receipt recovery: %s",
+    (scenario) => {
+      const test = publicationReuseFixture(false, true, false, scenario);
+      const result = test.verifyRetained({
+        verifyPayloads: true,
+        recoverDockerFromUploadProof: true,
+        expectedPackage: test.expectedPackage,
+      });
+      if (scenario !== "valid") {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(
+          "Retained Docker artifact does not match its sealed upload",
+        );
+        return;
+      }
+      const verified = JSON.parse(expectSuccess(result).stdout);
+      for (const [index, { metadata, bytes }] of test.archives.slice(4, 6).entries()) {
+        expect(verified.payloads[4 + index]).toMatchObject({
+          artifact: { id: String(metadata.id) },
+          sha256: sha256(bytes),
+        });
+        expect(
+          result.calls.some(([, path]) => path?.endsWith(`/artifacts/${metadata.id}/zip`)),
+        ).toBe(false);
+      }
+    },
+  );
 
   it("authenticates and reuses original payloads without replacing the recovery tooling identity", () => {
     const test = publicationReuseFixture(false, true);
