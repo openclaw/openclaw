@@ -1,10 +1,3 @@
-/**
- * computer tool node-resolution tests.
- *
- * Cover which paired node a call binds to: capability eligibility, explicit
- * node selectors, and the id-before-display-name precedence that keeps input
- * off the wrong machine.
- */
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDesktopSessionRegistry } from "../../gateway/desktop/session-registry.js";
@@ -338,8 +331,6 @@ describe("createComputerTool node resolution", () => {
             ...transport,
             resolveNode: (query, signal) => {
               const resolved = transport.resolveNode(query, signal);
-              // Retire after the resolver's final assertions, before its caller
-              // receives the binding. Returning the same promise preserves that gap.
               void resolved.then(
                 () =>
                   queueMicrotask(() => {
@@ -404,7 +395,6 @@ describe("createComputerTool node resolution", () => {
             : { status: "fulfilled" },
         );
         if (!closeFails) {
-          // Environment shutdown must not discover an owner abandoned by run cleanup.
           const closedBeforeEnvironmentStop = close.mock.calls.length;
           await computers.closeEnvironment(attachment.environmentId, attachment.ownerEpoch);
           expect.soft(close.mock.calls.length - closedBeforeEnvironmentStop).toBe(0);
@@ -513,8 +503,6 @@ describe("createComputerTool node resolution", () => {
         }
         await cleanup("completed").catch(() => {});
 
-        // Each preparation has its own service owner, even when target selection
-        // keeps an earlier binding. Run cleanup must release all of those owners.
         expect
           .soft(closeAttempts.mock.calls.map(([index]) => index).toSorted((a, b) => a - b))
           .toEqual(preparations.map((_prepared, index) => index));

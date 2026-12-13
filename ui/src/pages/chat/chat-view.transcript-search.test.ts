@@ -86,7 +86,6 @@ it("closes from the search button after its tooltip and restores focus without c
   const tooltip = expectDefined(target.closest("openclaw-tooltip"), "search tooltip");
   await tooltip.updateComplete;
   expect(tooltip.hasAttribute("open")).toBe(true);
-  // Its focused tooltip owns the first Escape, before search receives it.
   target.dispatchEvent(escape());
   await Promise.resolve();
   expect(pane.search().value).toBe("unmatched query");

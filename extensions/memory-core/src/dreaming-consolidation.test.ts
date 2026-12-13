@@ -181,7 +181,7 @@ describe("memory consolidation", () => {
     for (const [index, highlight] of result!.highlights.entries()) {
       const [marker, entry] = highlight.split("\n");
       expect(marker).toBe(`<!-- openclaw-memory-promotion:revision-${Math.floor(index / 2)} -->`);
-      expect(entry!.length).toBeLessThanOrEqual(184); // 180 excerpt characters plus the Markdown bullet/quotes.
+      expect(entry!.length).toBeLessThanOrEqual(184);
       expect(entry).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u);
     }
   });

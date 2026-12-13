@@ -4,7 +4,6 @@ import { en } from "./en.ts";
 
 const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 
-// Session setup messages load with their consumers instead of every UI startup.
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",

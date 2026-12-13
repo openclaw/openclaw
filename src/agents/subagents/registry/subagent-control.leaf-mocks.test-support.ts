@@ -33,7 +33,6 @@ export function mockSessionReplacementForStore(
   storePath: string,
   implementation: typeof applySessionEntryExactReplacements,
 ) {
-  // Restrict each fault to its selected session store.
   vi.mocked(applySessionEntryExactReplacements).mockImplementation((params) =>
     params.storePath === storePath
       ? implementation(params)

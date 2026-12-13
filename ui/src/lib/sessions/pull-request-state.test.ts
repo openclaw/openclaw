@@ -192,7 +192,6 @@ function publicationHarness(responses?: {
 async function publicationSettled(binding: GitHubPublicationBinding) {
   const nextChange = publicationChanges.get(binding)!;
   await vi.waitFor(async () => {
-    // Completion can start a queued refresh before this notification resumes us.
     while (binding.view()?.activity !== null) {
       await nextChange();
     }
@@ -273,7 +272,6 @@ describe("application-owned publication custody", () => {
           : expect(removal).resolves.toEqual({ deleted: outcome === "confirmed" });
       expect(sessions.deletionState(session.key)).toBe("pending");
       response.reject(new Error("Publication response lost"));
-      // Let the publication response settle while the independent deletion is still pending.
       await nextTurn();
       expect(binding.view()).toBeUndefined();
       void view.onPublish?.();
@@ -338,7 +336,6 @@ describe("application-owned publication custody", () => {
       void ready.onRefresh();
       ready.onSelect?.("personal");
       expect(request).toHaveBeenCalledTimes(2);
-      // An empty filtered roster cannot retire an admitted operation.
       await sessions.list();
       if (outcome === "unknown") {
         response.reject(new Error("Response lost"));

@@ -439,7 +439,6 @@ it("keeps unrelated legacy content and planner maintenance outside a version mig
     ).toEqual([{ type: "text", text: "current" }]);
   }
 
-  // An explicit same-version Doctor invocation still owns outstanding repair.
   const repaired = await migrate();
   expect(repaired.warnings).toEqual([]);
   expect(repaired.changes).toContain(
@@ -554,13 +553,11 @@ it("canonicalizes all legacy entry shapes during an update rehearsal upgrade whi
     })?.entry,
   ).toMatchObject({ sessionId: "clean-1", delivery: { kind: "none" } });
 
-  // Second run is idempotent with no further session-entry-state rewrites.
   const second = await withMaintenance(updateEnv, () =>
     runPrelude(stateDir, [{ agentId: "main", path: pathname }], { env: updateEnv }),
   );
   expect(second.receipts.find((r) => r.id === "session-entry-state")?.outcome).toBe("skipped");
 
-  // Boundary: a v26 DB with only canonical rows upgrades without creating an entry-state backup.
   const cleanResult = await withMaintenance(cleanDb.env, () =>
     runPrelude(cleanDb.stateDir, [{ agentId: "main", path: cleanDb.pathname }], {
       env: cleanDb.env,

@@ -314,7 +314,6 @@ async function runFlowAction(
           ? action.args
           : [];
     const args = await Promise.all(inputs.map((entry) => resolveValue(entry, api, vars)));
-    // Value resolution may cross the deadline, so fence every callable at invocation time.
     throwIfFlowAborted(api, options);
     const restart = options.restart;
     if (
@@ -329,7 +328,6 @@ async function runFlowAction(
       isPlainObject(result) &&
       result.hasPendingCodeModeWait === true
     ) {
-      // A successful observation proves model output, not that a later checkpoint is pending.
       restart.turn = "session-model-output";
     }
     if (typeof action.saveAs === "string" && action.saveAs.trim()) {
@@ -444,7 +442,6 @@ async function runFlowAction(
       }
     } finally {
       if (tryAction.finally) {
-        // Keep this view local to finally; normal actions retain their scenario signal.
         await runFlowActions(tryAction.finally, options.cleanupApi ?? api, vars, {
           ...options,
           allowAfterAbort: true,

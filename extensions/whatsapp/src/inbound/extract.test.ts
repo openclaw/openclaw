@@ -58,7 +58,6 @@ it("keeps nested context searches bounded while preserving replies and mentions"
       return "original";
     },
   });
-  // Check the work bound before the deeper cases, which an exponential walk cannot finish.
   expect(extractMentionedJids(nest(leaf, 16))).toBeUndefined();
   expect(visits).toBeLessThanOrEqual(4);
   expect(describeReplyContext(nest({ conversation: "original" }, 45))).toBeNull();

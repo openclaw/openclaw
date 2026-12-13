@@ -252,7 +252,6 @@ describe("iMessage provider resource binding", () => {
   );
 
   it("joins reader cleanup before reply dispatch and rechecks the caller's live authority", async () => {
-    // Hydrate the independent reply cache before retaining the Messages reader below.
     await resolveIMessageCachedResourceBinding("message-guid", { accountId: "default", chatId: 1 });
     const { sendMessageIMessage } = await import("./send.js");
     const sqlite = await import("openclaw/plugin-sdk/sqlite-runtime");

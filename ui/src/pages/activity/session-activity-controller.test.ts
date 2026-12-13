@@ -204,7 +204,6 @@ it.each([
   { action: "filter", phase: "pending" },
   { action: "filter", phase: "cooldown" },
 ])("bypasses automatic Activity $phase for an explicit $action", async ({ action, phase }) => {
-  // Keep the independent midnight rollover out of this refresh-admission scenario.
   vi.setSystemTime(dayAt(8, 27, 12));
   const replacement = { ...result, ts: 2 };
   request
@@ -500,7 +499,6 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   expect(controller.result?.sessions[0]?.label).not.toBe("obsolete");
   request.mockRejectedValueOnce(new GatewayRequestError({ code: "FORBIDDEN", message: "Revoked" }));
   setVisibility("visible");
-  // A normal snapshot may arrive before the coordinator's resume timer.
   await controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(request).toHaveBeenCalledTimes(3);

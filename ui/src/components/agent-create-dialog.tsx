@@ -190,7 +190,6 @@ export function AgentCreateDialog(props: {
             }}
             onUpload={(file) => {
               const result = uploadAvatar(file);
-              // The dialog can close before its error slot observes the result.
               void result.catch(() => undefined);
               setUploadAttempt({ result });
             }}
