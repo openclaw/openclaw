@@ -26,6 +26,7 @@ import {
   markBackgrounded,
   waitForExecScope,
 } from "../agents/bash-process-registry.js";
+import { MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT } from "../agents/reply-completion.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { NodeWorkerJournalWorker } from "../node-host/node-worker-journal-worker.js";
 import {
@@ -698,7 +699,11 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
         expect(gateway.inferenceRequests).toHaveLength(requests);
         if (requests === 3) {
-          expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+          // Like the local owner, the output-limit continuation keeps tools before any finalizer.
+          expect(gateway.inferenceRequests[2]?.context.tools?.length).toBeGreaterThan(0);
+          expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages.at(-1))).toContain(
+            "max_output_tokens",
+          );
         }
         expect(gateway.messages.at(-1)).toMatchObject({
           role: "assistant",
@@ -710,6 +715,28 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       expect(workerSessions()).toHaveLength(0);
     },
   );
+  it("reports the missing answer when the output-limit continuation is also empty", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-length", "empty-length", "text"],
+    });
+    const { send, waitResults, results, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]?.result.status).toBe("failed");
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(
+        gateway.liveEventRequests.findLast(({ event }) => event.kind === "lifecycle"),
+      ).toMatchObject({
+        event: {
+          kind: "lifecycle",
+          payload: { phase: "finishing", error: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT },
+        },
+      });
+    } finally {
+      await close();
+    }
+  });
   it("finalizes a voice tag without media after a background command", async () => {
     const { gateway, launch } = await setup({
       inferencePlans: ["background-tool", "voice-tag-text", "text"],

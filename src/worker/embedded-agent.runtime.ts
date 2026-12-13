@@ -15,7 +15,14 @@ import { readCodeModeSkill } from "../agents/code-mode-skills.js";
 import { disposeAllCodeModeRuns } from "../agents/code-mode-state.js";
 import { createNativeModelOwnedRuntimeModel } from "../agents/defaults.js";
 import { classifyAssistantTurn } from "../agents/embedded-agent-runner/run/incomplete-turn-classification.js";
-import { resolveSettledToolTerminalContinuation } from "../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
+import {
+  buildOutputLimitNoticeText,
+  canContinueSettledTranscript,
+  isEmptyLengthStop,
+  needsReplyAfterFailedModelStep,
+  resolveSettledToolBatchEvidence,
+  resolveSettledToolTerminalContinuation,
+} from "../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
 import { resolveIncompleteTurnPayloadText } from "../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import { buildRuntimeContextCustomMessage } from "../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { readSubscriptionCompletionEvidence } from "../agents/embedded-agent-runner/run/subscription-completion-evidence.js";
@@ -605,12 +612,37 @@ export async function runWorkerEmbeddedTurn(
         await completion.waitForPendingEvents();
         params.signal?.throwIfAborted();
         let terminalAssistant = completion.getCurrentAttemptAssistant();
-        const attempt = {
+        const readAttempt = () => ({
           ...readSubscriptionCompletionEvidence(completion),
           currentAttemptAssistant: terminalAssistant,
           messagesSnapshot: session.agent.state.messages,
           terminal: { kind: "ok" as const },
-        };
+        });
+        let attempt = readAttempt();
+        // Like the local run owner, resume a bodyless length stop once with tools
+        // before any tool-free finalizer; its retry attempt has no settled batch.
+        const toolCountBeforeOutputLimit = attempt.toolMetas.length;
+        let continuedOutputLimit = false;
+        if (
+          isEmptyLengthStop(terminalAssistant, undefined, attempt) &&
+          canContinueSettledTranscript(attempt, resolveSettledToolBatchEvidence(attempt)) &&
+          (await needsReplyAfterFailedModelStep(attempt, undefined))
+        ) {
+          continuedOutputLimit = true;
+          await session.sendCustomMessage(
+            {
+              customType: "incomplete-tool-call",
+              content: buildOutputLimitNoticeText(undefined),
+              display: false,
+              details: { reason: "max_output_tokens" },
+            },
+            { triggerTurn: true },
+          );
+          await completion.waitForPendingEvents();
+          params.signal?.throwIfAborted();
+          terminalAssistant = completion.getCurrentAttemptAssistant();
+          attempt = readAttempt();
+        }
         const answer = classifyAssistantTurn({ attempt, payloadCount: 0 });
         const payloadCount = answer.visibleText || answer.hasMedia ? 1 : 0;
         const continuation = resolveSettledToolTerminalContinuation({
@@ -627,7 +659,9 @@ export async function runWorkerEmbeddedTurn(
         });
         const settledStop =
           terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
-        if (continuation && settledStop) {
+        const settledBatchCurrent =
+          !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
+        if (continuation && settledStop && settledBatchCurrent) {
           if (continuation.disableTools) {
             session.agent.state.tools = [];
           }
