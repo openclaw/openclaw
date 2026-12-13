@@ -1,6 +1,5 @@
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
 
-/** Browser profile config embedded in resolved browser config. */
 export type ResolvedBrowserProfileConfig = {
   cdpPort?: number;
   cdpUrl?: string;
@@ -14,10 +13,8 @@ export type ResolvedBrowserProfileConfig = {
   color: string;
 };
 
-/** SSRF policy embedded in resolved browser config. */
 export type ResolvedBrowserSsrFPolicy = SsrFPolicy;
 
-/** Resolved browser tab cleanup settings after defaults and config are applied. */
 export type ResolvedBrowserTabCleanupConfig = {
   enabled: boolean;
   idleMinutes: number;
@@ -25,7 +22,6 @@ export type ResolvedBrowserTabCleanupConfig = {
   sweepMinutes: number;
 };
 
-/** Fully resolved browser plugin config used by browser runtime callers. */
 export type ResolvedBrowserConfig = {
   enabled: boolean;
   evaluateEnabled: boolean;
@@ -52,7 +48,6 @@ export type ResolvedBrowserConfig = {
   extraArgs: string[];
 };
 
-/** One resolved browser profile target including CDP endpoint and launch mode. */
 export type ResolvedBrowserProfile = {
   name: string;
   cdpPort: number;

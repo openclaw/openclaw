@@ -200,7 +200,6 @@ describe("attempt result projection", () => {
     ).toMatchObject([{ text }]);
   });
 
-  // Syntax variants belong to packages/tool-call-repair/src/attempt.test.ts.
   it.each<[string, string[], boolean, true | undefined]>([
     ["Write", ["write"], false, true],
     ["functions.write", ["write"], false, true],
@@ -470,7 +469,6 @@ describe("attempt result projection", () => {
       vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
       const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
 
-      // The attempt stopped at a step boundary for a pending refresh.
       createAgentPluginRuntimeRefresh().run(() => {
         const refresh = captureAgentPluginRuntimeRefresh();
         refresh.bindConsumer(() => true);
@@ -726,7 +724,6 @@ describe("trailing source progress at runtime settlement", () => {
     provider: "test",
     baseUrl: "https://example.test",
   });
-  // Native-async calls run while the provider streams; each settles before the next fragment.
   type ModelCall = { tools?: Array<"progress" | "read">; async?: true; text?: string };
 
   async function settleRealLoop(calls: ModelCall[]) {

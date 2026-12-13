@@ -1,4 +1,3 @@
-// Exec tests cover command execution, output capture, and cancellation behavior.
 import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, existsSync, openSync } from "node:fs";
@@ -78,7 +77,6 @@ describe("runCommandWithTimeout", () => {
             })
           : undefined;
       const program = `const timer=setInterval(()=>{},1000); process.on('SIGINT',()=>{${mode === "cooperative" ? "clearInterval(timer);process.stdout.write('interrupted');process.exitCode=17;" : ""}}); process.stdout.write('ready');`;
-      // Keep process I/O and polling real, but don't let host scheduling consume the grace period.
       const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
       try {
         const running = runNode(program, {
@@ -99,7 +97,11 @@ describe("runCommandWithTimeout", () => {
           now.mockReturnValue(1_100);
         }
         const result = await withinTest(running, signal);
-        expect(result).toMatchObject({ cleanup: mode, killIssuedByAbort: true });
+        expect(result).toMatchObject({
+          termination: "signal",
+          cleanup: mode,
+          killIssuedByAbort: true,
+        });
         if (mode === "cooperative") {
           expect(result.code).toBe(17);
           expect(result.stdout).toContain("interrupted");
@@ -394,7 +396,6 @@ describe("runCommandBuffered", () => {
     expect(result.error).toBeUndefined();
   });
 
-  // Separate pipes can be observed in either order, regardless of write order.
   it.each(
     (["stdout", "stderr"] as const).flatMap((firstStream) =>
       [4, 5, 6, 7, 8, 9].map((limit) => ({ firstStream, limit })),
@@ -458,7 +459,6 @@ describe("runCommandBuffered", () => {
         const bounded = <T>(work: PromiseLike<T>) => withinTest(work, signal);
         const pidPath = path.join(dir, "descendant.pid");
         const termPath = path.join(dir, "sigterm");
-        // Stay quiet so inherited-pipe release cannot kill the descendant through EPIPE.
         const descendantSource = [
           "import { writeFileSync } from 'node:fs'",
           fixtureReceiptClientSource(receipts.endpoint),
@@ -477,8 +477,6 @@ describe("runCommandBuffered", () => {
         let parent: ChildProcess | undefined;
         let descendantPid: number | undefined;
         let command: ReturnType<typeof runCommandBuffered> | undefined;
-        // Freeze startup deadlines; receipts stay real. Final joins must also run
-        // timers scheduled after asynchronous filesystem reads complete.
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
         try {
           let settled = false;
@@ -507,7 +505,6 @@ describe("runCommandBuffered", () => {
           expect(settled).toBe(false);
 
           if (escaped) {
-            // The escaped pipe holder is outside root-group termination; wait for the deadline.
             await vi.advanceTimersByTimeAsync(101);
             await new Promise<void>((resolve) => {
               setImmediate(resolve);
@@ -520,7 +517,6 @@ describe("runCommandBuffered", () => {
 
             const closed = once(parent, "close");
             await advanceTime(timeoutMs - 101, "next", 100, "next", 100);
-            // Give Node/Bun pipe I/O its poll turn before release.
             await vi.advanceTimersByTimeAsync(1);
             vi.setTimerTickMode("nextTimerAsync");
             await bounded(closed);
@@ -537,7 +533,6 @@ describe("runCommandBuffered", () => {
             expect(existsSync(termPath)).toBe(false);
             await advanceTime(50, "next", 100, "next");
           }
-          // The durable marker precedes the receipt and arbitrates completion races.
           await bounded(
             Promise.race([
               receipts.waitFor(termPath, "handled"),
@@ -551,7 +546,6 @@ describe("runCommandBuffered", () => {
           expect(settled).toBe(false);
 
           await vi.advanceTimersByTimeAsync(execSpawn.COMMAND_PROCESS_TREE_KILL_GRACE_MS);
-          // Force delivery now has a separate bounded exit-observation phase.
           await vi.advanceTimersByTimeAsync(execSpawn.COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS);
           vi.setTimerTickMode("nextTimerAsync");
           expect(await bounded(command)).toMatchObject(
@@ -563,7 +557,6 @@ describe("runCommandBuffered", () => {
           await waitForDead(descendantPid, signal);
         } finally {
           try {
-            // Recover ownership even after an early root/IPC failure.
             if (descendantPid === undefined && existsSync(pidPath)) {
               descendantPid = await readPidFile(pidPath);
             }
@@ -573,9 +566,7 @@ describe("runCommandBuffered", () => {
               }
               try {
                 process.kill(-groupPid, "SIGKILL");
-              } catch {
-                // Already gone.
-              }
+              } catch {}
             }
             if (vi.isFakeTimers()) {
               await vi.runAllTimersAsync();
@@ -586,11 +577,9 @@ describe("runCommandBuffered", () => {
           }
           await command;
           if (parent?.pid) {
-            // Command completion has already joined this root's close event.
             expect(isPidAlive(parent.pid)).toBe(false);
           }
           if (descendantPid !== undefined) {
-            // Escaped descendants outlive the root handle; no owner exposes their exit event.
             await waitForDead(descendantPid, signal);
           }
         }
@@ -643,7 +632,6 @@ describe("runExec", () => {
       stdinFileDescriptor: descriptor,
       timeoutMs: 3_000,
     });
-    // runExec is async; even startup errors reject, so close before awaiting it.
     closeSync(descriptor);
     const { stdout } = await running;
     expect(stdout).toContain("// Exec tests cover command execution");
@@ -715,7 +703,6 @@ describe("package manager runtime", () => {
         "bin",
         "npm-cli.js",
       );
-      // Runtime handoff is the contract; host scheduling must not consume its deadline.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       try {
         const result = await runCommandWithTimeout(

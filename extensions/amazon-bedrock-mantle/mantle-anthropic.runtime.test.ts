@@ -9,7 +9,6 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMantleAnthropicStreamFn } from "./mantle-anthropic.runtime.js";
 
-// Keep real defaults for the payload boundary proof; only synthetic cases replace them.
 vi.mock("@anthropic-ai/sdk", { spy: true });
 vi.mock("openclaw/plugin-sdk/llm", { spy: true });
 afterEach(() => vi.resetAllMocks());

@@ -38,12 +38,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const sessionKey = "agent:main:queue-steer";
-    const original = {
-      role: "user",
-      content: "Original prompt",
-      timestamp: 1,
-      __openclaw: { id: "original", seq: 1, idempotencyKey: "active-run:user" },
-    };
+    const original = nativeMessage("user", "Original prompt", 1, {
+      id: "original",
+      seq: 1,
+      idempotencyKey: "active-run:user",
+    });
     const queued = {
       id: "queued-steer",
       text: "Take over the other work too",
@@ -327,17 +326,12 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         continueOutput();
       }
       expect.soft(snapshot(), "continued output").toEqual(expected());
-      const steer = {
-        role: "user",
-        content: queued.text,
-        timestamp: 10_000,
-        __openclaw: {
-          id: "persisted-steer",
-          seq: 3,
-          idempotencyKey: `${queued.sendRunId}:user`,
-          steerTargetRunId: "active-run",
-        },
-      };
+      const steer = nativeMessage("user", queued.text, 10_000, {
+        id: "persisted-steer",
+        seq: 3,
+        idempotencyKey: `${queued.sendRunId}:user`,
+        steerTargetRunId: "active-run",
+      });
       deferred = false;
       applySessionMessagePayload(host, { message: steer }, true, {
         kind: "live",
@@ -358,12 +352,11 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           runId: "active-run",
         }),
         steer,
-        {
-          role: "assistant",
-          content: "Later output.",
-          timestamp: 11_000,
-          __openclaw: { id: "post-steer", seq: 4, runId: "active-run" },
-        },
+        nativeMessage("assistant", "Later output.", 11_000, {
+          id: "post-steer",
+          seq: 4,
+          runId: "active-run",
+        }),
       ];
       history.inFlightRun = undefined;
       history.sessionInfo = {

@@ -118,7 +118,6 @@ export async function auditDreamingArtifacts(params: {
     try {
       await run();
     } catch (err) {
-      // A diary found above must remain accessible; absent derived artifacts are normal.
       if (artifact === "diary" || extractErrorCode(err) !== "ENOENT") {
         issues.push({
           severity: "error",
@@ -155,11 +154,8 @@ export async function auditDreamingArtifacts(params: {
     sessionIngestionExists = true;
   });
 
-  // Fall back to SQLite plugin state when the legacy JSON file was archived by migration.
   if (!sessionIngestionExists) {
     try {
-      // Daily ingestion tracks memory/*.md independently; session repair must not
-      // report or clear that healthy bookkeeping when rebuilding the session corpus.
       for (const namespace of SESSION_INGESTION_NAMESPACES) {
         const entries = await readMemoryCoreWorkspaceEntries({
           namespace,
@@ -170,9 +166,7 @@ export async function auditDreamingArtifacts(params: {
           break;
         }
       }
-    } catch {
-      // SQLite plugin state unavailable — keep filesystem-only result.
-    }
+    } catch {}
   }
 
   if (suspiciousSessionCorpusLineCount > 0) {

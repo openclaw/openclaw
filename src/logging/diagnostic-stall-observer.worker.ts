@@ -15,9 +15,7 @@ const { heartbeat, port, packageRoot, timeOrigin } = workerData as {
   timeOrigin: number;
 };
 const clock = new BigInt64Array(heartbeat);
-// Bun workers have their own origin; compare every sample in the main thread's clock domain.
 const now = () => performance.now() + (performance.timeOrigin - timeOrigin);
-// Linux's thread-group leader is the process PID, not worker_threads.threadId.
 const task = `/proc/self/task/${process.pid}/`;
 const buffer = Buffer.alloc(4096);
 async function read(path: string) {
@@ -45,7 +43,6 @@ const interruptStacks = !process.versions.bun && Number(process.versions.node.sp
 let stackAttempts = 0;
 let nextStackAt = 0;
 let stackPending = false;
-// Normal long stalls last tens of seconds; five minutes leaves ample recovery headroom.
 const RECOVERY_AFTER_MS = 5 * 60_000;
 let recoveryPending = false;
 let nextRecoveryAt = 0;
@@ -58,7 +55,6 @@ async function recoverStall(beat: bigint, at: number) {
   let timeout: NodeJS.Timeout | undefined;
   let inspecting = Atomics.load(clock, 1) !== 0n;
   try {
-    // A debugger can attach after the last heartbeat, then pause before the next one.
     session?.connectToMainThread();
     const result = await Promise.race([
       session?.post("Runtime.evaluate", {
@@ -71,7 +67,6 @@ async function recoverStall(beat: bigint, at: number) {
     ]);
     inspecting ||= result?.result.value === true;
   } catch {
-    // Bun has no main-thread inspector session; the heartbeat carries its inspector state.
   } finally {
     clearTimeout(timeout);
     session?.disconnect();
@@ -86,7 +81,6 @@ async function recoverStall(beat: bigint, at: number) {
       `[gateway/event-loop] main-thread stall recovery: pid=${process.pid} elapsedMs=${Math.round(now() - Number(beat))} thresholdMs=${RECOVERY_AFTER_MS} signal=SIGKILL\n`,
     );
   } finally {
-    // SIGTERM needs the wedged JS loop; SIGABRT can produce a process-sized core dump.
     process.kill(process.pid, "SIGKILL");
   }
 }
@@ -98,7 +92,6 @@ async function sampleKernel(beat: bigint, at: number) {
   try {
     const stat = await read(task + "stat");
     const wchan = (await read(task + "wchan")).trim().slice(0, 64);
-    // Retain only the syscall number, never arguments, pointers, or user data.
     const syscall = (await read(task + "syscall")).trim().split(/\s+/)[0];
     const rawStack = await read(task + "stack");
     const stack = rawStack.startsWith("?")
@@ -147,7 +140,6 @@ async function reportStall(beat: bigint, at: number) {
       throw new Error("capture unavailable");
     }
     session.connectToMainThread();
-    // Rotate the bounded native recorder or capture the interrupted Node 24 stack.
     const { result, exceptionDetails } = await session.post("Runtime.evaluate", {
       expression: 'globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.()',
       returnByValue: true,
@@ -168,7 +160,6 @@ async function reportStall(beat: bigint, at: number) {
       "",
       snapshot.stacks,
     );
-    // Worker stdout/stderr streams relay through the main event loop. The OS fd does not.
     writeSync(
       2,
       `[gateway/event-loop] main-thread stall in progress: captureMs=${snapshot.captureMs.toFixed(1)} ${report}\n`,
@@ -190,7 +181,6 @@ async function sampleStack(beat: bigint, at: number) {
   const session = new Session();
   try {
     session.connectToMainThread();
-    // Node's inspector typings omit the documented disableBreaks parameter.
     const params: Runtime.EvaluateParameterType & { disableBreaks: boolean } = {
       expression: `globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(${at}, ${beat})`,
       returnByValue: true,
@@ -199,7 +189,6 @@ async function sampleStack(beat: bigint, at: number) {
     };
     await session.post("Runtime.evaluate", params);
   } catch {
-    // Kernel observations remain available when the isolate cannot be interrupted.
   } finally {
     session.disconnect();
     stackPending = false;
@@ -218,7 +207,6 @@ setInterval(() => {
     nextReportAt = Number(beat) + 30_000;
     nextRecoveryAt = Number(beat) + RECOVERY_AFTER_MS;
   }
-  // macOS's monotonic clock includes sleep. Observe a fresh window after observer suspension.
   if (at - lastPollAt >= 30_000) {
     nextRecoveryAt = at + RECOVERY_AFTER_MS;
   }

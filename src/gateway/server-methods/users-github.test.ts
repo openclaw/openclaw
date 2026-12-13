@@ -1,4 +1,3 @@
-// Install synthetic OAuth and subprocess transport before RPC modules load.
 // oxfmt-ignore
 import { createGitHubTestClient, network, resetPersonalGitHubNetwork, tokens } from "./users-github.test-support.js";
 import fs from "node:fs/promises";
@@ -193,7 +192,6 @@ describe("personal GitHub through authenticated Gateway RPC", () => {
       expect(await rpc(alice, "users.github.disconnect")).toHaveBeenCalledWith(true, {
         disconnected: true,
       });
-      // Disconnect also retires profile files under a native SQLite lease.
       reads.queries.length = 0;
       expect(() => bound.assertCurrent()).toThrow();
       expect(reads.queries).toEqual([]);
@@ -576,7 +574,6 @@ describe("personal GitHub through authenticated Gateway RPC", () => {
       JSON.stringify({ ...connected, selection: { ...connected.selection, refreshToken: null } }),
       owner(),
     );
-    // Out-of-owner corruption is observed when the physical database is reopened.
     closeOpenClawStateDatabaseByPath(db.location()!);
     await expect(readConnection(owner())).rejects.toThrow("Personal GitHub state is invalid");
     await expect(lifecycle.personal.refresh(owner())).rejects.toThrow(

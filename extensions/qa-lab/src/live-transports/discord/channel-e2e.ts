@@ -118,7 +118,6 @@ export function createDiscordChannelE2eSession(params: {
     if (replyTo && replyTo !== wait.trigger) {
       return false;
     }
-    // A bare newer SUT message is insufficient: require a native reference or a caller's unique marker.
     return (
       Boolean(replyTo || wait.textIncludes) &&
       (!wait.textIncludes || (message.content ?? "").includes(wait.textIncludes))
@@ -168,7 +167,6 @@ export function createDiscordChannelE2eSession(params: {
       if (writes) {
         record({ source: "native-api", phase: "response", operationId, method, route, result });
       }
-      // Capture receipts before the post-await authority check so cancellation cannot erase ownership.
       options.accept?.(result);
       if (writes) {
         record({ source: "native-api", phase: "receipt", operationId, method, route });
@@ -178,7 +176,6 @@ export function createDiscordChannelE2eSession(params: {
       return result;
     } catch (error) {
       if (writes) {
-        // A definite Discord rejection is not an uncertain write. Transport/5xx failures are.
         if (error instanceof DiscordApiError && error.status >= 400 && error.status < 500) {
           unresolved.delete(operationId);
         }
@@ -396,7 +393,6 @@ export function createDiscordChannelE2eSession(params: {
         throw new Error("Discord reply timeout must be positive");
       }
       const wait = { channelId, trigger, textIncludes: input.textIncludes };
-      // Keep validated intent for cleanup if observation fails before the reply is accepted.
       replyWaits.push(wait);
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
@@ -427,7 +423,6 @@ export function createDiscordChannelE2eSession(params: {
       await Promise.allSettled(pending);
     },
     async cleanup() {
-      // Called only by the adapter's post-Gateway-stop phase, while the lease is still renewed.
       recorder.close();
       const failures: unknown[] = [];
       for (const message of recorder.messages()) {
@@ -464,7 +459,6 @@ export function createDiscordChannelE2eSession(params: {
           "DELETE",
         );
       }
-      // Remove thread messages before parent anchors, then dispose only receipt-owned threads.
       const messages = [...owned.values()].toSorted(
         (a, b) => Number(a.channelId === env.channelId) - Number(b.channelId === env.channelId),
       );
@@ -507,7 +501,6 @@ export function createDiscordChannelE2eSession(params: {
           `Discord owned cleanup incomplete; inspect ${evidenceDir}`,
         );
       }
-      // A clean fixture teardown cannot turn an incomplete observation into a passing run.
       recorder.assertHealthy();
     },
   };

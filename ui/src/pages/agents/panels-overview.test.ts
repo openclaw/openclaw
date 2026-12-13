@@ -1,4 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
+import type { AgentsListResult } from "../../api/types.ts";
 import { choosePickerValue, updatePickers } from "../../test-helpers/select-picker.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -24,6 +25,14 @@ const contextConfig = (model: Record<string, unknown>) =>
     { model },
   );
 const data = createProps().readData();
+type AgentOverrides = Omit<AgentsListResult["agents"][number], "id">;
+function readBeta(agent: AgentOverrides, agentsPanel = data.agentsPanel) {
+  return () => ({
+    ...data,
+    agentsPanel,
+    agentsList: { ...data.agentsList!, agents: [{ id: "beta", ...agent }] },
+  });
+}
 const contextValue = (container: HTMLElement, label: string) =>
   Array.from(container.querySelectorAll("dt"))
     .find((term) => term.textContent?.trim() === label)
@@ -83,20 +92,13 @@ it.each([
   async (panel, model, expectedModel) => {
     const container = renderAgents({
       configForm: contextConfig(model),
-      readData: () => ({
-        ...data,
-        agentsPanel: panel,
-        agentsList: {
-          ...data.agentsList!,
-          agents: [
-            {
-              id: "beta",
-              workspace: resolvedAgentWorkspace,
-              model: { primary: "openai/stale-roster-model", fallbacks: ["openai/stale-fallback"] },
-            },
-          ],
+      readData: readBeta(
+        {
+          workspace: resolvedAgentWorkspace,
+          model: { primary: "openai/stale-roster-model", fallbacks: ["openai/stale-fallback"] },
         },
-      }),
+        panel,
+      ),
     });
     await waitForSolid(() => {
       expect(contextValue(container, "Workspace")).toBe(resolvedAgentWorkspace);
@@ -111,14 +113,7 @@ function renderOverview(agent: Record<string, unknown> = {}) {
   const container = renderAgents({
     configForm: contextConfig({ fallbacks: [nextFallback] }),
     onSelectPanel,
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [{ id: "beta", workspace: resolvedAgentWorkspace, ...agent }],
-      },
-    }),
+    readData: readBeta({ workspace: resolvedAgentWorkspace, ...agent }),
   });
   return { container, onSelectPanel };
 }
@@ -201,14 +196,7 @@ it("edits the agent's thinking default from the levels its model accepts", () =>
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }),
     overview: { onThinkingDefaultChange },
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [{ id: "beta", thinkingLevels, thinkingDefault: "xhigh" }],
-      },
-    }),
+    readData: readBeta({ thinkingLevels, thinkingDefault: "xhigh" }),
   });
   const radios = segments(container);
   expect(radios.map(segmentLabel)).toEqual([
@@ -228,16 +216,7 @@ it("edits the agent's thinking default from the levels its model accepts", () =>
 it("keeps a saved thinking default the model no longer offers", () => {
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "max" }),
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [
-          { id: "beta", thinkingLevels, thinkingDefault: "max", thinkingInheritedDefault: "low" },
-        ],
-      },
-    }),
+    readData: readBeta({ thinkingLevels, thinkingDefault: "max", thinkingInheritedDefault: "low" }),
   });
   const radios = segments(container);
   const selected = radios.find((radio) => radio.checked)!;
@@ -252,20 +231,10 @@ it("names the level clearing an override resolves to, not the global default", (
   // resolves the cleared agent to High, so the inherit option must say High.
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "medium" }),
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [
-          {
-            id: "beta",
-            thinkingLevels,
-            thinkingDefault: "medium",
-            thinkingInheritedDefault: "high",
-          },
-        ],
-      },
+    readData: readBeta({
+      thinkingLevels,
+      thinkingDefault: "medium",
+      thinkingInheritedDefault: "high",
     }),
   });
   const radios = segments(container);
@@ -278,14 +247,7 @@ it("edits the thinking default while the model catalog restricts model choices",
   const container = renderAgents({
     configForm: agentConfig({}, { thinkingDefault: "high" }),
     overview: { modelSelectionPolicy: { restricted: true, defaultModel: inheritedAgentModel } },
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [{ id: "beta", thinkingLevels, thinkingDefault: "high" }],
-      },
-    }),
+    readData: readBeta({ thinkingLevels, thinkingDefault: "high" }),
   });
   const radios = segments(container);
   const selected = radios.find((radio) => radio.checked)!;
@@ -299,14 +261,7 @@ it("names no inherited level when a restricted roster omits it", () => {
   const container = renderAgents({
     configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "medium" }),
     overview: { modelSelectionPolicy: { restricted: true, defaultModel: inheritedAgentModel } },
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [{ id: "beta", thinkingLevels, thinkingDefault: "medium" }],
-      },
-    }),
+    readData: readBeta({ thinkingLevels, thinkingDefault: "medium" }),
   });
   const radios = segments(container);
   const selected = radios.find((radio) => radio.checked)!;
@@ -316,14 +271,7 @@ it("names no inherited level when a restricted roster omits it", () => {
 
 it("shows the resolved thinking level, disabled, until config is readable", () => {
   const container = renderAgents({
-    readData: () => ({
-      ...data,
-      agentsPanel: "overview",
-      agentsList: {
-        ...data.agentsList!,
-        agents: [{ id: "beta", thinkingLevels, thinkingDefault: "high" }],
-      },
-    }),
+    readData: readBeta({ thinkingLevels, thinkingDefault: "high" }),
   });
   const radios = segments(container);
   const selected = radios.find((radio) => radio.checked)!;
@@ -565,19 +513,10 @@ it("uses the new model's capabilities while the roster still describes the previ
   const container = renderAgents({
     configForm: agentConfig({}, { model: nextFallback }),
     overview: { modelCatalog: [{ ...catalog[2], thinkingLevels: [{ id: "low", label: "low" }] }] },
-    readData: () => ({
-      ...data,
-      agentsList: {
-        ...data.agentsList!,
-        agents: [
-          {
-            id: "beta",
-            model: { primary: inheritedAgentModel },
-            thinkingLevels,
-            thinkingDefault: "high",
-          },
-        ],
-      },
+    readData: readBeta({
+      model: { primary: inheritedAgentModel },
+      thinkingLevels,
+      thinkingDefault: "high",
     }),
   });
   expect(segments(container).map(segmentLabel)).toEqual(["Inherit default", "Low"]);

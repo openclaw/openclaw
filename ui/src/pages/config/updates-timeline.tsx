@@ -77,11 +77,14 @@ export function createUpdateHistory(props: {
   latestRun: UpdateRunRecord | null;
   full: boolean;
 }) {
+  const historyClient = createMemo(() => props.client);
+  const runId = createMemo(() => props.latestRun?.runId);
+  const status = createMemo(() => props.latestRun?.status);
   const listed = createMemo(() => {
-    const client = props.client;
+    const client = historyClient();
     // Refetch when the latest run starts or settles, not on every progress write.
-    void props.latestRun?.runId;
-    void props.latestRun?.status;
+    runId();
+    status();
     // Without a client there is nothing to read; stay synchronous so no transition waits on it.
     return client
       ? client
@@ -199,9 +202,19 @@ function projectSteps(run: UpdateRunRecord) {
 }
 
 /** Prepare, Check, Restart, Verify: the one progress view for live and past runs. */
-export function UpdateSteps(props: { run: UpdateRunRecord; nowMs?: number }) {
+export function UpdateSteps(props: {
+  run: UpdateRunRecord;
+  nowMs?: number;
+  /** Live progress only: offline wording needs an observed disconnect. */
+  connected?: boolean;
+  /** Live progress only: elapsed time needs a run read on the current connection. */
+  live?: boolean;
+  /** The run owner saw this connection outlive the scheduling of the restart. */
+  restartScheduled?: boolean;
+}) {
   const steps = createMemo(() => projectSteps(props.run));
-  const detail = (step: ReturnType<typeof projectSteps>[number]) => {
+  // A ticking duration is a timer: the enclosing status region must not announce every second.
+  const detail = (step: ReturnType<typeof projectSteps>[number]): string | { timer: string } => {
     const restart = step.step === "restart";
     const duration = (ms: number) => formatUpdateRunDuration(ms);
     if (step.status === "failed") {
@@ -210,12 +223,20 @@ export function UpdateSteps(props: { run: UpdateRunRecord; nowMs?: number }) {
         : t("updates.history.step.failedAfter", { duration: duration(step.ms) });
     }
     if (step.status === "current") {
+      if (restart && props.restartScheduled) {
+        return t("updates.run.waitingToRestart");
+      }
+      // The restart step opens when the restart is scheduled, so its age is not downtime.
+      if (restart && props.connected !== true) {
+        return t("updates.history.step.gatewayOffline");
+      }
+      if (props.live === false) {
+        return t("updates.run.step.in_progress");
+      }
       const now = props.nowMs ?? Date.now();
       return step.openAt !== undefined && now >= step.openAt
-        ? t(restart ? "updates.history.step.offlineSoFar" : "updates.history.step.soFar", {
-            duration: duration(now - step.openAt),
-          })
-        : t(restart ? "updates.history.step.gatewayOffline" : "updates.history.step.gatewayUp");
+        ? { timer: t("updates.history.step.soFar", { duration: duration(now - step.openAt) }) }
+        : t("updates.history.step.gatewayUp");
     }
     if (step.status === "done") {
       const downtime = props.run.downtimeMs;
@@ -246,7 +267,25 @@ export function UpdateSteps(props: { run: UpdateRunRecord; nowMs?: number }) {
               </Show>
               {t(`updates.history.step.${step().step}`)}
             </span>
-            <span class="updates-steps__detail">{(getLocale(), detail(step()))}</span>
+            {(() => {
+              const shown = createMemo(() => {
+                getLocale();
+                return detail(step());
+              });
+              const timer = () => typeof shown() !== "string";
+              return (
+                <span
+                  class="updates-steps__detail"
+                  role={timer() ? "timer" : undefined}
+                  aria-live={timer() ? "off" : undefined}
+                >
+                  {(() => {
+                    const value = shown();
+                    return typeof value === "string" ? value : value.timer;
+                  })()}
+                </span>
+              );
+            })()}
           </li>
         )}
       </For>

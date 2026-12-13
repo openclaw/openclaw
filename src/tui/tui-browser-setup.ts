@@ -24,7 +24,6 @@ const NEXT_ACTIONS: Readonly<Record<string, string>> = {
   unsupported: "Automatic setup is unavailable on this platform.",
 };
 
-/** Project only bounded status fields; never echo CLI diagnostics, paths, or credential-shaped extras. */
 function formatSetupResult(value: unknown, action: string): string[] | undefined {
   if (
     !isRecord(value) ||

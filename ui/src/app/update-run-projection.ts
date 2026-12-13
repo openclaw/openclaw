@@ -244,6 +244,9 @@ export function projectUpdateRun(
       detail: stepDetails.get(updateRunStepOwner(step)),
     })),
     detailStep: detailStep?.step,
+    /** Set while the step shown in Details is still running, so silence reads as work. */
+    detailRunning:
+      detailStep?.status === "in_progress" ? { startedAtMs: detailStep.startedAtMs } : undefined,
     details,
     historicalVerificationLabel: historical ? t("updates.run.recordedVerification") : undefined,
     oracles: managedByOcm ? [] : oracles.filter((oracle) => !terminal || oracle.observed),

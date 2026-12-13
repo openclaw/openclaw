@@ -27,7 +27,6 @@ export function hasDiscordOtherAddress(
   );
 }
 
-/** Keep differently addressed posts on the same FIFO lane with separate preflights. */
 export async function prepareDiscordDebounceSource(
   params: Pick<
     DiscordMessagePreflightParams,
@@ -64,7 +63,6 @@ export async function prepareDiscordDebounceSource(
   });
   params.abortSignal?.throwIfAborted();
   const otherAddress = hasDiscordOtherAddress(source.message, botUserId);
-  // Replies to one parent can carry a bot handoff across multiple messages.
   if (!otherAddress && (!botMentionMode || replyTargetId)) {
     return { source, separate: false };
   }

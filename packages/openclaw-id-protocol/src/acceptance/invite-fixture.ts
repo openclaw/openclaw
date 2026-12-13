@@ -1,4 +1,3 @@
-// Shared setup for invite acceptance tests: device-1 registers an invite for Bob.
 import { registerInvite } from "../authority/apply.js";
 import {
   computeRedemptionProof,
@@ -10,10 +9,8 @@ import { signStatement } from "../statements/envelope.js";
 import type { MemberRole } from "../statements/types.js";
 import { buildWorld, WORLD_NOW } from "../testing/world.js";
 
-/** Invite id used by the fixture. */
 export const FIXTURE_INVITE_ID = "1e".repeat(16);
 
-/** A world with a registered invite, plus Bob's signed redemption request. */
 export async function inviteFixture(role: MemberRole = "operator") {
   const world = await buildWorld();
   const secret = new Uint8Array(32).fill(9);

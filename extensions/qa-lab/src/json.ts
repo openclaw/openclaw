@@ -14,7 +14,6 @@ export function safeParseQaJson(raw: string): unknown {
 const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1B\[[0-?]*[ -/]*[@-~]`, "g");
 
 function parseBalancedJsonPayloadStart(text: string) {
-  // Candidates have already been restricted to lines starting with { or [.
   const stack = [text[0] === "{" ? "}" : "]"];
   let inString = false;
   let escaping = false;
@@ -74,7 +73,6 @@ export function parseQaCliJsonOutput(text: string, args: readonly string[]) {
   try {
     return JSON.parse(cleaned) as unknown;
   } catch {
-    // Some startup repair logs are emitted on stdout before command JSON.
     const lines = cleaned.split(/\r?\n/);
     const candidates: unknown[] = [];
     for (const [index, line] of lines.entries()) {
@@ -109,7 +107,6 @@ export function parseQaCliJsonOutput(text: string, args: readonly string[]) {
       return payload !== undefined ? payload : candidates.at(-1);
     }
 
-    // Keep a line-oriented fallback for compact payloads followed by diagnostics.
     for (const line of lines.toReversed()) {
       const candidate = line.trim();
       if (!candidate.startsWith("{") && !candidate.startsWith("[")) {
@@ -117,9 +114,7 @@ export function parseQaCliJsonOutput(text: string, args: readonly string[]) {
       }
       try {
         return JSON.parse(candidate) as unknown;
-      } catch {
-        // Keep looking for the actual payload line.
-      }
+      } catch {}
     }
     throw new Error(`qa cli returned non-JSON stdout: ${truncateUtf16Safe(cleaned, 240)}`);
   }

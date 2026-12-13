@@ -263,9 +263,9 @@ suite.define(() => {
           const stopDesktop = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           stopSamples.push({ stopMobile, stopDesktop });
         }
-        const abortCount = (await gateway.getRequests("chat.abort")).length;
+        const abortCount = (await gateway.getRequests("sessions.abort")).length;
         await stop.click();
-        await gateway.waitForRequest("chat.abort", { after: abortCount });
+        await gateway.waitForRequest("sessions.abort", { after: abortCount });
         await stop.waitFor({ state: "detached" });
         await evaluateControlUiContext(page, (app) => app.navigate("new-session"));
         await waitForControlUiRoute(page, { routeId: "new-session" });

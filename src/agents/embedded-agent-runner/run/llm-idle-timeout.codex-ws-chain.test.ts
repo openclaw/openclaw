@@ -15,7 +15,6 @@ import {
   completedResponse as completedFrame,
 } from "../../../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
-// Installs the same transport host as the runtime.
 import "../../../llm/stream.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -109,7 +108,6 @@ function startWatchdog(label: string) {
     resolvedApiKey: apiKey,
     authProfileId: "openai:default",
   });
-  // The writer's attempt owns the session socket, as attempt-stream-settle supplies in a run.
   const base: StreamFn = (streamModel, streamContext, options) =>
     resolved(streamModel, streamContext, {
       ...options,
@@ -308,8 +306,6 @@ describe("codex websocket idle watchdog through the embedded runner chain", () =
       await vi.advanceTimersByTimeAsync(10);
       await entered;
       const socket = ControlledWebSocket.instances[0];
-      // Both kinds arrive inside the connection's 120s window. Only genuine
-      // reasoning is allowed to extend the independent 15-minute progress deadline.
       const progress = setInterval(() => {
         socket?.deliver(
           activity === "bookkeeping"

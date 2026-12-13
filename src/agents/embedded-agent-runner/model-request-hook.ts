@@ -9,8 +9,6 @@ import { wrapStreamFnWithProviderPromptState } from "./provider-prompt-state.js"
 import { buildEmbeddedAgentHookContext } from "./run/agent-hook-context.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 
-// Tool, model, and Access-program authorization is settled before this hook; provider-hosted
-// tools have no later local gate. Content policy may rewrite messages, never these fields.
 const PROTECTED_FIELDS = [
   "tools",
   "tool_choice",
@@ -22,7 +20,6 @@ const PROTECTED_FIELDS = [
   "access_programs",
 ];
 
-/** Wire view of the protected fields: JSON drops undefined members a cloned replacement loses. */
 function readProtectedFields(payload: unknown): string {
   if (typeof payload !== "object" || payload === null) {
     return "[]";
@@ -41,7 +38,6 @@ function readProtectedFields(payload: unknown): string {
   return JSON.stringify(fields);
 }
 
-/** Preserve the producer's ranges through provider text sanitization. */
 function collectContextSpans(messages: Context["messages"]) {
   return messages.flatMap((message) => {
     if (message.role !== "user") {
@@ -70,7 +66,6 @@ function collectContextSpans(messages: Context["messages"]) {
   });
 }
 
-/** Policy sees final provider bytes and a detached copy of host message provenance. */
 function createModelRequestTransformer(
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
@@ -80,7 +75,6 @@ function createModelRequestTransformer(
     if (!hooks?.hasHooks("before_model_request")) {
       return payload;
     }
-    // Snapshot before dispatch: handlers receive the payload by reference and may mutate it.
     const admitted = readProtectedFields(payload);
     const contextSpans = collectContextSpans(context.messages);
     const result = await hooks.runBeforeModelRequest(
@@ -105,11 +99,6 @@ function createModelRequestTransformer(
   };
 }
 
-/**
- * Gates a request path outside the attempt's own transport, such as compaction or a side
- * question. Wrap the resolved stream before provider/config payload wrappers so the gate
- * sees their output, as on a turn. Without a handler the stream is returned as is.
- */
 export function wrapStreamFnWithModelRequestGate(
   streamFn: StreamFn,
   hookContext: PluginHookAgentContext,
@@ -120,14 +109,12 @@ export function wrapStreamFnWithModelRequestGate(
   }
   return wrapStreamFnWithProviderPromptState({
     streamFn,
-    // Private state: no caller reads it for context-retry admission.
     state: {},
     effectiveContextTokenBudget: hookContext.contextTokenBudget ?? 0,
     transformPayload: createModelRequestTransformer(hookContext, requestKind),
   });
 }
 
-/** Binds the final request gate to the attempt's agent hook context. */
 export function createAttemptModelRequestTransformer(
   attempt: EmbeddedRunAttemptParams,
   agentId: string,

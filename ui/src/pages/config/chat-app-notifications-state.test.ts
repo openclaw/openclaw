@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { ChatAppNotificationsState, chatAppAccountKey } from "./chat-app-notifications-state.ts";
+import {
+  ChatAppNotificationsState,
+  chatAppAccountKey,
+  type ChatAppAccountSettings,
+} from "./chat-app-notifications-state.ts";
 
 // The preference key the Gateway reads (CHANNEL_NOTIFICATION_PREFERENCES_KEY).
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
@@ -23,10 +27,14 @@ function harness(params: {
   allowFrom: string[];
   admin: boolean;
   scopes?: string[];
+  hold?: { method: string; until: Promise<void> };
   stored?: unknown;
   unreachable?: Array<{ senderId: string; reason: string }>;
 }) {
   const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
+    if (method === params.hold?.method) {
+      await params.hold.until;
+    }
     switch (method) {
       case "channels.status":
         return status(params.allowFrom);
@@ -53,7 +61,7 @@ function harness(params: {
   });
   const onActionError = vi.fn();
   const state = new ChatAppNotificationsState(() => {}, onActionError);
-  state.sync({
+  const snapshot = {
     phase: "connected",
     client: { request } as unknown as GatewayBrowserClient,
     selfUser: { id: "alice" },
@@ -64,8 +72,23 @@ function harness(params: {
         scopes: params.scopes ?? (params.admin ? ["operator.admin"] : ["operator.read"]),
       },
     },
-  } as unknown as ApplicationGatewaySnapshot);
-  return { state, request, onActionError };
+  } as unknown as ApplicationGatewaySnapshot;
+  state.sync(snapshot);
+  return { state, request, onActionError, snapshot };
+}
+
+const accountKey = '["telegram","default","42"]';
+
+async function linkedAccount(settings?: ChatAppAccountSettings) {
+  const params = {
+    links: ["42"],
+    allowFrom: [],
+    admin: false,
+    stored: settings && { accounts: { [accountKey]: settings } },
+  };
+  const fixture = harness(params);
+  await vi.waitFor(() => expect(fixture.state.accounts).toHaveLength(1));
+  return { ...fixture, account: fixture.state.accounts[0]!, params };
 }
 
 describe("chat app notification settings", () => {
@@ -98,6 +121,35 @@ describe("chat app notification settings", () => {
     expect(state.available).toBe(false);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it.each(["channels.status", "users.channelIdentity"])(
+    "starts no more reads when the load retires during %s",
+    async (method) => {
+      const gate = Promise.withResolvers<void>();
+      const { state, request, snapshot } = harness({
+        links: ["42"],
+        allowFrom: [],
+        admin: false,
+        hold: { method, until: gate.promise },
+      });
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(method, expect.anything()));
+      if (method === "channels.status") {
+        state.sync({
+          ...snapshot,
+          hello: { ...snapshot.hello!, auth: { role: "operator", scopes: [] } },
+        });
+      } else {
+        state.dispose();
+      }
+      request.mockClear();
+      gate.resolve();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(request).not.toHaveBeenCalled();
+      expect(state.accounts).toEqual([]);
+    },
+  );
 
   it("offers only a concrete allowlist entry", async () => {
     const wildcard = harness({ links: [], allowFrom: ["*"], admin: true });
@@ -147,38 +199,22 @@ describe("chat app notification settings", () => {
   });
 
   it("releases a mutation left pending by a reconnect", async () => {
-    const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
-    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
-    let finish = () => {};
-    request.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve({ status: "ok", body: {} });
-        }),
-    );
-    const pending = state.update(state.accounts[0]!, { enabled: true });
+    const { state, request, snapshot, account } = await linkedAccount();
+    const reply = Promise.withResolvers<{ status: string; body: Record<string, unknown> }>();
+    request.mockImplementationOnce(() => reply.promise);
+    const pending = state.update(account, { enabled: true });
     expect(state.busy).toBe(true);
 
     state.sync({
-      phase: "connected",
+      ...snapshot,
       client: { request } as unknown as GatewayBrowserClient,
-      selfUser: { id: "alice" },
-      hello: { server: { connId: "c2" }, auth: { role: "operator", scopes: ["operator.read"] } },
-    } as unknown as ApplicationGatewaySnapshot);
-    finish();
+      hello: { ...snapshot.hello!, server: { ...snapshot.hello!.server, connId: "c2" } },
+    });
+    reply.resolve({ status: "ok", body: {} });
     await pending;
 
     expect(state.busy).toBe(false);
-    expect(
-      state.settingsFor(
-        state.accounts[0] ?? {
-          channelId: "telegram",
-          accountId: "default",
-          senderId: "42",
-          channelLabel: "",
-        },
-      ).enabled,
-    ).toBeUndefined();
+    expect(state.settingsFor(account).enabled).toBeUndefined();
   });
 
   it("keeps the current prompt after an unconfirmed dismissal unless a read confirms it", async () => {
@@ -209,18 +245,12 @@ describe("chat app notification settings", () => {
   });
 
   it("uses confirmed preferences without reporting a lost acknowledgement as an error", async () => {
-    const key = '["telegram","default","42"]';
-    const params = {
-      links: ["42"],
-      allowFrom: [],
-      admin: false,
-      stored: { accounts: { [key]: { enabled: true, detailLevel: "private" } } },
-    };
-    const { state, request, onActionError } = harness(params);
-    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
-    const account = state.accounts[0]!;
+    const { state, request, account, onActionError, params } = await linkedAccount({
+      enabled: true,
+      detailLevel: "private",
+    });
     request.mockRejectedValueOnce(new Error("Acknowledgement timed out"));
-    params.stored = { accounts: { [key]: { detailLevel: "detailed", enabled: true } } };
+    params.stored = { accounts: { [accountKey]: { detailLevel: "detailed", enabled: true } } };
 
     await state.update(account, { detailLevel: "detailed" });
 
@@ -230,16 +260,10 @@ describe("chat app notification settings", () => {
   });
 
   it("holds the last confirmed detail level if an unconfirmed write cannot be read back", async () => {
-    const { state, request, onActionError } = harness({
-      links: ["42"],
-      allowFrom: [],
-      admin: false,
-      stored: {
-        accounts: { '["telegram","default","42"]': { enabled: true, detailLevel: "private" } },
-      },
+    const { state, request, account, onActionError } = await linkedAccount({
+      enabled: true,
+      detailLevel: "private",
     });
-    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
-    const account = state.accounts[0]!;
     request
       .mockRejectedValueOnce(new Error("Acknowledgement timed out"))
       .mockRejectedValueOnce(new Error("Channel status unavailable"));
@@ -253,10 +277,9 @@ describe("chat app notification settings", () => {
   });
 
   it("stores per-account switches in the preference record", async () => {
-    const { state, request } = harness({ links: ["42"], allowFrom: [], admin: false });
-    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
+    const { state, request, account } = await linkedAccount();
 
-    await state.update(state.accounts[0]!, { enabled: true });
+    await state.update(account, { enabled: true });
 
     expect(request).toHaveBeenLastCalledWith(
       "users.prefs.set",
@@ -324,18 +347,11 @@ describe("chat app notification settings", () => {
   );
 
   it.each([true, false])("settles a lost toggle reply from read-back (%s)", async (enabled) => {
-    const key = '["telegram","default","42"]';
-    const params = {
-      links: ["42"],
-      allowFrom: [],
-      admin: false,
-      stored: { accounts: { [key]: { enabled: false } } },
-    };
-    const { state, request, onActionError } = harness(params);
-    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
-    const account = state.accounts[0]!;
+    const { state, request, account, onActionError, params } = await linkedAccount({
+      enabled: false,
+    });
     request.mockRejectedValueOnce(new Error("Acknowledgement timed out"));
-    params.stored = { accounts: { [key]: { enabled } } };
+    params.stored = { accounts: { [accountKey]: { enabled } } };
 
     const pending = state.update(account, { enabled: true });
     expect(state.settingsFor(account).enabled).toBe(true);
@@ -347,13 +363,7 @@ describe("chat app notification settings", () => {
   });
 
   it("keeps an accepted enable when a subsequent disable cannot be read back", async () => {
-    const { state, request, onActionError } = harness({
-      links: ["42"],
-      allowFrom: [],
-      admin: false,
-    });
-    await vi.waitFor(() => expect(state.accounts).toHaveLength(1));
-    const account = state.accounts[0]!;
+    const { state, request, account, onActionError } = await linkedAccount();
     await state.update(account, { enabled: true });
     request
       .mockRejectedValueOnce(new Error("Acknowledgement timed out"))

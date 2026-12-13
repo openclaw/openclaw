@@ -68,8 +68,6 @@ export function createWorkerProvisionCancellation(
         });
       }
     } catch (error) {
-      // Abort listeners cannot throw into the caller. The operation still drains its child,
-      // then reports the failed durable intent through its ordinary completion path.
       intentError = toErrorObject(error, "Worker cancellation intent failed");
     }
   };
@@ -112,8 +110,6 @@ export function createWorkerProvisionCancellation(
       signal.throwIfAborted();
     },
     retainProvider: <T>(run: () => Promise<T>) => {
-      // A caller timeout does not settle the queued provider. Retain cancellation until
-      // that exact operation exits, including while later cleanup waits behind it.
       owners += 1;
       return async () => {
         try {
