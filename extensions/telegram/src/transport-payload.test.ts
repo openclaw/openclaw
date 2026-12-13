@@ -172,10 +172,23 @@ describe("Telegram topic transport payloads", () => {
   it.each([false, true])(
     "preserves routing and the original card until a long callback replacement finishes (rejected=%s)",
     async (rejectReplacement) => {
-      const text = "long callback result 🦊\n".repeat(450);
+      const text = `${"a".repeat(3997)}🦊 ${"b".repeat(3998)}\n\n${"c".repeat(1000)}`;
+      const expectedChunks = [`${"a".repeat(3997)}🦊`, "b".repeat(3998), "c".repeat(1000)];
       const actions = callbackActions({ business_connection_id: "business-long-1" });
-      fixture.handleRequest = (method, _fields, response) => {
-        if (method !== "sendMessage" || !rejectReplacement || requests.length !== 2) {
+      let sendAttempts = 0;
+      fixture.handleRequest = (method, fields, response) => {
+        if (method === "editMessageText" && String(fields.text).trim().length > 4096) {
+          response.writeHead(400);
+          response.end(
+            JSON.stringify({
+              ok: false,
+              error_code: 400,
+              description: "Bad Request: MESSAGE_TOO_LONG",
+            }),
+          );
+          return true;
+        }
+        if (method !== "sendMessage" || ++sendAttempts !== 2 || !rejectReplacement) {
           return false;
         }
         response.writeHead(503);
@@ -190,14 +203,18 @@ describe("Telegram topic transport payloads", () => {
         expect(isChannelPartialDeliveryError(failure)).toBe(true);
         expect(failure).toMatchObject({
           message: expect.stringContaining("Service Unavailable"),
-          deliveryResult: { messageIds: ["101"], visibleReplySent: true },
+          deliveryResult: { messageIds: ["102"], visibleReplySent: true },
         });
-        expect(requests.map(({ method }) => method)).toEqual(["sendMessage", "sendMessage"]);
+        expect(requests.map(({ method }) => method)).toEqual([
+          "editMessageText",
+          "sendMessage",
+          "sendMessage",
+        ]);
         return;
       }
       await replacement;
       const sends = requests.filter(({ method }) => method === "sendMessage");
-      expect(sends.map(({ fields }) => fields.text).join("")).toBe(text);
+      expect(sends.map(({ fields }) => fields.text)).toEqual(expectedChunks);
       for (const { fields } of sends) {
         expect(fields).toMatchObject({
           business_connection_id: "business-long-1",
@@ -213,6 +230,77 @@ describe("Telegram topic transport payloads", () => {
         method: "deleteBusinessMessages",
         fields: { business_connection_id: "business-long-1", message_ids: [41] },
       });
+    },
+  );
+
+  it.each([
+    { name: "4001 characters", text: "A".repeat(4001) },
+    { name: "4096 characters", text: "A".repeat(4096) },
+    { name: "padded text", text: `${" ".repeat(200)}${"A".repeat(4000)}` },
+  ])("keeps an accepted $name edit in place", async ({ text }) => {
+    fixture.responseFor = (method, fields) =>
+      method === "editMessageText"
+        ? directMessagesMessage({ message_id: fields.message_id, text: String(fields.text).trim() })
+        : undefined;
+    const edited = await callbackActions().editCallbackMessage(text);
+    expect(edited).toMatchObject({ message_id: 41, text: text.trim() });
+    expect(requests).toEqual([
+      {
+        method: "editMessageText",
+        fields: { chat_id: DIRECT_CHAT_ID, message_id: 41, text },
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      description: "Bad Request: message is too long",
+      code: 400,
+      params: undefined,
+      replace: true,
+    },
+    { description: "Bad Request: MESSAGE_TOO_LONG", code: 400, params: undefined, replace: true },
+    { description: "Bad Request: chat not found", code: 400, params: undefined, replace: false },
+    { description: "Service Unavailable", code: 503, params: undefined, replace: false },
+    {
+      description: "Bad Request: MESSAGE_TOO_LONG",
+      code: 400,
+      params: { parse_mode: "HTML" as const },
+      replace: false,
+    },
+    {
+      description: "Bad Request: MESSAGE_TOO_LONG",
+      code: 400,
+      params: { entities: [{ type: "bold" as const, offset: 0, length: 1 }] },
+      replace: false,
+    },
+  ])(
+    "only replaces a plain edit after a structured size rejection ($description, replace=$replace)",
+    async ({ description, code, params, replace }) => {
+      fixture.handleRequest = (method, _fields, response) => {
+        if (method !== "editMessageText") {
+          return false;
+        }
+        response.writeHead(code);
+        response.end(JSON.stringify({ ok: false, error_code: code, description }));
+        return true;
+      };
+      const editing = callbackActions().editCallbackMessage("A".repeat(4100), params);
+      if (!replace) {
+        await expect(editing).rejects.toThrow(description);
+        expect(requests.map(({ method }) => method)).toEqual(["editMessageText"]);
+        return;
+      }
+      await editing;
+      expect(requests.map(({ method }) => method)).toEqual([
+        "editMessageText",
+        "sendMessage",
+        "sendMessage",
+        "deleteMessage",
+      ]);
+      expect(
+        requests.filter(({ method }) => method === "sendMessage").map(({ fields }) => fields.text),
+      ).toEqual(["A".repeat(4000), "A".repeat(100)]);
     },
   );
 

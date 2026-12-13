@@ -2,10 +2,12 @@ import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbou
 import {
   collectErrorGraphCandidates,
   formatErrorMessage,
+  PlatformMessageNotDispatchedError,
   readErrorName,
 } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
+import { isTelegramMessageTooLongError } from "./send-error-predicates.js";
 import { TelegramIngressPayloadError } from "./telegram-ingress-spool.payload.js";
 
 const MISSING_AGENT_HARNESS_ERROR_NAME = "MissingAgentHarnessError";
@@ -34,13 +36,10 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
       };
     }
     if (callbackFailure && candidate instanceof Error) {
-      if (
-        isRecord(candidate) &&
-        candidate.error_code === 400 &&
-        (candidate.method === "sendMessage" || candidate.method === "editMessageText") &&
-        typeof candidate.description === "string" &&
-        /\b(?:message is too long|MESSAGE_TOO_LONG)\b/iu.test(candidate.description)
-      ) {
+      if (candidate instanceof PlatformMessageNotDispatchedError && !candidate.retryable) {
+        return { reason: "callback-message-rejected" as const, message };
+      }
+      if (isTelegramMessageTooLongError(candidate)) {
         return { reason: "callback-message-too-long" as const, message };
       }
       if (

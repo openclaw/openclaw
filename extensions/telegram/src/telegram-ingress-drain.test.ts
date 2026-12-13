@@ -5,6 +5,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { describe, expect, it, vi } from "vitest";
@@ -169,6 +170,16 @@ describe("createTelegramIngressMonitor", () => {
       })),
     ),
     {
+      name: "locally rejected empty callback",
+      callback: true,
+      error: new PlatformMessageNotDispatchedError("Telegram callback reply has no visible text", {
+        cause: undefined,
+        retryable: false,
+      }),
+      reason: "callback-message-rejected",
+      message: "has no visible text",
+    },
+    {
       name: "partially delivered callback",
       callback: true,
       error: createChannelPartialDeliveryError(telegramApiError(503, "Service Unavailable"), {
@@ -269,6 +280,13 @@ describe("createTelegramIngressMonitor", () => {
   });
 
   it.each([
+    {
+      code: 503,
+      description: "Local terminal rejection outside a callback",
+      callback: false,
+      localRetryable: false,
+    },
+    { code: 503, description: "Local retryable rejection", callback: true, localRetryable: true },
     { code: 503, description: "Service Unavailable", callback: false, partial: true },
     { code: 400, description: "Bad Request: temporary callback failure", callback: true },
     { code: 429, description: "Too Many Requests: retry after 1", callback: true },
@@ -284,12 +302,18 @@ describe("createTelegramIngressMonitor", () => {
       method: "answerCallbackQuery",
     },
   ])(
-    "keeps $code failures retryable and ordered (callback=$callback)",
-    async ({ code, description, callback, method, partial }) => {
+    "keeps $description retryable and ordered (callback=$callback)",
+    async ({ code, description, callback, method, partial, localRetryable }) => {
       await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
         const { eventId } = await enqueue(3, callback);
         await enqueue(4);
-        const error = telegramApiError(code, description, method);
+        const error =
+          localRetryable === undefined
+            ? telegramApiError(code, description, method)
+            : new PlatformMessageNotDispatchedError(description, {
+                cause: undefined,
+                retryable: localRetryable,
+              });
         const dispatch = vi.fn(async () => ({
           kind: "failed-retryable" as const,
           error: partial

@@ -69,13 +69,44 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   };
 });
 
+const longCallbackText = `${"a".repeat(3997)}🦊 ${"b".repeat(3998)}\n\n${"c".repeat(1000)}`;
+const longCallbackChunks = [`${"a".repeat(3997)}🦊`, "b".repeat(3998), "c".repeat(1000)];
+
 it.each(
-  (["reply", "editMessage"] as const).flatMap((operation) =>
-    [undefined, 1, 2].map((rejectSend) => ({ operation, rejectSend })),
-  ),
+  (["reply", "editMessage"] as const).flatMap((operation) => [
+    ...[undefined, 1, 2].map((rejectSend) => ({
+      operation,
+      rejectSend,
+      name: "long text",
+      text: longCallbackText,
+      expectedChunks: longCallbackChunks,
+      empty: false,
+      inPlace: false,
+    })),
+    ...[true, false].map((leading) => ({
+      operation,
+      rejectSend: undefined,
+      name: leading ? "leading blank chunk" : "trailing blank chunk",
+      text: leading
+        ? `${" ".repeat(4096)}${"A".repeat(100)}`
+        : `${"A".repeat(100)}${" ".repeat(4096)}`,
+      expectedChunks: ["A".repeat(100)],
+      empty: false,
+      inPlace: operation === "editMessage",
+    })),
+    {
+      operation,
+      rejectSend: undefined,
+      name: "blank text",
+      text: " \n".repeat(3000),
+      expectedChunks: [],
+      empty: true,
+      inPlace: false,
+    },
+  ]),
 )(
-  "settles an oversized callback $operation and next same-chat message (rejected send=$rejectSend)",
-  async ({ operation, rejectSend }) => {
+  "settles callback $operation with $name and next same-chat message (rejected send=$rejectSend)",
+  async ({ operation, rejectSend, text, expectedChunks, empty, inPlace }) => {
     downstream.mockClear();
     const stateDir = sessionDirs.make();
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -85,7 +116,6 @@ it.each(
     installTelegramIngressQueueRuntime(() => stateDir);
     clearPluginInteractiveHandlers();
     const handlerFinished = Promise.withResolvers<void>();
-    const text = "callback result 🦊 with spaces\n".repeat(350);
     const buttons = [[{ text: "Continue", callback_data: "oversized:continue" }]];
     registerPluginInteractiveHandler("oversized", {
       channel: "telegram",
@@ -108,7 +138,21 @@ it.each(
       }
       if (
         (method === "sendMessage" || method === "editMessageText") &&
-        String(fields.text).length > 4096
+        !String(fields.text).trim()
+      ) {
+        response.writeHead(400);
+        response.end(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: "Bad Request: message text is empty",
+          }),
+        );
+        return true;
+      }
+      if (
+        (method === "sendMessage" || method === "editMessageText") &&
+        String(fields.text).trim().length > 4096
       ) {
         response.writeHead(400);
         response.end(
@@ -190,21 +234,28 @@ it.each(
         await monitor.waitForIdle();
         await monitor.waitForDeferredClaims();
       }
-      if (rejectSend === 2) {
+      if (rejectSend === 2 || empty) {
         expect(downstream).toHaveBeenCalledOnce();
         const acceptedIndex = fixture.requests.findIndex(({ method }) => method === "sendMessage");
         expect(await queue.listFailed?.({ limit: "all" })).toEqual([
           expect.objectContaining({
-            reason: "callback-partial-delivery",
-            message: expect.stringContaining(`confirmed message IDs: ${acceptedIndex + 1};`),
+            reason: empty ? "callback-message-rejected" : "callback-partial-delivery",
+            message: expect.stringContaining(
+              empty ? "has no visible text" : `confirmed message IDs: ${acceptedIndex + 1};`,
+            ),
           }),
         ]);
         expect((await queue.listFailed?.({ limit: "all" }))?.[0]?.message).toContain(
-          "Service Unavailable",
+          empty ? "has no visible text" : "Service Unavailable",
         );
         expect(await queue.listPending({ limit: "all" })).toEqual([]);
-        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(2);
+        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(
+          empty ? 0 : 2,
+        );
         expect(fixture.requests.some(({ method }) => method === "deleteMessage")).toBe(false);
+        if (empty) {
+          expect(fixture.requests.some(({ method }) => method === "editMessageText")).toBe(false);
+        }
         await monitor.stop();
         await closeOpenClawStateDatabaseAsync();
         closeOpenClawStateDatabaseForTest();
@@ -221,7 +272,9 @@ it.each(
         await monitor.waitForIdle();
         await monitor.waitForDeferredClaims();
         expect(downstream).toHaveBeenCalledTimes(2);
-        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(2);
+        expect(fixture.requests.filter(({ method }) => method === "sendMessage")).toHaveLength(
+          empty ? 0 : 2,
+        );
         return;
       }
       if (rejectSend === undefined) {
@@ -230,14 +283,21 @@ it.each(
       expect(downstream).toHaveBeenCalledOnce();
       const attempts = fixture.requests.filter(({ method }) => method === "sendMessage");
       const sends = rejectSend === 1 ? attempts.slice(1) : attempts;
-      expect(sends.length).toBeGreaterThan(1);
-      expect(sends.map(({ fields }) => fields.text).join("")).toBe(text);
-      expect(sends.every(({ fields }) => String(fields.text).length <= 4096)).toBe(true);
-      expect(sends.slice(0, -1).every(({ fields }) => fields.reply_markup === undefined)).toBe(
-        true,
-      );
-      expect(sends.at(-1)?.fields.reply_markup).toEqual({ inline_keyboard: buttons });
-      if (operation === "editMessage") {
+      if (inPlace) {
+        expect(sends).toEqual([]);
+        expect(fixture.requests.filter(({ method }) => method === "editMessageText")).toMatchObject(
+          [{ fields: { chat_id: chat.id, message_id: message.message_id, text } }],
+        );
+        expect(fixture.requests.some(({ method }) => method === "deleteMessage")).toBe(false);
+      } else {
+        expect(sends.map(({ fields }) => fields.text)).toEqual(expectedChunks);
+        expect(sends.every(({ fields }) => String(fields.text).length <= 4096)).toBe(true);
+        expect(sends.slice(0, -1).every(({ fields }) => fields.reply_markup === undefined)).toBe(
+          true,
+        );
+        expect(sends.at(-1)?.fields.reply_markup).toEqual({ inline_keyboard: buttons });
+      }
+      if (operation === "editMessage" && !inPlace) {
         const deletionIndex = fixture.requests.findIndex(
           ({ method, fields }) =>
             method === "deleteMessage" &&
