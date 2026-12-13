@@ -46,6 +46,9 @@ extension ChatTranscriptRow {
             switch row {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
+            #if os(iOS)
+            case .pluginViews: false
+            #endif
             case .systemNotice, .historyDivider: false
             }
         }) else { return rows }
