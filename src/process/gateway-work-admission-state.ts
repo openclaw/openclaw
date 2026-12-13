@@ -31,7 +31,7 @@ export type GatewayRootWorkAdmission = {
 export const currentRootWork = new AsyncContext<GatewayRootWorkAdmission>(
   Symbol.for("openclaw.gatewayWorkAdmissionState"),
 );
-export const reloadWaitingRoots = new AsyncContext<ReadonlySet<GatewayRootWorkAdmission>>(
+export const reloadWaitingRoots = new AsyncContext<(root: GatewayRootWorkAdmission) => boolean>(
   Symbol("gatewayReloadWaitingRoots"),
 );
 export const subscriptionRootWork = new AsyncContext<true>(Symbol("gatewaySubscriptionRootWork"));
@@ -83,7 +83,7 @@ function isActiveRootWork(
   }
   return (
     opts?.excludeCurrent !== true ||
-    (admission !== currentRootWork.getStore() && !reloadWaitingRoots.getStore()?.has(admission))
+    (admission !== currentRootWork.getStore() && !reloadWaitingRoots.getStore()?.(admission))
   );
 }
 

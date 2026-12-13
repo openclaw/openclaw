@@ -32,15 +32,34 @@ export class GatewayDrainingError extends Error {
 
 const admissionLog = createSubsystemLogger("gateway/admission");
 
+/** Writers queued behind a running reload cannot finish until that reload drains. */
+export function createGatewayReloadWaiters() {
+  const waits = new WeakMap<GatewayRootWorkAdmission, Set<Promise<unknown>>>();
+  return {
+    track(result: Promise<unknown>) {
+      const root = currentRootWork.getStore();
+      if (!root) {
+        return;
+      }
+      const pending = waits.get(root) ?? new Set<Promise<unknown>>();
+      waits.set(root, pending);
+      pending.add(result);
+      const release = () => pending.delete(result);
+      void result.then(release, release);
+    },
+    run<T>(run: () => T): T {
+      const outer = reloadWaitingRoots.getStore();
+      return reloadWaitingRoots.run((root) => Boolean(waits.get(root)?.size || outer?.(root)), run);
+    },
+  };
+}
+
 /** This root awaits the same reload transaction; retain admission while excluding its wait. */
 export function runWithGatewayReloadWaitingRoot<T>(run: () => T): T {
   const current = currentRootWork.getStore();
+  const outer = reloadWaitingRoots.getStore();
   return current
-    ? runWithAsyncStore(
-        reloadWaitingRoots,
-        new Set([...(reloadWaitingRoots.getStore() ?? []), current]),
-        run,
-      )
+    ? reloadWaitingRoots.run((root) => root === current || !!outer?.(root), run)
     : run();
 }
 

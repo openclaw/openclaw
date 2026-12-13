@@ -30,6 +30,7 @@ import {
   runOutsidePluginLifecycleLease,
   withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
+import { createGatewayReloadWaiters } from "../process/gateway-work-admission.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths } from "./config-diff.js";
@@ -142,6 +143,7 @@ export function startGatewayConfigReloader(
   // These slots own queued, running, and retry work; receipts follow candidates
   // only while their saved values survive. A failed receipt does not undo persistence,
   // and restart intent can outlive the write that requested it.
+  const waiters = createGatewayReloadWaiters();
   let pendingInProcessConfig: GatewayConfigReloadCandidate | null = null;
   let activeConfigCandidate: GatewayConfigReloadCandidate | null = null;
   let retryCandidate: GatewayConfigReloadCandidate | null = null;
@@ -666,7 +668,7 @@ export function startGatewayConfigReloader(
     // Writer continuations identify roots waiting for this receipt, not the reload's
     // lifecycle owner. Always restore the Gateway context before borrowing those roots.
     const runTransaction = opts.runTransaction;
-    const transaction = () => runWithCandidateWaitingRoots(run, candidate);
+    const transaction = () => waiters.run(() => runWithCandidateWaitingRoots(run, candidate));
     await runOutsideSetupCredentialAccess(() =>
       runTransaction ? runTransaction(transaction) : transaction(),
     );
@@ -1131,24 +1133,26 @@ export function startGatewayConfigReloader(
         retryCandidate = null;
         activeConfigCandidate = candidate;
         // Retain the plugin invoker's authority while excluding writers awaiting this application.
-        const applied = await runWithCandidateWaitingRoots(
-          () =>
-            applySnapshot(snapshot, candidate, epoch, {
-              pluginLifecycle: {
-                pluginIds: params.pluginIds,
-                reason: params.reason,
-                operationId,
-                ...(params.waitForDrain
-                  ? { waitForDrain: true, drainSignal: params.drainSignal }
-                  : {}),
-                expectedSourceDigests: params.expectedSourceDigests,
-              },
-              onRuntimeCommitted: () => {
-                committed = true;
-              },
-              assertInvokerOwned: params.assertInvokerOwned,
-            }),
-          candidate,
+        const applied = await waiters.run(() =>
+          runWithCandidateWaitingRoots(
+            () =>
+              applySnapshot(snapshot, candidate, epoch, {
+                pluginLifecycle: {
+                  pluginIds: params.pluginIds,
+                  reason: params.reason,
+                  operationId,
+                  ...(params.waitForDrain
+                    ? { waitForDrain: true, drainSignal: params.drainSignal }
+                    : {}),
+                  expectedSourceDigests: params.expectedSourceDigests,
+                },
+                onRuntimeCommitted: () => {
+                  committed = true;
+                },
+                assertInvokerOwned: params.assertInvokerOwned,
+              }),
+            candidate,
+          ),
         );
         if (!applied.runtime) {
           throw new Error("Plugin runtime application did not produce a completed receipt.");
@@ -1224,7 +1228,13 @@ export function startGatewayConfigReloader(
         }
         return;
       }
-      const application = getRuntimeConfigWriteApplication(event)?.claim();
+      const receipt = getRuntimeConfigWriteApplication(event);
+      const application = receipt?.claim();
+      // Write listeners run synchronously in the publishing request, even if another
+      // transaction is already draining. Only this reloader's claimed writers wait on it.
+      if (receipt && application?.runTransaction) {
+        waiters.track(receipt.result);
+      }
       // Unapplied restart intent survives coalescing and transient missing-file observations.
       const pendingRestartIntent = [
         pendingInProcessConfig,

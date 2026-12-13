@@ -14,6 +14,7 @@ import {
   beginGatewayShutdownCleanup,
   captureGatewayRootWorkAdmissionContinuationScope,
   captureGatewayRootWorkReleaseObserver,
+  createGatewayReloadWaiters,
   GatewayDrainingError,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
@@ -43,6 +44,36 @@ import { runWithGatewayRootWorkAdmissionForTest } from "./gateway-work-admission
 
 beforeEach(resetGatewayWorkAdmission);
 afterEach(resetGatewayWorkAdmission);
+
+it("excludes a queued writer only from its own reload until its last receipt settles", async () => {
+  const waiters = createGatewayReloadWaiters();
+  const first = createDeferredCore<void>();
+  const second = createDeferredCore<void>();
+  const writer = tryBeginGatewayRootWorkAdmission("writer");
+  if (!writer) {
+    throw new Error("expected writer admission");
+  }
+  const count = () => getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  try {
+    await writer.run(async () => {
+      waiters.track(first.promise);
+      waiters.track(second.promise);
+    });
+    expect(count()).toBe(1);
+    await waiters.run(async () => {
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      expect(count()).toBe(0);
+      first.resolve();
+      await first.promise;
+      expect(count()).toBe(0);
+      second.resolve();
+      await second.promise;
+      expect(count()).toBe(1);
+    });
+  } finally {
+    writer.release();
+  }
+});
 
 const continuations = [
   { kind: "independent", runContinuation: runWithGatewayIndependentRootWorkContinuation },
