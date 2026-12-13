@@ -338,7 +338,7 @@ export async function scanSessionIngestionSource(params: {
   previous?: SessionIngestionFileState;
   cursor?: "dreaming" | "backfill";
   seenMessages: Record<string, string[]>;
-  extraSeenHashes?: ReadonlySet<string>;
+  loadExtraSeenHashes?: () => Promise<ReadonlySet<string>>;
   timezone?: string;
   maxCandidates?: number;
   verifyContent?: boolean;
@@ -384,7 +384,8 @@ export async function scanSessionIngestionSource(params: {
     (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
       ? 0
       : Math.max(0, previousCursor);
-  const first = await scanSessionEntryLines(params, startIndex, previous);
+  const extraSeenHashes = await params.loadExtraSeenHashes?.();
+  const first = await scanSessionEntryLines(params, startIndex, previous, extraSeenHashes);
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
@@ -425,7 +426,7 @@ export async function scanSessionIngestionSource(params: {
   let scan = first;
   let actualStartIndex = startIndex;
   if (!previousSnapshotMatches && previous && startIndex > 0 && summary.lineCount > 0) {
-    const rescan = await scanSessionEntryLines(params, 0);
+    const rescan = await scanSessionEntryLines(params, 0, undefined, extraSeenHashes);
     // A transcript that changed between both reads retries from its checkpoint next sweep.
     if (
       !rescan ||
@@ -477,6 +478,7 @@ async function scanSessionEntryLines(
   params: Parameters<typeof scanSessionIngestionSource>[0],
   startIndex: number,
   previous?: SessionIngestionFileState,
+  extraSeenHashes?: ReadonlySet<string>,
 ) {
   const recent = new Set(params.seenMessages[params.source.scope] ?? []);
   const legacySeen = params.source.legacyScope
@@ -566,7 +568,7 @@ async function scanSessionEntryLines(
         )
       : undefined;
     const alreadySeen =
-      recent.has(hash) || legacySeen?.has(hash) || Boolean(params.extraSeenHashes?.has(hash));
+      recent.has(hash) || legacySeen?.has(hash) || Boolean(extraSeenHashes?.has(hash));
     if (state.seen.has(hash) || (alreadySeen && !params.includePreviouslySeen)) {
       return;
     }

@@ -38,7 +38,7 @@ import {
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
-import { readAppliedSessionBackfillHashes } from "./session-backfill-lifecycle.js";
+import { readRetainedSessionBackfillHashes } from "./session-backfill-lifecycle.js";
 import {
   appendSessionCorpusLines,
   mergeTrackedMessageHashes,
@@ -544,7 +544,9 @@ async function collectSessionIngestionBatches(params: {
 
   let remaining = SESSION_INGESTION_MAX_MESSAGES_PER_SWEEP;
   const perFileCap = resolveSessionIngestionFileCap(sortedSources.length);
-  const appliedBackfillHashes = await readAppliedSessionBackfillHashes(params.workspaceDir);
+  let retainedBackfillHashesPromise: Promise<Set<string>> | undefined;
+  const loadExtraSeenHashes = () =>
+    (retainedBackfillHashesPromise ??= readRetainedSessionBackfillHashes(params.workspaceDir));
   for (const source of sortedSources) {
     if (remaining <= 0) {
       break;
@@ -554,7 +556,7 @@ async function collectSessionIngestionBatches(params: {
       source,
       previous: params.state.files[source.stateKey],
       seenMessages: nextSeenMessages,
-      ...(appliedBackfillHashes.size > 0 ? { extraSeenHashes: appliedBackfillHashes } : {}),
+      loadExtraSeenHashes,
       timezone: params.timezone,
       maxCandidates: fileCap,
       classifyDay: (day) => (isDayWithinLookback(day, cutoffMs) ? "include" : "skip"),

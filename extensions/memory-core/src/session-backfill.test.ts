@@ -956,6 +956,39 @@ describe("runSessionBackfill", () => {
     expect(
       await runBackfill(backfillFirst, { from: "2026-10-05", to: "2026-10-05" }),
     ).toMatchObject({ candidateCount: 1 });
+
+    const rollbackDreamWs = await createIsolatedWorkspace("rollback-dream-reapply-");
+    const cfgRbDream = { agents: { entries: { main: { workspace: rollbackDreamWs } } } };
+    await seedCanonicalTranscript("rb-dream-reapply", [
+      ownerMessage("Older October blocker before rollback.", "2026-10-05T10:00:00.000Z"),
+      ownerMessage("December turn rolled back before dreaming.", "2026-12-04T12:00:00.000Z"),
+    ]);
+    expect(
+      await runBackfill(rollbackDreamWs, { from: "2026-12-04", to: "2026-12-04", apply: true }),
+    ).toMatchObject({ candidateCount: 1, stagedEntries: 1 });
+    await runSessionBackfill({ agentId: "main", workspaceDir: rollbackDreamWs, rollback: true });
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: rollbackDreamWs,
+          pluginConfig,
+          cfg: cfgRbDream,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    const rbDreamDecPath = path.join(
+      rollbackDreamWs,
+      "memory/.dreams/session-corpus/2026-12-04.txt",
+    );
+    expect((await fs.readFile(rbDreamDecPath, "utf8")).trim().split("\n")).toHaveLength(1);
+    expect(await runBackfill(rollbackDreamWs, { apply: true })).toMatchObject({
+      candidateCount: 2,
+      stagedEntries: 2,
+    });
+    expect((await fs.readFile(rbDreamDecPath, "utf8")).trim().split("\n")).toHaveLength(1);
     expect(logger.error).not.toHaveBeenCalled();
   });
 

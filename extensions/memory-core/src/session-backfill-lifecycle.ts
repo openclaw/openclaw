@@ -253,19 +253,35 @@ function candidateCorpusDays(candidate: SessionIngestionCandidate): string[] {
   return [...days];
 }
 
-export async function readAppliedSessionBackfillHashes(workspaceDir: string): Promise<Set<string>> {
-  const applied = new Set<string>();
+export async function readRetainedSessionBackfillHashes(
+  workspaceDir: string,
+): Promise<Set<string>> {
+  const retained = new Set<string>();
+  const pendingOutputs: Array<{ hash: string; output: string }> = [];
   for (const { value } of await readRewindEntries(workspaceDir)) {
-    if (!isSessionBackfillRewindBatch(value) || !value.applied) {
+    if (!isSessionBackfillRewindBatch(value)) {
       continue;
     }
     for (const item of value.candidates) {
-      if (isSessionBackfillRewindCandidate(item)) {
-        applied.add(item.hash);
+      if (!isSessionBackfillRewindCandidate(item)) {
+        continue;
+      }
+      if (value.applied) {
+        retained.add(item.hash);
+      } else if (isCorpusOutput(item.output)) {
+        pendingOutputs.push({ hash: item.hash, output: item.output });
       }
     }
   }
-  return applied;
+  if (pendingOutputs.length > 0) {
+    const { corpusDay } = openSessionCorpusLookup(workspaceDir);
+    for (const { hash, output } of pendingOutputs) {
+      if ((await corpusDay(output.slice(0, 10))).findOutput(output) !== undefined) {
+        retained.add(hash);
+      }
+    }
+  }
+  return retained;
 }
 
 function openSessionCorpusLookup(workspaceDir: string) {

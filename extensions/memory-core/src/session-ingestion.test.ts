@@ -225,6 +225,19 @@ describe("session ingestion", () => {
     expect(dreamed.candidates.map((c) => c.day)).toEqual(["2026-12-04"]);
     expect(cursors(afterDream)).toEqual([2, undefined]);
 
+    let extraHashLoads = 0;
+    const idle = await scan({
+      previous: afterDream,
+      verifyContent: false,
+      loadExtraSeenHashes: async () => {
+        extraHashLoads++;
+        return new Set();
+      },
+      classifyDay: dreamingDay,
+    });
+    expect(idle.status).toBe("unchanged");
+    expect(extraHashLoads).toBe(0);
+
     const seen = [dreamed.candidates[0]!.hash];
     const backfill = (previous: ReturnType<typeof checkpoint>) =>
       scan({
