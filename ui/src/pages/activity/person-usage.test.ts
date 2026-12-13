@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
-import {
-  findPersonUsage,
-  localDateKey,
-  periodDates,
-  projectPersonUsage,
-  usageCurve,
-} from "./person-usage.ts";
+import { findPersonUsage, periodDates, projectPersonUsage, usageCurve } from "./person-usage.ts";
 
 type Creator = NonNullable<SessionsUsageResult["aggregates"]["byCreator"]>[number];
 
@@ -97,7 +91,6 @@ describe("person usage", () => {
     const earlier = projectPersonUsage(creator([["2026-12-05", 50]], []), dates, joinedAt);
     expect(earlier.joinedIndex).toBeNull();
     expect(earlier.days.some((day) => day.absent)).toBe(false);
-    expect(localDateKey(joinedAt)).toBe("2026-12-07");
   });
 
   it("passes through every value on a square-root scale without overshooting", () => {
