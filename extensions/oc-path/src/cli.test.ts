@@ -9,9 +9,13 @@ import {
   chmodSync,
   closeSync,
   constants as fsConstants,
+  linkSync,
+  mkdirSync,
   openSync,
   promises as fs,
+  readdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -1025,35 +1029,112 @@ describe("openclaw path CLI", () => {
 
     // Root and DAC-override containers ignore the 0o444 mode, so the write would
     // succeed there; skip those the way root-memory-files.test.ts does. Windows keeps
-    // the case: 0o444 becomes the read-only attribute and fs.writeFile fails at open,
-    // and fs.rmSync chmods read-only entries before retrying its own cleanup.
+    // the case: 0o444 becomes the read-only attribute and the write is refused before
+    // staging, and fs.rmSync chmods read-only entries before retrying its own cleanup.
     const canDenyWrites = process.getuid?.() !== 0;
-    it.runIf(canDenyWrites).each<[string, { json?: boolean; human?: boolean }]>([
+    const isPosix = process.platform !== "win32";
+    it.each<[string, { json?: boolean; human?: boolean }]>([
       ["json", { json: true }],
       ["human", { human: true }],
     ])("CLI-S11 reports a failed write inside the %s error envelope", async (_mode, mode) => {
       const { workspaceDir, filePath } = fileFixture("note.md");
       const before = "---\nname: old\n---\n";
       writeFileSync(filePath, before, "utf-8");
-      chmodSync(filePath, 0o444);
-      const rt = createTestRuntime();
+      if (canDenyWrites) {
+        chmodSync(filePath, 0o444);
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          "new",
+          { cwd: workspaceDir, ...mode },
+          rt,
+        );
+        const output = `${stdoutText(rt)}${stderrText(rt)}`;
+        expect(rt.exitCode).toBe(2);
+        expect(output).toContain("OC_PATH_WRITE_FAILED");
+        expect(output).toContain("The file was left unchanged");
+        expect(output).not.toContain("restore it from a backup");
+        expect(readFileSync(filePath, "utf-8")).toBe(before);
+        if (mode.json === true) {
+          expect(JSON.parse(stdoutText(rt))).toMatchObject({
+            ok: false,
+            error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+          });
+        }
+        chmodSync(filePath, 0o644);
+      }
+      const realOpen = fs.open.bind(fs);
+      const stagedOpen = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]).includes(".oc-path-")) {
+          handle.writeFile = async () => {
+            throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+          };
+        }
+        return handle;
+      });
+      const rtFull = createTestRuntime();
       await pathSetCommand(
         "oc://note.md/[frontmatter]/name",
         "new",
         { cwd: workspaceDir, ...mode },
-        rt,
+        rtFull,
       );
-      const output = `${stdoutText(rt)}${stderrText(rt)}`;
-      expect(rt.exitCode).toBe(2);
-      expect(output).toContain("OC_PATH_WRITE_FAILED");
-      expect(output).toContain("The file was left unchanged");
-      expect(output).not.toContain("restore it from a backup");
+      stagedOpen.mockRestore();
+      const outputFull = `${stdoutText(rtFull)}${stderrText(rtFull)}`;
+      expect(rtFull.exitCode).toBe(2);
+      expect(outputFull).toContain("OC_PATH_WRITE_FAILED");
+      expect(outputFull).toContain("ENOSPC");
+      expect(outputFull).toContain("The file was left unchanged");
+      expect(outputFull).toContain("volume has free space");
       expect(readFileSync(filePath, "utf-8")).toBe(before);
+      expect(readdirSync(workspaceDir).filter((name) => name.startsWith(".oc-path-"))).toEqual([]);
       if (mode.json === true) {
-        expect(JSON.parse(stdoutText(rt))).toMatchObject({
+        expect(JSON.parse(stdoutText(rtFull))).toMatchObject({
           ok: false,
           error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
         });
+      }
+      if (isPosix) {
+        const twinPath = join(workspaceDir, "twin.md");
+        linkSync(filePath, twinPath);
+        const rtLinks = createTestRuntime();
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          "new",
+          { cwd: workspaceDir, ...mode },
+          rtLinks,
+        );
+        const outputLinks = `${stdoutText(rtLinks)}${stderrText(rtLinks)}`;
+        expect(rtLinks.exitCode).toBe(2);
+        expect(outputLinks).toContain("OC_PATH_WRITE_FAILED");
+        expect(outputLinks).toContain("hard links");
+        expect(outputLinks).toContain("The file was left unchanged");
+        expect(readFileSync(filePath, "utf-8")).toBe(before);
+        expect(readFileSync(twinPath, "utf-8")).toBe(before);
+        unlinkSync(twinPath);
+      }
+      if (canDenyWrites && isPosix) {
+        const lockedDir = join(workspaceDir, "locked");
+        mkdirSync(lockedDir);
+        const lockedPath = join(lockedDir, "note.md");
+        writeFileSync(lockedPath, before, "utf-8");
+        chmodSync(lockedDir, 0o555);
+        const rtDir = createTestRuntime();
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          "new",
+          { cwd: lockedDir, ...mode },
+          rtDir,
+        );
+        chmodSync(lockedDir, 0o755);
+        const outputDir = `${stdoutText(rtDir)}${stderrText(rtDir)}`;
+        expect(rtDir.exitCode).toBe(2);
+        expect(outputDir).toContain("OC_PATH_WRITE_FAILED");
+        expect(outputDir).toContain("must allow creating and replacing a file entry");
+        expect(outputDir).toContain("write in that directory");
+        expect(readFileSync(lockedPath, "utf-8")).toBe(before);
+        expect(readdirSync(lockedDir)).toEqual(["note.md"]);
       }
     });
   });

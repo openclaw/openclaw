@@ -7,8 +7,9 @@
  */
 
 import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import type { Command } from "commander";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
@@ -181,6 +182,56 @@ function resolveFsPath(path: OcPath, options: PathCommandOptions): string {
     return resolvePath(options.file);
   }
   return resolvePath(options.cwd ?? process.cwd(), path.file);
+}
+
+class OcPathWriteRefusal extends Error {
+  constructor(
+    readonly reason: string,
+    readonly advice: string,
+  ) {
+    super(reason);
+    this.name = "OcPathWriteRefusal";
+  }
+}
+
+async function writeOcPathFile(fsPath: string, contents: string): Promise<void> {
+  const targetPath = await fs.realpath(fsPath).catch(() => fsPath);
+  const directory = dirname(targetPath);
+  const tempPath = join(directory, `.oc-path-${process.pid}-${randomUUID()}.tmp`);
+  const stats = await fs.stat(targetPath);
+  if (stats.nlink > 1) {
+    throw new OcPathWriteRefusal(
+      `the target has ${stats.nlink} hard links and replacing one name would silently detach the others`,
+      "Break the extra links, or apply the same edit to each name after breaking them, then retry.",
+    );
+  }
+  const mode = stats.mode & 0o777;
+  await fs.access(targetPath, fsConstants.W_OK);
+  try {
+    await fs.access(directory, fsConstants.W_OK | fsConstants.X_OK);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new OcPathWriteRefusal(
+      `the containing directory ${directory} must allow creating and replacing a file entry: ${detail}`,
+      "Check that you can write in that directory, then retry.",
+    );
+  }
+  const handle = await fs.open(
+    tempPath,
+    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    await handle.writeFile(contents, "utf-8");
+    await handle.sync();
+    await handle.chmod(mode);
+    await handle.close();
+    await fs.rename(tempPath, targetPath);
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 // Inspection summaries are terminal text; emit and dry-run preserve source bytes.
@@ -414,21 +465,17 @@ export function registerPathCli(program: Command): void {
       return;
     }
     try {
-      await fs.writeFile(fsPath, newBytes, "utf-8");
+      await writeOcPathFile(fsPath, newBytes);
     } catch (err) {
       // Write failures (ENOSPC/EACCES/...) stay in the documented envelope too.
       const message = err instanceof Error ? err.message : String(err);
-      // fs.writeFile truncates only after open succeeds; an open failure leaves the bytes intact.
-      const untouched =
-        typeof err === "object" && err !== null && "syscall" in err && err.syscall === "open";
+      const advice =
+        err instanceof OcPathWriteRefusal
+          ? err.advice
+          : "Check that you can write the file and that the volume has free space, then retry.";
       emitError(
         mode,
-        `failed to write ${fsPath}: ${message}. ` +
-          (untouched
-            ? "The file was left unchanged. Check that you can write it, then retry."
-            : "Check that you can write the file and that the volume has free space. A write that " +
-              "failed partway may have left the file incomplete, so restore it from a backup " +
-              "before retrying."),
+        `failed to write ${fsPath}: ${message}. The file was left unchanged. ${advice}`,
         "OC_PATH_WRITE_FAILED",
       );
       process.exitCode = 2;

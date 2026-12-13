@@ -285,6 +285,15 @@ as a focused before/after patch instead of the full rendered file.
 The patch records line-ending changes and missing final newlines, so applying
 it produces the same bytes as the write.
 
+`set` stages the new bytes in a sibling temporary file and moves it into place,
+so a write that fails, for example because the volume is full, leaves the
+target file's existing bytes unchanged and reports the reason. The value is
+moved in instead of written through the existing inode, so the containing
+directory must allow creating and replacing a file entry, and a target that is
+hard-linked to more than one name is refused; either refusal also leaves the
+file unchanged and names what to change. The move keeps the target's permission
+mode but not its owner or access-control entries.
+
 ## Examples
 
 ```bash
