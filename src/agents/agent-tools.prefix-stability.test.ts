@@ -342,7 +342,9 @@ it("produces no raw dictionary findings for the default core tools", () => {
   expect(tools.find((tool) => tool.name === "exec")?.parameters).toMatchObject({
     properties: {
       command: {
-        description: expect.stringContaining("quote POSIX heredoc delimiters (<<'EOF')"),
+        description: expect.stringContaining(
+          "file tools only when they write to the intended destination; otherwise quote POSIX heredoc delimiters (<<'EOF')",
+        ),
       },
     },
   });

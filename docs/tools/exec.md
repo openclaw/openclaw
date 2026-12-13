@@ -385,8 +385,10 @@ For full policy details and examples, see [Exec approvals](/tools/exec-approvals
 
 ## Literal content in shell commands
 
-Use file tools when available to write literal Markdown, JSON, or source code.
-When embedding literal text in a POSIX shell command, quote the heredoc delimiter:
+Use file tools to write literal Markdown, JSON, or source code only when they can
+write to the intended destination. A workspace file tool may not reach a connected
+node. When embedding literal text in a POSIX shell command, quote the heredoc
+delimiter:
 
 ```bash
 cat <<'OPENCLAW_LITERAL'
