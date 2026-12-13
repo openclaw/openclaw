@@ -9,7 +9,6 @@ import { runManagedCommand } from "./managed-child-process.mjs";
 
 const require = createRequire(import.meta.url);
 
-/** Q owns source selection, staging and cleanup; C owns only isolated build/runtime state. */
 export async function prepareNativeCandidateGateway(options: {
   candidateDir: string;
   targetSha: string;
@@ -27,7 +26,6 @@ export async function prepareNativeCandidateGateway(options: {
       import.meta.url,
     ),
   );
-  // Q fixture roots are private (0700); the isolated UID needs its own traversable parent.
   const temporaryRoot = process.platform === "darwin" ? "/private/tmp" : os.tmpdir();
   const root = path.join(
     await realpath(temporaryRoot),
@@ -51,7 +49,6 @@ export async function prepareNativeCandidateGateway(options: {
       requireProcessTreeExit: true,
       stdio: ["ignore", "pipe", "pipe"],
       onReady(child) {
-        // Candidate bytes must never become Actions workflow commands.
         for (const stream of [child.stdout, child.stderr]) {
           stream?.on("data", (chunk: Buffer) => {
             process.stderr.write(
@@ -107,7 +104,6 @@ export async function prepareNativeCandidateGateway(options: {
     identity: {
       kind: "candidate-source" as const,
       targetSha: options.targetSha,
-      // This is Q's supplied source identity, not an attestation by C's build output.
       sourceSha: options.targetSha,
     },
     dispose,

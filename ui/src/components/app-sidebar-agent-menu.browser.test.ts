@@ -140,7 +140,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu layout", 
     sidebar.onNavigate = onNavigate;
     sidebar.connected = true;
     await sidebar.updateComplete;
-    // Focus is ready before the dropdown's opening animation finishes.
     const menuShown = new Promise<void>((resolve) => {
       const onShown = (event: Event) => {
         if (event.target !== sidebar.querySelector(".sidebar-agent-menu")) {
@@ -180,7 +179,6 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu layout", 
     expect(settings.hasAttribute("title")).toBe(false);
     expect(getComputedStyle(settings).opacity).toBe("1");
     const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
-    // A newly opened lazy view can install its catalog while this menu is focused.
     registerEnglishCatalog(() => {});
     await sidebar.updateComplete;
     expect(menuPart(tiles[2]!, "settings")).toBe(settings);
