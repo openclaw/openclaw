@@ -146,7 +146,6 @@ describe("process supervisor", () => {
       vi.useFakeTimers();
       vi.stubGlobal("WORKER_DEPLOY_BUILD", mode === "sandbox-worker");
       mockProcessPlatform("linux");
-      // Budget 128 KiB: a quarter of total RAM, half of what the Gateway leaves.
       vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024);
       vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
       vi.spyOn(process.memoryUsage, "rss").mockReturnValue(256 * 1024);
@@ -346,7 +345,6 @@ describe("process supervisor", () => {
     expect(child).toHaveBeenCalledTimes(2);
     starts[0]!.resolve(predecessors[0]!);
     await Promise.all(firstRuns);
-    // Admission reaches the replacement only after both predecessor starts settle.
     const admitted = createDeferred();
     replacementStart.resolve(
       Object.assign(replacementAdapter, {
