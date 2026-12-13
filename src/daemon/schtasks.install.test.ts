@@ -574,7 +574,8 @@ describe("installScheduledTask", () => {
     {
       description: "with no output",
       response: { code: 1, stdout: "", stderr: "" },
-      message: "schtasks run failed: exit code 1 with no output",
+      message:
+        "schtasks run failed: exit code 1 with no output. Check the TaskScheduler/Operational log in Event Viewer.",
     },
   ])(
     "propagates /Run failure $description after registering a new task",
