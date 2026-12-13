@@ -73,6 +73,7 @@ import {
 import {
   resolveSessionCreateTrustedOwners,
   validateFreshSessionConstraints,
+  validateNewOrdinarySessionTarget,
   validateSessionCreateTarget,
   withInitialSessionTranscript,
 } from "./session-create-initial-assistant.js";
@@ -239,8 +240,9 @@ async function createGatewaySessionInScope(
   }
   const explicitTarget = await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
   const initialTargetEntry = explicitTarget?.entry;
-  if (params.deferInitialization && initialTargetEntry) {
-    return invalidSessionRequest("deferred initialization requires a new ordinary session");
+  const newOrdinarySessionError = validateNewOrdinarySessionTarget(params, initialTargetEntry);
+  if (newOrdinarySessionError) {
+    return newOrdinarySessionError;
   }
   const initialTargetError = validateSessionCreateTarget(
     explicitTargetKey,
@@ -633,6 +635,7 @@ async function createGatewaySessionInScope(
 
     const loadModelCatalog = params.loadGatewayModelCatalogSnapshot;
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
+    let existingSessionConflict = false;
     onPhase?.("snapshot");
     startStorage?.();
     const created = await createSessionEntryWithTranscript<ErrorShape>(
@@ -642,6 +645,7 @@ async function createGatewaySessionInScope(
         storePath: target.storePath,
       },
       async ({ existingEntry, targetEntry, labelInUse }) => {
+        existingSessionConflict = false;
         if (!existingEntry) {
           const creationError = authorizeGatewaySessionCreation({
             cfg: params.cfg,
@@ -672,6 +676,7 @@ async function createGatewaySessionInScope(
           hasSpawnToolPolicy: Boolean(spawnToolPolicy),
         });
         if (freshSessionError) {
+          existingSessionConflict = freshSessionError.existingSessionConflict === true;
           return freshSessionError;
         }
         const visibility = resolveSessionCreateVisibility(
@@ -1027,7 +1032,10 @@ async function createGatewaySessionInScope(
       throw error;
     });
     if (!created.ok) {
-      const failure = sessionCreationFailure(created);
+      const failure = {
+        ...sessionCreationFailure(created),
+        ...(existingSessionConflict ? { existingSessionConflict: true as const } : {}),
+      };
       return params.initialCatalogContinuation && params.atomicInitialization
         ? { ...failure, initializationNotCommitted: true }
         : failure;

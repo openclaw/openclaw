@@ -222,7 +222,7 @@ export async function executeWorkspaceFilesystemOperation(
       }
       case "mkdir":
         assertCurrent();
-        await fs.mkdir(dir, { recursive: true });
+        created = (await fs.mkdir(dir, { recursive: true })) !== undefined && !original.root[0];
         break;
       case "publish":
         created = await publish(operation.name, operation.content);

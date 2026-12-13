@@ -632,6 +632,10 @@ local preview or offline Add. Ordinary Add binds its review internally and does 
 require a separate plan token. Trust warnings and plugin capabilities still
 require their separate explicit acknowledgements.
 
+An agent ID can still have a saved main chat after you remove the agent from
+your config. If Add reports an existing main session, choose a different
+`--agent-id` and try again. OpenClaw leaves the saved chat intact.
+
 For `add` and `dev`, an explicitly empty `--agent-id` is invalid. Omit the option
 to use the default unused ID.
 

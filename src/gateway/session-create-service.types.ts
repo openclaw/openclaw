@@ -102,7 +102,12 @@ export type GatewaySessionCommitResult =
       resolved: { modelProvider?: string; model?: string };
       resetExisting: boolean;
     }
-  | { ok: false; error: ErrorShape; initializationNotCommitted?: true };
+  | {
+      ok: false;
+      error: ErrorShape;
+      initializationNotCommitted?: true;
+      existingSessionConflict?: true;
+    };
 
 export type CreateGatewaySessionResult =
   | (Extract<GatewaySessionCommitResult, { ok: true }> & {
@@ -184,6 +189,7 @@ export type CreateGatewaySessionParams = {
   initialAssistantMessage?: { message: SessionTranscriptAssistantMessage; idempotencyKey?: string };
   atomicInitialization?: true;
   deferInitialization?: true;
+  requireNewSession?: true;
   templateInitialization?: SessionEntry["templateInitialization"];
   allowExistingModelSelection?: boolean;
   requestingOperatorScopes?: readonly string[];
