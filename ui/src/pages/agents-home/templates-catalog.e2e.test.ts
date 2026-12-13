@@ -574,6 +574,45 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     await personality.getByText("Short excerpt.", { exact: true }).waitFor();
   });
 
+  it.each([
+    { locale: "en-US", category: "Automations", summary: "Every 30 minutes · Enabled" },
+    { locale: "ja-JP", category: "自動化", summary: "30 分ごと · 有効" },
+  ])(
+    "localizes heartbeat intervals in catalog and chat ($locale)",
+    async ({ locale, category, summary }) => {
+      const { page, gateway } = await fixture({ width: 1200, height: 800, locale });
+      await gateway.setMethodResponse("templates.catalog.detail", {
+        detail: {
+          ...workflowOperator,
+          version: "1.2.0",
+          agentId: "workflow-operator",
+          scheduledJobs: 1,
+          contents: {
+            instructions: [],
+            skills: [],
+            integrations: [],
+            automations: [
+              {
+                name: "Proactive check",
+                schedule: { everyMs: 1_800_000 },
+                enabled: true,
+                message: "Check the briefing.",
+              },
+            ],
+          },
+        },
+      });
+      const detail = await openDetail(page);
+      await detail.getByText(summary, { exact: true }).waitFor();
+      await page.goto(`${server.baseUrl}chat/main`);
+      await page.locator("a.markdown-template-link").first().click();
+      const preview = page.getByRole("dialog");
+      await preview.getByRole("button", { name: new RegExp(category) }).click();
+      await preview.getByText(summary, { exact: true }).waitFor();
+      expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
+    },
+  );
+
   it.each([viewports[0], viewports[3]])(
     "opens automation instructions from catalog and preview rows at $name width",
     async (viewport) => {
