@@ -227,12 +227,18 @@ export function registerGatewayStartupFailureSettlementTests(
     { cleanup: "unrepaired", supervised: true, platform: "linux" },
     { cleanup: "repair-failed", supervised: false, platform: "linux" },
     { cleanup: "repair-failed", supervised: true, platform: "linux" },
+    { cleanup: "unavailable", supervised: false, platform: "linux" },
+    { cleanup: "unavailable", supervised: true, platform: "linux" },
     { cleanup: "unavailable", supervised: false, platform: "win32" },
     { cleanup: "unavailable", supervised: true, platform: "win32" },
   ] as const)(
     "$cleanup restart cleanup ($supervised supervised, $platform)",
     async ({ cleanup, supervised, platform }, { signal }) => {
       const repairFailed = cleanup === "unrepaired" || cleanup === "repair-failed";
+      const noRespawn = cleanup === "unavailable" && platform === "linux";
+      if (noRespawn) {
+        setTestEnvValue("OPENCLAW_NO_RESPAWN", "1");
+      }
       setPlatform(platform);
       vi.clearAllMocks();
       if (supervised) {
@@ -247,9 +253,10 @@ export function registerGatewayStartupFailureSettlementTests(
         const firstStarted = createDeferredCore();
         const triageStarted = createDeferredCore();
         const manualRecovery = createDeferredCore();
+        const manualRecoverySpy = vi.fn(manualRecovery.resolve);
         gatewayLog.error.mockImplementation((message: string) => {
           if (message.includes("Process will stay alive for manual recovery")) {
-            manualRecovery.resolve();
+            manualRecoverySpy();
           }
         });
         const thirdStarted = createDeferredCore();
@@ -299,7 +306,15 @@ export function registerGatewayStartupFailureSettlementTests(
         });
         const completeBoot =
           vi.fn<NonNullable<Parameters<typeof runGatewayLoop>[0]["completeBoot"]>>();
-        const loop = runGatewayLoop({ start, runtime, completeBoot, onRestartStartupFailure });
+        const receipt = vi.fn();
+        const loop = runGatewayLoop({
+          start,
+          runtime,
+          completeBoot,
+          onRestartStartupFailure,
+          ownsProcessLifecycle: noRespawn,
+          onProcessResourcesSettled: receipt,
+        });
         const loopRejected = vi.fn<(error: unknown) => void>();
         const loopSettled = loop.catch(loopRejected);
         let stop: (() => void) | undefined;
@@ -327,8 +342,12 @@ export function registerGatewayStartupFailureSettlementTests(
             expect(start).toHaveBeenCalledTimes(3);
             stop();
             await expect(exited).resolves.toBe(0);
-          } else if (supervised && repairFailed) {
-            await withinTest(loopSettled, signal);
+          } else if (noRespawn || (supervised && repairFailed)) {
+            await withinTest(Promise.race([loopSettled, manualRecovery.promise]), signal);
+            if (noRespawn) {
+              expect(manualRecoverySpy).not.toHaveBeenCalled();
+              expect(receipt).toHaveBeenCalledExactlyOnceWith("drained");
+            }
             const error = cleanup === "unrepaired" ? retryError : startupError;
             expect(loopRejected).toHaveBeenCalledExactlyOnceWith(error);
             expect(onRestartStartupFailure).toHaveBeenCalledOnce();

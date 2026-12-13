@@ -209,7 +209,7 @@ export function createGatewayRestartRecovery(
           throw error;
         }
         if (completion !== "completed") {
-          logger.info("Automatic startup recovery did not complete; awaiting manual recovery.");
+          logger.info("Automatic startup recovery did not complete.");
           return false;
         }
         logger.info("Automatic startup recovery completed; retrying Gateway startup once.");
