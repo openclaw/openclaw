@@ -16,6 +16,7 @@ import {
   resolveTrajectoryPointerPath,
 } from "./artifacts.js";
 import {
+  excludeDoctorMigrationBackups,
   isSessionPromptBlobTempArtifactName,
   readSessionPromptBlobFiles,
   readSessionsDirFiles,
@@ -401,7 +402,10 @@ export async function enforceSessionDiskBudget(params: {
   }
   const log = params.log;
   const sessionsDir = resolveSessionArtifactDirectory(params.storePath);
-  const files = await readSessionsDirFiles(sessionsDir);
+  const files = await excludeDoctorMigrationBackups(
+    params.storePath,
+    await readSessionsDirFiles(sessionsDir),
+  );
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
   const resolvedStorePath = canonicalizePathForComparison(params.storePath);
   const storeFile = files.find((file) => file.canonicalPath === resolvedStorePath);
