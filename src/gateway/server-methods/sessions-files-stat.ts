@@ -89,6 +89,9 @@ export async function handleSessionFilesStat(
         let repository: Awaited<ReturnType<typeof loadSessionFiles>>["repository"];
         try {
           assertCurrent();
+          if (source.entry?.deviceFolder) {
+            return deferred;
+          }
           const syntaxSensitive = (path: string) => /[@~]|file:/u.test(path);
           const touchedFiles =
             Boolean(

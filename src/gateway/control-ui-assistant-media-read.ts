@@ -91,13 +91,11 @@ export function resolveAssistantMediaSource(
   if (home) {
     return home;
   }
-  if (
-    policy.deviceFolder &&
-    !path.posix.isAbsolute(source) &&
-    !path.win32.isAbsolute(source) &&
-    !/^[a-z][a-z0-9+.-]*:/iu.test(source)
-  ) {
-    return resolveDeviceFolderMediaSource(source, policy.deviceFolder);
+  if (policy.deviceFolder && !/^[a-z][a-z0-9+.-]+:/iu.test(source)) {
+    const devicePaths = path.posix.isAbsolute(policy.deviceFolder.path) ? path.posix : path.win32;
+    return devicePaths.isAbsolute(source)
+      ? source
+      : resolveDeviceFolderMediaSource(source, policy.deviceFolder);
   }
   if (path.isAbsolute(source) || /^[a-z][a-z0-9+.-]*:/iu.test(source)) {
     return source;

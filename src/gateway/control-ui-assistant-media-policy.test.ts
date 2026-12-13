@@ -551,6 +551,11 @@ it.each([
     () => "C:/work/project/docs/mobile.png",
     "C:\\work\\project",
   ],
+  [
+    "a Windows UNC path",
+    () => "\\\\server\\share\\project\\docs\\mobile.png",
+    "\\\\server\\share\\project",
+  ],
 ] as const)("redeems device-folder media tickets for %s", async (_name, reference, folder) => {
   entry.permissionMode = "full";
   const devicePath = folder ?? project;
@@ -617,6 +622,19 @@ it("serves absolute media inside a device folder literally named ~, not its home
   await expectBytes(source, { ticket, context }, PNG, "image/png");
   expect(context.commands.map((input) => JSON.parse(input).path)).not.toContain("~/report.png");
 });
+
+it.skipIf(process.platform === "win32")(
+  "reads a POSIX device file whose name starts with a backslash",
+  async () => {
+    entry.permissionMode = "full";
+    entry.deviceFolder = { deviceId: "paired-device", path: project };
+    const deviceRoot = path.join(temp, "device");
+    await image("\\mobile.png", deviceRoot);
+    const context = deviceContext(deviceRoot, undefined, project);
+    const ticket = await mediaTicket("\\mobile.png", { context });
+    await expectBytes("\\mobile.png", { ticket, context }, PNG, "image/png");
+  },
+);
 
 it("matches message-scoped device-folder media by the device's path rules", async () => {
   entry.permissionMode = "full";

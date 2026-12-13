@@ -1387,6 +1387,10 @@ it("leaves device-folder link availability unknown without contacting the device
   ]);
   expect(run).not.toHaveBeenCalled();
   expect((await files.error("get", "gone.txt")).details.type).toBe("session_file_not_found");
+  deviceConnected = false;
+  expect((await files.ok("stat", { files: [{ path: "notes.txt" }] })).files).toEqual([
+    { path: "notes.txt", status: "unknown" },
+  ]);
 });
 
 it("joins preview assets beside a Windows device document path", async () => {
