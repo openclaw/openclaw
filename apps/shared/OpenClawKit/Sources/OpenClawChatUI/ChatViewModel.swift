@@ -764,6 +764,7 @@ public final class OpenClawChatViewModel {
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
         self.retireSessionPresence()
+        self.resetSessionParticipation()
         self.sourcePreviewState.invalidate()
         self.endPendingToolActivities()
         self.eventTask?.cancel()

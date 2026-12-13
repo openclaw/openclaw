@@ -341,6 +341,7 @@ extension OpenClawChatViewModel {
     func prepareComposerForSessionSwitch(to nextSessionKey: String, agentID: String? = nil) {
         let currentKey = self.visibleComposerKey
         let nextKey = self.composerSessionKey(for: nextSessionKey, agentID: agentID)
+        if nextKey != currentKey { self.leaveSuggestionDraftSource(currentKey) }
         if self.composerDraftKey != nil {
             self.unbindComposerDraft()
         } else {

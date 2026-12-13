@@ -417,6 +417,7 @@ extension OpenClawChatViewModel {
             // Unreadable storage keeps edits in memory rather than saving over a draft never read.
             guard let draft else { return }
             self.applyLoadedComposerDraft(draft, key: key, previews: previews)
+            await self.deliverAcceptedSuggestionDrafts()
         }
     }
 

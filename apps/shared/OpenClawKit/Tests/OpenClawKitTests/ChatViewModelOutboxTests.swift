@@ -2524,6 +2524,140 @@ struct ChatViewModelOutboxTests {
         #expect(vm.input == (switchChat ? "New text" : "New text\n\nProposal"))
     }
 
+    enum ReturnedSuggestionAccess: CaseIterable, Sendable {
+        case manager, forbidden, viewer, differentManager, withoutWrite
+    }
+
+    @Test(arguments: ReturnedSuggestionAccess.allCases) @MainActor
+    func `accepted suggestion edit follows its authorized source draft across navigation`(
+        returning: ReturnedSuggestionAccess) async throws
+    {
+        let a = "agent:main:first"
+        let b = "agent:main:second"
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        let route = UUID()
+        actor Source {
+            var edits = 0
+            var returnLists = 0
+            var restored = false
+            func accept() { self.edits += 1 }
+            func restore() { self.restored = true }
+            func list() -> (accepted: Bool, restored: Bool) {
+                if self.edits > 0 { self.returnLists += 1 }
+                return (self.edits > 0, self.restored)
+            }
+        }
+        let source = Source()
+        func row(_ id: String, _ key: String, _ state: String) -> [String: Any] {
+            ["id": id, "sessionKey": key, "agentId": "main", "state": state, "createdAt": 1,
+             "text": id == "s" ? "Proposal" : "Another idea", "author": ["type": "human", "id": "guest"]]
+        }
+        let offer = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("s", a, "pending")]])
+        let other = try JSONSerialization.data(withJSONObject: ["role": "owner", "suggestions": [row("b", b, "pending")]])
+        let receipt = try JSONSerialization.data(withJSONObject: ["suggestion": row("s", a, "accepted")])
+        let empty = Data(#"{"role":"owner","suggestions":[]}"#.utf8)
+        let viewer = Data(#"{"role":"viewer","suggestions":[]}"#.utf8)
+        let send: @Sendable (OpenClawChatGatewayRequest) async throws -> Data = { request in
+            let key = request.params["sessionKey"]?.stringValue
+            switch (request.method, key) {
+            case ("session.suggestions.resolve", a):
+                #expect(request.params["id"]?.stringValue == "s")
+                #expect(request.params["resolution"]?.stringValue == "edit")
+                await source.accept()
+                await gate.wait()
+                return receipt
+            case ("session.suggestions.list", a):
+                let state = await source.list()
+                guard state.accepted else { return offer }
+                if !state.restored {
+                    if returning == .forbidden {
+                        throw GatewayResponseError(
+                            method: request.method, code: "FORBIDDEN", message: "Not visible", details: nil)
+                    }
+                    if returning == .viewer { return viewer }
+                }
+                return empty
+            case ("session.suggestions.list", b): return other
+            default: throw OutboxSendError()
+            }
+        }
+        func lease(_ user: String, write: Bool) -> OpenClawChatCollaborationRouteLease {
+            .init(routeID: route, methods: ["session.suggestions.resolve", "session.suggestions.list"],
+                  userID: user, hasOperatorWriteAccess: write, isCurrent: { true }, send: send)
+        }
+        let original = lease("manager", write: true)
+        await transport.state.update { $0.collaborationLease = original }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store, sessionKey: a)
+        @MainActor func visit(_ key: String) async throws {
+            vm.switchSession(to: key)
+            await vm.bootstrapTask?.value
+            await settleComposerDraft(vm)
+            vm.syncSessionSuggestions()
+            await vm.sessionParticipation.suggestionsTask?.value
+            await settleComposerDraft(vm)
+            try #require(vm.sessionKey == key && vm.composerDraftKey == key)
+        }
+        vm.healthOK = true
+        try await visit(a)
+        let suggestion = try #require(vm.sessionParticipation.suggestions.pending.first)
+        vm.input = "Draft A"
+        let edit = Task { await vm.resolveSessionSuggestion(suggestion, resolution: "edit") }
+        await gate.waitUntilStarted()
+        vm.input = "Newer A"
+        try await visit(b)
+        vm.input = "Draft B"
+        await vm.persistComposerDraft()
+        let aBefore = try #require(await store.loadComposerDraft(key: a))
+        let bBefore = try #require(await store.loadComposerDraft(key: b))
+        #expect(aBefore.text == "Newer A" && bBefore.text == "Draft B")
+        await gate.release()
+        _ = await edit.value
+        await settleComposerDraft(vm)
+        #expect(vm.sessionKey == b && vm.input == "Draft B")
+        #expect(vm.sessionParticipation.suggestions.pending.map(\.id) == ["b"])
+        #expect(await store.loadComposerDraft(key: a) == aBefore)
+        #expect(await store.loadComposerDraft(key: b) == bBefore)
+
+        let current = lease(
+            returning == .differentManager ? "another-manager" : "manager", write: returning != .withoutWrite)
+        await transport.state.update { $0.collaborationLease = current }
+        let beforeReturn = await source.returnLists
+        try await visit(a)
+        #expect(await source.returnLists > beforeReturn)
+        if returning == .forbidden { #expect(vm.sessionParticipation.suggestions.role == nil) }
+        if returning == .viewer { #expect(vm.sessionParticipation.suggestions.role == "viewer") }
+        #expect(vm.sessionParticipation.suggestions.pending.isEmpty)
+        let expected = returning == .manager ? "Newer A\n\nProposal" : "Newer A"
+        #expect(vm.input == expected)
+        await vm.persistComposerDraft()
+        let savedA = try #require(await store.loadComposerDraft(key: a))
+        #expect(savedA.text == expected)
+        if returning != .manager { #expect(savedA == aBefore) }
+        #expect(await store.loadComposerDraft(key: b) == bBefore)
+
+        try await visit(b)
+        #expect(vm.input == "Draft B" && vm.sessionParticipation.suggestions.pending.map(\.id) == ["b"])
+        await source.restore()
+        await transport.state.update { $0.collaborationLease = original }
+        let lists = await source.returnLists
+        try await visit(a)
+        #expect(await source.returnLists > lists)
+        #expect(vm.sessionParticipation.suggestions.canResolve && vm.sessionParticipation.suggestions.pending.isEmpty)
+        #expect(vm.input == expected)
+        #expect(await source.edits == 1)
+        vm.detachTransport()
+        await settleComposerDraft(vm)
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let persisted = reopened.store(gatewayID: store.gatewayID)
+        #expect(await persisted.loadComposerDraft(key: a) == savedA)
+        #expect(await persisted.loadComposerDraft(key: b) == bBefore)
+    }
+
     @Test func `definitive live-send rejection restores draft without queueing`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
