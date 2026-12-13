@@ -74,7 +74,8 @@ import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 type JoinEvent = webhook.JoinEvent;
 type MessageEvent = webhook.MessageEvent;
 type PostbackEvent = webhook.PostbackEvent;
-type WebhookEvent = webhook.Event | (Omit<MessageEvent, "type"> & { type: "messageEdited" });
+type MessageEditEvent = Omit<MessageEvent, "type"> & { type: "messageEdited" };
+type WebhookEvent = webhook.Event | MessageEditEvent;
 
 type MediaRef = Pick<ChannelInboundMediaInput, "contentType" | "fileName"> & { path: string };
 
@@ -199,7 +200,7 @@ function isLineEventAdmitted(access: ResolvedChannelMessageIngress): boolean {
 }
 
 async function resolveLineEventAdmission(
-  event: MessageEvent | PostbackEvent | JoinEvent,
+  event: MessageEvent | MessageEditEvent | PostbackEvent | JoinEvent,
   context: LineHandlerContext,
 ) {
   const { cfg, account } = context;
@@ -210,7 +211,8 @@ async function resolveLineEventAdmission(
     logVerbose(`Blocked line group ${groupId ?? roomId ?? "unknown"} (group disabled)`);
     return null;
   }
-  const rawText = resolveEventRawText(event);
+  const rawText = event.type === "messageEdited" ? "" : resolveEventRawText(event);
+  const kind = event.type === "messageEdited" ? "message" : event.type;
   const requireMention = isGroup ? groupConfig?.requireMention !== false : false;
   const dmPolicy = account.config.dmPolicy ?? "pairing";
   const { groupPolicy: runtimeGroupPolicy, providerMissingFallbackApplied } =
@@ -244,7 +246,7 @@ async function resolveLineEventAdmission(
       },
       ...(contextBinding ? { contextBinding } : {}),
       mentionFacts,
-      event: { kind: event.type === "join" ? "system" : event.type },
+      event: { kind: kind === "join" ? "system" : kind },
       dmPolicy,
       groupPolicy,
       policy: {
@@ -262,7 +264,7 @@ async function resolveLineEventAdmission(
       allowFrom: normalizeStringEntries(account.config.allowFrom),
       groupAllowFrom,
       command: {
-        hasControlCommand: hasControlCommand(rawText, cfg),
+        hasControlCommand: event.type !== "messageEdited" && hasControlCommand(rawText, cfg),
         groupOwnerAllowFrom: "none",
       },
     });
@@ -420,7 +422,7 @@ export async function handleLineWebhookEvents(
           message?.type === "text" &&
           message.id &&
           typeof message.text === "string" &&
-          (await resolveLineEventAdmission({ ...event, type: "message" }, context))
+          (await resolveLineEventAdmission(event, context))
         ) {
           editLineGroupHistory(
             context.groupHistories,
