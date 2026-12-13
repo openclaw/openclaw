@@ -132,7 +132,7 @@ function isUnderRejectedTypeBranch(
   );
 }
 
-const UNION_ALTERNATIVE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/(?:const|enum))?$/u;
+const UNION_ALTERNATIVE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/allOf\/\d+)*(?:\/(?:const|enum))?$/u;
 
 function isNonMatchingUnionBranchEntry(
   entry: DetailedJsonSchemaValidationError,
@@ -175,7 +175,7 @@ function isNonMatchingUnionBranchEntry(
   return false;
 }
 
-const DIRECT_UNION_TYPE_PATH = /\/(?:anyOf|oneOf)\/\d+$/u;
+const DIRECT_UNION_TYPE_PATH = /\/(?:anyOf|oneOf)\/\d+(?:\/allOf\/\d+)*$/u;
 
 function prioritizeValidationErrors(
   errorEntries: readonly DetailedJsonSchemaValidationError[],
@@ -289,6 +289,7 @@ export function createStructuredOutputTool(params: {
         }
         let validation: ReturnType<typeof validateJsonSchemaValueDetailed>;
         let evaluatedValue: unknown = (args as { result: unknown }).result;
+        let evaluatedDecoded = false;
         try {
           const input = {
             schema: params.schema as JsonSchemaObject,
@@ -310,6 +311,7 @@ export function createStructuredOutputTool(params: {
               ) {
                 validation = decoded;
                 evaluatedValue = decodedValue;
+                evaluatedDecoded = true;
               }
             } catch {
               // Keep the original validation error when the string is not JSON.
@@ -325,10 +327,9 @@ export function createStructuredOutputTool(params: {
           return jsonResult({ status: "recorded" });
         }
         const invalidAttempts = (prior?.invalidAttempts ?? 0) + 1;
-        const prioritizedErrors = prioritizeValidationErrors(
-          validation.errorEntries,
-          evaluatedValue,
-        );
+        const prioritizedErrors = evaluatedDecoded
+          ? prioritizeValidationErrors(validation.errorEntries, evaluatedValue)
+          : validation.errors;
         const schemaError = prioritizedErrors
           .slice(0, 3)
           .map((error) => error.text)

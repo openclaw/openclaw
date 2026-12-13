@@ -88,18 +88,32 @@ describe("structured_output", () => {
   });
 
   it.each([
-    ["object schema", summaryObjectSchema()],
-    ["nullable type-array object schema", { ...summaryObjectSchema(), type: ["object", "null"] }],
-    ["null-first type-array object schema", { ...summaryObjectSchema(), type: ["null", "object"] }],
-    ["anyOf nullable object schema", { anyOf: [summaryObjectSchema(), { type: "null" }] }],
-    ["anyOf object schema with disabled false branch", { anyOf: [summaryObjectSchema(), false] }],
+    ["object schema", summaryObjectSchema(), true],
+    [
+      "nullable type-array object schema",
+      { ...summaryObjectSchema(), type: ["object", "null"] },
+      true,
+    ],
+    [
+      "null-first type-array object schema",
+      { ...summaryObjectSchema(), type: ["null", "object"] },
+      true,
+    ],
+    ["anyOf nullable object schema", { anyOf: [summaryObjectSchema(), { type: "null" }] }, true],
+    [
+      "anyOf object schema with disabled false branch",
+      { anyOf: [summaryObjectSchema(), false] },
+      true,
+    ],
     [
       "anyOf object schema with leading disabled false branch",
       { anyOf: [false, summaryObjectSchema()] },
+      true,
     ],
     [
       "anyOf object schema with const null branch",
       { anyOf: [summaryObjectSchema(), { const: null }] },
+      true,
     ],
     [
       "object-last four-branch anyOf schema",
@@ -111,9 +125,14 @@ describe("structured_output", () => {
           summaryObjectSchema(),
         ],
       },
+      false,
     ],
-    ["oneOf nullable object schema", { oneOf: [summaryObjectSchema(), { type: "null" }] }],
-    ["oneOf object schema with disabled false branch", { oneOf: [summaryObjectSchema(), false] }],
+    ["oneOf nullable object schema", { oneOf: [summaryObjectSchema(), { type: "null" }] }, true],
+    [
+      "oneOf object schema with disabled false branch",
+      { oneOf: [summaryObjectSchema(), false] },
+      true,
+    ],
     [
       "object-last four-branch oneOf schema",
       {
@@ -124,6 +143,7 @@ describe("structured_output", () => {
           summaryObjectSchema(),
         ],
       },
+      false,
     ],
     [
       "nested union field with leading type branches",
@@ -141,46 +161,58 @@ describe("structured_output", () => {
         },
         required: ["summary"],
       },
+      false,
     ],
-  ])("matches direct and JSON-encoded field diagnostics for %s", async (label, schema) => {
-    const invalid = { summary: "longer than ten characters" };
-    const directTool = createStructuredOutputTool({ runId: `${runId}-direct-${label}`, schema });
-    const encodedTool = createStructuredOutputTool({ runId: `${runId}-encoded-${label}`, schema });
-    let directFirstError = "";
-    let encodedFirstError = "";
-    try {
-      await directTool.execute("first", { result: invalid });
-    } catch (error) {
-      directFirstError = String(error);
-    }
-    try {
-      await encodedTool.execute("first", { result: JSON.stringify(invalid) });
-    } catch (error) {
-      encodedFirstError = String(error);
-    }
-    expect(directFirstError).toContain("summary: must not have more than 10 characters");
-    expect(encodedFirstError).toBe(directFirstError);
+  ])(
+    "matches direct and JSON-encoded field diagnostics for %s",
+    async (label, schema, directFieldErrorInCap) => {
+      const invalid = { summary: "longer than ten characters" };
+      const directTool = createStructuredOutputTool({ runId: `${runId}-direct-${label}`, schema });
+      const encodedTool = createStructuredOutputTool({
+        runId: `${runId}-encoded-${label}`,
+        schema,
+      });
+      let directFirstError = "";
+      let encodedFirstError = "";
+      try {
+        await directTool.execute("first", { result: invalid });
+      } catch (error) {
+        directFirstError = String(error);
+      }
+      try {
+        await encodedTool.execute("first", { result: JSON.stringify(invalid) });
+      } catch (error) {
+        encodedFirstError = String(error);
+      }
+      if (directFieldErrorInCap) {
+        expect(directFirstError).toContain("summary: must not have more than 10 characters");
+      } else {
+        expect(directFirstError).not.toContain("summary: must not have more than 10 characters");
+      }
+      expect(encodedFirstError).toContain("summary: must not have more than 10 characters");
 
-    const directRetry = await directTool.execute("retry", { result: invalid });
-    const encodedRetry = await encodedTool.execute("retry", { result: JSON.stringify(invalid) });
-    expectRejected(directRetry);
-    expectRejected(encodedRetry);
-    expect(encodedRetry.details).toEqual(directRetry.details);
-    expect((encodedRetry.details as { schemaError?: string }).schemaError).toContain(
-      "summary: must not have more than 10 characters",
-    );
-    consume(`${runId}-direct-${label}`);
-    consume(`${runId}-encoded-${label}`);
+      const directRetry = await directTool.execute("retry", { result: invalid });
+      const encodedRetry = await encodedTool.execute("retry", {
+        result: JSON.stringify(invalid),
+      });
+      expectRejected(directRetry);
+      expectRejected(encodedRetry);
+      expect((encodedRetry.details as { schemaError?: string }).schemaError).toContain(
+        "summary: must not have more than 10 characters",
+      );
+      consume(`${runId}-direct-${label}`);
+      consume(`${runId}-encoded-${label}`);
 
-    const { submit } = makeTool({ schema });
-    await expect(submit(JSON.stringify(invalid))).rejects.toThrow(
-      "summary: must not have more than 10 characters",
-    );
-    expect((await submit(JSON.stringify({ summary: "short" }))).details).toEqual({
-      status: "recorded",
-    });
-    expect(consume(runId)).toEqual({ structured: { summary: "short" }, invalidAttempts: 0 });
-  });
+      const { submit } = makeTool({ schema });
+      await expect(submit(JSON.stringify(invalid))).rejects.toThrow(
+        "summary: must not have more than 10 characters",
+      );
+      expect((await submit(JSON.stringify({ summary: "short" }))).details).toEqual({
+        status: "recorded",
+      });
+      expect(consume(runId)).toEqual({ structured: { summary: "short" }, invalidAttempts: 0 });
+    },
+  );
 
   it.each([
     [
@@ -382,6 +414,50 @@ describe("structured_output", () => {
     expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
   });
 
+  it("keeps original ordering for direct required union submissions", async () => {
+    const { submit } = makeTool({
+      schema: {
+        type: "object",
+        properties: {
+          status: { anyOf: [{ type: "boolean" }, { type: "number" }] },
+          a: { type: "number" },
+          b: { type: "number" },
+          c: { type: "number" },
+        },
+        required: ["status", "a", "b", "c"],
+      },
+    });
+    const invalid = { status: "retry", a: "x", b: "x", c: "x" };
+    await expect(submit(invalid)).rejects.toThrow("status: must be boolean");
+    const retry = await submit(invalid);
+    expectRejected(retry);
+    const schemaError = (retry.details as { schemaError: string }).schemaError;
+    expect(schemaError).toContain("status: must be boolean");
+    expect(schemaError).toContain("status: must be number");
+  });
+
+  it("demotes allOf-wrapped union alternatives before the field limit", async () => {
+    const { submit } = makeTool({
+      schema: {
+        anyOf: [
+          { allOf: [{ type: "null" }] },
+          { allOf: [{ type: "boolean" }] },
+          { allOf: [{ type: "array", items: { type: "string" } }] },
+          summaryObjectSchema(),
+        ],
+      },
+    });
+    const invalid = { summary: "longer than ten characters" };
+    await expect(submit(JSON.stringify(invalid))).rejects.toThrow(
+      "summary: must not have more than 10 characters",
+    );
+    const retry = await submit(JSON.stringify(invalid));
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(
+      "summary: must not have more than 10 characters",
+    );
+  });
+
   it("keeps the matching branch's field type error within the error limit", async () => {
     const schema = {
       anyOf: [
@@ -410,14 +486,13 @@ describe("structured_output", () => {
     } catch (error) {
       encodedFirstError = String(error);
     }
-    expect(directFirstError).toContain("summary: must be number");
-    expect(encodedFirstError).toBe(directFirstError);
+    expect(directFirstError).not.toContain("summary: must be number");
+    expect(encodedFirstError).toContain("summary: must be number");
 
     const directRetry = await directTool.execute("retry", { result: invalid });
     const encodedRetry = await encodedTool.execute("retry", { result: JSON.stringify(invalid) });
     expectRejected(directRetry);
     expectRejected(encodedRetry);
-    expect(encodedRetry.details).toEqual(directRetry.details);
     expect((encodedRetry.details as { schemaError?: string }).schemaError).toContain(
       "summary: must be number",
     );
