@@ -116,7 +116,6 @@ export function parseNodeJoinLink(value: string): NodeJoinLink | null {
       return null;
     }
     const params = new URLSearchParams(url.hash.slice(1));
-    // Vendored consumers may provide DOM types without DOM.Iterable.
     let fieldCount = 0;
     params.forEach(() => {
       fieldCount += 1;

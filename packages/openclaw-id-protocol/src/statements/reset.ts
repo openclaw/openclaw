@@ -19,7 +19,6 @@ export type RootResetEvidence = {
   statement: SignedStatement<"RootReset">;
 };
 
-/** Result of {@link verifyRootReset}. */
 export type RootResetCheck = { ok: true; reset: RootResetBody } | VerifyFailure;
 
 export async function verifyRootReset(

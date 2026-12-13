@@ -30,11 +30,6 @@ export function checkVersion<V extends number>(
   return { kind: "unsupported", version: value };
 }
 
-/**
- * Result of {@link selectVersion}. `update_required`: the Gateway only accepts versions newer
- * than this build implements. `gateway_outdated`: it only accepts versions older than this
- * build still implements.
- */
 export type VersionSelection<V extends number> =
   | { ok: true; version: V }
   | { ok: false; code: "update_required" | "gateway_outdated" };
