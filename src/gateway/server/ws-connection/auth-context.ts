@@ -28,6 +28,7 @@ type ConnectAuthState = {
   authMethod: GatewayAuthResult["method"];
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
+  sharedSecretMatchesDeviceToken?: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
@@ -111,6 +112,9 @@ export async function resolveConnectAuthState(params: {
     deferRateLimitFailure &&
     (authResult.reason === "token_mismatch" || authResult.reason === "password_mismatch");
 
+  const attemptedSharedSecret =
+    authResult.reason === "token_mismatch" ? (token ?? password) : (password ?? token);
+
   return {
     authResult,
     authOk: authResult.ok,
@@ -118,6 +122,8 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    sharedSecretMatchesDeviceToken:
+      pendingSharedAuthFailure && attemptedSharedSecret === deviceCredential,
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
     deviceTokenCandidateSource: explicitDeviceToken
@@ -156,9 +162,13 @@ async function resolveConnectAuthDecisionCore(
   let authMethod = params.state.authMethod;
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
+  let verifiedDeviceToken = false;
 
   async function finish(): Promise<ConnectAuthDecision> {
-    if (params.state.pendingSharedAuthFailure && !authOk) {
+    if (
+      params.state.pendingSharedAuthFailure &&
+      !(verifiedDeviceToken && params.state.sharedSecretMatchesDeviceToken)
+    ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,
         AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
@@ -266,6 +276,7 @@ async function resolveConnectAuthDecisionCore(
   if (tokenCheck.ok) {
     authOk = true;
     authMethod = "device-token";
+    verifiedDeviceToken = true;
     if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
