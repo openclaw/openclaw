@@ -66,7 +66,8 @@ function setup() {
 }
 
 it("retains only installed presentation in the same session and agent until invalidated", async () => {
-  const { show, hide, view, button, harness, request, detail, subscribe, client } = setup();
+  const { show, hide, view, button, harness, request, detail, subscribe, client, context } =
+    setup();
   show();
   await waitForSolid(() => expect(button("manage")).not.toBeNull());
   hide();
@@ -78,6 +79,14 @@ it("retains only installed presentation in the same session and agent until inva
     show(sessionKey, agentId);
     await waitForSolid(() => expect(request).toHaveBeenCalledTimes(reads + 1));
     expect(Boolean(button("manage"))).toBe(retained);
+    if (retained) {
+      button("manage")!.click();
+      expect(context.navigate).toHaveBeenCalledWith("plugins", {
+        pathname: "/plugins/ch_calendar",
+        search: "",
+      });
+      expect(request).toHaveBeenCalledTimes(reads + 1);
+    }
     refresh.resolve(detail(true));
     await waitForSolid(() => expect(button("manage")).not.toBeNull());
     hide();

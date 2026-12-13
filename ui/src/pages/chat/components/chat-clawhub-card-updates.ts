@@ -2,7 +2,7 @@ import { createContext, onSettled } from "solid-js";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { pluginInstallOperations } from "../../plugins/install-progress.ts";
-import type { CardStatus } from "./chat-clawhub-card-body.tsx";
+import type { CardStatus } from "./chat-clawhub-card-status.ts";
 
 const maxPluginCards = 32;
 

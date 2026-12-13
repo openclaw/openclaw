@@ -8,7 +8,6 @@ import {
   Show,
   useContext,
 } from "solid-js";
-import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { pathForPluginSettings } from "../../../app-route-paths.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../../app/operator-access.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -33,29 +32,12 @@ import { installRequestForDiscoveryDetail } from "../../plugins/plugins-page-mod
 import { resolvePluginCatalogIconUrl } from "../../plugins/presentation.tsx";
 import { installPluginFromChatCard } from "./chat-clawhub-card-install.ts";
 import { ChatClawHubCardRow } from "./chat-clawhub-card-row.tsx";
+import type { CardPresentation, CardStatus } from "./chat-clawhub-card-status.ts";
 import { subscribeClawHubCardUpdates, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-type CardPresentation = Pick<
-  ClawHubRecommendation,
-  "id" | "kind" | "name" | "description" | "iconUrl"
-> & {
-  registry?: string;
-  pluginId?: string;
-  author?: string;
-  official: boolean;
-  inspection?: PluginsInspectResult;
-};
-export type CardStatus = CardPresentation & {
-  installed: boolean;
-  canInstall: boolean;
-  install?: PluginInstallRequest;
-  restricted: boolean;
-  disabled: boolean;
-  connection?: "connected" | "sign-in";
-};
 type StatusRead =
   | { status: "empty" }
   | { status: "ready"; result: CardStatus }
