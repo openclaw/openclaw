@@ -260,6 +260,8 @@ async function readPlan(
   entry: SessionEntry,
   held: PromptCacheIdleCompaction | undefined,
   signal: AbortSignal,
+  /** Receives the route that answered the last settled reply, once read. */
+  observed: { answering?: { provider: string; model: string } } = {},
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -325,6 +327,7 @@ async function readPlan(
   }
   const { reply, handoff } = settled;
   const route = { provider: reply.provider, model: reply.model };
+  observed.answering = route;
   const usage = reply.usage;
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
   if (promptTokens < MIN_PROMPT_TOKENS) {
@@ -921,7 +924,8 @@ async function processCandidate(
   if (held?.pendingAppend) {
     return undefined;
   }
-  const plan = await readPlan(cfg, candidate, entry, held, signal);
+  const observed: { answering?: { provider: string; model: string } } = {};
+  const plan = await readPlan(cfg, candidate, entry, held, signal, observed);
   if (plan === "idle summary held" || state.held.get(key, target) !== held || held?.pendingAppend) {
     return undefined;
   }
@@ -930,10 +934,16 @@ async function processCandidate(
     agentId: candidate.agentId,
     entry,
   });
-  const heldForSelected =
-    held && selected?.provider === held.route.provider && selected.model === held.route.model;
-  // Turning idle summaries off retires one held for any route, not only the selected one.
-  if (held && (heldForSelected || isIdleSummaryDisabled(cfg))) {
+  // A summary is this route's own only while it is both selected and answering: a fallback
+  // answers while the primary stays selected, and a new selection has not answered yet, and
+  // each reads the other route's held summary as its view prefix.
+  const isHeldRoute = (route: { provider: string; model: string } | undefined) =>
+    held !== undefined &&
+    route?.provider === held.route.provider &&
+    route.model === held.route.model;
+  const heldOwn = isHeldRoute(selected) && isHeldRoute(observed.answering ?? selected);
+  // Turning idle summaries off retires one held for any route, not only this one.
+  if (held && (heldOwn || isIdleSummaryDisabled(cfg))) {
     state.held.discard(key, held);
   }
   const { notedSkips } = state;
@@ -969,7 +979,7 @@ async function processCandidate(
   // A summary still held for another model is the switched route's view prefix: this route
   // keeps pinging, and summarizes only once that summary is gone. When this route replays the
   // whole history, no view reads it: it retires and this route's own summary slot applies.
-  let foreignHeld = Boolean(held && !heldForSelected);
+  let foreignHeld = Boolean(held && !heldOwn);
   if (
     held &&
     foreignHeld &&

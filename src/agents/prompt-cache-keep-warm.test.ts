@@ -1711,6 +1711,16 @@ describe("keep-warm eligibility", () => {
       copiedFork: true,
       slot: "ping",
     },
+    // A fallback answered while the held summary's model stays selected: the fallback's switch
+    // view reads that summary, so maintenance keeps it.
+    {
+      name: "a session a fallback answered while its held summary's model stays selected",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      fallbackAnswered: true,
+      slot: "none",
+    },
     // Turning idle summaries off retires another model's summary too.
     {
       name: "a session switched away from its held summary's model with idle compaction off",
@@ -1941,7 +1951,10 @@ describe("keep-warm eligibility", () => {
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: {
             defaults: {
-              model: { primary: "openai/gpt-5.6" },
+              model: {
+                primary: "fallbackAnswered" in row ? "anthropic/gpt-5.6" : "openai/gpt-5.6",
+                ...("fallbackAnswered" in row ? { fallbacks: ["openai/gpt-5.6"] } : {}),
+              },
               compaction: {
                 keepRecentTokens: 100,
                 ...("idleOff" in row ? { idle: false } : {}),

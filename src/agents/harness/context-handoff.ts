@@ -180,6 +180,15 @@ function previousHandoffModel(messages: readonly AgentMessage[]): string | undef
   return undefined;
 }
 
+/** A packed prefix differs from the request a reply's usage measured, so its copy drops it. */
+function withoutContextUsage(message: AgentMessage): AgentMessage {
+  if (message.role !== "assistant" || !message.usage?.contextUsage) {
+    return message;
+  }
+  const { contextUsage: _measured, ...usage } = message.usage;
+  return { ...message, usage };
+}
+
 /** One history message as the final transcript byte limit counts it, separator included. */
 function serializedMessageBytes(message: AgentMessage): number {
   return Buffer.byteLength(JSON.stringify(message), "utf8") + 1;
@@ -624,9 +633,10 @@ export function selectSwitchView(params: {
     for (let index = sourceStart; index < end; index++) {
       const message = messages[index]!;
       const group = items.at(-1);
-      const stubbed = stubHandoffToolResult(message, params.entryId(message), historyTool);
-      elided ||= stubbed !== message;
       const id = params.entryId(message);
+      const elidedResult = stubHandoffToolResult(message, id, historyTool);
+      elided ||= elidedResult !== message;
+      const stubbed = withoutContextUsage(elidedResult);
       if (
         group &&
         ((message.role !== "user" && message.role !== "assistant") || insidePair(index))
@@ -694,24 +704,21 @@ export function selectSwitchView(params: {
       ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
       ...selection.values.flat(),
     ];
-    return { prefix, omitted: selection.omitted, end };
+    return { prefix, omitted: selection.omitted };
   };
-  // Each request walks the same chain from the transcript: the view holds while it and the
-  // later turns fit the limit, and is packed again at the first turn that would overflow it,
-  // which then had no later turns. The prefix changes only at those turns.
-  let chosen = view(historyEnd);
+  // One pass over the transcript gives every request the same boundary: a view takes at most
+  // half the limit, so it holds while the later turns fit the other half, and moves to the
+  // first turn that would overflow them, which then had none. One selection packs it.
+  let end = historyEnd;
   if (limit !== undefined) {
-    const prefixBytes = (prefix: readonly AgentMessage[]) =>
-      prefix.reduce((sum, message) => sum + serializedMessageBytes(message), 0);
-    let bytes = prefixBytes(chosen.prefix);
+    const room = limit - 2 - Math.floor((limit - 2) / 2);
     for (const start of [...turns.slice(anchor).map((turn) => turn.start), pendingStart]) {
-      if (start > chosen.end && bytes + serializedBetween(chosen.end, start) + 2 > limit) {
-        chosen = view(start);
-        bytes = prefixBytes(chosen.prefix);
+      if (start > end && serializedBetween(end, start) > room) {
+        end = start;
       }
     }
   }
-  const { prefix, omitted, end } = chosen;
+  const { prefix, omitted } = view(end);
   return {
     messages: [...prefix, ...messages.slice(end)],
     omitted,

@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { boundContextEngineAssembly } from "../../context-engine/bounded-context.js";
+import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   handoffMaxBytes,
@@ -348,6 +349,89 @@ it("keeps later turns, pointer and goal inside the transcript limit as the switc
   // Each repack leaves room for several more replies before the next one.
   expect(repacks).toBeGreaterThan(0);
   expect(repacks).toBeLessThanOrEqual(5);
+});
+
+it("packs a growing switched chat once per request, however often its view repacked", () => {
+  const limit = 24_000;
+  const transcript = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
+  ];
+  for (let turn = 0; turn < 40; turn++) {
+    transcript.push(userTurn(`follow-up ${turn}`), reply(B, `reply ${turn} ${"b".repeat(7_000)}`));
+  }
+  let lookups = 0;
+  const messages = [...transcript, userTurn("pending")];
+  const view = selectSwitchView({
+    messages,
+    pendingStart: transcript.length,
+    route: B,
+    maxBytes: 64_000,
+    maxSerializedBytes: limit,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => {
+      lookups++;
+      return `id-${Reflect.get(message, "timestamp")}`;
+    },
+  })!;
+  // One selection reads each earlier message once, not once per earlier repack.
+  expect(lookups).toBeLessThanOrEqual(messages.length);
+  const sent = view.messages.slice(0, -1);
+  expect(
+    boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
+  ).toEqual(sent);
+});
+
+it("reuses a reply's measured usage only while the prefix it measured is still sent", () => {
+  const limit = 24_000;
+  const measured = (text: string) => {
+    const message = reply(B, text);
+    return Object.assign(message, {
+      usage: {
+        ...Reflect.get(message, "usage"),
+        contextUsage: { state: "available", promptTokens: 900_000, totalTokens: 900_010 },
+      },
+    });
+  };
+  const transcript = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index, 1_000)).flat(),
+  ];
+  const route = { provider: "openai", id: "gpt" };
+  let previous: AgentMessage[] | undefined;
+  const seen = { repacked: false, held: false };
+  for (let turn = 0; turn < 12; turn++) {
+    const pending = userTurn(`follow-up ${turn}`);
+    const sent = selectSwitchView({
+      messages: [...transcript, pending],
+      pendingStart: transcript.length,
+      route: B,
+      maxBytes: 64_000,
+      maxSerializedBytes: limit,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+      entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+    })!.messages;
+    const pressure = estimateLlmBoundaryTokenPressure({ messages: sent, prompt: "", route });
+    const stable =
+      previous !== undefined &&
+      JSON.stringify(sent.slice(0, previous.length)) === JSON.stringify(previous);
+    if (previous && !stable) {
+      // A newly packed prefix is priced from what it sends.
+      seen.repacked = true;
+      expect(pressure).toBeLessThan(100_000);
+    } else if (previous && transcript.at(-1)?.role === "assistant") {
+      // The last reply's request sent this same prefix, so its measurement still holds.
+      seen.held = true;
+      expect(pressure).toBeGreaterThanOrEqual(900_000);
+    }
+    previous = sent.slice(0, -1).concat(pending);
+    transcript.push(pending, measured(`reply ${turn} ${"b".repeat(5_000)}`));
+  }
+  expect(seen).toEqual({ repacked: true, held: true });
 });
 
 it("bounds a history that is short to the model but over the transcript limit as stored", () => {
