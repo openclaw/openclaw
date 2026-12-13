@@ -4,8 +4,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
 import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +51,17 @@ describe("Slack platform-authoritative automatic room history", () => {
     await Promise.all([...mediaPaths].map((path) => fs.rm(path, { force: true })));
     mediaPaths.clear();
   });
+
+  const channelEvents = (app: App) => (event: Record<string, unknown>) =>
+    app.processEvent({
+      body: {
+        type: "event_callback",
+        team_id: "T1",
+        api_app_id: "A1",
+        event: { channel: "C1", channel_type: "channel", ...event },
+      },
+      ack: async () => {},
+    });
 
   function fixture(limit = 3, contextVisibility: ContextVisibilityMode = "allowlist") {
     const { storePath } = storeFixture.makeTmpStorePath();
@@ -243,17 +254,37 @@ describe("Slack platform-authoritative automatic room history", () => {
     },
   );
 
-  it("keeps a caption edit received while downloading the history image", async () => {
-    const f = fixture();
-    f.setHistory([{ ts: "19.000", user: "U1", text: "Thursday", files: [imageFile("F1")] }]);
+  it("keeps a visible author's caption edit during download without allowing a notification", async () => {
+    const f = fixture(3, "all");
+    const app = new App({
+      token: "synthetic-token",
+      signingSecret: "synthetic-secret",
+      botId: "B1",
+      botUserId: "B1",
+      tokenVerificationEnabled: false,
+    });
+    const ctx = f.createContext(app);
+    ctx.cfg.messages = { ackReactionScope: "off" };
+    const original = { ts: "19.000", user: "U2", text: "Thursday", files: [imageFile("F1")] };
+    vi.spyOn(app.client.conversations, "history").mockResolvedValue({
+      ok: true,
+      messages: [original],
+    });
+    const handleSlackMessage = vi.fn(async () => false);
+    registerSlackMessageEvents({ ctx, handleSlackMessage });
+    vi.mocked(enqueueRoutedSystemEvent).mockClear();
     mediaFetchMock.mockImplementation(async () => {
-      createChannelHistoryWindow({
-        owner: f.ctx.app,
-        historyKey: JSON.stringify([f.ctx.accountId, f.ctx.teamId, "C1"]),
-      }).edit("19.000", "U1", "Friday");
+      await channelEvents(app)({
+        type: "message",
+        subtype: "message_changed",
+        message: { ...original, text: "Friday" },
+        event_ts: "21.000",
+      });
       return imageResponse();
     });
-    const prepared = await f.prepare();
+    const prepared = await f.prepare({}, {}, ctx);
+    expect(handleSlackMessage).not.toHaveBeenCalled();
+    expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
     expect(prepared?.InboundHistory).toMatchObject([
       { body: "Friday", media: [{ messageId: "19.000" }] },
     ]);
@@ -436,16 +467,7 @@ describe("Slack platform-authoritative automatic room history", () => {
             return false;
           },
         });
-        const deliver = (event: Record<string, unknown>) =>
-          app.processEvent({
-            body: {
-              type: "event_callback",
-              team_id: "T1",
-              api_app_id: "A1",
-              event: { channel: "C1", channel_type: "channel", ...event },
-            },
-            ack: async () => {},
-          });
+        const deliver = channelEvents(app);
         const mention = (ts: string) =>
           deliver({ type: "app_mention", user: "U1", text: "<@B1> check", thread_ts: root.ts, ts });
         await mention("20.001");

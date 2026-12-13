@@ -194,17 +194,6 @@ export function registerSlackMessageEvents(params: {
               ? undefined
               : resolveSlackMessageSubtypeHandler(message);
             if (subtypeHandler) {
-              const ingressContext = await authorizeAndResolveSlackSystemEventContext({
-                ctx,
-                senderId: subtypeHandler.senderId,
-                channelId: message.channel,
-                threadTs: subtypeHandler.threadTs,
-                eventKind: subtypeHandler.eventKind,
-                eventScope,
-              });
-              if (!ingressContext) {
-                return;
-              }
               if (event.type === "message" && event.subtype === "message_changed") {
                 const edited = event.message;
                 if (edited && "text" in edited && typeof edited.text === "string") {
@@ -220,6 +209,17 @@ export function registerSlackMessageEvents(params: {
                     ]),
                   }).edit(edited.ts, subtypeHandler.senderId, render(edited.text));
                 }
+              }
+              const ingressContext = await authorizeAndResolveSlackSystemEventContext({
+                ctx,
+                senderId: subtypeHandler.senderId,
+                channelId: message.channel,
+                threadTs: subtypeHandler.threadTs,
+                eventKind: subtypeHandler.eventKind,
+                eventScope,
+              });
+              if (!ingressContext) {
+                return;
               }
               enqueueRoutedSystemEvent(
                 subtypeHandler.describe(ingressContext.channelLabel),
