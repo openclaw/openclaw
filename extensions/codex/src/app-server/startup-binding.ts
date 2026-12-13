@@ -24,8 +24,6 @@ import {
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
 
-// Codex owns proactive auto-compaction, but OpenClaw must not resume a native
-// thread that is already too close to the server-side window for the next turn.
 const CODEX_APP_SERVER_NATIVE_THREAD_FALLBACK_MAX_TOKENS = 300_000;
 const CODEX_APP_SERVER_NATIVE_THREAD_DEFAULT_RESERVE_TOKENS = 20_000;
 const CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES = 64 * 1024;
@@ -62,20 +60,14 @@ async function listCodexAppServerRolloutFilesForThread(
     path.basename(rolloutPath).includes(threadId)
   ) {
     try {
-      // Pin the verified descriptor: lexical checks or realpath followed by
-      // another open would allow a symlinked parent to escape the native root.
       const safeRoot = await openSafeFilesystemRoot(rolloutRoot, {
         hardlinks: "reject",
-        // Tail reads stay bounded; the default 16 MiB whole-file cap would
-        // send large native rollouts back through recursive discovery.
         maxBytes: Number.MAX_SAFE_INTEGER,
         symlinks: "reject",
       });
       const opened = await safeRoot.open(path.relative(rolloutRoot, rolloutPath));
       return [{ path: opened.realPath, handle: opened.handle }];
-    } catch {
-      // Older Codex servers and moved rollouts still need root-scoped discovery.
-    }
+    } catch {}
   }
   const files: CodexAppServerRolloutFile[] = [];
   for (const root of new Set(roots)) {
@@ -110,7 +102,6 @@ async function listCodexAppServerRolloutFilesForThread(
 type CodexAppServerRolloutTokenSnapshot = {
   totalTokens?: number;
   modelContextWindow?: number;
-  // A turn started after the latest window was reported and never reported its own.
   windowSupersededByNewerTurn?: boolean;
 };
 
@@ -151,7 +142,6 @@ async function readCodexAppServerRolloutTokenSnapshot(
         return false;
       }
       snapshot ??= {};
-      // A newer turn without a window must not borrow an earlier model's observation.
       if (snapshot.modelContextWindow === undefined && lineSnapshot.windowSupersededByNewerTurn) {
         snapshot.windowSupersededByNewerTurn = true;
       }
@@ -160,8 +150,6 @@ async function readCodexAppServerRolloutTokenSnapshot(
       return snapshot.totalTokens !== undefined && snapshot.modelContextWindow !== undefined;
     };
 
-    // Codex appends token snapshots to its rollout. Walk backward so a growing
-    // thread does not reparse its entire conversation before every new turn.
     readTail: while (position > start) {
       const bytesToRead = Math.min(position - start, CODEX_APP_SERVER_ROLLOUT_TAIL_READ_BYTES);
       const nextPosition = position - bytesToRead;
@@ -174,7 +162,6 @@ async function readCodexAppServerRolloutTokenSnapshot(
         terminated = chunk[bytesRead - 1] === 0x0a;
       }
       let lineEnd = bytesRead;
-      // Negative Buffer offsets wrap from the end, so stop when byte zero is consumed.
       while (lineEnd > 0) {
         const index = chunk.lastIndexOf(0x0a, lineEnd - 1);
         if (index < 0) {
@@ -204,7 +191,6 @@ async function readCodexAppServerRolloutTokenSnapshot(
       );
     }
     applySnapshot(previous?.snapshot);
-    // Preserve reads of a valid unterminated line, but revisit it on the next append.
     if (terminated && rolloutTokenSnapshots.get(file) === previous) {
       rolloutTokenSnapshots.delete(file);
       rolloutTokenSnapshots.set(file, { stat, snapshot });
@@ -219,8 +205,6 @@ async function readCodexAppServerRolloutTokenSnapshot(
 function readCodexAppServerRolloutTokenSnapshotLine(
   line: Buffer,
 ): CodexAppServerRolloutTokenSnapshot | undefined {
-  // Escaping any tag character uses U+005F or a lowercase ASCII letter. A
-  // control escape (such as U+001B in command output) alone cannot hide a tag.
   if (
     !line.includes('"token_count"') &&
     !line.includes('"turn_context"') &&
@@ -300,8 +284,6 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
   if (!binding?.threadId) {
     return { binding };
   }
-  // Native Codex owns compaction for supervised threads. Clearing this private
-  // scope marker would silently move the next turn back to the agent runtime.
   if (binding.connectionScope === "supervision") {
     return { binding };
   }
@@ -325,8 +307,6 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
     params.codexHome,
     binding.rolloutPath,
   );
-  // Saved rollouts include history that Codex has already compacted. Their disk size
-  // is not active context pressure; maxActiveTranscriptBytes bounds fresh-thread seeds.
   const nativeTokenSnapshots = await Promise.all(
     rolloutFiles.map(async (file) =>
       readCodexAppServerRolloutTokenSnapshot(file.path, file.handle),

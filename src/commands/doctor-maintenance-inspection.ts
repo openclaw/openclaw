@@ -27,7 +27,6 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
 
-/** An app's package-update authority does not own repair of its already offline state. */
 export async function readOfflineAppOwnedDoctorInspection(
   error: unknown,
   env: NodeJS.ProcessEnv,
@@ -77,7 +76,6 @@ export async function readOfflineAppOwnedDoctorInspection(
   };
 }
 
-/** Observe the selected installation without bootstrapping it or inheriting a discovery view. */
 export async function readDoctorGatewayOwnerLease(
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
@@ -94,7 +92,6 @@ export async function readDoctorGatewayOwnerLease(
   if (!reply) {
     return undefined;
   }
-  // The recorded process may have exited while the reader and its private snapshot settled.
   return reply.lease
     ? {
         ...reply.lease,
@@ -103,7 +100,6 @@ export async function readDoctorGatewayOwnerLease(
     : undefined;
 }
 
-/** Admission has not opened repair writers; deferral cannot authorize any later work. */
 export function classifyDoctorMaintenanceRefusal(error: unknown): DoctorMaintenanceRefusal {
   const causes = collectNestedErrorCandidates(error);
   const refusal = causes.find(
@@ -147,7 +143,6 @@ export function classifyDoctorMaintenanceRefusal(error: unknown): DoctorMaintena
   };
 }
 
-/** Default CLI output omits nested causes; report the target without replacing the failure. */
 export async function reportDoctorReadOnlyFilesystemError(
   error: unknown,
   runtime?: RuntimeEnv,
@@ -177,7 +172,6 @@ export async function reportDoctorReadOnlyFilesystemError(
   );
 }
 
-/** The same persisted-state admission protects completion and exceptional restoration. */
 export async function assertDoctorMaintenanceReady(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -241,8 +235,6 @@ export function assertDoctorMaintenanceInspection(
   env: NodeJS.ProcessEnv,
 ): void {
   const kind = inspection.serviceUpdateVerdict?.kind;
-  // Unavailable inspection grants no service authority. Process ownership and
-  // agent leases still exclude live writers before repair.
   if (
     !inspection.blockMessage &&
     (kind === "unavailable" ||

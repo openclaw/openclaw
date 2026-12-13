@@ -31,7 +31,6 @@ export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
 export const DEFAULT_QUEUE_DROP: QueueDropPolicy = "summarize";
 
-// Retries and compacted sources retain their input and its original dispatch scope.
 export const followupSourceRunners = new WeakMap<
   NonNullable<FollowupRun["controllerInput"]>,
   (run: FollowupRun) => Promise<void>
@@ -69,7 +68,6 @@ export function hasPendingFollowupQueueWork(
       continue;
     }
     seen.add(cleaned);
-    // Keep candidates separate: an alias union can hide multiple queued owners.
     const queue = getExistingFollowupQueue(
       cleaned,
       scope
@@ -121,8 +119,6 @@ export function clearRemovedQueuedAuthProfiles(params: {
     if (!removed?.size) {
       return;
     }
-    // Pending work retains config as well as a selected account. Clear both sources
-    // so a later model switch cannot restore the deleted account from its snapshot.
     run.config = params.rewriteConfig(run.config);
     if (run.authProfileId && removed.has(run.authProfileId)) {
       delete run.authProfileId;
@@ -211,7 +207,6 @@ export function refreshQueuedFollowupSession(params: {
         run.modelOverrideSource = params.nextModelOverrideSource;
         const scheduledAutomation = run.scheduledAutomation;
         if (scheduledAutomation?.modelFallbackPolicy) {
-          // Queued scheduled work now runs the retargeted session selection, not the admitted one.
           run.scheduledAutomation = {
             ...scheduledAutomation,
             modelFallbackPolicy: {
@@ -250,8 +245,6 @@ export function refreshQueuedFollowupSession(params: {
               prepared?.catalogCanonicalModelId !==
                 readStringValue(nextThinkingModel?.params?.canonicalModelId))))
       ) {
-        // The writer updates queued facts, not the provider generation. Rebuild
-        // under the actual candidate owner instead of retaining stale callbacks.
         delete run.preparedModelProfile;
       }
       if (params.nextThinking) {
@@ -268,7 +261,6 @@ export function refreshQueuedFollowupSession(params: {
             provider: run.provider,
             model: run.model,
           }) !== undefined;
-        // The first admitted candidate resolves an implicit default under its provider policy.
         run.thinkLevel = run.thinkingExplicit
           ? resolveThinkingSelection({
               cfg: run.config,

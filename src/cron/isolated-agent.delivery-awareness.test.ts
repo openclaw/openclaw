@@ -136,7 +136,6 @@ it("links each execution of a job to its own recorded run, not its transient ses
 });
 
 it.each([
-  // Hook, plugin and channel-join jobs are never persisted and are never claimed by the scheduler.
   [
     "a synthetic hook job",
     {
@@ -183,7 +182,6 @@ it("does not turn a silent reply into an inspection-link announcement", async ()
 });
 
 it("refuses keyless delivery inherited from another conversation's shared main bucket", async () => {
-  // main.lastTo belongs to whichever conversation last wrote the shared bucket.
   const { result, deps } = await announce([{ text: "implicit cron digest" }], {
     delivery: { mode: "announce", channel: "last" },
     entries: {

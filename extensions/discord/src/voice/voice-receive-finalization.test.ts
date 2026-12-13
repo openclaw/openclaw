@@ -33,7 +33,6 @@ defineDiscordVoiceTests((h) => {
       try {
         stream.write(Buffer.alloc(96_000));
         await vi.advanceTimersByTimeAsync(1_500);
-        // Activity extends the deadline even if speaking-end was lost.
         stream.write(Buffer.alloc(96_000));
         connection.receiver.speaking.emit("start", "u1");
         if (ending === "leave") {
@@ -187,7 +186,6 @@ defineDiscordVoiceTests((h) => {
         await entered.promise;
         expect([first.destroyed, firstDone, entry.capture.has("u1")]).toEqual([true, false, false]);
 
-        // Subscribe before releasing the prior decoder/recording frontier.
         connection.receiver.speaking.emit("start", "u1");
         await vi.waitFor(() => expect(connection.receiver.subscribe).toHaveBeenCalledTimes(2));
         const replacement = entry.capture.get("u1");

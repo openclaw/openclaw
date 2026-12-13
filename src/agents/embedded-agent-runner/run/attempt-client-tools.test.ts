@@ -93,7 +93,6 @@ function pluginTool(
   return tool;
 }
 
-// Register a real catalog: otherwise client append is a no-op in both branches.
 function seedCatalog(mode: "code-mode" | "tool-search", config: OpenClawConfig) {
   const catalogRef = createToolSearchCatalogRef();
   const context = { config, catalogRef, ...RUN_CONTEXT };

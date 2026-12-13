@@ -200,7 +200,6 @@ export function prepareAgentWirePayload(
     const observation = readRecord(event.data.errorObservation);
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
-      // The runtime event still carries the private diagnostic for the failure receipt.
       const facts = projectChatErrorDetail(observation) ?? {};
       if (notice.source !== "provider") {
         delete facts.providerErrorMessagePreview;
@@ -228,7 +227,6 @@ export function prepareAgentWirePayload(
     const result = readRecord(event.data.result);
     const details = readRecord(result?.details);
     if (details) {
-      // The dispatcher keeps raw target results for internal consumers, not display clients.
       const { tool: _tool, result: _result, ...liveDetails } = details;
       payload = {
         ...payload,
@@ -293,8 +291,6 @@ export function prepareAgentWirePayload(
     event.data.hideFromChannelProgress === true &&
     readAutomationDisplayState(event.runId) !== "ordinary"
   ) {
-    // Hiding an activity headline alone still leaves its raw tool card. Keep the
-    // execution event intact, but omit routine checks from chat and its replay.
     payload = { ...payload, data: { ...payload.data, display: false } };
   }
   return payload;

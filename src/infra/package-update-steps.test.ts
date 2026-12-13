@@ -428,7 +428,6 @@ describe("runGlobalPackageUpdateSteps", () => {
     expect(result.steps.at(-1)?.stderrTail).toContain(
       "expected installed version 2.0.0, found 1.5.0",
     );
-    // Staged tree never reached live swap — do not exempt the future-config guard.
     expect(result).toMatchObject({ activePackageRoot: packageRoot, afterVersion: "1.0.0" });
     expect(postVerifyStep).not.toHaveBeenCalled();
     await expectText(packageRoot, "package.json").toContain('"version":"1.0.0"');
@@ -528,7 +527,6 @@ describe("runGlobalPackageUpdateSteps", () => {
         if (!backupRoot) {
           throw new Error("expected a refused package restoration");
         }
-        // Both original restoration and compensation of the parked candidate are refused.
         expect(refusedPackageRestores).toEqual([
           [backupRoot, packageRoot],
           [`${backupRoot}.candidate`, packageRoot],
@@ -561,7 +559,6 @@ describe("runGlobalPackageUpdateSteps", () => {
         expect(retry.failedStep).not.toBeNull();
         expect(await fs.readdir(globalRoot)).toEqual(expect.arrayContaining(backups));
       }
-      // Package rollback alone cannot reverse state changed after activation.
       expect(beforeActivate).toHaveBeenCalledOnce();
       expect(result.recovery?.serviceRestartSafe).toBe(false);
     },

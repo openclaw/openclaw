@@ -45,7 +45,6 @@ function formatTimestamp(date: Date, format: keyof typeof timestampFormats, nowM
   const locale = getLocale();
   if (timestampFormatterMinute !== minute || timestampFormatterLocale !== locale) {
     timestampFormatters.clear();
-    // Locale changes apply immediately; system timezone changes apply in the next minute.
     timestampFormatterMinute = minute;
     timestampFormatterLocale = locale;
   }
@@ -57,8 +56,6 @@ function formatTimestamp(date: Date, format: keyof typeof timestampFormats, nowM
   return formatter.format(date);
 }
 
-// Shared relative-time copy is lowercase for mid-sentence use ("Updated just now");
-// the chat footer shows it alone, so it starts with a capital ("Just now").
 function capitalizeStandaloneLabel(value: string): string {
   return value.charAt(0).toLocaleUpperCase(getLocale()) + value.slice(1);
 }
@@ -80,7 +77,6 @@ function relativeTimestampLabel(timestamp: number, label: string) {
   const valid = Number.isFinite(date.getTime());
   const nowMs = Date.now();
   const ageMs = nowMs - date.getTime();
-  // Slightly-future messages clamp to "Just now"; older or distant-future ones use a date.
   return !valid
     ? label
     : ageMs >= -CHAT_RELATIVE_TIMESTAMP_FUTURE_SKEW_MS && ageMs < CHAT_RELATIVE_TIMESTAMP_MAX_AGE_MS
@@ -93,7 +89,6 @@ function relativeTimestampLabel(timestamp: number, label: string) {
 }
 
 function TimestampTime(props: { view: { dateTime: string; relativeLabel: string } }) {
-  // Usage-only refreshes must leave the native timestamp attributes untouched.
   const dateTime = createMemo(() => props.view.dateTime);
   return (
     <time class="chat-group-timestamp" datetime={dateTime()} aria-live="off">
@@ -107,7 +102,6 @@ export function ChatTimestamp(props: { timestamp: number; metadata?: JSX.Element
   const timestamp = createMemo(() => props.timestamp);
   const calendar = createMemo(() => prepareTimestamp(timestamp()));
   const view = createMemo(() => {
-    // Refresh relative copy without invalidating the surrounding message or Markdown.
     if (presented()) {
       readVisibleTime(60_000);
     }
@@ -188,7 +182,6 @@ export function extractGroupMeta(
     const usageRecord = asNullableRecord(m.usage);
     // SAFETY: Gateway display projection validates numeric usage, including the generation rate.
     const usage = usageRecord as Record<string, number> | null;
-    // The metric belongs to the last call; don't carry a previous step's rate forward.
     generationTokensPerSecond =
       group.isStreaming || m.stopReason === "error" || m.stopReason === "aborted"
         ? undefined
@@ -207,7 +200,6 @@ export function extractGroupMeta(
       output += callOutput;
       cacheRead += callCacheRead;
       cacheWrite += callCacheWrite;
-      // A context marker holds the latest call; the counters may cover a whole multi-call turn.
       const context = asOptionalRecord(usageRecord?.contextUsage);
       if (context?.state === "available" && typeof context.promptTokens === "number") {
         hasContextUsage = true;
@@ -221,9 +213,6 @@ export function extractGroupMeta(
         );
       }
     }
-    // Producers write cost nested under usage.cost (the AssistantMessage
-    // shape); a bare message.cost never exists, so reading only it left the
-    // popover's $ line permanently dead.
     const c =
       // SAFETY: Assistant usage stores a structured cost separately from its numeric token fields.
       (usage as { cost?: { total?: number } } | undefined)?.cost ??
@@ -251,7 +240,6 @@ export function extractGroupMeta(
     return null;
   }
 
-  // Legacy counters are an estimate only when the group has no explicit context snapshots.
   const promptTokens = hasContextUsage ? maxPromptTokens : maxLegacyPromptTokens;
   const contextPercent =
     contextWindow && promptTokens > 0

@@ -34,7 +34,6 @@ type Options = Omit<GatewayRequestHandlerOptions, "params"> & {
   >;
 };
 function assertPreservedPublicationFooter(before: string, after: string) {
-  // Preserve the whole original suffix; added lookalike blocks cannot replace its identity.
   const start = before.search(
     /\n\n(?:Requested by [^\r\n]* via OpenClaw(?:\n|$)|## Worked on by\n\n|<!-- openclaw-publication:)/u,
   );
@@ -43,7 +42,6 @@ function assertPreservedPublicationFooter(before: string, after: string) {
   }
 }
 
-/** Execute an authorized action against an explicitly verified PR or the session's PR. */
 export async function performSessionGitHubAction(options: Options): Promise<void> {
   const { params, context } = options;
   const caller = getGatewayToolCallerIdentity();
@@ -104,7 +102,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   };
   const admitted = await admitGitHubPublicationRequester(session, { request: options });
   resources.defer(admitted.release);
-  // Rights come from the tool caller's turn grant (or this direct request's admission).
   if (
     params.action === "merge" &&
     !captureGitHubPublicationActionAuthority(admitted.requester).operatorWrite
@@ -113,7 +110,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       action: `run the ${params.action} action on this PR`,
     });
   }
-  // Stop and session revision fences only; authority was admitted when the turn started.
   const assertRequester = () => {
     target.assertCurrent();
     admitted.requester.assertCurrent();
@@ -150,7 +146,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       : ownPublicationAction
         ? await service.latestPublishedShared(session, readCurrent)
         : await service.latestShared(session, undefined, readCurrent);
-  // A failed later push leaves the published PR as it was; an in-flight one still refuses.
   if (receipt?.result.status === "failed") {
     receipt = await service.latestPublishedShared(session, readCurrent);
   }
@@ -260,7 +255,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   assertHead(before);
   const prepareImportedEffect = async () => {
     if (explicitPullRequestUrl) {
-      // Metadata and lifecycle actions do not require permission to push source or an unprotected head branch.
       const current = await read();
       assertHead(current);
       if (current.state === "closed" || current.state === "merged") {
@@ -432,7 +426,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       );
     }
   };
-  // The transport never retries writes. Lifecycle state can be reread; a lost comment response stays uncertain.
   let commandResult: string;
   let reviewCommentUrl: string | undefined;
   const reviewCommand = "@clawsweeper re-review";
@@ -514,7 +507,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     assertEffect();
     commandResult = error instanceof Error ? error.message : String(error);
   }
-  // Redact the complete diagnostic before truncating, so a cut cannot expose part of a secret.
   const failureDetail = commandResult
     ? ` Command result: ${redactToolDetail(commandResult).slice(0, 2000)}`
     : "";

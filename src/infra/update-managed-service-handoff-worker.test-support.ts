@@ -1,6 +1,5 @@
 import type { prepareManagedHandoffParentStore } from "./update-managed-service-handoff-worker.js";
 
-/** In-process lifecycle fixtures inject fake PIDs; real-process cases use the actual worker. */
 export const prepareManagedHandoffParentStoreForTest: typeof prepareManagedHandoffParentStore =
   async (options) => {
     const { assertManagedUpdateLeaseDatabaseIdentity, prepareManagedHandoffLeaseDatabaseIdentity } =

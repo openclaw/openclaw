@@ -144,7 +144,6 @@ export function applySessionCatalogPage(
           cursors: seenCursors,
         });
       } else {
-        // Renew the sweep at the next invalidation: membership can change behind a cursor.
         discoveryPages.delete(key);
       }
     } else {

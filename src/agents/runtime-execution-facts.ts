@@ -14,11 +14,9 @@ export type ExecutionHostRuntimeFactsParams = {
   sessionKey?: string;
   sessionId?: string;
   agentId: string;
-  /** Retained carriers need explicit empty snapshots to supersede older facts. */
   includeEmptySnapshots?: boolean;
 };
 
-/** Snapshot headings; the change filter in runtime-facts-prompt.ts identifies snapshots by them. */
 export const APPROVED_EXECUTABLES_HEADING = "## Approved executables";
 export const EXEC_SESSIONS_HEADING = "Active exec sessions at turn start (snapshot):";
 
@@ -38,11 +36,9 @@ async function buildApprovedExecutablesRuntimeContext(
         if (pattern.startsWith("=command:") || !/[\\/~]/.test(pattern)) {
           return [];
         }
-        // Keep absolute approval tokens exact; a basename can resolve to another binary.
         const name = path.win32.isAbsolute(pattern)
           ? pattern
           : path.win32.basename(pattern).replace(/\.exe$/i, "");
-        // Omit hints that cannot be displayed faithfully within the prompt budget.
         if (!name || name.length > 256 || sanitizeForPromptLiteral(name) !== name) {
           return [];
         }
@@ -61,7 +57,6 @@ async function buildApprovedExecutablesRuntimeContext(
       ...hints,
     ].join("\n");
   } catch {
-    // Hints are advisory; approval loading must not block prompt preparation.
     return `${header}\nunavailable`;
   }
 }

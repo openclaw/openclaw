@@ -1,4 +1,3 @@
-// Coverage for deciding which failover reasons affect auth profile health.
 import { describe, expect, it } from "vitest";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 
@@ -29,7 +28,6 @@ describe("resolveAuthProfileFailureReason", () => {
     },
   );
 
-  // Only a provider-started timeout is evidence about credential health.
   it.each([
     [undefined, null],
     [false, null],

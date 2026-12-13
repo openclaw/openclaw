@@ -15,7 +15,6 @@ import type { RootResetBody, ServerBindingBody, SignedStatement } from "./types.
 
 const context = { now: WORLD_NOW, host: WORLD_HOST };
 
-// A claw at binding_seq 1 under R, and builders for the descriptor its owner reset publishes.
 async function setup() {
   const world = await buildWorld();
   const newRoot = await worldKey("root-2");
@@ -60,7 +59,6 @@ async function setup() {
       statement,
     });
   };
-  // What the browser stored after verifying binding 1: the pinned root and that binding's K_gw.
   const pin = {
     claw_id: world.state.claw_id,
     root_fp: await fingerprint(world.rootPub),
@@ -73,13 +71,11 @@ async function setup() {
 type Forgery = {
   reset?: Partial<RootResetBody>;
   resetSigner?: StatementSigner;
-  /** Changes the reset body after signing. */
   tamperReset?: boolean;
   binding?: Partial<ServerBindingBody>;
   bindingSigner?: StatementSigner;
 };
 
-// Each forgery parses; it must fail on a signature or consistency check (code), not at parsing.
 const FORGERIES: [string, string, (mallory: WorldKey) => Forgery][] = [
   ["reset signed by another key", "wrong_signer", (m) => ({ resetSigner: m.signer })],
   ["reset body changed after K_gw signed it", "bad_signature", () => ({ tamperReset: true })],
@@ -113,7 +109,6 @@ describe("owner reset", () => {
       code: "owner_reset",
       detail: "the owner reset access to this claw",
     });
-    // A browser set up again with the new kit pins the new root and dials as usual.
     const renewed = { claw_id: null, root_fp: await fingerprint(newRoot.pub), binding_seq: 0 };
     await expect(
       verifyBindingForPin(descriptorEvidence(next), renewed, context),
@@ -131,7 +126,6 @@ describe("owner reset", () => {
         code,
       });
       await expect(checkDescriptorConsistency(next, context)).resolves.toMatchObject({ ok: false });
-      // Without a valid reset, a new root is still a substitution for the browser.
       await expect(
         verifyBindingForPin(descriptorEvidence(next), pin, context),
       ).resolves.toMatchObject({ ok: false, code: "root_mismatch" });
@@ -140,7 +134,6 @@ describe("owner reset", () => {
 
   it("a leaked old kit cannot fake a reset: its predecessor binding must name the pinned K_gw", async () => {
     const { world, newRoot, stored, pin } = await setup();
-    // R (the leaked kit) signs a predecessor naming Mallory's K_gw; Mallory signs the reset.
     const previous = await signStatement(
       "ServerBinding",
       { ...world.binding.body, k_gw: world.mallory.pub },

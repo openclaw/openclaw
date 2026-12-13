@@ -70,8 +70,6 @@ it.each([
         excludeFromContext: true,
         details: { runId: "failed-run", error: diagnostic },
       });
-      // A missing answer shows its own sentence as the card title; real failures keep the
-      // generic "Couldn't finish this reply" title.
       expect(report.selectReport(undefined)).toMatchObject({
         details: content.startsWith("No answer was returned.")
           ? { summaryAsTitle: true }
@@ -202,7 +200,6 @@ it("keeps the update-required code and its instructions in the failure notice", 
     }
     const appended = report.selectReport(undefined);
     expect(appended?.content).toContain("npm i -g @openai/codex");
-    // Control UI offers "Start a new session" only for this recorded code.
     expect(appended?.details).toMatchObject({
       cause: { provider: "openai", code: "harness_update_required" },
     });

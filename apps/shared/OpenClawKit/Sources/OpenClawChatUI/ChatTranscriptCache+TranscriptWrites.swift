@@ -15,14 +15,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         // Every local user echo uses the `<runId>:user` convention. Requiring
         // explicit gateway proof also rejects a canceled echo captured by an
         // overlapping history reconciliation before its state row was deleted.
-        let canonicalOnly = messages.filter { message in
-            guard message.role.lowercased() == "user",
-                  let key = message.idempotencyKey,
-                  key.hasSuffix(":user")
+        guard !self.isRetired else { return }
+        let canonicalOnly = Array(messages.reversed().lazy.filter { message in
+            guard let key = message.idempotencyKey,
+                  key.hasSuffix(":user"),
+                  message.role.lowercased() == "user"
             else { return true }
             return canonicalMessageIdempotencyKeys.contains(key)
-        }
-        guard !self.isRetired else { return }
+        }.prefix(Self.maxCachedMessagesPerSession).reversed())
         let normalizedAgentID = Self.normalizedAgentID(agentID)
         let gatewayID = self.gatewayID
         do {
