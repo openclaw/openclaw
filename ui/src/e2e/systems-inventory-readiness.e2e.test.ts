@@ -8,7 +8,7 @@ suite.define(() => {
     (width) =>
       suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
         const gateway = await installMockGateway(page, {
-          featureMethods: ["environments.list", "node.list", "system.info", "backup.status"],
+          featureMethods: ["environments.list", "node.list", "system.info"],
           deferredMethods: ["environments.list"],
           methodResponses: {
             "environments.list": { environments: [] },
@@ -23,7 +23,6 @@ suite.define(() => {
               pid: 1,
               uptimeMs: 1000,
             },
-            "backup.status": { targets: [], schedules: [], locations: [] },
           },
         });
         await page.goto(suite.server.baseUrl + "systems");
@@ -108,7 +107,11 @@ suite.define(() => {
         const refresh = await gateway.deferNext("environments.list");
         await sidebar.getByRole("button", { name: "Refresh devices", exact: true }).click();
         await gateway.waitForRequest("environments.list", { after: refresh });
+        await sidebar.locator('.systems-sidebar__list[aria-busy="true"]').waitFor();
         expect(await empty.isVisible()).toBe(true);
+        if (width === 1280) {
+          expect(await page.locator(".systems-overview__telemetry .skeleton").count()).toBe(0);
+        }
         await gateway.resolveDeferred("environments.list", {
           environments: [
             { id: "node:new", type: "node", label: "New device", status: "available" },

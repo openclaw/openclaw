@@ -53,6 +53,7 @@ export type SubagentAdminKillResult =
       cascadeKilled: number;
       cascadeLabels?: string[];
       targetState?: SubagentKillTargetState;
+      reason?: SubagentRunKillResult["reason"];
       error?: string;
     };
 export type SubagentAdminKillParams = {

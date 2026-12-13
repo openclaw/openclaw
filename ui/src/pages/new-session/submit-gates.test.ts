@@ -566,7 +566,7 @@ describe("DraftSubmissionFlow submit gates", () => {
         "worktree-unavailable",
         result === "forbidden"
           ? "You need admin access to check Git for this folder. Ask an admin for access."
-          : "This folder cannot provide a Git checkout. Select New workspace to start empty, or choose a repository.",
+          : "OpenClaw can’t use this folder to start the session on a device. Choose New workspace to start without existing files, or pick a repository.",
       );
       await fixture.flow.submit();
       expect(fixture.context.sessions.createResult).not.toHaveBeenCalled();
@@ -595,7 +595,63 @@ describe("DraftSubmissionFlow submit gates", () => {
     await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
     fixture.place.selectDevice("build-mac");
 
-    expectGate(fixture.flow, "device-runtime", "This runtime doesn’t support paired devices");
+    expectGate(fixture.flow, "device-runtime", "This harness doesn’t support paired devices.");
     expect(fixture.request).not.toHaveBeenCalledWith("node.list", expect.anything());
+  });
+
+  it.each([
+    {
+      checkFailed: false,
+      pickerReason: "This session can’t use this project.",
+      submitReason: "This session can’t use this project. Choose another project or workspace.",
+    },
+    {
+      checkFailed: true,
+      pickerReason: "Couldn’t check the checkout. Select the project again to retry.",
+      submitReason: "Couldn’t check the checkout. Select the project again to retry.",
+    },
+  ])(
+    "guides composer recovery for an unavailable project (checkFailed=$checkFailed)",
+    async ({ checkFailed, pickerReason, submitReason }) => {
+      const { place, flow } = withMessage({
+        methods: projectMethods,
+        request: replies({
+          "projects.list": async () => ({
+            projects: [{ id: "garden", displayName: "Garden plans", source: "registered" }],
+          }),
+          "projects.checkoutOptions": async () => {
+            if (checkFailed) {
+              throw new Error("Checkout options unavailable");
+            }
+            return { current: false, worktree: false };
+          },
+        }),
+      });
+      await place.browser.refreshProjects();
+      place.selectProjectId("garden");
+      await place.repositoryState.checkoutRead?.completed.catch(() => undefined);
+
+      expect(place.currentCheckoutUnavailableReason).toBe(pickerReason);
+      expectGate(flow, "folder", submitReason);
+    },
+  );
+
+  it("keeps read-only submit copy and neutral picker copy for an unavailable project", async () => {
+    const { place, flow } = withMessage({
+      scopes: ["operator.read"],
+      methods: projectMethods,
+      request: replies({
+        "projects.list": async () => ({
+          projects: [{ id: "garden", displayName: "Garden plans", source: "registered" }],
+        }),
+        "projects.checkoutOptions": async () => ({ current: false, worktree: false }),
+      }),
+    });
+    await place.browser.refreshProjects();
+    place.selectProjectId("garden");
+    await place.repositoryState.checkoutRead?.completed.catch(() => undefined);
+
+    expect(place.currentCheckoutUnavailableReason).toBe("This session can’t use this project.");
+    expectGate(flow, "access", "You don’t have permission to create a session.");
   });
 });

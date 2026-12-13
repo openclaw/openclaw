@@ -44,16 +44,24 @@ export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
       invitedAlsoAllow: z.array(z.string().trim().min(1)).transform(uniqueValues).optional(),
     })
     .refine(
-      (sessions) => sessions.invitedPermission === undefined || sessions.others === "invited",
+      (sessions) =>
+        sessions.invitedPermission === undefined ||
+        sessions.others === "invited" ||
+        sessions.maxInvitedAccess !== undefined,
       {
-        message: 'invitedPermission requires sessions.others to be "invited"',
+        message:
+          'invitedPermission requires sessions.others "invited" or sessions.maxInvitedAccess',
         path: ["invitedPermission"],
       },
     )
     .refine(
-      (sessions) => sessions.maxInvitedAccess === undefined || sessions.others === "invited",
+      (sessions) =>
+        sessions.maxInvitedAccess === undefined ||
+        sessions.others === "invited" ||
+        sessions.others === "view" ||
+        sessions.others === "suggest",
       {
-        message: 'maxInvitedAccess requires sessions.others to be "invited"',
+        message: 'maxInvitedAccess requires sessions.others to be "invited", "view", or "suggest"',
         path: ["maxInvitedAccess"],
       },
     )

@@ -1,12 +1,18 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { loadTelegramDispatchHttpFixture } from "../extensions/telegram/test-api.js";
 import { createAgentRunRestartAbortError } from "../src/agents/run-termination.js";
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionTranscriptStartAsync } from "../src/config/sessions/session-transcript-watermark.js";
+import { decideChannelOwnerPrincipal } from "../src/gateway/operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "../src/gateway/operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../src/gateway/operator-run-recovery-source.js";
 import { prepareGatewayRunShutdown } from "../src/gateway/server-run-shutdown.js";
 import { persistRunningSessionsForRestart } from "../src/gateway/session-restart-resume.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../src/infra/agent-run-registry.js";
 import { readLatestAssistantTextByIdentity } from "../src/plugin-sdk/session-transcript-runtime.js";
+import { withSessionTurn } from "../src/sessions/session-controller.admission.js";
 
 const { createTelegramDispatchHttpFixture } = await loadTelegramDispatchHttpFixture();
 const http = createTelegramDispatchHttpFixture();
@@ -20,6 +26,7 @@ it.each([
   { saved: "silent before final", restart: true, mode: "off", notice: undefined },
   { saved: "nothing", restart: true, mode: "off", notice: failureNotice },
   { saved: "nothing", restart: false, mode: "off", notice: failureNotice },
+  { saved: "missing source", restart: true, mode: "off", notice: failureNotice },
   { saved: "another run", restart: true, mode: "off", notice: failureNotice },
   { saved: "this run", restart: false, mode: "off", notice: failureNotice },
 ] as const)(
@@ -47,6 +54,10 @@ it.each([
         : undefined;
     await http.dispatchProgressTurn(async () => {}, {
       context,
+      cfg:
+        saved === "missing source" || saved === "nothing"
+          ? undefined
+          : { commands: { ownerAllowFrom: ["telegram:123"] } },
       mode,
       toolProgress: true,
       allowErrors: true,
@@ -64,38 +75,78 @@ it.each([
           await http.waitForBotApiCall((call) => call.method === "sendMessage");
         }
         if (saved !== "nothing") {
-          const claim = claimAgentRunContext(
-            savedRun,
-            {
-              ...target,
-              onRestartResumeSaved: beforeFinal ? replyOptions?.onRestartResumeSaved : undefined,
-            },
-            {
-              trackOwner: true,
-              ownsContext: true,
-            },
-          );
-          try {
-            if (beforeFinal) {
-              const shutdown = await prepareGatewayRunShutdown({
-                resolveGatewayContext: () => undefined,
-                warnings: [],
-                persistRunningSessionsForRestart: (signal, collectNotice) =>
-                  persistRunningSessionsForRestart({ cfg, signal, collectNotice }),
-                // Once the old channel is retired even a perfectly worded late send cannot land.
-                cancelReceivedWork: () => {
-                  http.respondToCall = () => ({
-                    error_code: 400,
-                    description: "test transport closed",
-                  });
-                },
-              });
-              await shutdown.released;
-            } else {
-              await persistRunningSessionsForRestart({ cfg });
+          const save = async () => {
+            const claim = claimAgentRunContext(
+              savedRun,
+              {
+                ...target,
+                onRestartResumeSaved: beforeFinal ? replyOptions?.onRestartResumeSaved : undefined,
+              },
+              { trackOwner: true, ownsContext: true },
+            );
+            try {
+              if (beforeFinal) {
+                const shutdown = await prepareGatewayRunShutdown({
+                  resolveGatewayContext: () => undefined,
+                  warnings: [],
+                  persistRunningSessionsForRestart: (signal, collectNotice) =>
+                    persistRunningSessionsForRestart({ cfg, signal, collectNotice }),
+                  // Once the old channel is retired even a perfectly worded late send cannot land.
+                  cancelReceivedWork: () => {
+                    http.respondToCall = () => ({
+                      error_code: 400,
+                      description: "test transport closed",
+                    });
+                  },
+                });
+                await shutdown.released;
+              } else {
+                await persistRunningSessionsForRestart({ cfg });
+              }
+            } finally {
+              releaseAgentRunContext(savedRun, claim);
             }
-          } finally {
-            releaseAgentRunContext(savedRun, claim);
+          };
+          if (saved === "missing source") {
+            await save();
+          } else {
+            const principal = expectDefined(
+              decideChannelOwnerPrincipal(cfg, {
+                channelId: "telegram",
+                accountId: "default",
+                senderId: "123",
+              }),
+              "configured Telegram owner",
+            );
+            const authority = captureChannelOperatorRunAuthority({
+              ...principal,
+              getRuntimeConfig: () => cfg,
+            });
+            const source = captureQueuedOperatorRecoverySource(authority);
+            expect(source).toEqual({
+              kind: "channel-owner",
+              sender: { channelId: "telegram", accountId: "default", senderId: "123" },
+            });
+            await withSessionTurn(target, async (operation) => {
+              const active = expectDefined(operation, "interrupted Telegram operation");
+              await active.bindToolAuthoritySnapshotAsync({
+                personalToolOwner: { operatorAuthority: authority },
+                fingerprint: () => "telegram-restart-policy",
+                fingerprintAsync: async () => "telegram-restart-policy",
+                project: () => "telegram-restart-policy",
+                projectAsync: async () => "telegram-restart-policy",
+              });
+              const backend = { kind: "embedded" as const, runId: savedRun, cancel() {} };
+              active.attachBackend(backend);
+              try {
+                await save();
+                expect(
+                  (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
+                ).toMatchObject({ sourceRunId: savedRun, operatorSource: source });
+              } finally {
+                active.detachBackend(backend);
+              }
+            });
           }
         }
         if (beforeFinal) {

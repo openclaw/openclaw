@@ -14,6 +14,7 @@ import {
   readInstalledTerminalHeartbeat,
 } from "../../scripts/e2e/lib/upgrade-survivor/installed-terminal-observer.mjs";
 import { readWorkerCellPackageIdentity } from "../../scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { readJsonLines, runProcess, writeJson } from "./upgrade-survivor-shard.test-support.js";
@@ -49,7 +50,19 @@ function fixture() {
     "..",
   );
   fs.mkdirSync(path.join(root, "node_modules/@openclaw"), { recursive: true });
-  fs.cpSync(dependency, path.join(root, "node_modules/@openclaw/fs-safe"), { recursive: true });
+  const dependencyRoot = path.join(root, "node_modules/@openclaw/fs-safe");
+  fs.cpSync(dependency, dependencyRoot, { recursive: true });
+  // Shared pnpm installs add group-write access; keep the captured npm fixture's modes.
+  for (const relative of [
+    "",
+    ...listDirectoryTreeStrictSync(dependencyRoot).map((entry) => entry.relativePath),
+  ]) {
+    const file = path.join(dependencyRoot, relative);
+    const stat = fs.lstatSync(file);
+    if (!stat.isSymbolicLink() && (stat.mode & 0o020) !== 0) {
+      fs.chmodSync(file, stat.mode & 0o7777 & ~0o020);
+    }
+  }
   writeJson(path.join(root, "package.json"), {
     name: "openclaw",
     type: "module",

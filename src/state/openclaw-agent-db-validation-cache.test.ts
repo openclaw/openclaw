@@ -54,6 +54,7 @@ import {
   describeAgentDatabaseValidationMismatch,
   revokeAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-facts.js";
+import { publishAgentValidationSchema } from "./openclaw-agent-db-validation-schema.js";
 import {
   closeOpenClawAgentDatabaseByPath as closePath,
   closeOpenClawAgentDatabasesAsync as closeDatabases,
@@ -526,6 +527,25 @@ describe("canonical proof on physical database validation", () => {
         expect(getTransfer(database)?.schema).toBeDefined();
       },
     );
+
+    it("publishes a worker's changed schema without revoking its replacement", ({
+      empty: { database },
+    }) => {
+      const host = getValidation(database)!;
+      assert(host.schema?.facts);
+      // The host still holds the pre-restart catalog when the worker reopens the database.
+      host.schema = {
+        ...host.schema,
+        facts: { ...host.schema.facts, schemaVersion: host.schema.facts.schemaVersion - 1 },
+      };
+      const previous = host.schema;
+      const worker = structuredClone(host);
+      const publish = capturePublication(database);
+      publishAgentValidationSchema(database, worker);
+      publish(worker.identity, structuredClone(worker));
+      expectFlag(previous.valid, 0);
+      expectFlag(getTransfer(database)!.schema!.valid, 1);
+    });
 
     it("distinguishes raced publication from malformed receipts even after revocation", ({
       empty: { database },

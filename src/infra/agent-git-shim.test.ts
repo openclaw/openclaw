@@ -21,6 +21,28 @@ import {
 
 afterEach(clearGatewayAgentCliShim);
 
+it.skipIf(process.platform === "win32")("binds native Git without a system realpath", () =>
+  withTempDir("agent-git-install-", async (root) => {
+    await fs.symlink("/usr/bin/git", path.join(root, "git"));
+    const install = buildAgentGitShimInstallCommand(path.join(root, "agent"));
+    // Hide realpath from the shell's default utility path as well as PATH.
+    const script = `command() (
+  [ "$2" != realpath ] || exit 127
+  unset -f command
+  command "$@"
+)
+${install}
+PATH=./agent exec git --version`;
+    const result = spawnSync("/bin/sh", ["-c", script], {
+      cwd: root,
+      env: { PATH: root },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/^git version /);
+  }),
+);
+
 async function createGitExecTool(root: string, cwd: string) {
   const fixture = await createSourceCliFixture(root);
   await withEnvAsync({ OPENCLAW_STATE_DIR: path.join(root, "state") }, () =>
@@ -138,14 +160,16 @@ it.skipIf(process.platform === "win32")(
         const packet = path.join(root, `packet-${index}`);
         let result;
         if (pythonCommands.includes(args)) {
-          const execution = await tool.execute("python-git", {
-            command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
+          const execution = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
+            tool.execute("python-git", {
+              command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
 import subprocess
-subprocess.run(${JSON.stringify(["git", "-c", "protocol.file.allow=always", ...args])}, check=True)
+subprocess.run(${JSON.stringify(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", ...args])}, check=True)
 PY`,
-            workdir: clone,
-            yieldMs: 120_000,
-          });
+              workdir: clone,
+              yieldMs: 120_000,
+            }),
+          );
           const details = execution.details;
           if (details.status !== "completed" && details.status !== "failed") {
             throw new Error(`Expected a settled Python command, got ${details.status}`);
@@ -275,11 +299,13 @@ it.skipIf(process.platform === "win32")(
       const tool = await createGitExecTool(root, clone);
       const trace = path.join(root, "probe.trace");
       const command = async (args: string[], workdir = clone) => {
-        const result = await tool.execute("git-probe", {
-          command: `GIT_TRACE=${quoteCliArg(trace)} git -c protocol.file.allow=always ${args.map(quoteCliArg).join(" ")}`,
-          workdir,
-          yieldMs: 120_000,
-        });
+        const result = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
+          tool.execute("git-probe", {
+            command: `GIT_TRACE=${quoteCliArg(trace)} git -c protocol.allow=never -c protocol.file.allow=always ${args.map(quoteCliArg).join(" ")}`,
+            workdir,
+            yieldMs: 120_000,
+          }),
+        );
         const details = result.details;
         if (details.status !== "completed" && details.status !== "failed") {
           throw new Error(`Expected a settled Git command, got ${details.status}`);
@@ -348,12 +374,13 @@ it.skipIf(process.platform === "win32")(
         signal: new AbortController().signal,
         assertCurrent: () => {},
       });
-      git(
-        projection,
-        "config",
-        `url.${pathToFileURL(origin).href}.insteadOf`,
+      // The projection registers both spellings as promisor remotes.
+      for (const url of [
+        "https://github.com/fixture/base",
         "https://github.com/fixture/base.git",
-      );
+      ]) {
+        git(projection, "config", "--add", `url.${pathToFileURL(origin).href}.insteadOf`, url);
+      }
       for (const content of ["obsolete fork content", "current fork content"]) {
         await fs.writeFile(path.join(fork, "fork.txt"), content);
         git(fork, "add", ".");

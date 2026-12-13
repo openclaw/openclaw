@@ -53,14 +53,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.response.request_id === "prompt-2") {
     send({ type: "system", subtype: "current_ready" });
   } else {
-    result("current");
+    result("current", { usage: { output_tokens: 3 } });
     send({ type: "system", subtype: "task_started", task_id: "prior-agent",
       run_id: "prior-run-2", task_type: "local_agent", is_backgrounded: true });
     send({ type: "system", subtype: "background_tasks_changed",
       tasks: [{ task_id: "prior-agent", task_type: "local_agent", run_id: "prior-run-2" }] });
     send({ type: "system", subtype: "task_notification", task_id: "prior-agent",
       run_id: "prior-run-2", status: "completed" });
-    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" } });
+    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" }, usage: { output_tokens: 20 } });
     lifecycle("completed", injectedUuid);
     lifecycle("completed", rootUuid);
   }
@@ -94,6 +94,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(results).toHaveLength(2);
   expect(results[0]).toMatchObject({ openclaw_interim_result: true });
   expect(results[1]).not.toHaveProperty("openclaw_interim_result");
+  expect(results.map((record) => record.usage)).toEqual([undefined, { output_tokens: 3 }]);
   expect(resultDetail(records)).toMatchObject({ answer: "current" });
   expect(liveSession.current()?.isIdle()).toBe(true);
 });

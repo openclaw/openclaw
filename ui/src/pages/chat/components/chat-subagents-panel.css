@@ -16,6 +16,14 @@
   white-space: nowrap;
 }
 
+.chat-subagents__model > .provider-brand-icon {
+  width: 1.08em;
+  height: 1.08em;
+  margin-inline-end: 4px;
+  vertical-align: -0.15em;
+  color: inherit;
+}
+
 .chat-subagents__list {
   display: flex;
   flex: 1;

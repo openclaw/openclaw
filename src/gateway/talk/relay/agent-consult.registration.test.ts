@@ -378,7 +378,7 @@ it.for(["creation", "registration", "failure", "aborted", "cleanup"] as const)(
       if (phase === "aborted" || phase === "cleanup") {
         const entry = chat.source;
         if (phase === "aborted") {
-          requestRpcSourceCancellation(chat.source);
+          requestRpcSourceCancellation(chat.source, undefined);
         } else {
           entry.adapter.projectSessionTerminalPending = true;
           trackSessionControllerSourceWork(entry.input, terminalWrite.promise);
@@ -759,7 +759,7 @@ it("keeps the real relay registration current only for its retained committed su
     expect(registration.isCurrent("completion")).toBe(true);
     expect(() => registration.onSessionIdChanged?.("uncommitted-session")).toThrow();
     expect(registration.isCurrent("completion")).toBe(true);
-    requestRpcSourceCancellation(chat.source);
+    requestRpcSourceCancellation(chat.source, undefined);
     expect(registration.isCurrent("completion")).toBe(false);
   } finally {
     registration.release();

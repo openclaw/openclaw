@@ -68,8 +68,8 @@ if [[ -z "$BINDING_STORE_CONTRACT" ]]; then
   fi
 fi
 # Frozen candidates continue after omitted finality; current candidates require false.
-# The contract moved to dynamic-tool-source-reply.ts with tool-authored source replies
-# (#164558); older candidates define it in dynamic-tools.ts.
+# The contract moved to dynamic-tool-source-reply.ts with tool-authored source replies;
+# older candidates define it in dynamic-tools.ts.
 FOLLOWTHROUGH_PROGRESS_FINAL_MODE="legacy"
 for progress_contract_file in dynamic-tool-source-reply.ts dynamic-tools.ts; do
   if grep -q 'continuesSourceReplyProgress' \

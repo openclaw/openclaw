@@ -7,10 +7,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import {
-  installRuntimeContextMessageForPrompt,
-  normalizeMessagesForLlmBoundary,
-} from "../../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import { normalizeMessagesForLlmBoundary } from "../../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
@@ -23,6 +20,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
+import { agentSessionQueuePromptContext } from "../../agents/sessions/agent-session-prompting.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveCommandAuthorization } from "../../auto-reply/command-auth.js";
@@ -472,11 +470,13 @@ describe("steering input custody", () => {
             );
           });
         releaseProvider = provider.release;
-        cleanupOwnerContext = installRuntimeContextMessageForPrompt({
-          session,
-          message: buildRuntimeContextCustomMessage(ownerContext?.text, ownerContext?.fragments),
-          persistedUserIdempotencyKey: startOwnerTurn ? "owner-input:user" : undefined,
-        });
+        const ownerCarrier = buildRuntimeContextCustomMessage(
+          ownerContext?.text,
+          ownerContext?.fragments,
+        );
+        if (ownerCarrier) {
+          cleanupOwnerContext = session[agentSessionQueuePromptContext](ownerCarrier);
+        }
         backingRun = session.prompt("Continue the original work", {
           persistedUserIdempotencyKey: startOwnerTurn ? "owner-input:user" : undefined,
         });

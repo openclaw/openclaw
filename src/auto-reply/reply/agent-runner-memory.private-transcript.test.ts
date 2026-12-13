@@ -418,7 +418,7 @@ it.each(["completed", "interrupted"] as const)(
         const humanMessages = humanRequests[0]!.messages;
         const userIndex = humanMessages.findLastIndex(isHumanMessage);
         const nextUser = text(humanMessages[userIndex]?.content);
-        // #198100 retains earlier runtime carriers; inspect only the current human turn.
+        // The model request retains earlier runtime carriers; inspect only the current human turn.
         const currentRuntimeMessages = humanMessages
           .slice(userIndex + 1)
           .filter(isModelRuntimeContextCarrier);

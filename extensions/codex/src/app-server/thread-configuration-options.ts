@@ -1,4 +1,6 @@
+import type { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
+import type { CodexNativeExecutionPolicy } from "./native-execution-policy.js";
 import type {
   CodexConfigReadResponse,
   CodexDynamicToolSpec,
@@ -6,6 +8,11 @@ import type {
   JsonObject,
 } from "./protocol.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
+
+export type PreparedCodexThreadPrompt = Readonly<
+  Pick<ReturnType<typeof buildAgentRuntimePlan>, "modelProfile"> &
+    Partial<Pick<ReturnType<typeof buildAgentRuntimePlan>, "prompt">>
+>;
 
 export type CodexThreadConfigurationOptions = {
   cwd?: string;
@@ -26,6 +33,8 @@ export type CodexThreadConfigurationOptions = {
   refreshableInstructions?: string;
   config?: JsonObject;
   nativeCodeModeEnabled?: boolean;
+  /** Durable hidden-child depth policy; does not make the turn transient. */
+  nativeExecutionPolicy?: CodexNativeExecutionPolicy;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   nativeCodeModeOnlyEnabled?: boolean;
   webSearchAllowed?: boolean;
@@ -34,6 +43,8 @@ export type CodexThreadConfigurationOptions = {
   modelProvider?: string | null;
   /** Supervised threads have no outer runtime plan; this provider owns their prompt guidance. */
   nativeModelProvider?: string;
+  /** Selected native profile and, when owned, prepared provider prompt. */
+  preparedRuntimePrompt?: PreparedCodexThreadPrompt;
   hostSystemAgentActive?: boolean;
   restrictedToolSurfaceInheritedMcpServerNames?: readonly string[];
   shellEnvironment?: Readonly<Record<string, string>>;

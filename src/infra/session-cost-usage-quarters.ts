@@ -373,9 +373,17 @@ export type UsageQuarterRange = {
   endMs: number;
   dates: string[];
   slot: (quarterStartMs: number, block: UsageCostQuarterBlock, row: number) => number;
+  /**
+   * The slot of a quarter from its stored activity offsets. Without offsets, `undefined`
+   * marks a clock-change quarter whose slot depends on them.
+   */
+  slotAt: (
+    quarterStartMs: number,
+    offsets?: readonly [first: number, last: number],
+  ) => number | undefined;
 };
 
-const SPLIT_QUARTER = -1;
+export const SPLIT_QUARTER = -1;
 const UNKNOWN = -2;
 const OUTSIDE_QUARTER = -3;
 const TRANSITION_QUARTER = -4;
@@ -451,27 +459,36 @@ export function createUsageQuarterRange(params: {
     }
     return found;
   }
+  function slotAt(start: number, offsets?: readonly [number, number]): number | undefined {
+    const slot = cachedSlot(start);
+    if (slot !== TRANSITION_QUARTER) {
+      return slot;
+    }
+    if (!offsets) {
+      return undefined;
+    }
+    // Only replay when the clock change splits activity inside the stored quarter.
+    const first = params.calendar.at(start + offsets[0]);
+    const last = params.calendar.at(start + offsets[1]);
+    return first.offset === last.offset && first.date === last.date && first.hour === last.hour
+      ? calendarSlot(first)
+      : SPLIT_QUARTER;
+  }
   return {
     startMs,
     endMs,
     dates,
+    slotAt,
     slot(start, block, row) {
       const slot = cachedSlot(start);
       if (slot !== TRANSITION_QUARTER) {
         return slot;
       }
-      // Only replay when the clock change splits activity inside the stored quarter.
-      const at = (field: number) => {
+      const offset = (field: number) => {
         const column = TABLE_OFFSETS[QUARTERS]! + field;
-        return params.calendar.at(
-          start + (sectionOf(block, column)?.[block.offsets[column]! + row] ?? 0),
-        );
+        return sectionOf(block, column)?.[block.offsets[column]! + row] ?? 0;
       };
-      const first = at(Q_FIRST);
-      const last = at(Q_LAST);
-      return first.offset === last.offset && first.date === last.date && first.hour === last.hour
-        ? calendarSlot(first)
-        : SPLIT_QUARTER;
+      return slotAt(start, [offset(Q_FIRST), offset(Q_LAST)])!;
     },
   };
 }

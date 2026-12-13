@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { loadFreshIMessageReplyCacheForTest } from "../test-support/runtime.js";
@@ -46,6 +47,7 @@ async function buildContext(
     throw new Error("expected dispatch decision");
   }
   return buildIMessageInboundContext({
+    buildContext: buildChannelInboundEventContext,
     cfg: {},
     accountService: undefined,
     decision: { ...decision, agentBodyText: agentBodyText ?? decision.agentBodyText },

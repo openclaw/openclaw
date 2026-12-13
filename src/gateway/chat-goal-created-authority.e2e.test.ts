@@ -5,7 +5,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -161,6 +164,11 @@ it(
           reply(scenario.childResult);
           return;
         }
+        // A completion check after a final reply is not a script step; nothing advances.
+        if (isCompletionCheckRequest(text)) {
+          reply("NO_REPLY");
+          return;
+        }
         scenario.parentCalls++;
         const body = JSON.parse(text) as { input?: Array<{ type?: string; output?: unknown }> };
         const output = body.input?.findLast((item) => item.type === "function_call_output")?.output;
@@ -182,7 +190,6 @@ it(
           writeToolCall(response, "sessions_yield", {});
         } else if (scenario.parentCalls === 4) {
           expect(text).toContain(scenario.childResult);
-          expect(text).toContain("Active goal:");
           // Hold actual provider I/O after the committed child return. Role loss
           // must let this turn finish; explicit Stop must close the provider.
           response.once("close", () => {
@@ -407,15 +414,12 @@ it(
         });
         expect(sibling.sessions).toEqual([]);
         expect(scenario.childCalls).toBe(1);
-        // Refusal starts no successor; only an interrupted turn pauses the Goal.
         expect(
           loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal,
         ).toMatchObject(
-          scenario.stop
-            ? { status: "paused", continuationTurns: 0 }
-            : scenario.revoke
-              ? { status: "active", continuationTurns: 0 }
-              : { status: "complete", continuationTurns: 1 },
+          scenario.stop || scenario.revoke
+            ? { status: "active", continuationTurns: 0 }
+            : { status: "complete", continuationTurns: 1 },
         );
         if (!scenario.revoke && !scenario.stop) {
           await wait(scenario.finalReceived.promise);
@@ -532,10 +536,7 @@ it(
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey }),
           ).toMatchObject({
             abortedLastRun: true,
-            goal: {
-              status: "paused",
-              lastStatusNote: "Paused after an interruption. Resume to continue.",
-            },
+            goal: { status: "active" },
           });
         } else {
           expect(scenario.parentCalls).toBe(7);

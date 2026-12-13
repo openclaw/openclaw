@@ -16,8 +16,17 @@ extension OpenClawChatViewModel {
     }
 
     /// A lost connection keeps its own wording, which the first-connection notice recognizes.
-    func reportChatLoadFailure(_ errorDescription: String) {
+    func reportChatLoadFailure(_ error: any Error) {
+        let errorDescription = error.localizedDescription
         chatUILogger.error("chat load failed: \(errorDescription, privacy: .public)")
+        // The Gateway preserves the native domain and code when a pending read loses its socket.
+        let native = error as NSError
+        if (native.domain == NSPOSIXErrorDomain && native.code == Int(POSIXErrorCode.ECONNRESET.rawValue)) ||
+            (native.domain == NSURLErrorDomain && native.code == URLError.networkConnectionLost.rawValue)
+        {
+            self.errorText = "not connected"
+            return
+        }
         self.errorText = chatErrorIsDisconnected(errorDescription)
             ? errorDescription : String(localized: "Couldn’t load this chat.")
     }
@@ -523,8 +532,8 @@ extension OpenClawChatViewModel {
         let transport = self.transport
         let presentation = self.currentSessionSnapshot()
         let owner = self.sidebarData
-        let previous = owner == nil ? self.sessions : []
-        let token = self.rosterEntry(key: target.sessionKey, agentID: target.agentID ?? presentation.deliveryAgentID)
+        var originals: [OpenClawChatSessionEntry] = []
+        let token = owner?.row(key: target.sessionKey, agentID: target.agentID ?? presentation.deliveryAgentID)
             .flatMap { row in
                 incarnation == nil || row.sessionId == incarnation ? owner?.beginMutation(
                     target: row,
@@ -534,6 +543,7 @@ extension OpenClawChatViewModel {
         if owner == nil {
             self.sessions = self.sessions.compactMap { entry in
                 guard self.sessionMatchesTarget(entry, target: target) else { return entry }
+                originals.append(entry)
                 var row = entry
                 update(&row)
                 return field == .archived && row.isArchived ? nil : row
@@ -551,13 +561,44 @@ extension OpenClawChatViewModel {
             } catch {
                 owner?.finishMutation(token, receipt: nil)
                 guard self.isCurrentSession(presentation) else { return }
-                if owner == nil { self.sessions = self.applyingLocalUnreadOverrides(to: previous) }
+                self.undoSessionMutation(field, originals: originals, update: update)
                 self.reportFailure(String(localized: "Couldn’t update this chat."), error, while: "update chat")
                 let failure = error.localizedDescription
                 chatSessionActionsLogger.error(
                     "sessions.patch(\(field.rawValue, privacy: .public)) failed \(failure, privacy: .public)")
             }
         }
+    }
+
+    private func undoSessionMutation(
+        _ field: OpenClawChatSessionSidebarData.Field,
+        originals: [OpenClawChatSessionEntry],
+        update: (inout OpenClawChatSessionEntry) -> Void)
+    {
+        guard self.sidebarData == nil, !originals.isEmpty else { return }
+        typealias Sidebar = OpenClawChatSessionSidebarData
+        var rows = self.sessions
+        for original in originals {
+            let index = rows.firstIndex { $0.key == original.key && Sidebar.identity($0) == Sidebar.identity(original) }
+            if field == .archived {
+                if index == nil { rows.append(original) }
+                continue
+            }
+            guard let index, rows[index].sessionId == original.sessionId else { continue }
+            var proposed = original
+            update(&proposed)
+            guard Sidebar.same(field, proposed, rows[index]) else { continue }
+            Sidebar.copy(field, from: original, to: &rows[index])
+            if field == .label, rows[index].displayName == proposed.displayName {
+                rows[index].displayName = original.displayName
+            }
+            if field == .pinned, Sidebar.same(.snoozed, proposed, rows[index]) {
+                Sidebar.copy(.snoozed, from: original, to: &rows[index])
+            }
+        }
+        guard rows != self.sessions else { return }
+        if field == .archived { rows = self.applyingLocalUnreadOverrides(to: rows) }
+        self.sessions = field == .label ? rows : OpenClawChatSessionListOrganizer.organize(rows)
     }
 
     public func forkSession(key: String, fromLastCompleted: Bool? = nil, agentID: String? = nil) async {
@@ -590,6 +631,7 @@ extension OpenClawChatViewModel {
         guard let entryID = Self.sessionMutationEntryID(for: message) else { return }
         guard self.canPerformMessageSessionAction else { return }
         let initiatingSession = self.currentSessionSnapshot()
+        let textRevision = self.composerRevision(for: initiatingSession.key)
         guard await self.beginOutboxSessionMutation(initiatingSession) else { return }
         guard self.isCurrentSession(initiatingSession) else {
             await self.cancelOutboxSessionMutation(initiatingSession)
@@ -609,9 +651,11 @@ extension OpenClawChatViewModel {
             self.replyTarget = nil
             self.runMessageScopesByRunID.removeAll()
             self.provisionalFinalMessagesByID.removeAll()
-            self.input = result.editorText ?? ""
+            if self.composerRevision(for: initiatingSession.key) == textRevision {
+                self.input = result.editorText ?? ""
+                self.restoreEditorAttachments(result.editorAttachments)
+            }
             self.narration = ChatNarration()
-            self.restoreEditorAttachments(result.editorAttachments)
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
             let historyRequest = self.beginHistoryRequest(for: initiatingSession)
             _ = await self.refreshHistoryAfterRun(historyRequest: historyRequest)

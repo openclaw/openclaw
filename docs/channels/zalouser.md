@@ -65,6 +65,8 @@ openclaw directory peers list --channel zalouser --query "name"
 openclaw directory groups list --channel zalouser --query "work"
 ```
 
+Send targets: a bare id (`zalouser:<id>`) or `user:<id>` is a direct chat. Zalo ids do not show the chat kind, so a group target takes `group:<id>`, as listed by `directory groups list`.
+
 ## Limits
 
 - Outbound text is chunked to 2000 characters (Zalo client limit).

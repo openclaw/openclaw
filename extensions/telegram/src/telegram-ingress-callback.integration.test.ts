@@ -2,6 +2,7 @@
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import type { Message } from "grammy/types";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
@@ -140,6 +141,7 @@ it.each(["none", "middleware", "handler"] as const)(
       };
       setRuntimeConfigSnapshot(cfg);
       const bot = await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         token: "123456:loopback-token",
         botInfo: telegramBotInfoForTest,
         config: cfg,

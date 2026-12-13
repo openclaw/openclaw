@@ -82,10 +82,10 @@ export async function completeWithAuthProfileFailover(params: {
     try {
       if (reason) {
         await markAuthProfileFailure({
+          ...buildAssistantFailoverSignal(result),
           ...health,
           reason,
           cfg: params.cfg,
-          retryAfterMs: buildAssistantFailoverSignal(result).retryAfterMs,
         });
       } else if (["stop", "length", "toolUse"].includes(result.stopReason)) {
         await markAuthProfileSuccess(health);

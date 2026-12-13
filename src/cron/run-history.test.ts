@@ -578,6 +578,11 @@ it("normalizes released lifecycle rows before history, recovery, and retention",
     expectTimestamps(records, "clamped", [70, 100, 100, 100, undefined]);
     expectTimestamps(records, "running", [100, 100, undefined, 300, undefined]);
     expect(records.find((row) => row.id === "running")?.runId).toBeUndefined();
+    const retained = records.find((row) => row.id === "succeeded")!;
+    expect(Object.hasOwn(retained, "cleanupAfter")).toBe(true);
+    const [passive] = readCronRunHistoryRecordsInDatabase(db, storeKey, ["succeeded"]);
+    expect(passive).toMatchObject({ createdAt: 100, endedAt: 200, summary: "" });
+    expect(Object.hasOwn(passive!, "cleanupAfter")).toBe(false);
     expect(recover(db, storeKey, "succeeded", 100).finalized?.entry.ts).toBe(200);
     expect(
       projectCronRunHistoryPage(records, { storeKey, jobId: "job" }).entries.map(

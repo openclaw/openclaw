@@ -3,6 +3,12 @@ import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
+import {
+  presentWorkboardBoard,
+  presentWorkboardBoards,
+  requireReadableSessionReferences,
+  type SessionReferenceGateway,
+} from "./sessions-board-references.js";
 import type { WorkboardStore } from "./store.js";
 import {
   cardIdField,
@@ -11,6 +17,7 @@ import {
   strictObject,
   workspaceField,
 } from "./tools-card-mutations.js";
+import { sessionsBoardScopeField } from "./tools-sessions-board-scope.js";
 
 const CardIdSchema = strictObject({
   id: cardIdField(),
@@ -34,15 +41,14 @@ const toolSchemas = {
         description: "Board kind, set only at creation. Default cards.",
       }),
     ),
+    scope: sessionsBoardScopeField,
     name: Type.Optional(Type.String({ description: "Display name." })),
     description: Type.Optional(Type.String({ description: "Board description." })),
     icon: Type.Optional(Type.String({ description: "Short icon or label." })),
     color: Type.Optional(Type.String({ description: "Display color token." })),
     automationJobId: Type.Optional(
-      Type.String({
-        description: "Owning automation job id.",
-        minLength: 1,
-        maxLength: 128,
+      Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()], {
+        description: "Owning automation job id, or null to unlink the board.",
       }),
     ),
     defaultWorkspace: workspaceField(),
@@ -183,8 +189,9 @@ export function createWorkboardOrchestrationTools(params: {
   store: WorkboardStore;
   ownerId: string;
   runId: string | undefined;
+  gateway?: SessionReferenceGateway;
 }): AnyAgentTool[] {
-  const { store, ownerId } = params;
+  const { store, ownerId, gateway } = params;
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
     createWorkboardCardMutations(store, ownerId, params.runId);
   return [
@@ -193,16 +200,26 @@ export function createWorkboardOrchestrationTools(params: {
       label: "Workboard Boards",
       description: "List Workboard board namespaces with active, archived, and status counts.",
       parameters: toolSchemas.boards,
-      execute: async () => jsonResult(await store.listBoards()),
+      execute: async () =>
+        jsonResult({
+          boards: await presentWorkboardBoards(gateway, (await store.listBoards()).boards),
+        }),
     },
     {
       name: "workboard_board_create",
       label: "Workboard Board Create",
       description:
-        "Create or update a Workboard board with persisted SQLite metadata. Choose kind sessions on creation for columns with rules over Gateway-owned session facts; card tools do not apply to Sessions boards. Board kind cannot change after creation.",
+        "Create or update a Workboard board with persisted SQLite metadata. Choose kind sessions and optionally set scope on creation to track matching sessions. Card tools do not apply to Sessions boards. Board kind cannot change after creation. Use workboard_sessions_board_update to edit an existing scope.",
       parameters: toolSchemas.board_create,
       execute: async (_toolCallId, rawParams) =>
-        jsonResult({ board: await store.upsertBoard(asNonArrayRecord(rawParams)) }),
+        jsonResult({
+          board: await presentWorkboardBoard(
+            gateway,
+            await store.upsertBoard(asNonArrayRecord(rawParams), (keys) =>
+              requireReadableSessionReferences(gateway, keys),
+            ),
+          ),
+        }),
     },
     {
       name: "workboard_board_archive",
@@ -211,13 +228,18 @@ export function createWorkboardOrchestrationTools(params: {
       parameters: toolSchemas.board_archive,
       execute: async (_toolCallId, rawParams) => {
         const record = asNonArrayRecord(rawParams);
-        return jsonResult({ board: await store.archiveBoard(record.id, record.archived) });
+        return jsonResult({
+          board: await presentWorkboardBoard(
+            gateway,
+            await store.archiveBoard(record.id, record.archived),
+          ),
+        });
       },
     },
     {
       name: "workboard_board_delete",
       label: "Workboard Board Delete",
-      description: "Delete an empty non-default Workboard board metadata record.",
+      description: "Delete a Workboard board that has no active or archived cards.",
       parameters: toolSchemas.board_delete,
       execute: async (_toolCallId, rawParams) =>
         jsonResult(await store.deleteBoard(asNonArrayRecord(rawParams).id)),

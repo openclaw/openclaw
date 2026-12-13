@@ -8,12 +8,14 @@ import {
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
 } from "../operator-role-policy.js";
+import { readSessionMemberFacts } from "../session-member-profile.js";
 import {
   hasSessionReadAccessChanged,
   hiddenSessionNotFound,
   sharingIdentity,
 } from "../session-sharing-policy.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import { prepareSessionSharing } from "../session-sharing-read.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
   createSessionListEntryFilter,
@@ -114,7 +116,10 @@ export async function retainSessionScopedRead(
     }
   };
   try {
-    if (operatorSessionCap(options.client, cfg) === "invited") {
+    if (
+      operatorSessionCap(options.client, cfg) === "invited" ||
+      prepareSessionSharing({ cfg, client: options.client }).invitedAccessCeiling
+    ) {
       sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
     }
     const facts = sharing?.readCurrent(cfg);
@@ -149,8 +154,8 @@ export async function retainSessionScopedRead(
         entry?: { sessionId?: string };
       }) => {
         return Boolean(
-          profileId &&
-          facts?.membership.has(profileId) &&
+          facts &&
+          readSessionMemberFacts(profileId, facts).present &&
           facts.target?.agentId === target.agentId &&
           facts.target.canonicalKey === target.canonicalKey &&
           captureSessionEntryView(facts.target.entry, ["sessionId"]).matches(target.entry),

@@ -218,6 +218,17 @@ export const toolContext = (
   },
 });
 
+export function withUserMessage(context: ReturnType<typeof toolContext>, message: string) {
+  return {
+    ...context,
+    tool: {
+      ...context.tool,
+      resolveUserMessageExcerpt: (excerpt: string) =>
+        message.includes(excerpt) ? excerpt : undefined,
+    },
+  };
+}
+
 /** Operator session-action context. */
 export const operatorContext = (
   api: OpenClawPluginApi,

@@ -9,7 +9,7 @@ import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginDetailShell as PluginDetailShell } from "../plugins/detail-shell.tsx";
 import { undoMutationFor } from "./api.ts";
-import { Diff, LoadState, splitFrontmatter } from "./diff.tsx";
+import { LoadState, VersionContent } from "./diff.tsx";
 import { History, VersionLink } from "./history.tsx";
 import {
   MutationButton,
@@ -38,7 +38,6 @@ export function WorkshopDetailShell(props: {
     <div class={["sw-detail", `sw-detail--${props.kind}`]}>
       <PluginDetailShell
         id={id}
-        rail
         name={props.name}
         summary={props.summary}
         backHref={props.view().context.router.getState().location.pathname}
@@ -368,22 +367,7 @@ function Instructions(props: { view: WorkshopView; reads: WorkshopReads }) {
                     </span>
                   </div>
                 )}
-                {viewer().current !== undefined ? (
-                  <Diff
-                    before={viewer().result.content}
-                    after={viewer().current!}
-                    beforeLabel={t("skillWorkshop.viewer.diffVersion")}
-                    afterLabel={t("skillWorkshop.viewer.diffCurrent")}
-                  />
-                ) : (
-                  <div class="sw-well">
-                    <MarkdownHtml
-                      class="sw-markdown chat-text"
-                      markdown={splitFrontmatter(viewer().result.content).body}
-                      options={{ mode: "document" }}
-                    />
-                  </div>
-                )}
+                <VersionContent content={viewer().result.content} current={viewer().current} />
               </>
             );
           }}

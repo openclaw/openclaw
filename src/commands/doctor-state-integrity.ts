@@ -674,7 +674,7 @@ export async function noteStateIntegrity(
     (left, right) =>
       left.agentId === compatibilityAgentId ? -1 : right.agentId === compatibilityAgentId ? 1 : 0,
   );
-  await preparePluginSessionStateDoctorScan({ cfg, env });
+  const pluginStateOwners = await preparePluginSessionStateDoctorScan({ cfg, env });
 
   const inspectAgentSessionIntegrity = async (
     target: SessionStoreTarget,
@@ -710,8 +710,18 @@ export async function noteStateIntegrity(
       mainKey: cfg.session?.mainKey,
       sessionScope: cfg.session?.scope,
     });
-    const sqlitePluginStateScanner = createPluginSessionStateDoctorScanner({ agentId, cfg, env });
-    const legacyPluginStateScanner = createPluginSessionStateDoctorScanner({ agentId, cfg, env });
+    const sqlitePluginStateScanner = createPluginSessionStateDoctorScanner({
+      agentId,
+      cfg,
+      env,
+      owners: pluginStateOwners,
+    });
+    const legacyPluginStateScanner = createPluginSessionStateDoctorScanner({
+      agentId,
+      cfg,
+      env,
+      owners: pluginStateOwners,
+    });
     let mainEntry: SessionEntry | undefined;
     const inspectMergedEntry = (sessionKey: string, entry: SessionEntry) => {
       if (sessionKey === mainKey) {
@@ -824,5 +834,3 @@ export async function noteStateIntegrity(
     note(changes.join("\n"), "Doctor changes");
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

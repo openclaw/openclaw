@@ -259,6 +259,11 @@ async function moveSessionRowsToCategory(
     if (!result) {
       return null;
     }
+    if (category !== null) {
+      for (const row of result) {
+        deps.pruneSidebarSessionEntry(row.key);
+      }
+    }
     successful.push(...result);
     start = end;
   }
@@ -279,16 +284,21 @@ export async function runBatchSessionAction(
         await acknowledgeUnreadHiddenRuns(deps, rows, scope);
       }
       break;
-    case "move-to-group":
-      await moveSessionRowsToCategory(
-        deps,
-        rows.filter(
-          (row) => (row.category ?? null) !== action.category || needsGroupPromotion(row),
-        ),
-        action.category,
-        scope,
-      );
+    case "move-to-group": {
+      if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+        return;
+      }
+      const toMove: SidebarRecentSession[] = [];
+      for (const row of rows) {
+        if ((row.category ?? null) !== action.category || needsGroupPromotion(row)) {
+          toMove.push(row);
+        } else if (action.category !== null) {
+          deps.pruneSidebarSessionEntry(row.key);
+        }
+      }
+      await moveSessionRowsToCategory(deps, toMove, action.category, scope);
       break;
+    }
     case "toggle-archived":
       if (rows.every((row) => row.archived === true)) {
         await patchSessionRows(deps, rows, { archived: false }, scope, { sessionScope: true });
@@ -417,11 +427,13 @@ export async function createSessionGroup(
   // roster can page them out or replace a key, so it cannot authorize the move.
   if (sessions.length > 0) {
     if (sessions.length === 1) {
+      const session = sessions[0]!;
       return patchSession(
         deps,
-        sessions[0]!,
-        { category: name, ...(needsGroupPromotion(sessions[0]!) ? { sidebarRoot: true } : {}) },
+        session,
+        { category: name, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) },
         scope,
+        { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
       );
     }
     const successful = await moveSessionRowsToCategory(deps, sessions, name, scope);
@@ -441,7 +453,7 @@ export async function assignSessionCategory(
   session: SessionActionRow,
   category: string | null,
   scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null } = {},
+  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -461,7 +473,12 @@ export async function assignSessionCategory(
     });
     return "failed";
   }
+  // Keep the session in Pinned until its shared placement is durable, including queued moves.
+  const unpin = options.unpinOnMove
+    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
+    : undefined;
   if ((currentSession.category ?? null) === category && !needsGroupPromotion(currentSession)) {
+    unpin?.();
     return "completed";
   }
   return patchSession(
@@ -469,6 +486,7 @@ export async function assignSessionCategory(
     currentSession,
     { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
     scope,
+    { onConfirmed: unpin },
   );
 }
 

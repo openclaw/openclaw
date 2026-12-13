@@ -72,6 +72,39 @@ it("presents overlapping speech by its start time while cursors follow appends",
   ).toEqual([1]);
 });
 
+it("keeps overlapping speech in one order across Markdown export chunks", async () => {
+  const { store } = createTranscriptLibraryStoreFixture(tempDirs.make("chunked-speech-"));
+  const target = session("chunked-speech");
+  await store.writeSession(target);
+  const start = Date.parse(target.startedAt);
+  let seed = 2141;
+  const expected: string[] = [];
+  // The 64-row export boundary splits the last group, with both an inversion and
+  // a start-time tie spanning that boundary. Times within each group overlap.
+  for (let group = 0; group < 8; group++) {
+    const groupStart = start + group * 12_000;
+    const byStart: string[][] = [[], [], []];
+    for (let turn = 0; turn < 9; turn++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const second = seed % byStart.length;
+      const text = `Caption ${group * 9 + turn}`;
+      await store.appendUtteranceForSession(target, {
+        text,
+        startedAt: new Date(groupStart + second * 1_000).toISOString(),
+        endedAt: new Date(groupStart + (3 + turn) * 1_000).toISOString(),
+      });
+      byStart[second]!.push(`- ${text}`);
+    }
+    expected.push(...byStart.flat());
+  }
+  const download = await exportTranscriptLibrary(store, {
+    selector: transcriptSessionSelector(target),
+    format: "markdown",
+  });
+  const lines = Buffer.from(download.data, "base64").toString("utf8").split("\n");
+  expect(lines.filter((line) => line.startsWith("- "))).toEqual(expected);
+});
+
 it("attributes ID-only speech using only names already observed in the recording", async () => {
   const { database, store } = createTranscriptLibraryStoreFixture(
     tempDirs.make("speaker-sequence-"),

@@ -932,5 +932,3 @@ export async function readManagedNpmRootInstalledDependency(params: {
     resolved: readOptionalString(entry.resolved),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.js";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { agentRoster } from "./agent-roster.test-support.ts";
 import {
   createControlUiE2eContextOptions,
@@ -36,6 +39,52 @@ const plan: MigrationsMemoryPlanResult = {
 };
 
 suite.define(() => {
+  it.each(["agents/main/memory", "memory/settings"])(
+    "plans for the Settings agent when launched from %s",
+    async (entry) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "doctor.memory.status"],
+          methodResponses: {
+            "agents.list": agentRoster({ main: "Main", ada: "Ada" }, "main", "agent"),
+          },
+        });
+        await page.goto(new URL("settings/" + entry, suite.server.baseUrl).href);
+        await page.locator(".settings-sidebar__agent .agent-select__trigger").click();
+        await page.getByRole("option", { name: "Ada", exact: true }).click();
+        const launcher = page.getByRole(entry === "memory/settings" ? "link" : "button", {
+          name: /^Import memory/u,
+        });
+        await launcher.click();
+        await gateway.waitForRequest("migrations.memory.plan", { match: { agentId: "ada" } });
+        expect(
+          (await gateway.getRequests("migrations.memory.plan")).map(({ params }) => params),
+        ).toEqual([{ agentId: "ada", overwrite: false }]);
+        const picker = page.locator(".memory-import .agent-select__trigger");
+        expect(await picker.textContent()).toContain("Ada");
+        await picker.click();
+        await page.getByRole("option", { name: "Main", exact: true }).click();
+        await gateway.waitForRequest("migrations.memory.plan", { match: { agentId: "main" } });
+        expect(await gateway.getRequests("migrations.memory.apply")).toHaveLength(0);
+      });
+    },
+  );
+
+  it("waits for a valid destination instead of substituting the only visible agent", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        methodResponses: { "agents.list": agentRoster({ main: "Main" }, "main", "agent") },
+      });
+      await page.goto(new URL("memory-import?agent=missing", suite.server.baseUrl).href);
+      const picker = page.locator(".memory-import .agent-select__trigger");
+      await picker.getByText("Choose an agent").waitFor();
+      expect(await gateway.getRequests("migrations.memory.plan")).toHaveLength(0);
+      await picker.click();
+      await page.getByRole("option", { name: "Main", exact: true }).click();
+      await gateway.waitForRequest("migrations.memory.plan", { match: { agentId: "main" } });
+    });
+  });
+
   it("shows the complete filename when reviewing an import and reading its report on a phone", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },

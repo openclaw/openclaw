@@ -23,7 +23,10 @@ export {
 } from "../agents/harness/messaging-media.js";
 export { readAutomationToolCreation } from "../chat/automation-job-result.js";
 export { getCoreTtsToolResultMediaUrls } from "../agents/tools/tts-tool-result-provenance.js";
-export { consumeToolExecutionNotStarted as consumeTrustedToolNoStartError } from "../agents/tool-effect-receipt.js";
+export {
+  consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
+  readToolExecutionRefusal,
+} from "../agents/tool-effect-receipt.js";
 export {
   recordAgentHarnessMessagingDelivery,
   recordAgentHarnessToolResultTelemetry,
@@ -48,7 +51,15 @@ export {
 export {
   acknowledgeInternalToolResult,
   copyInternalToolResultState,
+  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
+
+export {
+  isActiveTurnTainted,
+  messageTaintsTurn,
+  withAssistantTurnTaint,
+  withToolResultContentSource,
+} from "../../packages/agent-core/src/turn-taint.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
   Parameters<typeof import("./agent-harness.js").createOpenClawCodingToolsAsync>[0]
@@ -111,7 +122,11 @@ function projectToolSurfaceRuntime(
     OpenClawCodingToolsOptions,
     "toolSearchCatalogExecutor" | "toolSearchCatalogRef"
   > = runtime;
+  const preparedToolSearch: Pick<OpenClawCodingToolsOptions, "toolSearchConfig"> = {
+    toolSearchConfig: runtime.plan.toolSearchConfig,
+  };
   return {
+    ...preparedToolSearch,
     codeModeControlsEnabled: runtime.codeModeControlsEnabled,
     config: runtime.config,
     includeToolSearchControls: runtime.includeToolSearchControls,

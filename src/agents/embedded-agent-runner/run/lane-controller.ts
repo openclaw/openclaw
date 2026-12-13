@@ -271,7 +271,7 @@ export function createEmbeddedRunLaneController<
           return;
         }
         liveness.signal = undefined;
-        laneTaskAbortController.abort(createAgentRunDirectAbortError());
+        laneTaskAbortController.abort(createAgentRunDirectAbortError("interrupt"));
         input.onAbort?.();
       },
       close: () => {

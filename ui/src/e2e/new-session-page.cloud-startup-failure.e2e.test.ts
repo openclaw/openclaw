@@ -175,6 +175,7 @@ suite.define(() => {
       const sessionKey = "agent:cloud:failed-startup-e2e";
       const message = "surface the failed startup";
       const diagnostic = `cloud profile was removed\n${"Enrollment detail. ".repeat(80)}\nFinal startup diagnostic.`;
+      const [session] = createdSessionListResult(sessionKey).sessions;
       const gateway = await installMockGateway(page, {
         defaultAgentId: "cloud",
         subscriptionInitialHistory: !historyFails,
@@ -183,10 +184,10 @@ suite.define(() => {
         workspaceGit: true,
         methodResponses: {
           ...startupResponses(sessionKey),
-          "sessions.describe": { session: {} },
+          "sessions.describe": { session },
           "chat.history": {
             messages: [],
-            sessionInfo: { hasActiveRun: false, status: "done" },
+            sessionInfo: { ...session, hasActiveRun: false, status: "done" },
           },
         },
       });
@@ -264,7 +265,7 @@ suite.define(() => {
         await outbox.getByText("Waiting for reconnect", { exact: true }).waitFor();
         expect(await outbox.count()).toBe(1);
         await pollLocatorText(pane.locator(".agent-chat__composer-status-band")).toContain(
-          "The first message is unresolved.",
+          "Follow-ups are on hold. Check the first message.",
         );
         await pollLocatorText(failedGroup.locator(".chat-send-status")).toContain(
           "Waiting for reconnect",

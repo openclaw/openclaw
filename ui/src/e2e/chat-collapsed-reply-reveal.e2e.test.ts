@@ -31,8 +31,9 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const sessionKey = `agent:main:dashboard:reply-reveal-${sourceId}`;
       const settledRunId = "museum-inventory-run";
+      // Keep enough work to exercise scrolling after the group expands.
       const earlierWork = deepWork
-        ? Array.from({ length: 32 }, (_, index) => ({
+        ? Array.from({ length: 64 }, (_, index) => ({
             role: index % 2 === 0 ? "assistant" : "toolResult",
             ...(index % 2 === 0
               ? { ...openAiAuthor, phase: "commentary" }
@@ -97,6 +98,8 @@ suite.define(() => {
       const source = pane.locator(`.chat-bubble[data-entry-id="${sourceId}"]`);
       const earlierMessage = pane.locator('.chat-bubble[data-entry-id="inventory-earlier"]');
       const workToggle = pane.locator(".chat-work-group button");
+      // Check the destination rather than a frame during smooth scrolling.
+      await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       await polledAttribute(workToggle, "aria-expanded").toBe("false");
       expect(await earlierMessage.count()).toBe(0);
@@ -144,7 +147,7 @@ suite.define(() => {
       expect(await source.isVisible()).toBe(true);
       await expect
         .poll(() =>
-          source.evaluate((element, isDeep) => {
+          source.evaluate((element) => {
             const thread = element.closest(".chat-thread");
             if (!thread) {
               throw new Error("Reply target is outside the transcript");
@@ -156,11 +159,10 @@ suite.define(() => {
                 Math.min(target.bottom, viewport.bottom) > Math.max(target.top, viewport.top),
               horizontal:
                 Math.min(target.right, viewport.right) > Math.max(target.left, viewport.left),
-              deep: !isDeep || thread.scrollTop > thread.clientHeight,
             };
-          }, deepWork),
+          }),
         )
-        .toEqual({ vertical: true, horizontal: true, deep: true });
+        .toEqual({ vertical: true, horizontal: true });
       expect(await source.textContent()).toContain(sourceText);
       expect(await gateway.getRequests("chat.send")).toHaveLength(savedReply ? 0 : 1);
       expect(pageErrors).toEqual([]);

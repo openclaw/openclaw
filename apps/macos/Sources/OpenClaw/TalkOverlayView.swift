@@ -20,7 +20,7 @@ struct TalkOverlayView: View {
                 .padding(.trailing, TalkOverlayController.orbPadding)
                 .contentShape(Circle())
                 .opacity(isPaused ? 0.55 : 1)
-                .background(
+                .overlay(
                     TalkOrbInteractionView(
                         onSingleClick: { self.controller.actions()?.togglePaused() },
                         onDoubleClick: { self.controller.actions()?.stopSpeaking() },

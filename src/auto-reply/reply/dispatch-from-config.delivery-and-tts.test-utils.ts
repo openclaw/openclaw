@@ -2958,4 +2958,3 @@ describe("dispatchReplyFromConfig", () => {
   it("skips fallback when directives stay visible", () =>
     expect(needsTtsFallback(false, "[[tts:text]]x", "x")).toBe(false));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

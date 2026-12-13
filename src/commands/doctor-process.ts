@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
-import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { CommandProcessCleanupError, readCommandProcessCleanup } from "../process/exec-result.js";
 import {
   resolveCommandProcessSignal,
   retainCommandProcessCleanup,
@@ -70,7 +70,16 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
           append(stream, output[stream].decoder.write(accepted));
         },
       }),
-    ),
+    ).then(async (result) => {
+      const pending = readCommandProcessCleanup(result);
+      if (!pending) {
+        return result;
+      }
+      const cleanup = await pending.catch((cause: unknown) => {
+        throw new CommandProcessCleanupError({ cause });
+      });
+      return { ...result, cleanup };
+    }),
   );
   const settlement = worker.then((result) => {
     if (result.cleanup === "uncertain") {
@@ -90,9 +99,7 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
         write(stream, output[stream].pending);
       }
     }
-    if (result.cleanup === "uncertain") {
-      throw new CommandProcessCleanupError();
-    }
+    await settlement;
     if (outputFailure) {
       throw outputFailure.error;
     }

@@ -5,8 +5,10 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createGunzip } from "node:zlib";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -323,8 +325,12 @@ describe("package-openclaw-for-docker", () => {
       const pluginRoot = path.join(sourceDir, "extensions/demo");
       const selectedManifest = {
         ...pluginPackage,
-        dependencies: { ...pluginPackage.dependencies, "fixture-codec": "1.0.0" },
-        bundleDependencies: ["fixture-codec"],
+        dependencies: {
+          ...pluginPackage.dependencies,
+          "fixture-codec": "1.0.0",
+          "codec-support": "1.0.0",
+        },
+        bundleDependencies: ["fixture-codec", "codec-support"],
       };
       for (const relative of ["extensions/demo", "dist/extensions/demo"]) {
         fs.writeFileSync(
@@ -372,6 +378,7 @@ describe("package-openclaw-for-docker", () => {
       );
       const codecLink = path.join(pluginRoot, "node_modules/fixture-codec");
       fs.symlinkSync(codecRoot, codecLink, "junction");
+      fs.symlinkSync(supportRoot, path.join(pluginRoot, "node_modules/codec-support"), "junction");
       if (rootDecoy) {
         // An ordinary root dependency must not replace the plugin's patched bytes.
         const decoy = path.join(sourceDir, "node_modules/fixture-codec");
@@ -381,6 +388,7 @@ describe("package-openclaw-for-docker", () => {
           JSON.stringify({ name: "fixture-codec", version: "1.0.0", main: "index.cjs" }),
         );
         fs.writeFileSync(path.join(decoy, "index.cjs"), 'module.exports = "unpatched";');
+        fs.linkSync(path.join(decoy, "index.cjs"), path.join(codecStore, "cached-index.cjs"));
       }
       const originalLink = fs.readlinkSync(codecLink);
       const tarball = await packOpenClawPackageForDocker(sourceDir, outputDir, {
@@ -394,6 +402,7 @@ describe("package-openclaw-for-docker", () => {
       const { createRequire } = await import("node:module");
       const requirePacked = createRequire(path.join(packedRoot, "package.json"));
       expect(requirePacked("fixture-codec")).toBe("patched:ready");
+      expect(requirePacked("codec-support").value).toBe("ready");
       expect(fs.readlinkSync(codecLink)).toBe(originalLink);
       expect(fs.readFileSync(path.join(codecRoot, "package.json"), "utf8")).toBe(codecManifest);
       expect(
@@ -1299,26 +1308,33 @@ describe("package-openclaw-for-docker", () => {
 
       const entryModes = new Map<string, number>();
       const files: Array<{ path: string; size: number; mode: number }> = [];
-      const extendedAttributeHeaders: string[] = [];
-      const parser = new tar.Parser({
-        onReadEntry: (entry) => {
+      const bytes = fs.readFileSync(tarball);
+      // ReadEntry drops unknown PAX fields, so inspect the raw header keys. Scan
+      // the same streaming decompression pass that feeds the tar walk instead of
+      // materializing a second full-size decompressed copy.
+      const extendedAttributeHeaders = new Set<string>();
+      const xattrScanCarry = 4096;
+      let xattrCarry = "";
+      const decompressedTarball = (async function* () {
+        const source = Readable.from([bytes], { objectMode: false }).pipe(createGunzip());
+        for await (const chunk of source) {
+          const text = xattrCarry + (chunk as Buffer).toString("latin1");
+          for (const match of text.matchAll(/(?:LIBARCHIVE|SCHILY)\.xattr\.[^=\n]+(?==)/gu)) {
+            extendedAttributeHeaders.add(match[0]);
+          }
+          xattrCarry = text.slice(-xattrScanCarry);
+          yield chunk as Uint8Array;
+        }
+      })();
+      await tar.list({
+        input: decompressedTarball,
+        onEntry(entry) {
           const mode = (entry.mode ?? 0) & 0o777;
           entryModes.set(entry.path, mode);
           files.push({ path: entry.path.replace(/^package\//u, ""), size: entry.size, mode });
-          entry.resume();
         },
       });
-      // ReadEntry drops unknown PAX fields, so inspect the raw header keys.
-      parser.on("meta", (metadata: string) => {
-        extendedAttributeHeaders.push(
-          ...(metadata.match(/(?:LIBARCHIVE|SCHILY)\.xattr\.[^=\n]+(?==)/gu) ?? []),
-        );
-      });
-      const parsed = once(parser, "end");
-      const bytes = fs.readFileSync(tarball);
-      parser.end(bytes);
-      await parsed;
-      expect(extendedAttributeHeaders).toEqual([]);
+      expect([...extendedAttributeHeaders]).toEqual([]);
       expect(entryModes.get("package/dist/index.js")).toBe(0o644);
       expect(entryModes.get("package/openclaw.mjs")).toBe(0o755);
       expect(entryModes.get("package/package.json")).toBe(0o644);

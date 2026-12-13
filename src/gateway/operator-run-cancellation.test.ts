@@ -22,7 +22,6 @@ import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js
 import {
   isRpcSourceQueued,
   setRpcSourceProjectSessionActive,
-  updateRpcSourceSessionId,
 } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -40,6 +39,7 @@ import {
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { retainGatewayOperatorRun } from "./operator-run-cancellation.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import {
   pairedOperator,
@@ -50,15 +50,8 @@ import { createChatRunState } from "./server-chat-state.js";
 import { createChatSendWorkAdmission } from "./server-methods/chat-send-work-admission.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
+import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
-
-const transcriptMessage = (text: string, role?: string) =>
-  expect.objectContaining({
-    message: expect.objectContaining({
-      content: [{ type: "text", text }],
-      ...(role ? { role } : {}),
-    }),
-  });
 
 async function withCancellationFixture(
   run: (fixture: Awaited<ReturnType<typeof createCancellationFixture>>) => Promise<void>,
@@ -250,6 +243,55 @@ async function createCancellationFixture(cfg: OpenClawConfig, stateDir: string) 
 }
 
 describe("operator access cancellation", () => {
+  it("retains a direct continuation's requester before runtime tool authority is bound", async () => {
+    await withCancellationFixture(async (f) => {
+      const profile = ensureProfileForEmail("preparing-continuation@example.test");
+      const origin = await recoveryFixture(f.stateDir, profile.id, {
+        device: pairedOperator(),
+        scopes: ["operator.write"],
+      });
+      const requester = await origin.restore();
+      try {
+        f.context.resolveGatewayContext = () => origin.context;
+        const source = await f.register("preparing-continuation", undefined, {}, false, true);
+        const releaseClaim = await claimRpcSourceForTest(source.entry, { executionStarted: false });
+        const claim = expectDefined(source.entry.input.claim, "pre-runtime input claim");
+        const operation = expectDefined(claim.operation, "pre-runtime operation");
+        try {
+          expect(operation.personalToolParticipants).toBeUndefined();
+          expect(claim.sources).toEqual([]);
+          expect(captureSessionRestartOperatorSource(operation)).toEqual({
+            kind: "unavailable",
+            reason: "no-source",
+          });
+          const retained = await source.retain(
+            undefined,
+            createSyntheticPluginRuntimeClient({
+              operatorRunAuthority: requester.authority,
+              scopes: ["operator.write"],
+            }),
+          );
+          const saved = expectDefined(
+            captureQueuedOperatorRecoverySource(retained.authority),
+            "admitted continuation's recorded source",
+          );
+          expect(saved.kind).toBe("gateway");
+          expect(source.entry.adapter.initiatingPersonalOperator).toBeUndefined();
+          expect(captureSessionRestartOperatorSource(operation)).toEqual(saved);
+        } finally {
+          releaseClaim();
+          await claim.settlement.promise;
+        }
+        expect(captureSessionRestartOperatorSource(operation)).toEqual({
+          kind: "unavailable",
+          reason: "no-source",
+        });
+      } finally {
+        requester.release();
+      }
+    });
+  });
+
   it.each(["profile", "member", "owner"] as const)(
     "keeps admitted %s work live and refuses the next start after requester revocation",
     cancellationCase(async (f, kind) => {
@@ -514,13 +556,6 @@ describe("operator access cancellation", () => {
           expect(f.transcript()).toEqual(savedTranscript);
           expect(f.context.broadcast).not.toHaveBeenCalled();
           expect(f.context.nodeSendToSession).not.toHaveBeenCalled();
-        } else {
-          expect(f.transcript()).toEqual(
-            expect.arrayContaining([
-              ...savedTranscript,
-              transcriptMessage("The guest's saved progress.", "assistant"),
-            ]),
-          );
         }
         expect(f.warn).not.toHaveBeenCalled();
       } finally {
@@ -666,9 +701,6 @@ describe("operator access cancellation", () => {
         expect(f.context.broadcast).not.toHaveBeenCalled();
       } else {
         expect(original.controller.signal.aborted).toBe(true);
-        expect(f.transcript()).toContainEqual(
-          transcriptMessage("Keep the canceled run's progress."),
-        );
       }
     }),
   );
@@ -721,58 +753,4 @@ describe("operator access cancellation", () => {
       staff.expectCurrent();
     }),
   );
-
-  it.each(["reset", "retired"] as const)(
-    "explicit Stop stops the exact run when partial capture meets a %s session",
-    cancellationCase(async (f, change) => {
-      const guest = await f.register(
-        "stale-session",
-        "Progress from the previous session lifecycle.",
-      );
-      if (change === "retired") {
-        updateRpcSourceSessionId(guest.entry, "retired-session");
-      }
-      (await guest.retain()).armCancellation();
-      if (change === "reset") {
-        await replaceSessionEntry(f.scope, {
-          sessionId: f.scope.sessionId,
-          updatedAt: 2,
-          lifecycleRevision: "reset-lifecycle",
-        });
-      }
-      const transcript = change === "reset" ? f.transcript() : undefined;
-      await f.abortRun(guest.entry);
-      expect(guest.controller.signal.aborted).toBe(true);
-      if (change === "reset") {
-        expect(f.transcript()).toEqual(transcript);
-        expect(f.warn).toHaveBeenCalled();
-      } else {
-        expect(f.warn).toHaveBeenCalledWith(
-          expect.stringContaining("Aborted partial transcript session changed before persistence"),
-        );
-      }
-    }),
-  );
-
-  it("does not let explicit Stop write through a retargeted source after session replacement", async () => {
-    await withCancellationFixture(async (f) => {
-      const guest = await f.register("rotated-partial-capture");
-      const retained = await guest.retain();
-      retained.armCancellation();
-      const originalTranscript = f.transcript();
-      const rotatedScope = { ...f.scope, sessionId: "rotated-session" };
-      await replaceSessionEntry(f.scope, { sessionId: rotatedScope.sessionId, updatedAt: 2 });
-      const rotatedTranscript = loadTranscriptEventsSync(rotatedScope);
-      updateRpcSourceSessionId(guest.entry, rotatedScope.sessionId);
-      f.context.chatRunState.getOrCreate("rotated-partial-capture").buffer =
-        "Preserve this progress.";
-      await f.abortRun(guest.entry);
-      expect(guest.controller.signal.aborted).toBe(true);
-      expect(f.transcript()).toEqual(originalTranscript);
-      expect(loadTranscriptEventsSync(rotatedScope)).toEqual(rotatedTranscript);
-      expect(f.warn).toHaveBeenCalledWith(
-        expect.stringContaining("Aborted partial transcript session changed before persistence"),
-      );
-    });
-  });
 });

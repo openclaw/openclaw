@@ -401,11 +401,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
     },
   );
 
-  it("rejects unsupported models before network dispatch", async () => {
+  it("lets the key's live catalog answer for a model outside it", async () => {
     await expect(generate({ modelOverride: "clawrouter/openai/gpt-image-2" })).rejects.toThrow(
-      /Unsupported ClawRouter image model/,
+      /catalog/,
     );
-    expect(calls).toHaveLength(0);
+    expect(calls.map((call) => call.url)).toEqual(["/v1/catalog"]);
   });
 
   it("requires an edit offer and rejects streaming before purchase", async () => {

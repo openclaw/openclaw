@@ -14,19 +14,32 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { resolveOpenClawIdClawOrigin, resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
 import { memoryStore, nowSeconds, TEST_K_SRV } from "./openclaw-id.test-support.js";
 import { PUBLICATION_REFRESH_MS } from "./publication-retry.js";
 import { createOpenClawIdService, type OpenClawIdService } from "./service.js";
+import type { TunnelSupervisorStatus } from "./tunnel-supervisor.js";
+
+const tunnelEvents = vi.hoisted(() => ({
+  status: (_status: TunnelSupervisorStatus) => {},
+  stop: () => {},
+}));
 
 // Replace the native tunnel and mailbox loop, not the service's publication owner.
 // mock-isolation: the native tunnel runtime and Discovery mailbox loop stay out of these service tests.
 vi.mock("./tunnel-runtime.js", () => ({
-  startTunnelRuntime: async (params: { settings: unknown }) => ({
-    settings: params.settings,
-    supervisor: { status: () => ({ state: "running", endpointKey: TEST_K_SRV }) },
-    pushMembership: vi.fn(),
-    stop: async () => {},
-  }),
+  startTunnelRuntime: async (params: {
+    settings: unknown;
+    onStatus: (status: TunnelSupervisorStatus) => void;
+  }) => {
+    tunnelEvents.status = params.onStatus;
+    return {
+      settings: params.settings,
+      supervisor: { status: () => ({ state: "running", endpointKey: TEST_K_SRV }) },
+      pushMembership: vi.fn(),
+      stop: async () => tunnelEvents.stop(),
+    };
+  },
 }));
 // mock-isolation: the native tunnel runtime and Discovery mailbox loop stay out of these service tests.
 vi.mock("./mailbox-reader.js", async (importOriginal) => ({
@@ -35,12 +48,15 @@ vi.mock("./mailbox-reader.js", async (importOriginal) => ({
 }));
 
 let enabled = true;
+let relayUrls: string[] | undefined;
 let stateDir: string;
 let service: OpenClawIdService;
 let authority: ReturnType<typeof createOpenClawIdAuthority>;
 
 beforeEach(() => {
   enabled = true;
+  relayUrls = undefined;
+  tunnelEvents.stop = () => {};
   vi.useFakeTimers();
   stateDir = mkdtempSync(path.join(tmpdir(), "ocid-publication-refresh-"));
   // Fixed external Discovery answers; signing, authority and publication are real.
@@ -73,6 +89,7 @@ function startService(): OpenClawIdService {
       loaderDomain: "claws.test",
       discoveryUrl: "https://discovery.test",
       relayUrl: "https://relay.test/",
+      relayUrls,
     }),
     getStateDir: () => stateDir,
     getGatewayServer: () => undefined,
@@ -151,6 +168,58 @@ async function expectArmed() {
 }
 
 describe("service publication refresh scheduling", () => {
+  it("does not publish a retiring runtime's final connection state", async () => {
+    await commitLink();
+    using recordDiscovery = vi.spyOn(authority, "recordDiscovery");
+    vi.mocked(fetch).mockClear();
+    tunnelEvents.stop = () =>
+      tunnelEvents.status({
+        state: "running",
+        endpointKey: TEST_K_SRV,
+        relayUrl: "https://relay.test/",
+        relayOnline: true,
+        relayDenied: null,
+        connections: 0,
+        restarts: 0,
+      });
+    await service.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recordDiscovery).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("publishes the first configured relay, then republishes when the home changes", async () => {
+    relayUrls = ["https://relay-a.test/", "https://relay-b.test/"];
+    const descriptors: { relay_url: string }[] = [];
+    const discovery = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.url.endsWith("/descriptor") || request.url.endsWith("/v1/claws")) {
+        const body: { descriptor: { relay_url: string } } = await request.json();
+        descriptors.push(body.descriptor);
+      }
+      return discovery(input, init);
+    });
+    await commitLink();
+    expect(descriptors.at(-1)?.relay_url).toBe(relayUrls[0]);
+    const next: TunnelSupervisorStatus = {
+      state: "running",
+      endpointKey: TEST_K_SRV,
+      relayUrl: relayUrls[1]!,
+      relayOnline: false,
+      relayDenied: null,
+      connections: 0,
+      restarts: 0,
+    };
+    tunnelEvents.status(next);
+    await vi.waitFor(() => expect(descriptors.at(-1)?.relay_url).toBe(relayUrls![1]));
+    await vi.waitFor(() => expect(authority.current()?.discovery.publish_pending).toBe(false));
+    const count = descriptors.length;
+    tunnelEvents.status({ ...next, relayOnline: true, connections: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(descriptors).toHaveLength(count);
+  });
+
   it.each(["startup", "toggle"])("publishes role labels after enabling from %s", async (mode) => {
     if (mode === "toggle") {
       await commitLink();
@@ -239,6 +308,68 @@ describe("service publication refresh scheduling", () => {
     });
     expect(changed).toHaveBeenCalled();
     stop();
+  });
+
+  it("serves notification links from the claw origin while its binding is current", async () => {
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    await commitLink();
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/snapshot")
+        ? Response.json(
+            { error: { code: "binding_superseded", message: "newer binding" } },
+            { status: 409 },
+          )
+        : answer(input, init),
+    );
+    await expect(service.publish()).resolves.toMatchObject({ code: "binding_superseded" });
+    // The claw still accepts its own origin, but links no longer point at it.
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    // A later transient failure does not forget the known supersession.
+    vi.mocked(fetch).mockRejectedValue(new Error("Discovery unreachable"));
+    await expect(service.publish()).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish()).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+
+    // A Gateway key refused after start withholds the claw origin too.
+    rmSync(path.join(stateDir, "openclaw-id", "gateway.key"));
+    await expect(service.publish()).resolves.toMatchObject({ code: "keys_missing" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+    enabled = false;
+    await service.reconcileRuntimePolicy();
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+  });
+
+  it("withholds notification links until Discovery holds the current binding", async () => {
+    await commitLink();
+    // A binding committed locally whose registration has not reached Discovery yet.
+    await authority.recordDiscovery({
+      owner_account_id: null,
+      published_binding_seq: 0,
+      published_snapshot_seq: 0,
+    });
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/v1/claws")
+        ? Response.json({ error: { code: "unavailable", message: "x" } }, { status: 503 })
+        : answer(input, init),
+    );
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
   });
 
   it("keeps a code given to publish for its retries after a transient failure", async () => {
@@ -443,7 +574,7 @@ describe("service publication refresh scheduling", () => {
       });
     });
     expect(snapshots).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(PUBLICATION_REFRESH_MS);
+    await vi.advanceTimersToNextTimerAsync();
     await vi.waitFor(async () => {
       expect(snapshots).toHaveLength(2);
       expect(snapshots[1]!.body.issued_at).toBeGreaterThan(issuedAt);

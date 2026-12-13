@@ -21,6 +21,7 @@ import { coerceAuthProfileState } from "../../../../src/agents/auth-profiles/sta
 import { createAuthProfileStoreRuntime } from "../../../../src/agents/auth-profiles/store.js";
 import { GatewayClientRequestError } from "../../../../src/gateway/client.js";
 import { connectGatewayClient } from "../../../../src/gateway/test-helpers.e2e.js";
+import { readActiveGatewayLockIdentity } from "../../../../src/infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../../../../src/infra/node-sqlite.js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../../../../src/state/openclaw-state-db.paths.js";
@@ -167,7 +168,7 @@ export async function startQuotaProvider(
     requests.push(recorded);
     return recorded;
   };
-  const usage = () => {
+  const usage = (accountId: RequestRecord["accountId"]) => {
     const usageExhausted =
       primaryExhausted() || phase === "ordinary-rate-limit-with-exhausted-usage";
     const window = (seconds: number, usedPercent = usageExhausted ? 100 : 2) => ({
@@ -177,6 +178,8 @@ export async function startQuotaProvider(
       reset_after_seconds: resetAt - Math.floor(Date.now() / 1000),
     });
     return {
+      account_id: accountId === "quota-alternate-account" ? accountId : ACCOUNT_ID,
+      user_id: "quota-test-user",
       plan_type: "pro",
       rate_limit: {
         allowed: !usageExhausted,
@@ -367,7 +370,7 @@ export async function startQuotaProvider(
         } else if (phase === "revoked") {
           json(403, { error: { message: "Account deactivated" } });
         } else {
-          const value = usage();
+          const value = usage(recorded.accountId);
           const hold = requestPath === "/core-wham/usage" ? nextUsageHold : undefined;
           if (hold) {
             nextUsageHold = undefined;
@@ -692,6 +695,9 @@ export async function createQuotaResetFixture(
       : [process.execPath, "--import", preload.href],
     startTimeoutMs: 120_000,
     env: {
+      // Keep background SQLite maintenance under the live Gateway's ownership.
+      VITEST: undefined,
+      NODE_ENV: undefined,
       // Route owned loopback providers directly while retaining external proxy routing.
       NO_PROXY: noProxy,
       no_proxy: noProxy,
@@ -863,6 +869,9 @@ export async function createQuotaResetFixture(
     { env: gateway.env },
   );
   await gateway.startGateway();
+  expect(await readActiveGatewayLockIdentity({ env: gateway.env })).toMatchObject({
+    port: gateway.port,
+  });
   gateway.child?.once("exit", (code, signal) =>
     console.error("Quota fixture Gateway exit", { code, signal }),
   );

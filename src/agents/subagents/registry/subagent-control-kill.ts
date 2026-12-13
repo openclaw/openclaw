@@ -37,6 +37,7 @@ import type {
   ResolvedSubagentController,
   SubagentAdminKillParams,
   SubagentAdminKillResult,
+  SubagentRunKillResult,
 } from "./subagent-control.types.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
@@ -442,6 +443,8 @@ export async function killAllControlledSubagentRuns(params: {
   requestSelection?: ReturnType<typeof captureExecRequestSubagentSelection>;
   assertCurrent?: () => void;
   suppressTaskDelivery?: boolean;
+  /** Session-wide Stop selects every retained row, including long-finished history. */
+  deferInertRoots?: boolean;
   /** Reports an accepted kill or retirement of this exact captured owner's wake. */
   onCancelled?: (entry: SubagentRunRecord) => void;
   /** False declines traversal; the scope still releases every reservation hold. */
@@ -633,8 +636,8 @@ export async function killSubagentRunAdmin(
     });
   }
 
-  let rootStopSuperseded = false;
-  let rootKilled = false;
+  const exactRunning = exactRunSelection && entry.execution.status === "running";
+  let rootStop: SubagentRunKillResult | undefined;
   return withSubagentKillScope<SubagentAdminKillResult>(
     {
       cfg: params.cfg,
@@ -668,8 +671,7 @@ export async function killSubagentRunAdmin(
         expectedOwnerKey: params.expectedOwnerKey?.trim() || undefined,
       });
       const { result: stopResult, cascade } = stopped;
-      rootStopSuperseded = stopResult.superseded === true;
-      rootKilled = stopResult.killed;
+      rootStop = stopResult;
       // Descendant cleanup can yield long enough for the target run to finish.
       // Return the freshest registry state so task cancellation cannot make a stale kill sticky.
       const targetState = resolveSubagentKillTargetState(tree.entry) ?? stopResult.targetState;
@@ -705,17 +707,18 @@ export async function killSubagentRunAdmin(
       }
       // The claimed row keeps its outcome when a successor session appears during cleanup.
       const ownsOutcome =
-        !rootStopSuperseded && tree.ownsRun() && (rootKilled || tree.canTraverse());
+        !rootStop?.superseded && tree.ownsRun() && (rootStop?.killed || tree.canTraverse());
       if (!ownsOutcome) {
         tree.errors.add("Subagent ownership changed during cancellation; retry.");
       }
       const targetState = ownsOutcome ? resolveSubagentKillTargetState(tree.entry) : undefined;
+      const killed = isKilledSubagentTarget(targetState);
       const { errors } = collectKillErrors([tree], tree);
       const caller = getGatewayToolCallerIdentity();
       const instance = caller?.operationalRunInstance;
       if (
         errors.length === 0 &&
-        isKilledSubagentTarget(targetState) &&
+        killed &&
         caller &&
         instance &&
         instance.runId === tree.entry.requesterTurnRunId &&
@@ -730,9 +733,11 @@ export async function killSubagentRunAdmin(
           childSessionKey: tree.entry.childSessionKey,
         });
       }
+      const reason = exactRunning && killed && rootStop?.killed ? rootStop.reason : undefined;
       return {
         ...result,
         ...(targetState ? { targetState } : {}),
+        ...(reason ? { reason } : {}),
         ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
       };
     },

@@ -12,6 +12,8 @@ export type RealtimeTranscriptionSessionCallbacks = {
   onTranscript?: (transcript: string) => void;
   onSpeechStart?: () => void;
   onError?: (error: Error) => void;
+  /** Signals that a requested close finished draining and no more transcripts will arrive. */
+  onClose?: () => void;
 };
 
 /** Runtime control surface for a realtime transcription session. */

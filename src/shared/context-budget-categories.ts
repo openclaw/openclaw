@@ -16,7 +16,9 @@ export type ContextGroup = {
     | "openclaw"
     | "mcp"
     | "client"
-    | "unknown-tools";
+    | "unknown-tools"
+    | "latest-steps"
+    | "earlier-steps";
   name?: string;
   path?: string;
   tokens: number | null;

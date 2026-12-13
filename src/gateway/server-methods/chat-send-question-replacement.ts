@@ -10,23 +10,22 @@ import {
   prepareQuestionAuthorization,
   withPreparedQuestionSessions,
 } from "../question-session-access.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** The composer can answer one ordinary question; other prompts yield to the new instruction. */
-export function captureChatSendQuestionReplacement(
+export async function prepareChatSendQuestionReplacement(
   options: GatewayRequestHandlerOptions,
   request: NormalizedChatSendRequest,
   sessionKey: string,
   runId: string | undefined,
-  isCommand: boolean,
   grant: TurnGrant | undefined,
 ) {
   if (
     !grant?.questionReplace ||
     !runId ||
-    isCommand ||
-    request.p.queueMode !== "steer" ||
+    isChatSendTextCommand(request) ||
+    (request.p.queueMode !== undefined && request.p.queueMode !== "steer") ||
     !request.rawMessage.trim()
   ) {
     return undefined;
@@ -62,19 +61,24 @@ export function captureChatSendQuestionReplacement(
       continue;
     }
     const authorization = prepareQuestionAuthorization(options, observation, question.id, "mutate");
-    return async (assertCurrent: () => void) => {
-      await withPreparedQuestionSessions(
-        options,
-        [authorization.target],
-        ([prepared]) => {
-          assertCurrent();
-          authorization.assertCurrent();
-          if (!authorization.authorize(prepared) && manager.get(question.id) === question) {
-            manager.cancel(question.id, QUESTION_COMPOSER_REPLACEMENT);
-          }
-        },
-        { assertCurrent: authorization.assertCurrent },
-      );
+    const allowed = await withPreparedQuestionSessions(
+      options,
+      [authorization.target],
+      ([prepared]) => !authorization.authorize(prepared),
+      { assertCurrent: authorization.assertCurrent },
+    );
+    if (!allowed) {
+      return undefined;
+    }
+    const requester = observation.requesterRun;
+    return () => {
+      if (
+        getAgentRunContext(runId)?.delegatedAuthority === authority &&
+        getActiveAgentRunDelegatedAuthority(requester) === authority &&
+        manager.get(question.id) === question
+      ) {
+        manager.cancel(question.id, QUESTION_COMPOSER_REPLACEMENT);
+      }
     };
   }
   return undefined;

@@ -8,8 +8,8 @@ import {
 
 describe("model provider labels", () => {
   it.each([
-    ["constructor", "Constructor"],
-    ["__proto__", "Proto"],
+    ["constructor", "constructor"],
+    ["__proto__", "__proto__"],
     ["openai", "OpenAI"],
     ["xai", "xAI"],
     ["llama-app", "Llama"],
@@ -19,6 +19,7 @@ describe("model provider labels", () => {
     ["acp-copilot", "GitHub Copilot CLI"],
     ["tencent-tokenhub", "Tencent TokenHub"],
     ["vllm", "vLLM"],
+    ["llmman", "llmman server"],
   ])("renders provider %s as display text", (provider, label) => {
     expect(providerDisplayLabel(provider)).toBe(label);
   });
@@ -28,7 +29,8 @@ describe("model provider labels", () => {
     expect(resolveProviderIconName("llama-cpp")).toBe("llamacpp");
   });
 
-  it("gives ACP harness groups their agent's brand mark", () => {
+  it("gives ACP harness groups their agent's brand mark, and llmman its own", () => {
+    expect(hasProviderBrandIcon("llmman")).toBe(true);
     expect(hasProviderBrandIcon("acp-opencode")).toBe(true);
     expect(hasProviderBrandIcon("acp-copilot")).toBe(true);
     expect(hasProviderBrandIcon("acp-example")).toBe(false);
@@ -70,7 +72,7 @@ it("uses configured names without reinterpreting provider identity", () => {
   expect(providerDisplayLabel("rtx-pro-workstation", { providerName: "Workstation" })).toBe(
     "Workstation",
   );
-  expect(providerDisplayLabel("rtx-pro-workstation")).toBe("Rtx Pro Workstation");
+  expect(providerDisplayLabel("rtx-pro-workstation")).toBe("rtx-pro-workstation");
   expect(providerDisplayLabel("openai", { providerName: "My inference server" })).toBe(
     "My inference server",
   );

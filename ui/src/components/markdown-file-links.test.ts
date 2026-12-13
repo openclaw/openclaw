@@ -216,7 +216,7 @@ it.each<[string, ...Partial<ReturnType<typeof linkInfo>[number]>[]]>([
 });
 
 it("keeps per-path lookup cost linear as path count grows (performance contract)", () => {
-  // #124230: detect the former O(n²) rescan without wall-clock timing.
+  // Detect the former O(n²) rescan without wall-clock timing.
   const countMapLookups = (pathCount: number): number => {
     const paths = Array.from({ length: pathCount }, (_, i) => `s/p${i % 50}/m${i}/f${i}.ts`);
     const getSpy = vi.spyOn(Map.prototype, "get");

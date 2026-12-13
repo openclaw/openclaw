@@ -203,7 +203,7 @@ describe("createComputerTool node resolution", () => {
     });
     expect(tool.description).toContain("this session's desktop");
     expect(tool.description).toContain("get_window_state");
-    const selectors = ["target", "node", "gatewayUrl", "gatewayToken", "timeoutMs"];
+    const selectors = ["target", "node", "timeoutMs"];
     const schema = tool.parameters as { properties: Record<string, unknown> };
     expect(schema.properties.action).toMatchObject({
       enum: [...computerUse.actions, "wait", "take_control"],

@@ -479,21 +479,24 @@ it("refreshes Codex homes once for each hot-reloaded config generation", async (
 it.each(["list", "pin"] as const)(
   "rejects an obsolete source before a new %s operation captures configuration",
   async (operation) => {
-    let runtimeConfig = fixture.config;
+    const {
+      alphaAgentDir,
+      processCodexHome,
+      runtimeConfig: expanded,
+    } = await homeFixture("source");
+    let runtimeConfig = explicitAgents({ alpha: { agentDir: alphaAgentDir } });
     const factory = createFactory({
-      config: fixture.config,
-      env: {
-        CODEX_HOME: fixture.path.join(fixture.resolveDefaultAgentDir(fixture.config), "native"),
-      },
+      config: runtimeConfig,
+      env: { CODEX_HOME: processCodexHome },
       getRuntimeConfig: () => runtimeConfig,
     });
-    const [source] = await factory.homesForAgent("main");
+    const [source] = await factory.homesForAgent("alpha");
     assert(source, "Expected a local catalog source");
-    const control = factory.forRequest("main", source);
+    const control = factory.forRequest("alpha", source);
     fixture.commandRpcMocks.codexControlRequest.mockResolvedValue({ data: [] });
     await control.initialize();
     await control.listPage({});
-    runtimeConfig = { ...fixture.config };
+    runtimeConfig = expanded;
 
     await expect(
       operation === "list"
@@ -503,11 +506,22 @@ it.each(["list", "pin"] as const)(
     expect(fixture.commandRpcMocks.codexControlRequest).toHaveBeenCalledOnce();
     expect(fixture.pinnedConnectionMocks.getClient).not.toHaveBeenCalled();
 
-    const [current] = await factory.homesForAgent("main");
-    const currentControl = factory.forRequest("main", current);
+    // A different agent can be the first caller to rediscover the shared user home.
+    const [current] = await factory.homesForAgent("beta");
+    expect(current?.sourceHomeId).toBe(source.sourceHomeId);
+    const currentControl = factory.forRequest("beta", current);
     await currentControl.initialize();
     await currentControl.listPage({});
-    expect(fixture.commandRpcMocks.codexControlRequest).toHaveBeenCalledTimes(2);
+    expect(fixture.commandRpcMocks.codexControlRequest).toHaveBeenCalledOnce();
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(Date.now() + 16 * 60_000);
+    await currentControl.listPage({});
+    await vi.waitFor(() =>
+      expect(fixture.commandRpcMocks.codexControlRequest).toHaveBeenCalledTimes(2),
+    );
+    const refreshed = fixture.commandRpcMocks.codexControlRequest.mock.calls[1]?.[3];
+    expect(refreshed.config).toBe(runtimeConfig);
+    expect(refreshed.agentDir).toBe(current?.agentDir);
   },
 );
 

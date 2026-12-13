@@ -80,6 +80,18 @@ export function resolveTelegramTargetThread(
   return Number.isFinite(id) ? { id, scope: "forum" } : { scope: "none" };
 }
 
+/** Formats the outbound destination, including a separately selected forum or bot-private topic. */
+export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
+  const parsed = parseTelegramTarget(to);
+  const thread = resolveTelegramTargetThread({
+    ...parsed,
+    messageThreadId: messageThreadId ?? parsed.messageThreadId,
+  });
+  return thread.scope === "none"
+    ? to
+    : buildTelegramConversationId({ chatId: parsed.chatId, thread });
+}
+
 /**
  * The one Telegram conversation identity: a topic conversation id, else a
  * target whose encoded topic wins over the separate thread id.
@@ -112,4 +124,22 @@ export function resolveTelegramConversationRef(params: {
   }
   const thread = resolveTelegramTargetThread(target, params.threadId);
   return { chatId, thread, conversationId: buildTelegramConversationId({ chatId, thread }) };
+}
+
+/** Delivery target for a bound conversation: the chat, plus its topic when present. */
+export function resolveTelegramDeliveryTarget(params: {
+  conversationId: string;
+  parentConversationId?: string;
+}): { to: string; threadId?: string } | null {
+  const ref = resolveTelegramConversationRef({
+    to: params.conversationId.trim() || undefined,
+    conversationId: params.conversationId,
+    parentConversationId: params.parentConversationId,
+  });
+  if (!ref) {
+    return null;
+  }
+  return ref.thread.id == null
+    ? { to: ref.chatId }
+    : { to: ref.conversationId, threadId: String(ref.thread.id) };
 }

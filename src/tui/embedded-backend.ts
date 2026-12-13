@@ -1172,7 +1172,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           // The per-message timestamp prefix is applied at the single LLM
           // boundary (normalizeMessagesForLlmBoundary) from each message's own
           // timestamp, so the current turn and historical turns carry identical
-          // bytes on the wire. See: https://github.com/openclaw/openclaw/issues/3658
+          // bytes on the wire.
           message,
           sessionKey: canonicalKey,
           agentId,
@@ -1228,4 +1228,3 @@ export class EmbeddedTuiBackend implements TuiBackend {
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

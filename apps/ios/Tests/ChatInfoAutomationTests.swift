@@ -37,9 +37,10 @@ struct ChatInfoAutomationTests {
         }
     }
 
-    @Test func `raw means raw even when web understands the expression`() {
-        for raw in [
-            "0 9 * * FRI#2",
+    @Test func `nth weekday reads as words and anything else as a custom schedule`() {
+        #expect(self.formatter.cron("0 9 * * FRI#2") == "Second Friday at 9:00 AM")
+        #expect(self.formatter.cron("  30 17 * * 1#1  ") == "First Monday at 5:30 PM")
+        for unsupported in [
             "*/7 * * * *",
             "0 9 15W * *",
             "0 9 L * *",
@@ -58,10 +59,34 @@ struct ChatInfoAutomationTests {
             "0 24 * * *",
             "60 9 * * *",
             "0 9 1-3 * *",
-            "  0 9 * * FRI#2  ",
+            "0 9 * * FRI#6",
+            "0 9 * * MON-FRI#2",
+            "*/15 * * * FRI#2",
         ] {
-            #expect(self.formatter.cron(raw) == raw)
+            #expect(self.formatter.cron(unsupported) == "Custom schedule")
         }
+    }
+
+    @Test func `only the connected Gateway automation link opens the native detail`() throws {
+        let page = try #require(URL(string: "https://claw.example.ts.net:8448/ui/automations"))
+        for (link, job) in [
+            "https://claw.example.ts.net:8448/ui/automations?job=release&run=r1": "release",
+            "https://CLAW.example.ts.net:8448/ui/automations/?job=sweep": "sweep",
+        ] {
+            #expect(try AutomationLink.jobID(in: #require(URL(string: link)), automationsPage: page) == job)
+        }
+        for link in [
+            "https://claw.example.ts.net:8448/ui/automations",
+            "https://claw.example.ts.net:8448/ui/automations?job=",
+            "https://claw.example.ts.net:9000/ui/automations?job=release",
+            "https://elsewhere.example.com:8448/ui/automations?job=release",
+            "https://claw.example.ts.net:8448/ui/sessions?job=release",
+            "openclaw://claw.example.ts.net:8448/ui/automations?job=release",
+        ] {
+            #expect(try AutomationLink.jobID(in: #require(URL(string: link)), automationsPage: page) == nil)
+        }
+        let link = try #require(URL(string: "https://claw.example.ts.net:8448/ui/automations?job=release"))
+        #expect(AutomationLink.jobID(in: link, automationsPage: nil) == nil)
     }
 
     @Test func `one shots and exact durations match control UI`() {

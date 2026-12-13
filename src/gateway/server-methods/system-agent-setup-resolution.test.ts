@@ -402,24 +402,6 @@ describe("openclaw.setup provider resolution", () => {
     expect(wizardSessions.has(sessionId)).toBe(false);
   });
 
-  it("returns actionable doctor guidance when provider setup is retryable", async () => {
-    const result = { config, retrySelection: true, authProfiles: [], persistAuthProfiles: vi.fn() };
-    mocks.prepareProvider.mockImplementationOnce(async (_params, consume) => consume(result));
-    await invoke("openclaw.setup.prepare.start", context, {
-      sessionId,
-      authChoice: "ollama",
-    });
-
-    const session = expectDefined(wizardSessions.get(sessionId), "prepare wizard session");
-    await expect(session.next()).resolves.toMatchObject({
-      done: true,
-      status: "error",
-      error:
-        'Provider setup resolution failed for "ollama". Run `openclaw doctor --fix`, restart the Gateway, and try again.',
-    });
-    await whenAdmittedWizardSessionSettled(session);
-    expect(mocks.writeConfig).not.toHaveBeenCalled();
-  });
   it("returns verified utility provider auth and restart through wizard transport", async () => {
     activate.mockImplementationOnce(async (params) => {
       await params.prompter.note("Open the browser and enter ABCD", "Pair GitHub");
@@ -605,8 +587,9 @@ describe("openclaw.setup provider resolution", () => {
       return {
         ok: false,
         status: "auth",
-        error: "Provider rejected sign-in",
+        error: "Claude Code sign-in expired",
         disposition: "rejected-before-promotion",
+        activationRecovery: "claude-code-sign-in",
       };
     });
     await startActivation(context, sessionId);
@@ -617,7 +600,8 @@ describe("openclaw.setup provider resolution", () => {
     expect(done).toEqual({
       done: true,
       status: "error",
-      error: "Provider rejected sign-in",
+      error: "Claude Code sign-in expired",
+      activationRecovery: "claude-code-sign-in",
       activationRejection: { disposition: "rejected-before-promotion", status: "auth" },
     });
     expect(done).not.toHaveProperty("step");

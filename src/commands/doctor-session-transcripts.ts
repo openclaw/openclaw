@@ -38,6 +38,7 @@ import {
   collectSessionSqliteMigrationFindings,
   formatSessionSqliteMigrationWarnings,
 } from "./doctor-session-sqlite-warnings.js";
+import { repairStaleInvalidEntryWindows } from "./doctor-session-stale-windows.js";
 import { repairLegacySessionTitles } from "./doctor-session-title-repair.js";
 import { repairLegacySessionWorktreeWorkspaces } from "./doctor-session-worktree-workspace.js";
 import {
@@ -260,6 +261,7 @@ export async function noteSessionTranscriptHealth(options?: {
     const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
     await repairLegacySessionExecPolicy(rowRepairParams);
     await repairLegacyDashboardChatTypes(rowRepairParams);
+    await repairStaleInvalidEntryWindows(rowRepairParams);
     const acpKeyReport = await repairAcpSessionMetaKeysForDoctor({
       ...rowRepairParams,
       authority: maintenanceAuthority,
@@ -367,7 +369,7 @@ export async function noteSessionTranscriptHealth(options?: {
     if (!(error instanceof DoctorSqliteMaintenanceLockUnavailableError)) {
       recordPostSessionRefusal({
         code: "blocked-by-session-repair-failure",
-        message: `Post-session plugin repair was blocked because prerequisite session repair failed: ${String(error)}`,
+        message: formatErrorMessage(error),
       });
       throw error;
     }
@@ -388,6 +390,58 @@ export async function noteSessionTranscriptHealth(options?: {
       "Session SQLite",
     );
     return postSessionPluginReceipt;
+  }
+  const orphanStores = result.report.targets.filter((target) => target.sqliteEntries > 0);
+  if (orphanStores.length > 0) {
+    const { reconcileSubagentArchivePage } =
+      await import("../config/sessions/session-subagent-archive.js");
+    let unresolved = 0;
+    let incomplete = 0;
+    const failureExamples: string[] = [];
+    const examples: string[] = [];
+    for (const { agentId, sqlitePath } of orphanStores) {
+      let afterSessionKey: string | undefined;
+      try {
+        do {
+          const page = await reconcileSubagentArchivePage({
+            cfg: params.cfg ?? {},
+            store: { agentId, storePath: sqlitePath },
+            env: params.env,
+            afterSessionKey,
+            reportOnly: true,
+          });
+          afterSessionKey = page.nextSessionKey;
+          unresolved += page.unresolved;
+          examples.push(...page.samples.slice(0, 5 - examples.length));
+        } while (afterSessionKey !== undefined);
+      } catch (error) {
+        incomplete += 1;
+        if (failureExamples.length < 5) {
+          failureExamples.push(`- ${agentId}: ${formatErrorMessage(error)}`);
+        }
+      }
+    }
+    if (unresolved > 0 || incomplete > 0) {
+      const warnings = [
+        ...(unresolved > 0
+          ? [
+              "Found " +
+                unresolved +
+                " active subagent session(s) without a stored parent. Doctor did not change them.",
+              ...examples.map((key) => "- " + key),
+            ]
+          : []),
+        ...(incomplete > 0
+          ? [
+              `Could not complete the subagent parent check for ${incomplete} store(s). Doctor did not change unchecked sessions.`,
+              ...failureExamples,
+              `Check that the affected session stores are accessible, then rerun "${formatCliCommand("openclaw doctor", params.env)}". If the check still fails, include the error above when reporting it.`,
+            ]
+          : []),
+      ];
+      params.onWarnings?.(warnings);
+      note(warnings.join("\n"), "Subagent sessions");
+    }
   }
   const {
     report,
@@ -439,6 +493,11 @@ export async function noteSessionTranscriptHealth(options?: {
     params.shouldRepair
       ? `- Renamed ${reservedKeyReport.repaired} durable session key(s) that collided with the reserved incognito namespace.`
       : `- Found ${reservedKeyReport.found} durable session key(s) that collide with the reserved incognito namespace. Run "openclaw doctor --fix" to rename them.`,
+  );
+  noteRepair(canonicalKeyReport.localPlacementKeys, "Session SQLite", () =>
+    params.shouldRepair
+      ? `- Updated the local placement for ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) to use the original thread key.`
+      : `- Found ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) with an outdated local placement key. Run "openclaw doctor --fix" to repair them.`,
   );
   noteRepair(canonicalKeyReport.foundGroups, "Session SQLite", () =>
     params.shouldRepair

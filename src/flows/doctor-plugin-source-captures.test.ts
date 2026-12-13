@@ -133,7 +133,7 @@ function mockStats(rewrite: (target: fs.PathLike) => object) {
   );
 }
 
-function capture(filename: string, contents = "capture", root = systemTmp) {
+function capture(filename: string, contents: string, root = systemTmp) {
   return write(path.join(root, `openclaw-plugin-build-${filename}`), contents);
 }
 

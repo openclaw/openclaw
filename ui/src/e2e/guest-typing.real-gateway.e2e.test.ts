@@ -225,6 +225,14 @@ suite.define(() => {
         await expect
           .poll(() => guest.locator(".agent-chat__typing-preview-text").textContent())
           .toContain("Staff draft visible to the guest");
+        await composers[0]!.press("ControlOrMeta+f");
+        const search = guest.getByRole("textbox", { name: "Search loaded messages" });
+        await search.fill("not in the conversation");
+        await guest
+          .getByText("No matches in the messages loaded so far.", { exact: true })
+          .waitFor({ timeout: 5_000 });
+        expect(await guest.locator(".agent-chat__typing-preview-text").isVisible()).toBe(true);
+        await search.press("Escape");
         await composers[1]!.fill("");
         await expect.poll(() => guest.locator(".agent-chat__typing-preview-text").count()).toBe(0);
         const draft = "Guest draft: compare the release checklist";

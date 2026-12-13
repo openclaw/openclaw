@@ -13,6 +13,7 @@ import {
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildInitialChatSubmission } from "../chat/user-message-content.ts";
 import { retainRejectedInitialTurn } from "../new-session/rejected-initial-turn.ts";
@@ -74,11 +75,8 @@ export class SkillWorkshopPageState {
   } | null = null;
   // A Retry that started before an accepted move cannot put its old membership back.
   private membershipRevision = 0;
-  private actionError: string | null = null;
   private modeBusy = false;
-  private modeError: string | null = null;
   private learningBusy = false;
-  private learningError: string | null = null;
   /** Chosen on the first read of an agent's workshop, then the person's choice. */
   private startView: WorkshopStartView | null = null;
   private filter: WorkshopFilter = "active";
@@ -153,11 +151,8 @@ export class SkillWorkshopPageState {
     this.viewer = null;
     this.pendingAction = null;
     this.membership = null;
-    this.actionError = null;
     this.learningBusy = false;
-    this.learningError = null;
     this.modeBusy = false;
-    this.modeError = null;
     // Another agent's workshop opens on what needs the person there.
     this.startView = null;
     this.filter = "active";
@@ -166,7 +161,10 @@ export class SkillWorkshopPageState {
     }
   }
 
-  private load(retry = false, appliedDraft?: { draftId: string; name: string }): Promise<boolean> {
+  private load(
+    retry = false,
+    completedDraft?: Extract<WorkshopMutation, { draftId: string }>,
+  ): Promise<boolean> {
     const scope = this.scope;
     if (!scope) {
       return Promise.resolve(false);
@@ -201,40 +199,25 @@ export class SkillWorkshopPageState {
       ) {
         this.viewer = null;
       }
-      // A chat notice links here with ?skill=<name>; a draft page is ?draft=<id>. Open the page
-      // in whichever list holds it.
-      const requested = this.viewer ? null : (page.skill ?? null);
-      const requestedLive = snapshot.list.skills.some((skill) => skill.name === requested);
+      // Only a completed action on the open draft intentionally changes its destination.
       if (
-        appliedDraft &&
-        page.draft === appliedDraft.draftId &&
-        snapshot.list.skills.some((skill) => skill.name === appliedDraft.name)
+        completedDraft &&
+        page.draft === completedDraft.draftId &&
+        !snapshot.list.drafts?.some((draft) => draft.id === page.draft)
       ) {
-        // Follow a draft page to the live skill before the queue picks its next row.
-        this.filter = "active";
-        this.selectSkill(appliedDraft.name);
-      } else if (
-        !this.viewer &&
-        page.draft &&
-        snapshot.list.drafts?.some((d) => d.id === page.draft)
-      ) {
-        this.startView = "drafts";
-        this.selectDraft(page.draft);
-      } else if (
-        requested &&
-        (requestedLive || snapshot.list.archived.some((skill) => skill.name === requested))
-      ) {
-        this.filter = requestedLive ? "active" : "archived";
-        this.selectSkill(requested);
-      } else if (!this.viewer) {
-        // A page link to a skill or draft this agent does not have opens the list instead.
-        if (first && (page.skill || page.draft)) {
-          this.context.replace("skill-workshop", { search: "" });
+        if (
+          completedDraft.method === "skills.workshop.applyDraft" &&
+          snapshot.list.skills.some((skill) => skill.name === completedDraft.name)
+        ) {
+          this.filter = "active";
+          this.selectSkill(completedDraft.name);
+        } else {
+          this.selectFirst();
+          this.syncLocation();
         }
-        this.selectFirst();
+      } else {
+        this.followLocation();
       }
-      // While a page is open its URL follows the selection (a discarded draft's next one).
-      this.syncLocation();
       this.changed();
       return snapshot;
     });
@@ -268,21 +251,34 @@ export class SkillWorkshopPageState {
       return;
     }
     if (page.draft) {
-      if (!snapshot.list.drafts?.some((draft) => draft.id === page.draft)) {
-        this.context.replace("skill-workshop", { search: "" });
-      } else if (target?.draftId !== page.draft) {
-        this.startView = "drafts";
-        this.selectDraft(page.draft);
+      if (snapshot.list.drafts?.some((draft) => draft.id === page.draft)) {
+        if (target?.draftId !== page.draft) {
+          this.startView = "drafts";
+          this.selectDraft(page.draft);
+        }
+        return;
       }
     } else if (page.skill) {
       const live = snapshot.list.skills.some((skill) => skill.name === page.skill);
-      if (!live && !snapshot.list.archived.some((skill) => skill.name === page.skill)) {
-        this.context.replace("skill-workshop", { search: "" });
-      } else if (target?.name !== page.skill || target.draftId) {
-        this.filter = live ? "active" : "archived";
-        this.selectSkill(page.skill);
+      if (
+        live ||
+        snapshot.list.archived.some((skill) => skill.name === page.skill && skill.versions.length)
+      ) {
+        if (target?.name !== page.skill || target.draftId) {
+          this.filter = live ? "active" : "archived";
+          this.selectSkill(page.skill);
+        }
+        return;
       }
+    } else {
+      if (!target) {
+        this.selectFirst();
+      }
+      return;
     }
+    // The address still names the unavailable item. Never preview a different draft in its place.
+    this.viewer = null;
+    this.viewerRequest = null;
   }
 
   readonly openPage = () => {
@@ -431,7 +427,6 @@ export class SkillWorkshopPageState {
       this.filter = destination;
     }
     this.pendingAction = key;
-    this.actionError = null;
     this.changed();
     try {
       const { method, ...params } = mutation;
@@ -445,15 +440,11 @@ export class SkillWorkshopPageState {
           this.membership.rollbackFilter = null;
         }
       }
-      const appliedDraft = mutation.method === "skills.workshop.applyDraft" ? mutation : undefined;
-      const reload = this.load(false, appliedDraft);
+      const completedDraft = "draftId" in mutation ? mutation : undefined;
+      const reload = this.load(false, completedDraft);
       const receipt = this.listRequest;
       const loaded = await reload;
-      if (
-        this.scope !== scope ||
-        appliedDraft ||
-        mutation.method === "skills.workshop.discardDraft"
-      ) {
+      if (this.scope !== scope || completedDraft) {
         return;
       }
       // Archiving or restoring moves the skill between lists; follow it there.
@@ -490,7 +481,7 @@ export class SkillWorkshopPageState {
         if (this.membership?.rollbackFilter) {
           this.filter = this.membership.rollbackFilter;
         }
-        this.actionError = formatUiError(error);
+        this.presentationFailed(error);
       }
     } finally {
       if (this.scope === scope) {
@@ -508,16 +499,15 @@ export class SkillWorkshopPageState {
       return;
     }
     this.modeBusy = true;
-    this.modeError = null;
     this.changed();
     try {
       const error = await setWorkshopMode(context.runtimeConfig, mode);
-      if (this.scope === scope) {
-        this.modeError = error;
+      if (this.scope === scope && error) {
+        this.presentationFailed(error);
       }
     } catch (error) {
       if (this.scope === scope) {
-        this.modeError = formatUiError(error);
+        this.presentationFailed(error);
       }
     } finally {
       if (this.scope === scope) {
@@ -527,16 +517,11 @@ export class SkillWorkshopPageState {
     }
   };
 
-  presentationFailed(kind: "mutation" | "mode" | "learning", error: unknown) {
+  presentationFailed(error: unknown) {
     const message = formatUiError(error);
-    if (kind === "mutation") {
-      this.actionError = message;
-    } else if (kind === "mode") {
-      this.modeError = message;
-    } else {
-      this.learningError = message;
+    if (message) {
+      showToast({ severity: "error", message });
     }
-    this.changed();
   }
 
   readonly learn = async () => {
@@ -559,12 +544,9 @@ export class SkillWorkshopPageState {
       params,
     });
     if (!access.allowed) {
-      this.learningError = access.reason;
-      this.changed();
       return;
     }
     this.learningBusy = true;
-    this.learningError = null;
     this.changed();
     const createdAt = Date.now();
     try {
@@ -577,8 +559,9 @@ export class SkillWorkshopPageState {
       }
       if (!result) {
         if (isCurrent()) {
-          this.learningError =
-            context.sessions.state.error ?? t("skillWorkshop.learning.startFailed");
+          this.presentationFailed(
+            context.sessions.state.error ?? t("skillWorkshop.learning.startFailed"),
+          );
         }
         return;
       }
@@ -617,7 +600,7 @@ export class SkillWorkshopPageState {
       );
     } catch (error) {
       if (isCurrent()) {
-        this.learningError = formatUiError(error);
+        this.presentationFailed(error);
       }
     } finally {
       if (isCurrent()) {
@@ -644,10 +627,7 @@ export class SkillWorkshopPageState {
         ? null
         : context.runtimeConfig.state.lastError,
       viewer: this.viewer,
-      pageOpen: (() => {
-        const page = readWorkshopPage(this.context);
-        return Boolean(page.skill || page.draft);
-      })(),
+      pageTarget: readWorkshopPage(this.context),
       onOpenPage: this.openPage,
       onClosePage: this.closePage,
       startView:
@@ -659,15 +639,12 @@ export class SkillWorkshopPageState {
       sort: this.sort,
       tab: this.tab,
       pendingAction: this.pendingAction,
-      actionError: this.actionError,
       mode: resolveWorkshopMode(context.runtimeConfig),
       modeBusy: this.modeBusy,
-      modeError: this.modeError,
       learningAccess: readSessionMethodAccess(context.gateway.snapshot, {
         method: "sessions.create",
       }),
       learningBusy: this.learningBusy,
-      learningError: this.learningError,
       onRetry: () => void this.load(true),
       onSelectSkill: this.selectSkill,
       onSelectDraft: this.selectDraft,

@@ -15,7 +15,7 @@ import {
 } from "../chat/components/chat-attachments.ts";
 import "../../styles/new-session.css";
 import "../../styles/chat/composer.css";
-import type { ChatCommentAction } from "../chat/components/chat-selection-annotations.tsx";
+import type { ChatCommentAction } from "../chat/components/chat-comment-action.ts";
 import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import { ConnectMachineSetupState } from "./connect-machine-dialog.ts";
 import { NewSessionDraft } from "./draft.ts";

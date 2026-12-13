@@ -55,10 +55,9 @@ describe("ClawRouter registered file transcription", () => {
       expect(requests).toHaveLength(0);
       cfg.models!.providers!.clawrouter!.apiKey = "fixture-router";
       cfg.tools!.media!.models![0]!.model = "whisper-1";
-      await expect(transcribeAudioFile({ cfg, filePath })).rejects.toThrow(
-        /only gpt-4o-transcribe/,
-      );
-      expect(requests).toHaveLength(0);
+      await transcribeAudioFile({ cfg, filePath });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.form.get("model")).toBe("whisper-1");
     });
   });
   it("rejects unsupported options and preserves private-network policy before upload", async () => {

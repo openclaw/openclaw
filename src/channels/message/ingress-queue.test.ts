@@ -47,6 +47,47 @@ describe("channel ingress queue", () => {
     await expect(result).rejects.toThrow("Channel ingress event id cannot be empty");
   });
 
+  it("scopes unsettled reads to a persisted lane and preserves unscoped candidates", async () => {
+    await withIsolatedState(async (stateDir) => {
+      const queue = createTestIngressQueue<{ text: string }>(stateDir);
+      await queue.enqueue("target-lane", { text: "target" }, { laneKey: "lane-a" });
+      await queue.enqueue("other-lane", { text: "other" }, { laneKey: "lane-b" });
+      await queue.enqueue("legacy-unscoped", { text: "legacy" });
+
+      const laneOptions = { laneKey: "lane-a", orderBy: "received" as const };
+      const snapshot = await queue.listUnsettled?.(laneOptions);
+
+      expect(snapshot?.pending.map((row) => row.id)).toEqual(["target-lane", "legacy-unscoped"]);
+      expect(snapshot?.claims).toEqual([]);
+    });
+  });
+
+  it("includes explicit persisted lane candidates for reconciliation", async () => {
+    await withIsolatedState(async (stateDir) => {
+      const queue = createTestIngressQueue<{ text: string }>(stateDir);
+      await queue.enqueue("target-lane", { text: "target" }, { laneKey: "lane-a" });
+      await queue.enqueue("legacy-alias", { text: "alias" }, { laneKey: "old-lane" });
+      await queue.enqueue("legacy-prefix", { text: "prefix" }, { laneKey: "lane-a:topic:9" });
+      await queue.enqueue("other-lane", { text: "other" }, { laneKey: "lane-b" });
+      await queue.enqueue("legacy-unscoped", { text: "unscoped" });
+
+      const snapshot = await queue.listUnsettled?.({
+        laneKey: "lane-a",
+        laneKeyAliases: ["old-lane"],
+        laneKeyPrefixes: ["lane-a:topic:"],
+        orderBy: "id",
+      });
+
+      expect(snapshot?.pending.map((row) => row.id).toSorted()).toEqual([
+        "legacy-alias",
+        "legacy-prefix",
+        "legacy-unscoped",
+        "target-lane",
+      ]);
+      expect(snapshot?.claims).toEqual([]);
+    });
+  });
+
   it.each(["cold", "warm"] as const)(
     "preserves append and prune order with a %s writer",
     async (writer) => {
@@ -433,13 +474,10 @@ describe("channel ingress queue", () => {
       eventId: string,
       overrides: Partial<{
         payload_json: string;
-        metadata_json: string | null;
-        completed_metadata_json: string | null;
         status: string;
         claim_token: string;
         claim_owner: string;
         claimed_at: number;
-        completed_at: number;
       }>,
     ) {
       const { db } = openIngressStateDatabase(stateDir);
@@ -455,15 +493,15 @@ describe("channel ingress queue", () => {
           status: overrides.status ?? "pending",
           lane_key: null,
           payload_json: overrides.payload_json ?? "null",
-          metadata_json: overrides.metadata_json ?? null,
-          completed_metadata_json: overrides.completed_metadata_json ?? null,
+          metadata_json: null,
+          completed_metadata_json: null,
           received_at: 100,
           updated_at: 200,
           attempts: 0,
           claim_token: claimValue,
           claim_owner: overrides.claim_owner ?? null,
           claimed_at: overrides.claimed_at ?? null,
-          completed_at: overrides.completed_at ?? null,
+          completed_at: null,
         } as Insertable<OpenClawStateKyselyDatabase["channel_ingress_events"]>),
       );
     }

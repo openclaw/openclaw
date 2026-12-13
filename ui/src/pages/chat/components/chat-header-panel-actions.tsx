@@ -38,8 +38,7 @@ import {
   type SidebarLayout,
   type SidebarSlotId,
 } from "../sidebar-layout.ts";
-import type { HeaderMenuQuickAction } from "./chat-header-session-menu.ts";
-import type { ChatQuickAction } from "./chat-quick-action.tsx";
+import type { ChatQuickAction, HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { SidebarPanelDefinition } from "./chat-sidebar-region-types.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);

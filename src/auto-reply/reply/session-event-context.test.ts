@@ -24,7 +24,7 @@ it.each([false, true])(
     expect(ctx.BodyForAgent).toBe(text);
     expect(text).toContain(sourceRunId);
     expect(text).not.toMatch(/read[- ]only/i);
-    // Even with the longest run ID, stay below the 719-byte pre-#206900 prompt without an ID.
+    // Even with the longest run ID, stay below the 719-byte legacy prompt without an ID.
     expect(Buffer.byteLength(text)).toBeLessThan(719);
     const displayed = projectChatDisplayMessages([
       { role: "user", content: ctx.BodyForAgent, provenance: ctx.InputProvenance },
@@ -33,9 +33,11 @@ it.each([false, true])(
   },
 );
 
-it("retains scheduled execution provenance without projecting the prompt as a result", () => {
+it("retains an existing in-session Scribe's binding and scheduled execution provenance", () => {
   const sessionKey = "agent:main:scheduled-review";
   const job = makeCronJob({
+    declarationKey: "knowledge:scribe:conversations",
+    payload: { kind: "agentTurn", message: "Learn from conversations" },
     sessionTarget: `session:${sessionKey}`,
     state: { runningAtMs: 1_000 },
   });
@@ -63,6 +65,7 @@ it("retains scheduled execution provenance without projecting the prompt as a re
     { resolveCronJobName: () => "Review watcher" },
   );
   expect(messages).toEqual([]);
+  expect(ctx.GatewayRunToolBindings).toEqual({ knowledge_scribe: "conversations" });
   expect(ctx.InputProvenance).toEqual({
     kind: "internal_system",
     sourceTool: "cron_execution",

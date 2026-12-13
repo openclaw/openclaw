@@ -1,6 +1,10 @@
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { WizardSession } from "../../wizard/session.js";
-import { isWizardSessionUnwatched, noteWizardReader } from "../server-wizard-sessions.js";
+import {
+  isWizardSessionUnwatched,
+  keepWizardTerminalResult,
+  noteWizardReader,
+} from "../server-wizard-sessions.js";
 import {
   createAdmittedWizardSession,
   startGatewayWizard,
@@ -23,6 +27,7 @@ type SetupActivation = Pick<
   | "workspace"
   | "nativeSessionCatalogsEnabled"
   | "selectModel"
+  | "requireUnconfiguredPrimary"
 >;
 type AuthWizardRequest = {
   ownerKey: string;
@@ -97,6 +102,7 @@ export async function admitProviderSignIn(
     if (session) {
       request.started = session;
       noteWizardReader(session, params.starter);
+      keepWizardTerminalResult(session);
       void whenAdmittedWizardSessionSettled(session).then(release, release);
     } else {
       release();
@@ -137,15 +143,16 @@ export async function startSetupActivationWizard(params: {
       : {}),
     createSession: (assertCurrent) =>
       new WizardSession(
-        (prompter, signal, runnerSession) =>
-          runSetupActivation({
+        async (prompter, signal, runnerSession) => {
+          await runSetupActivation({
             activation: params.activation,
             isLocalClient: params.isLocalClient,
             prompter,
             signal,
             runnerSession,
             assertCurrent,
-          }),
+          });
+        },
         { timeoutMs: params.timeoutMs },
       ),
   });
@@ -159,7 +166,7 @@ export async function runSetupActivation(params: {
   signal: AbortSignal;
   runnerSession: WizardSession;
   assertCurrent: () => void;
-}): Promise<void> {
+}): Promise<string> {
   const { prompter, signal, runnerSession, assertCurrent } = params;
   const result = await activateGatewaySetupInference({
     ...params.activation,
@@ -186,10 +193,13 @@ export async function runSetupActivation(params: {
   signal.throwIfAborted();
   if (!result.ok) {
     if (result.disposition === "rejected-before-promotion") {
-      runnerSession.setActivationRejection({
-        disposition: result.disposition,
-        status: result.status,
-      });
+      runnerSession.setActivationRejection(
+        {
+          disposition: result.disposition,
+          status: result.status,
+        },
+        result.activationRecovery,
+      );
     }
     throw new Error(result.error);
   }
@@ -199,4 +209,5 @@ export async function runSetupActivation(params: {
     ...(result.modelTarget ? { modelTarget: result.modelTarget } : {}),
     ...(result.gatewayRestartRequired ? { gatewayRestartRequired: true } : {}),
   });
+  return result.modelRef;
 }

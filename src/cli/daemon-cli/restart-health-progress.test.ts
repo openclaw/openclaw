@@ -5,6 +5,7 @@ import {
   inspectPortUsage,
   makeGatewayService,
   monotonicClock,
+  portUsage,
   requestStartupProbe,
   readActiveGatewayLockIdentity,
   readGatewayOwnerLease,
@@ -85,6 +86,31 @@ describe("restart startup progress", () => {
       waitOutcome: "stale-pids",
     });
     expect(readGatewayOwnerLease).not.toHaveBeenCalled();
+  });
+
+  it("returns the stopped Gateway after its own installation-replaced response", async () => {
+    const pid = 8000;
+    const service = makeGatewayService({ status: "stopped" });
+    vi.mocked(service.readRuntime).mockResolvedValueOnce({ status: "running", pid });
+    vi.spyOn(await import("../../shared/pid-alive.js"), "isPidDefinitelyDead").mockReturnValue(
+      true,
+    );
+    inspectPortUsage.mockResolvedValueOnce(portUsage([{ pid }])).mockResolvedValue(portUsage());
+    callGateway.mockRejectedValue(
+      new Error("gateway install changed; run: openclaw gateway restart"),
+    );
+    const result = await waitForGatewayHealthyRestart({
+      service,
+      port: 18789,
+      watchReplacedPid: pid,
+      supervisorKeepsAlive: true,
+      timeoutMs: 45_000,
+    });
+    expect(result).toMatchObject({
+      waitOutcome: "stopped-free",
+      staleConnection: "installation-replaced",
+    });
+    expect(result.elapsedMs).toBeLessThan(45_000);
   });
 
   it.each([

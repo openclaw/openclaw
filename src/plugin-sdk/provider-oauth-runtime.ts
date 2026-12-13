@@ -64,7 +64,7 @@ export type OAuthAuthorizationInput = {
 
 /**
  * The one paste parser for browser sign-in. Accepts a full redirect address, its query
- * string, `code#state` or a bare code. A pasted state must match `expected.state`; a bare
+ * string, `code#state` or a bare code, optionally in quotes. A pasted state must match `expected.state`; a bare
  * code carries none, and PKCE still binds it to this attempt because only this attempt's
  * verifier can exchange it. Throws `ProviderAuthFailure` for a refusal or a paste that
  * cannot answer this sign-in, so prompt validators can show its message and stay open.
@@ -92,7 +92,11 @@ export function parseOAuthAuthorizationInput(
       throw error;
     }
   }
-  const value = input.trim();
+  // Copying from a chat or terminal often wraps the address in quotes.
+  const value = input
+    .trim()
+    .replace(/^(["'`“‘])([\s\S]*)["'`”’]$/u, "$2")
+    .trim();
   const url = URL.parse(value);
   const signIn = expected.signInUrl ? URL.parse(expected.signInUrl) : null;
   if (url && signIn && url.origin === signIn.origin && url.pathname === signIn.pathname) {

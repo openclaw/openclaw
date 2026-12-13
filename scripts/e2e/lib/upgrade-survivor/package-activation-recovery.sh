@@ -54,6 +54,8 @@ run_package_activation_recovery_survivor() {
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update repair --yes --no-restart --json \
     >"$ARTIFACT_ROOT/repeat-repair.json" 2>"$ARTIFACT_ROOT/repeat-repair.err" || result=$?
   phase assert-repeat-repair node "$fixture" repeat "$ARTIFACT_ROOT" "$result"
+  phase capture-repair-run openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
+    >"$ARTIFACT_ROOT/repair-status.json" 2>"$ARTIFACT_ROOT/repair-status.err"
   local future="$RUNTIME_ROOT/recovery-next.tgz"
   phase pack-distinct-next-update node scripts/e2e/lib/update-first-hop-package-fixtures.mjs \
     future-tarball "${CANDIDATE_SPEC#file:}" "$future" >"$ARTIFACT_ROOT/recovery-next-package.json"
@@ -61,7 +63,19 @@ run_package_activation_recovery_survivor() {
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update --tag "file:$future" --yes --no-restart --json \
     >"$ARTIFACT_ROOT/next-update.json" 2>"$ARTIFACT_ROOT/next-update.err" || result=$?
   phase assert-distinct-next-update node "$fixture" next "$ARTIFACT_ROOT" "$result" "$future"
-  installed_version="$(read_installed_version)"
+  # --no-restart only prepares; the resident launcher activates on this next start.
+  phase activate-prepared-release start_gateway
+  phase probe-prepared-release openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
+    openclaw gateway probe --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
+    >"$ARTIFACT_ROOT/activation-probe.json" 2>"$ARTIFACT_ROOT/activation-probe.err"
+  local next_params
+  next_params="$(node -p 'JSON.stringify({runId: JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).runId})' "$ARTIFACT_ROOT/next-update.json")"
+  phase capture-activation-run openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
+    openclaw gateway call update.runs.get --params "$next_params" \
+    --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
+    >"$ARTIFACT_ROOT/activation-run.json" 2>"$ARTIFACT_ROOT/activation-run.err"
+  phase assert-prepared-release-activated node "$fixture" activated "$ARTIFACT_ROOT"
+  installed_version="$(read_installed_version resident)"
   update_outcome="success"
   run_completed="1"
 }

@@ -36,14 +36,15 @@ it.each(["published", "other-provider", "offline"])(
         models: [
           {
             provider: catalogState === "published" ? "google" : "ollama",
-            id: "gemini-flash-lite-latest",
+            id: "doctor-runtime-only-fixture",
             name: "Runtime model",
           },
         ],
       });
     }
-    const ref = "google/gemini-flash-lite-latest";
-    const typo = "google/gemini-flash-lite-lates";
+    // A shipped model can become known offline and stop testing runtime-only discovery.
+    const ref = "google/doctor-runtime-only-fixture";
+    const typo = "google/doctor-runtime-only-fixtur";
     const findings = await detect(
       { agents: { defaults: { imageModel: { primary: ref, fallbacks: [typo] } } } },
       {},
@@ -54,17 +55,55 @@ it.each(["published", "other-provider", "offline"])(
   },
 );
 
+it("reports model findings on a multi-agent roster without a system agent", async () => {
+  vi.spyOn(gateway, "callGateway").mockResolvedValue({
+    models: [],
+    utilityModel: { modelRef: "doctor-missing-provider/primary", source: "provider-default" },
+    providerOutcomes: [{ provider: "xai", profileId: "xai:work", status: "auth-rejected" }],
+  });
+  const ref = "doctor-missing-provider/primary";
+  const findings = await detect({
+    agents: {
+      ownership: "explicit",
+      entries: { main: {}, ops: {} },
+      defaults: { model: ref },
+    },
+  });
+  expect(findings).toEqual([
+    expect.objectContaining({
+      severity: "warning",
+      target: ref,
+      message: expect.stringContaining("unknown provider"),
+    }),
+    expect.objectContaining({
+      severity: "warning",
+      target: "xai",
+      message: expect.stringContaining("authentication was rejected"),
+    }),
+  ]);
+});
+
 it("uses only prepared Gateway warnings in Doctor", async () => {
+  vi.mocked(gateway.isImplicitLocalGatewayTarget).mockResolvedValue(false);
   const call = vi.spyOn(gateway, "callGateway").mockResolvedValue({
     models: [],
     providerOutcomes: [
       { provider: "ollama", status: "ready", unlistedConfiguredModelIds: ["qwen3:8bb"] },
       { provider: "xai", profileId: "xai:work", status: "auth-rejected" },
       { provider: "offline", status: "unavailable" },
+      { provider: "ollama", status: "unavailable" },
     ],
   });
-  const findings = await detect({});
-  expect(findings).toHaveLength(3);
+  const findings = await detect({
+    gateway: { mode: "remote", remote: { url: "wss://selected-gateway.example" } },
+    models: {
+      providers: {
+        ollama: { baseUrl: "http://127.0.0.1:11599", models: [] },
+        xai: { baseUrl: "https://api.x.ai/v1", models: [] },
+      },
+    },
+  });
+  expect(findings).toHaveLength(4);
   expect(findings[0]).toMatchObject({
     target: "ollama/qwen3:8bb",
     severity: "warning",
@@ -84,7 +123,15 @@ it("uses only prepared Gateway warnings in Doctor", async () => {
     target: "offline",
     message: "Model discovery is unavailable for offline.",
     fixHint:
-      "Run openclaw models list --refresh; if it still fails, check the provider in Models in the Control UI.",
+      "Check provider credentials and models.providers.offline.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
+  });
+  expect(findings[3]).toMatchObject({
+    checkId: "core/doctor/model-references",
+    severity: "info",
+    target: "ollama",
+    message: "Model discovery is unavailable for ollama.",
+    fixHint:
+      "Check provider credentials and models.providers.ollama.baseUrl on the selected Gateway, then run openclaw models list --refresh.",
   });
   expect(call).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

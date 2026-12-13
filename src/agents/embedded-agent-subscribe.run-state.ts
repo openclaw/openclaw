@@ -65,6 +65,14 @@ export type StreamingReplyResolver = (params: {
   audioDirectiveCount: number;
 };
 
+export type CommentaryAppend = { index: number; delta: string };
+export type CommentaryStream = (
+  parts: readonly { text: string }[],
+  index: number,
+  append?: CommentaryAppend,
+  breaks?: readonly number[],
+) => { visible: string; text: string | undefined };
+
 /** Incremental tag and Markdown parsing state, owned by one stream lane. */
 export type StreamBlockState = {
   reasoningDepth: number;
@@ -151,6 +159,12 @@ export class EmbeddedAgentSubscribeState {
    */
   deltaBufferIsCommentary = false;
   declare nextCommentaryAt?: number;
+  declare commentaryStreams?: {
+    groups: Map<string | undefined, CommentaryStream>;
+    raw?: CommentaryStream;
+  };
+  declare commentaryAppend?: CommentaryAppend | null;
+  declare commentaryDelta?: string;
   declare commentaryTextProjection?: ReturnType<typeof createAssistantVisibleStreamText>;
   /** Whether timeout settlement committed visible text for this message. */
   hasFlushedPartialText = false;
@@ -180,6 +194,8 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageIndex = 0;
   /** Physical message boundary; assistantMessageIndex also advances between content blocks. */
   assistantMessageStartIndex = 0;
+  /** Physical message whose pre-tool text already reached onCommentaryText. */
+  commentaryMessageStartIndex = -1;
   /** Input snapshot for the physical assistant message, shared by all its blocks. */
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
@@ -208,8 +224,7 @@ export class EmbeddedAgentSubscribeState {
   pendingEventChain: Promise<void> | null = null;
 
   messagingToolSentTexts: string[] = [];
-  messagingToolSentTextsNormalized: string[] = [];
-  currentSourceMessagingToolSentTextsNormalized: string[] = [];
+  currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];
   currentSourceMessagingToolHeldPartial?: string = undefined;
   messagingToolSentTargets: MessagingToolSend[] = [];
   messagingToolSentMediaUrls: string[] = [];
@@ -217,10 +232,6 @@ export class EmbeddedAgentSubscribeState {
   messageToolOnlySourceReplyDelivered = false;
   declare sourceReplyDelivered?: true;
   sourceReplyDeliveryState?: ReplyDeliveryState = "missing";
-  /** Whether the current provider turn's finished tools were only complete source progress. */
-  declare turnToolsOnlySourceProgress?: boolean;
-  /** The same fact for the latest provider turn that finished any tool. */
-  declare lastToolTurnOnlySourceProgress?: boolean;
   successfulCronAdds = 0;
   pendingToolMediaUrls: string[];
   pendingToolMediaAttachments?: ReplyMediaAttachment[];

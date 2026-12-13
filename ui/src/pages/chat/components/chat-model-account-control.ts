@@ -5,6 +5,7 @@ import type {
 } from "../../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../../../api/types.ts";
+import type { ApplicationContext } from "../../../app/context.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerModelAccountListEnglish } from "../../../i18n/locales/en-model-account-list.ts";
 import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
@@ -118,7 +119,7 @@ export function renderChatModelAccountControl(
     ownsSelection?: () => boolean;
     onSelect: (account: UserModelAccount) => Promise<boolean>;
     onAutomatic?: () => void;
-    onManage?: () => void;
+    navigate?: ApplicationContext["navigate"];
   },
 ) {
   const { selection, client } = params;
@@ -185,7 +186,7 @@ export function renderChatModelAccountControl(
     ...(params.onAutomatic
       ? [{ value: "automatic", label: t("chat.modelAccounts.automatic") }]
       : []),
-    ...(params.onManage ? [{ value: "manage", label: t("chat.modelAccounts.manage") }] : []),
+    ...(params.navigate ? [{ value: "manage", label: t("chat.modelAccounts.manage") }] : []),
   ];
   const selectAccount = (value: string, event: MouseEvent) => {
     event.stopPropagation();
@@ -193,7 +194,7 @@ export function renderChatModelAccountControl(
       return;
     }
     if (value === "manage") {
-      params.onManage?.();
+      params.navigate?.("profile", { hash: "#settings-profile-model-accounts" });
     } else if (value === "automatic") {
       params.onAutomatic?.();
     } else if (value === "retry") {

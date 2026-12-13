@@ -41,6 +41,8 @@ export type DecisionHttpRoute<T> = {
   readonly decode: (payload: unknown) => T | DecisionHttpUnavailable;
   /** Documented provider statuses that differ from the shared mapping. */
   readonly statusReason?: (status: number) => ProviderFailureReason | undefined;
+  /** Distinguishes a rejected credential from other HTTP 400s using bounded JSON. */
+  readonly isBadRequestAuthenticationError?: (payload: unknown) => boolean;
   readonly maxResponseBytes?: number;
 };
 
@@ -207,8 +209,23 @@ export async function executeDecisionHttp<T = ProviderDecisionOutcomeV2>(
     const response = responseWithRelease(guarded.response, release);
     try {
       if (!response.ok) {
-        // Error bodies can reflect credentials or state; never read them.
-        await response.body?.cancel();
+        // Never surface error bodies: read only for an explicitly ambiguous 400, otherwise cancel.
+        if (response.status === 400 && execution.isBadRequestAuthenticationError) {
+          try {
+            const payload = await readProviderJsonResponse<unknown>(response, "Decision error", {
+              maxBytes: 16_384,
+              signal,
+              requestHeaders: headers,
+            });
+            if (execution.isBadRequestAuthenticationError(payload)) {
+              return unavailable("authentication");
+            }
+          } catch {
+            signal.throwIfAborted();
+          }
+        } else {
+          await response.body?.cancel();
+        }
         return failureForStatus(response, execution.statusReason);
       }
       let payload: unknown;

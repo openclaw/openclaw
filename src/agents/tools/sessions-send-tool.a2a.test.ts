@@ -3,8 +3,6 @@ import type { CallGatewayOptions } from "../../gateway/call.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
-import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
-import { runAgentStep } from "./agent-step.js";
 import type { GatewaySessionListRow } from "./sessions-helpers.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 
@@ -18,10 +16,6 @@ const requesterDeliveryGeneration = chatRef({
 
 vi.mock("../../gateway/call.js", () => ({
   callGateway: (opts: unknown) => callGatewayMock(opts),
-}));
-
-vi.mock("./agent-step.js", () => ({
-  runAgentStep: vi.fn().mockResolvedValue(undefined),
 }));
 
 function deliveredReceipt(runId: string) {
@@ -40,7 +34,7 @@ function deliveredReceipt(runId: string) {
 }
 
 type FlowOptions = Parameters<typeof runSessionsSendA2AFlow>[0];
-function runFlow(options: Partial<FlowOptions> = {}) {
+function runFlow(options: Partial<FlowOptions>) {
   const targetSessionKey = options.targetSessionKey ?? requesterDeliveryGeneration.sessionKey;
   return runSessionsSendA2AFlow({
     targetAgentId: "main",
@@ -50,16 +44,6 @@ function runFlow(options: Partial<FlowOptions> = {}) {
     displayKey: targetSessionKey,
     requesterSessionKey: targetSessionKey,
     ...options,
-  });
-}
-function runNotification(runId: string) {
-  return runFlow({
-    targetAgentId: "worker",
-    targetSessionKey: "agent:worker:discord:group:dev",
-    requesterSessionKey: "agent:main:discord:group:req",
-    requesterChannel: "discord",
-    notifyRequesterOnWaitFailure: true,
-    runId,
   });
 }
 function deliveryTarget(sessionKey: string, agentId = "main") {
@@ -104,7 +88,6 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       return {};
     });
     vi.clearAllMocks();
-    vi.mocked(runAgentStep).mockResolvedValue(undefined);
     agentWaitMock.mockReset().mockResolvedValue({
       status: "ok",
       terminalReply: { disposition: "visible", text: "Test reply" },
@@ -121,50 +104,6 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   function expectNoSend() {
     expect(gatewayCalls.find((call) => call.method === "send")).toBeUndefined();
   }
-  function expectNoDelivery() {
-    expect(runAgentStep).not.toHaveBeenCalled();
-    expectNoSend();
-  }
-  function deliveredStep() {
-    expect(runAgentStep).toHaveBeenCalledOnce();
-    return vi.mocked(runAgentStep).mock.calls[0]![0];
-  }
-
-  it.each([true, false])(
-    "recovers a long delayed peer answer or reports missing history (%s)",
-    async (available) => {
-      const fullReply = "A long peer answer. ".repeat(400) + "ANSWER_END";
-      const terminalReply = sanitizeAgentRunTerminalReply(fullReply);
-      callGatewayMock.mockImplementation(async (request: CallGatewayOptions) => {
-        if (request.method === "agent.wait") {
-          return { status: "ok", terminalReply };
-        }
-        expect(request.method).toBe("chat.history");
-        expect(request.params).toMatchObject({
-          sessionKey: "agent:worker:main",
-          agentId: "worker",
-        });
-        if (!available) {
-          throw new Error("History access denied");
-        }
-        return {
-          messages: [{ role: "assistant", content: fullReply, __openclaw: { runId: "run-test" } }],
-        };
-      });
-      await runFlow({
-        callGateway: callGatewayMock,
-        targetAgentId: "worker",
-        targetSessionKey: "agent:worker:main",
-        requesterSessionKey: "agent:main:main",
-      });
-      const delivered = deliveredStep();
-      expect(delivered.message).toBe(
-        available ? fullReply : terminalReply.disposition === "visible" ? terminalReply.text : "",
-      );
-      expect(delivered.extraSystemPrompt?.includes("The reply may be truncated")).toBe(!available);
-    },
-  );
-
   it("passes threadId through to gateway send for Telegram forum topics", async () => {
     await runFlow({
       ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
@@ -176,6 +115,21 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       channel: "telegram",
       threadId: "554",
     });
+  });
+
+  it("posts a failed self-send's notice to its own channel without starting a turn", async () => {
+    await runFlow({
+      ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+      notifyRequesterOnWaitFailure: true,
+      reply: { status: "error", error: "provider refused the request" },
+    });
+
+    expect(requireGatewayCall("send").params).toMatchObject({
+      to: "-100123",
+      channel: "telegram",
+      message: expect.stringContaining("provider refused the request"),
+    });
+    expect(gatewayCalls.find((call) => call.method === "agent")).toBeUndefined();
   });
 
   it.each([
@@ -236,7 +190,6 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(agentWaitMock.mock.calls[0]?.[0].params).toMatchObject({
       runId: "run-delayed-channel",
     });
-    expect(runAgentStep).not.toHaveBeenCalled();
     const sendParams = requireGatewayCall("send").params;
     expect(sendParams).toMatchObject({
       channel: "discord",
@@ -260,57 +213,25 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       reply: { status: "ok", ...reply },
     });
 
-    expectNoDelivery();
+    expectNoSend();
   });
 
   it.each(["discord", "webchat"])(
     "does not send an unbound same-session reply to %s",
     async (requesterChannel) => {
       await runFlow({ requesterChannel, reply: visibleReply("Task complete") });
-      expectNoDelivery();
+      expectNoSend();
     },
   );
 
-  it.each([false, true])(
-    "routes an already delivered reply with cross-session=%s",
-    async (cross) => {
-      agentWaitMock.mockResolvedValueOnce({
-        status: "ok",
-        terminalReply: { disposition: "visible", text: "Already delivered source reply" },
-        terminalReceipt: deliveredReceipt("run-test"),
-      });
-      await runFlow({
-        requesterChannel: "webchat",
-        ...(cross
-          ? {
-              targetSessionKey: "agent:main:webchat:direct:target",
-              requesterSessionKey: "agent:main:webchat:direct:requester",
-            }
-          : {}),
-      });
-      if (cross) {
-        expect(deliveredStep()).toMatchObject({
-          sessionKey: "agent:main:webchat:direct:requester",
-          message: "Already delivered source reply",
-          sourceSessionKey: "agent:main:webchat:direct:target",
-          sourceTool: "sessions_send",
-        });
-        expectNoSend();
-      } else {
-        expect(runAgentStep).not.toHaveBeenCalled();
-        expect(gatewayCalls).toEqual([]);
-      }
-    },
-  );
-
-  it.each(["draining", "disconnected"])("keeps %s waits silent", async (state) => {
-    if (state === "draining") {
-      agentWaitMock.mockResolvedValueOnce({ status: "timeout", timeoutPhase: "gateway_draining" });
-    } else {
-      agentWaitMock.mockRejectedValueOnce(new Error("gateway closed (1006)"));
-    }
-    await runNotification("run-wait-interrupted");
-    expectNoDelivery();
+  it("routes an already delivered same-session reply nowhere", async () => {
+    agentWaitMock.mockResolvedValueOnce({
+      status: "ok",
+      terminalReply: { disposition: "visible", text: "Already delivered source reply" },
+      terminalReceipt: deliveredReceipt("run-test"),
+    });
+    await runFlow({ requesterChannel: "webchat" });
+    expect(gatewayCalls).toEqual([]);
   });
 
   it.each([
@@ -336,7 +257,6 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         reply: visibleReply("Delayed result for a session with no saved route"),
       });
 
-      expect(runAgentStep).not.toHaveBeenCalled();
       if (generation) {
         expect(requireGatewayCall("send").params).toMatchObject({
           channel: "qa-channel",
@@ -378,47 +298,5 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       to: "channel:target-room",
       accountId: "thinker",
     });
-  });
-
-  it("notifies the requester when accepted delivery ends with timeout", async () => {
-    agentWaitMock.mockResolvedValueOnce({
-      status: "timeout",
-      error: "target run failed after delivery acceptance",
-      endedAt: 1,
-    });
-    await runNotification("run-lock-timeout");
-
-    const stepInput = deliveredStep();
-    expect(stepInput).toMatchObject({
-      sessionKey: "agent:main:discord:group:req",
-      sourceSessionKey: "agent:worker:discord:group:dev",
-      sourceTool: "sessions_send",
-      hideInput: true,
-    });
-    expect(stepInput.message).toContain("sessions_send delivery to");
-    expect(stepInput.message).toContain("target run failed after delivery acceptance");
-    expectNoSend();
-  });
-
-  it("reports timeout after confirmed source delivery without recommending a resend", async () => {
-    const wait = { status: "timeout", error: "backend stalled after sending", endedAt: 1 };
-    agentWaitMock.mockResolvedValueOnce({
-      ...wait,
-      terminalReceipt: deliveredReceipt("run-failed-after-source-reply"),
-    });
-
-    await runFlow({
-      requesterChannel: "webchat",
-      notifyRequesterOnWaitFailure: true,
-      runId: "run-failed-after-source-reply",
-    });
-
-    const stepInput = deliveredStep();
-    expect(stepInput.hideInput).toBe(true);
-    expect(stepInput.message).toContain(wait.error);
-    expect(stepInput.message).toContain("final reply was already delivered");
-    expect(stepInput.message).toContain("Do not resend");
-    expect(stepInput.extraSystemPrompt).toContain("Do not resend");
-    expect(gatewayCalls).toEqual([]);
   });
 });

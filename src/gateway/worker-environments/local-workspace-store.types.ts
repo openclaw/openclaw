@@ -51,7 +51,7 @@ export type LocalWorkspaceManifestAction =
 
 export type LocalWorkspaceManifestCheckpoint = Omit<
   LocalWorkspaceManifestScan,
-  "observation" | "preparations" | "preparedEntries" | "existingObjects"
+  "observation" | "preparations" | "preparedEntries" | "existingObjects" | "oversizedFiles"
 >;
 
 export type LocalWorkspaceManifestInput = {
@@ -99,6 +99,7 @@ export type LocalWorkspacePreparedUpdate = {
 
 export type LocalWorkspaceManifestScan = {
   existingObjects?: Array<[string, string]>;
+  oversizedFiles?: Array<[path: string, inCanonical: boolean]>;
   preparedEntries?: LocalWorkspacePreparedEntry[];
   version: 1;
   kind: "scan";

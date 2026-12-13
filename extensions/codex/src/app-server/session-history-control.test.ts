@@ -41,7 +41,14 @@ function deliveredResultHistory() {
       runId: "private-run",
     },
   };
-  const messages: AgentMessage[] = [local, confirmed];
+  // Native Codex drops an interrupted partial; OpenClaw's stopped-partial row stays out too.
+  const stopped = {
+    ...assistantMessage("Stopped partial text.", 3),
+    provider: "openclaw",
+    model: "gateway-injected",
+    openclawAbort: { aborted: true, origin: "rpc", runId: "stopped-run" },
+  };
+  const messages: AgentMessage[] = [local, confirmed, stopped];
   return { text, mirrorOnly, messages };
 }
 
@@ -81,6 +88,7 @@ it.each(["file", "sqlite"] as const)(
     const data = JSON.stringify(captured?.data);
     expect(data.split(text)).toHaveLength(2);
     expect(data).not.toContain(mirrorOnly);
+    expect(data).not.toContain("Stopped partial text.");
     expect(data).not.toContain("private-job");
     expect(data).not.toContain("private-run");
   },
@@ -112,6 +120,7 @@ it.each(["legacy", "selected", "import"] as const)(
     expect(data.split(text)).toHaveLength(2);
     expect(data).toContain("Ordinary assistant reply.");
     expect(data).not.toContain(mirrorOnly);
+    expect(data).not.toContain("Stopped partial text.");
     expect(data).not.toContain("private-job");
     expect(data).not.toContain("private-run");
   },

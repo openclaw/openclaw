@@ -6,6 +6,7 @@ import { prepareConversationCapabilityProfile } from "../../agents/conversation-
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { captureUserMessageExcerptResolver } from "../../agents/tools/user-message-excerpt.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -69,6 +70,10 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
+  if (params.recoveryContextTokenBudget !== undefined) {
+    // Overflow recovery needs its smaller prompt, not the source's personal bootstrap or checkpoint.
+    maintenanceRun.sessionUserProfileId = undefined;
+  }
   if (isToolsMemoryFlushPlan(plan)) {
     const context = buildEmbeddedRunContext({
       run: maintenanceRun,
@@ -192,6 +197,9 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: sessionEntry.compactionCount ?? 0,
           }),
+          resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
+            memorySession.sessionManager.buildSessionContext().messages,
+          ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,
           lookupToolNames: plan.lookupToolNames,

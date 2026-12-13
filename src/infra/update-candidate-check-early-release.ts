@@ -195,15 +195,15 @@ export type EarlyGitReleaseSchemaChange = {
 };
 
 /**
- * Updaters built from `main` between #199706 (6747b1ec5ae, 2026-11-17) and #201917
- * (2ef6f7bade7, 2026-11-19) build each Git release in `<stateDir>/git-install/releases/<id>/build`
+ * Updaters built from `main` between 6747b1ec5ae (2026-11-17) and
+ * 2ef6f7bade7 (2026-11-19) build each Git release in `<stateDir>/git-install/releases/<id>/build`
  * behind the link `git-install/lib/node_modules/openclaw`, and run this release's `--check`
  * there (`checkUpdateCandidate`) before they switch that link. No other updater builds a release
  * at that path.
  *
  * They cannot finish an update that changes a database schema. They never rebuild the checkout,
  * so after a migration neither the updater's own process nor the checkout's `openclaw` can open
- * the data; builds before #201463 (2183caf789c) even require the migrated schema before the
+ * the data; builds before 2183caf789c even require the migrated schema before the
  * restart that would migrate it, fail after switching the link, and leave the install
  * half-switched, so their next run reports the never-started release as current. Those updaters
  * run first and cannot be patched, so this release stops them here, before anything changes:

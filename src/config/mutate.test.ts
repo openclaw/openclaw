@@ -1522,5 +1522,3 @@ describe("config mutate helpers", () => {
     await expect(fs.readFile(configPath, "utf-8")).resolves.toBe(initialRaw);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

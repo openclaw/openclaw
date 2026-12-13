@@ -2410,4 +2410,3 @@ describe("MatrixClient crypto bootstrapping", () => {
     expect(emitMessage).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

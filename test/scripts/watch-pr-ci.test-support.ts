@@ -65,8 +65,6 @@ if (process.argv[1] === ${JSON.stringify(fileURLToPath(new URL("../../scripts/wa
             headSha,
             "--attach-timeout",
             "1",
-            "--timeout",
-            "1",
             "--interval",
             "1",
             ...options,

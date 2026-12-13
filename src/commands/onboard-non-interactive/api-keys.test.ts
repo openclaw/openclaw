@@ -33,7 +33,7 @@ beforeEach(() => {
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 
 type KeyOptions = Partial<Parameters<typeof resolveNonInteractiveApiKey>[0]>;
-function resolveKey(options: KeyOptions = {}) {
+function resolveKey(options: KeyOptions) {
   return resolveNonInteractiveApiKey({
     provider: "custom-models-custom-local",
     cfg: {},
@@ -108,6 +108,29 @@ describe("resolveNonInteractiveApiKey", () => {
       ).toEqual(expected);
       expect(runtime.error).not.toHaveBeenCalled();
       expect(runtime.exit).not.toHaveBeenCalled();
+    });
+  });
+
+  it("rejects a ref-mode flag that differs from the provider env var without leaking either value", async () => {
+    resolveEnvApiKey.mockReturnValue(null);
+    await withEnvAsync({ CUSTOM_API_KEY: "stale-env-key-should-not-leak" }, async () => {
+      expect(
+        await resolveKey({
+          flagValue: "rotated-flag-key-should-not-leak",
+          secretInputMode: "ref",
+          json: true,
+        }),
+      ).toBeNull();
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      const output = [
+        ...runtime.log.mock.calls.map(([line]) => String(line)),
+        ...runtime.error.mock.calls.map(([line]) => String(line)),
+      ].join("\n");
+      expect(output).toContain("--custom-api-key");
+      expect(output).toContain("CUSTOM_API_KEY");
+      expect(output).toContain("does not match");
+      expect(output).not.toContain("stale-env-key-should-not-leak");
+      expect(output).not.toContain("rotated-flag-key-should-not-leak");
     });
   });
 

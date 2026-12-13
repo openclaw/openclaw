@@ -4,6 +4,7 @@ import type {
   SessionsAssignOwnerResult,
   SessionsPatchManyParams,
   SessionsPatchManyResult,
+  SessionsSetInvolvementParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
@@ -41,6 +42,9 @@ import type {
   SessionResetResult,
 } from "./session-types.ts";
 
+type SessionInvolvementWrite =
+  typeof import("./session-involvement-write.runtime.ts").setSessionInvolvement;
+
 export function createSessionMutations(host: SessionMutationsHost) {
   const reportError = (scope: SessionConnectionScope, error: unknown) => {
     if (host.connection.isCurrent(scope)) {
@@ -65,6 +69,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     category: optimisticCategories,
   };
   const optimisticSnooze = createOptimisticRowField(host, "snoozedUntil");
+  const involvement = createOptimisticRowField(host, "hiddenFromInvolvingMe");
   const optimisticUnread = createOptimisticRowField(host, "unread");
   const acknowledgeHiddenRuns = createHiddenRunReads(host, optimisticUnread);
   const optimisticArchive = createOptimisticArchivePatches(host);
@@ -76,12 +81,17 @@ export function createSessionMutations(host: SessionMutationsHost) {
     >
   > = [
     optimisticPins,
+    involvement,
     optimisticUnread,
     optimisticSnooze,
     optimisticArchive,
     ...Object.values(metadataFields),
     ...settingsPatches.owners,
   ];
+  const placement: import("./session-mutation-operations.runtime.ts").SessionPlacement = {
+    rowPatches,
+    identity: (row) => pendingRowIdentity(host.snapshot(), row),
+  };
   const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
   const applyPendingRow = (
     row: GatewaySessionRow,
@@ -161,6 +171,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
+      options.previewSidebarRoot ||
       patchParams.category !== undefined ||
       patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
@@ -306,6 +317,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
     const execution = withSessionMutationOperations(
       (runtime) =>
         runtime.runSessionPatch(host, scope, key, patchParams, options, {
+          placement,
           hasSettingsPatch,
           patchSnapshot,
           pendingTarget: () => pendingTarget,
@@ -460,10 +472,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     patch,
     patchNow,
+    sidebarRootPreview(this: void, row: GatewaySessionRow) {
+      return placement.roots?.preview(row) ?? false;
+    },
     settingsPreview(this: void, key: string, agentId?: string) {
       const conversation = resolvePendingConversation(host.snapshot(), key, agentId);
       return conversation ? settingsPatches.read(conversation.identity) : undefined;
     },
+    setInvolvement: (params: SessionsSetInvolvementParams, write: SessionInvolvementWrite) =>
+      write(host, involvement, params),
     patchMany,
     acknowledgeHiddenRuns,
     assignOwner,
@@ -513,7 +530,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
     reset,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
-      const target = resolvePendingConversation(host.snapshot(), key);
+      const target = optimisticArchive.hasPending()
+        ? resolvePendingConversation(host.snapshot(), key)
+        : null;
       const pending = target ? optimisticArchive.read(target.identity) : undefined;
       return pending
         ? pending.next.archived

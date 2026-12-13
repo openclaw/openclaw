@@ -28,6 +28,7 @@ import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
 } from "./ingress-attribution.js";
+import { resolveOpenClawIdOwnerProfile } from "./openclaw-id/owner-account.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
@@ -63,6 +64,7 @@ export type AuthenticatedHttpUserProfile = {
   operatorRolePolicy?: GatewayOperatorRoleDefinition;
   operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   operatorRoleActor?: GatewayOperatorRoleActor;
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess;
   hasCurrentProfileAuthority?: () => boolean;
 };
 
@@ -219,6 +221,17 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
   };
   assertCurrent();
   const options = { assertCurrent };
+  if (params.authResult.deviceTokenPerson) {
+    const person = params.authResult.deviceTokenPerson;
+    const profile = await prepareHttpProfile(person.profileId, 0, assertCurrent, params.cfg);
+    if (profile.authenticatedUserProfile.profileId !== person.profileId) {
+      throw new Error("Personal device credential identity changed");
+    }
+    return {
+      ...profile,
+      personProfileId: profile.authenticatedUserProfile.profileId,
+    };
+  }
   const authenticatedUserId = normalizeOptionalString(params.authResult.user);
   const rolesConfigured = isNamedOperatorRoleEnforcementEnabled(params.cfg);
   const openclawIdPrincipal =
@@ -227,17 +240,30 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
     openclawIdPrincipal,
   });
   if (!authenticatedUserId) {
+    const openclawIdOwner = openclawIdPrincipal?.kind === "owner";
     if (
       shouldUseGatewayOwnerProfile({
         role: "operator",
         authenticatedUserId,
         authMethod: params.authResult.method,
         rolesConfigured,
-        openclawIdOwner:
-          params.authResult.method === "trusted-proxy" &&
-          params.authResult.openclawId?.kind === "owner",
+        openclawIdOwner,
       })
     ) {
+      // An owner device whose OpenClaw ID account is linked to a profile is that person,
+      // matching its Gateway connection. Owner authority still comes from the certificate.
+      if (openclawIdOwner) {
+        try {
+          const linked = await resolveOpenClawIdOwnerProfile();
+          assertCurrent();
+          if (linked) {
+            return await prepareHttpProfile(linked.profileId, linked.updatedAt, assertCurrent);
+          }
+        } catch (error) {
+          assertCurrent();
+          profileLog.warn(`linked owner profile resolution failed: ${formatForLog(error)}`);
+        }
+      }
       try {
         const displayName = await resolveHostAccountName();
         assertCurrent();

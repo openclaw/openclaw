@@ -1,11 +1,14 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -26,6 +29,13 @@ class ChatControllerHistoryCursorTest {
     text: String = id,
     role: String = "assistant",
   ) = """{"role":"$role","content":"$text","__openclaw":{"id":"$id"}}"""
+
+  private fun positioned(
+    id: String,
+    seq: Int,
+    fields: String = "",
+    source: String = "history",
+  ) = """{"role":"assistant","content":"$id"$fields,"__openclaw":{"id":"$id","transcriptPosition":{"source":"$source","rawSeq":$seq}}}"""
 
   private fun page(
     rows: String,
@@ -72,46 +82,282 @@ class ChatControllerHistoryCursorTest {
       assertFalse(controller.historyPaging.value.olderComplete)
     }
 
+  private fun pageWithOlder(
+    cursor: String,
+    vararg rows: String,
+  ) = page(rows.joinToString(","), """, "olderCursor":"$cursor"""")
+
+  private fun TestScope.openChatAndLoadOlder(
+    anchor: ((String) -> String)? = null,
+    reply: suspend (cursor: String?, limit: Int) -> String,
+  ): ChatController {
+    val controller =
+      backgroundScope.createChatController { method, raw ->
+        if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+        val request = chatControllerTestJson.parseToJsonElement(requireNotNull(raw)).jsonObject
+        request["messageId"]?.jsonPrimitive?.content?.let { return@createChatController requireNotNull(anchor)(it) }
+        reply(request["cursor"]?.jsonPrimitive?.content, request["limit"]?.jsonPrimitive?.int ?: 200)
+      }
+    controller.load(key)
+    runCurrent()
+    controller.loadHistoryPage(older = true)
+    runCurrent()
+    return controller
+  }
+
   @Test
-  fun configInvalidationCannotRestoreDefaultModelFromDeltaWindow() =
+  fun configRefreshReloadsOlderPagesWithCurrentVisibilityAndDefaults() =
     runTest {
-      val fullRead = CompletableDeferred<String>()
-      val cursors = mutableListOf<String?>()
-      var configChanged = false
+      val initial = listOf(positioned("between", 2), positioned("a", 3), positioned("old-tail", 4))
+      var tail = CompletableDeferred(page(initial.joinToString(","), """, "olderCursor":"older", "deltaCursor":"old-cursor""""))
+      val activity =
+        """{"role":"assistant","content":"Task finished","__openclaw":{"id":"activity","transcriptPosition":{"source":"history","rawSeq":5,"activity":{"afterRawSeq":1,"scopeId":"task","startOrder":0}}}}"""
       val controller =
-        backgroundScope.createChatController { method, params ->
-          if (method != "chat.history") {
-            emptyChatGatewayResponse(method)
-          } else {
-            val cursor =
-              chatControllerTestJson
-                .parseToJsonElement(requireNotNull(params))
-                .jsonObject["cursor"]
-                ?.jsonPrimitive
-                ?.content
-            cursors += cursor
-            when {
-              !configChanged -> page(row("a"), """, "deltaCursor":"old-cursor"""")
-              cursor != null -> delta("", "next-cursor")
-              else -> fullRead.await()
-            }
+        openChatAndLoadOlder { cursor, _ ->
+          when (cursor) {
+            null -> tail.await()
+            "older" -> page(positioned("reading-here", 1, """, "provider":"private", "model":"old-model""""))
+            "fresh-older" -> page(listOf(positioned("reading-here", 1), positioned("between", 2)).joinToString(","))
+            "fresh-cursor" -> delta(event(row("live")))
+            else -> error("Unexpected cursor $cursor")
           }
         }
-      controller.load(key)
-      runCurrent()
-      assertEquals("test/model", controller.defaultModelRef.value)
-      configChanged = true
+      val readingRow = controller.messages.value.first()
+      assertEquals("old-model", readingRow.model)
+      tail = CompletableDeferred()
       controller.handleGatewayEvent("config.changed", "{}")
       runCurrent()
       assertEquals(null, controller.defaultModelRef.value)
-      assertEquals(listOf(null, null), cursors)
-      fullRead.complete(page(row("a"), """, "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
+      val fresh = listOf(activity, positioned("a", 3))
+      tail.complete(page(fresh.joinToString(","), """, "olderCursor":"fresh-older", "deltaCursor":"fresh-cursor"""").replace("test", "updated-provider"))
       runCurrent()
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
       controller.invalidate()
       runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals(listOf("reading-here", "activity", "between", "a", "live"), refreshed.map { it.entryId })
+      assertEquals(readingRow.id, refreshed.first().id)
+      assertEquals(null, refreshed.first().model)
+      assertEquals(null, refreshed.first().provider)
       assertEquals("updated-provider/model", controller.defaultModelRef.value)
-      assertEquals(listOf(null, null, "fresh-cursor"), cursors)
+      assertTrue(controller.historyPaging.value.olderComplete)
+
+      tail = CompletableDeferred(pageWithOlder("replacement-older", positioned("a", 3, source = "replacement")))
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertEquals(listOf("a"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
+  fun configRefreshReconfirmsExhaustedHiddenPrefix() =
+    runTest {
+      val oldest = positioned("oldest-visible", 1001)
+      var tail = pageWithOlder("initial", oldest)
+      var reachedHiddenEnd = false
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          if (cursor == "end") reachedHiddenEnd = true
+          when (cursor) {
+            null -> tail
+            "initial", "end" -> page("")
+            "hidden-1" -> pageWithOlder("end")
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      tail = pageWithOlder("hidden-1", oldest, positioned("fresh-tail", 1002))
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertTrue(reachedHiddenEnd)
+      assertEquals(listOf("oldest-visible", "fresh-tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
+  fun failedSettingsRefreshRetriesWithoutUsingRetiredPagingCursors() =
+    runTest {
+      var attempts = 0
+      val recoveryReads = mutableListOf<String?>()
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          recoveryReads += cursor
+          if (cursor == null) {
+            attempts++
+            return@openChatAndLoadOlder when (attempts) {
+              1 -> page(positioned("tail", 5), """, "olderCursor":"initial", "deltaCursor":"retired-delta"""")
+              2 -> error("Initial read timed out")
+              else -> page(positioned("tail", 5), """, "olderCursor":"middle", "deltaCursor":"fresh-delta"""")
+            }
+          }
+          if (cursor == "last" && attempts == 4) return@openChatAndLoadOlder """{"windowReset":true}"""
+          when (cursor) {
+            "initial" -> pageWithOlder("retired", positioned("reading-here", 3), positioned("middle", 4))
+            "retired" -> page(positioned("stale", 2))
+            "retired-delta" -> delta("")
+            "middle" -> pageWithOlder("last", positioned("middle", 4))
+            "last" -> if (attempts == 3) error("Older read timed out") else pageWithOlder("start", row("unavailable"))
+            "start" -> page(positioned("earlier", 2))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      recoveryReads.clear()
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(listOf("reading-here", "middle", "tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.failed)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(listOf("earlier", "unavailable", "middle", "tail"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.olderComplete)
+      assertFalse("Recovery used a retired history cursor in $recoveryReads", "retired" in recoveryReads || "retired-delta" in recoveryReads)
+    }
+
+  @Test
+  fun refreshKeepsLoadedOlderRowsWithoutADeltaCursor() =
+    runTest {
+      val rows = (1..240).map { row("note-$it") }
+      val controller =
+        openChatAndLoadOlder { cursor, limit ->
+          // The refreshed tail fits only 210 rows within its byte budget.
+          if (cursor != null) {
+            page(rows.take(cursor.toInt()).takeLast(limit).joinToString(","))
+          } else {
+            val tail = rows.takeLast(limit.coerceAtMost(210))
+            page(tail.joinToString(","), """, "olderCursor":"${rows.size - tail.size}"""")
+          }
+        }
+      val marker = controller.messages.value.first()
+      assertEquals("note-1", marker.entryId)
+      controller.refresh()
+      runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals(marker.id, refreshed.first().id)
+      assertEquals(240, refreshed.size)
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
+  fun refreshKeepsLoadedRangeAcrossLateInserts() = checkLoadedRangeAcrossLateInserts { row(it) }
+
+  @Test
+  fun refreshKeepsImportedBoundaryWithAPositionedLocalRow() = checkLoadedRangeAcrossLateInserts { id -> if (id == "note-550") positioned(id, 1) else row(id) }
+
+  private fun checkLoadedRangeAcrossLateInserts(renderRow: (String) -> String) =
+    runTest {
+      val ids = (1..600).map { "note-$it" }.toMutableList()
+
+      fun slice(
+        start: Int,
+        end: Int,
+      ): String {
+        val older = if (start > 0) """, "olderCursor":"before:${ids[start]}"""" else """, "hasMore":false"""
+        val newer = if (end < ids.size) """, "newerCursor":"after:${ids[end - 1]}"""" else ""
+        return page(ids.subList(start, end).joinToString(",", transform = renderRow), older + newer)
+      }
+      val controller =
+        openChatAndLoadOlder(anchor = { id -> ids.indexOf(id).let { slice(it, it + 1) } }) { cursor, limit ->
+          if (cursor != null && cursor.startsWith("after:")) {
+            val start = ids.indexOf(cursor.removePrefix("after:")) + 1
+            slice(start, (start + limit).coerceAtMost(ids.size))
+          } else {
+            val end = cursor?.let { ids.indexOf(it.removePrefix("before:")) } ?: ids.size
+            slice((end - limit).coerceAtLeast(0), end)
+          }
+        }
+      val loaded = controller.messages.value
+      assertEquals(ids.drop(200), loaded.map { it.entryId })
+      ids.add(201, "late-import")
+      ids.add("note-601")
+      controller.refresh()
+      runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals(ids.drop(200), refreshed.map { it.entryId })
+      assertEquals(loaded.first().id, refreshed.first().id)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(ids, controller.messages.value.map { it.entryId })
+    }
+
+  @Test
+  fun refreshStopsWhenAMixedOlderPageContainsTheLoadedBoundary() = checkMixedPageRefresh(listOf(201, 203, 204), appended = 3, firstLoaded = 200)
+
+  @Test
+  fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() = checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
+
+  @Test
+  fun refreshKeepsTheOlderCursorAfterABackdatedImport() = checkMixedPageRefresh(listOf(101, 103, 202), appended = 101, firstLoaded = 101, initialSize = 500, expectedReads = 3) { add(150, "backdated") }
+
+  @Test
+  fun byteLimitedImportedBatchesKeepTheOldBoundary() = checkMixedPageRefresh(listOf(2, 4, 5, 15), appended = 5, firstLoaded = 2, initialSize = 17, pageCap = 8, expectedReads = 4) { add(5, "backdated") }
+
+  @Test
+  fun rewrittenImportedPrefixLeavesTheNextOlderPageAvailable() = checkMixedPageRefresh(listOf(100, 201), appended = 101, firstLoaded = 100, initialSize = 499, expectedReads = 3) { subList(100, 199).clear() }
+
+  @Test
+  fun exhaustedImportedHistoryBatchesBackdatedRows() = checkMixedPageRefresh(emptyList(), appended = 0, firstLoaded = 1, initialSize = 16, pageCap = 8) { addAll(4, listOf("late-a", "late-b", "late-c", "late-d")) }
+
+  private fun checkMixedPageRefresh(
+    localNotes: List<Int>,
+    appended: Int,
+    firstLoaded: Int,
+    initialSize: Int = 600,
+    pageCap: Int = Int.MAX_VALUE,
+    expectedReads: Int = 2,
+    rewrite: MutableList<String>.() -> Unit = {},
+  ) = runTest {
+    val ids = (1..initialSize).map { "note-$it" }.toMutableList()
+    val positions = localNotes.mapIndexed { index, note -> "note-$note" to index + 1 }.toMap()
+    var olderReads = 0
+    val controller =
+      openChatAndLoadOlder { cursor, limit ->
+        val end = cursor?.let(ids::indexOf) ?: ids.size
+        val start = (end - minOf(limit, pageCap)).coerceAtLeast(0)
+        val pageIds = ids.subList(start, end)
+        if (cursor != null) olderReads++
+        val fields = if (start > 0) """, "olderCursor":"${ids[start]}"""" else """, "hasMore":false"""
+        page(pageIds.joinToString(",") { id -> positions[id]?.let { positioned(id, it) } ?: row(id) }, fields)
+      }
+    assertEquals(ids.takeLast(2 * minOf(200, pageCap)), controller.messages.value.map { it.entryId })
+    olderReads = 0
+    ids.rewrite()
+    ids.addAll((initialSize + 1..initialSize + appended).map { "note-$it" })
+    controller.refresh()
+    runCurrent()
+    val loaded = controller.messages.value.map { it.entryId }
+    assertEquals("First loaded row", "note-$firstLoaded", loaded.first())
+    assertEquals(ids.drop(firstLoaded - 1), loaded)
+    assertEquals(expectedReads, olderReads)
+    assertEquals(firstLoaded > 1, controller.historyPaging.value.hasOlder)
+    assertEquals(firstLoaded == 1, controller.historyPaging.value.olderComplete)
+    controller.loadHistoryPage(older = true)
+    runCurrent()
+    assertEquals(ids, controller.messages.value.map { it.entryId })
+  }
+
+  @Test
+  fun reopenedSettingsReadKeepsItsRequestedWindowSize() =
+    runTest {
+      fun rows(range: IntRange) = range.joinToString(",") { positioned("note-$it", it) }
+      val tails = ArrayDeque(listOf(205 to "initial", 406 to "stale", 406 to "reopened"))
+      val controller =
+        openChatAndLoadOlder { cursor, limit ->
+          if (cursor == null) {
+            val (end, older) = tails.removeFirst()
+            return@openChatAndLoadOlder pageWithOlder(older, rows((end - limit + 1)..end))
+          }
+          when (cursor) {
+            "initial" -> page(rows(1..5))
+            "stale" -> """{"windowReset":true}"""
+            "reopened" -> page(rows(1..201))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertEquals((1..406).map { "note-$it" }, controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.olderComplete)
     }
 
   @Test
@@ -334,6 +580,166 @@ class ChatControllerHistoryCursorTest {
       assertFalse(controller.historyPaging.value.loading)
       assertFalse(controller.historyPaging.value.olderComplete)
     }
+
+  @Test
+  fun deltaResetRestoresOnlyFreshRowsFromTheOverlappingTranscript() =
+    runTest {
+      var tail = page(row("tail"), """, "olderCursor":"old-page", "deltaCursor":"old-delta"""")
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          when (cursor) {
+            null -> tail
+            "old-page" -> page(listOf(row("marker", "old text"), row("removed")).joinToString(","))
+            "old-delta", "new-delta" -> """{"kind":"reset"}"""
+            "new-page" -> page(row("marker", "updated text"))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      val marker = controller.messages.value.first()
+      tail = page(row("tail"), """, "olderCursor":"new-page", "deltaCursor":"new-delta"""")
+      controller.invalidate()
+      runCurrent()
+      val restored = controller.messages.value
+      assertEquals(listOf("marker", "tail"), restored.map { it.entryId })
+      val restoredMarker = restored.first()
+      assertEquals(marker.id, restoredMarker.id)
+      assertEquals("updated text", restoredMarker.content.single().text)
+      assertTrue(controller.historyPaging.value.olderComplete)
+
+      // A reset can contain the entire loaded range without fetching a page.
+      val narrowTail = tail
+      tail = page(listOf(row("marker"), row("tail")).joinToString(","), """, "hasMore":false, "deltaCursor":"new-delta"""")
+      controller.invalidate()
+      runCurrent()
+      val coveredMarker = controller.messages.value.first()
+      assertEquals("marker", coveredMarker.content.single().text)
+      tail = narrowTail
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("marker", "tail"), controller.messages.value.map { it.entryId })
+      val reloadedMarker = controller.messages.value.first()
+      assertEquals("updated text", reloadedMarker.content.single().text)
+
+      tail = pageWithOlder("unseen", row("disjoint"))
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("disjoint"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
+  fun deltaResetPublishesFetchedAudioWhenOlderRequestTimesOut() = checkResetBackfill(windowReset = false)
+
+  @Test
+  fun deltaResetReopensAudioWhenOlderWindowResets() = checkResetBackfill(windowReset = true)
+
+  private fun checkResetBackfill(windowReset: Boolean) =
+    runTest {
+      fun audioTail(
+        clip: String,
+        fields: String = "",
+      ): String {
+        val id = if (clip == "fetched") "11111111-1111-4111-8111-111111111111" else "22222222-2222-4222-8222-222222222222"
+        val audio = """{"type":"attachment","attachment":{"kind":"audio","label":"$clip.wav","mimeType":"audio/wav","url":"/api/chat/media/outgoing/main/$id/full"}}"""
+        val reply = """{"role":"assistant","content":[{"type":"text","text":"Here is your clip"},$audio],"__openclaw":{"id":"reply"}}"""
+        return page(reply, """, "deltaCursor":"$clip-delta"$fields""")
+      }
+
+      val reopened = CompletableDeferred<String>()
+      var tail = CompletableDeferred(page(row("reply", "Here is your clip"), """, "olderCursor":"original-page", "deltaCursor":"original-delta""""))
+      val cursors = mutableListOf<String?>()
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          cursors += cursor
+          if (cursor == "backfill") {
+            if (!windowReset) throw GatewayRequestOutcomeUnknown("request timeout")
+            tail = reopened
+            return@openChatAndLoadOlder """{"windowReset":true}"""
+          }
+          when (cursor) {
+            null -> tail.await()
+            "original-page" -> page(row("marker"))
+            "original-delta" -> """{"kind":"reset"}"""
+            "fetched-delta", "reopened-delta" -> delta(event(row("live")))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      tail = CompletableDeferred(audioTail("fetched", """, "olderCursor":"backfill""""))
+      controller.invalidate()
+      runCurrent()
+      if (windowReset) {
+        val waiting = controller.messages.value
+        assertEquals(listOf("marker", "reply"), waiting.map { it.entryId })
+        assertTrue(waiting.last().content.none { it.type == "audio" })
+        reopened.complete(audioTail("reopened"))
+        runCurrent()
+      }
+      val clip = if (windowReset) "reopened" else "fetched"
+      val recovered = controller.messages.value
+      val beforeNextRead = cursors.size
+      controller.invalidate()
+      runCurrent()
+      val nextReads = cursors.drop(beforeNextRead)
+      val attachments = recovered.single { it.entryId == "reply" }.content.filter { it.type == "audio" }
+      assertEquals("History requests: $cursors", listOf("$clip.wav"), attachments.map { it.fileName })
+      assertTrue("Backfill did not run: $cursors", "backfill" in cursors)
+      assertEquals(listOf("$clip-delta"), nextReads)
+      assertEquals(listOf("reply", "live"), controller.messages.value.map { it.entryId })
+    }
+
+  @Test
+  fun replacementWindowPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("note-240", "backfill", null) { """{"windowReset":true}""" }
+
+  @Test
+  fun timedOutBackfillPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("note-240", "backfill") { throw GatewayRequestOutcomeUnknown("request timeout") }
+
+  @Test
+  fun disjointTailPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("old-tail") { error("A disjoint tail must not backfill") }
+
+  @Test
+  fun trimmedCompleteTailPublishesNextAudioWithoutReloadingOlderPages() = checkNextAudioAfterRangeDropped("note-240", completeTail = true) { error("A complete tail must not backfill") }
+
+  private fun checkNextAudioAfterRangeDropped(
+    initialTailId: String,
+    vararg firstBackfillReads: String?,
+    completeTail: Boolean = false,
+    backfill: () -> String,
+  ) = runTest {
+    val note240 = positioned("note-240", 240)
+    val note241 = row("note-241")
+    val audio = """{"type":"attachment","attachment":{"kind":"audio","label":"reply.wav","mimeType":"audio/wav"}}"""
+    val spoken241 = """{"role":"assistant","content":[{"type":"text","text":"note-241"},$audio],"__openclaw":{"id":"note-241"}}"""
+    var tail = page(positioned(initialTailId, 240), """, "olderCursor":"older", "deltaCursor":"original-delta"""")
+    val held = CompletableDeferred<String>()
+    val reads = mutableListOf<String?>()
+    val controller =
+      openChatAndLoadOlder { cursor, _ ->
+        reads += cursor
+        when (cursor) {
+          null -> tail
+          "older" -> page(positioned("marker", 1))
+          "original-delta", "replacement-delta" -> """{"kind":"reset"}"""
+          "backfill" -> backfill()
+          "unneeded-page" -> held.await()
+          else -> error("Unexpected cursor $cursor")
+        }
+      }
+    assertEquals(listOf("marker", initialTailId), controller.messages.value.map { it.entryId })
+    reads.clear()
+    val boundary = if (completeTail) """, "hasMore":false""" else """, "olderCursor":"backfill""""
+    tail = page(listOf(positioned("note-239", 239), note240, note241).joinToString(","), """, "deltaCursor":"replacement-delta"$boundary""")
+    controller.invalidate()
+    runCurrent()
+    assertEquals(listOf("original-delta", null) + firstBackfillReads, reads)
+    assertEquals(listOf("note-239", "note-240", "note-241"), controller.messages.value.map { it.entryId })
+    reads.clear()
+    tail = pageWithOlder("unneeded-page", note240, spoken241)
+    controller.invalidate()
+    runCurrent()
+    val reply = controller.messages.value.single { it.entryId == "note-241" }
+    assertEquals("Second update: $reads", listOf("reply.wav"), reply.content.filter { it.type == "audio" }.map { it.fileName })
+    assertEquals(listOf("replacement-delta", null), reads)
+  }
 
   @Test
   fun resetMalformedAndWindowResetReopenWithoutPublishingPartialRows() =

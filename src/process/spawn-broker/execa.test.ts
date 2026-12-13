@@ -114,7 +114,7 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("broker command transpor
     [
       "forced cancel",
       "process.on('SIGTERM',()=>{});process.stdout.write('ready');setInterval(()=>{},1000)",
-      undefined,
+      { forceKillAfterDelay: 50 },
       true,
     ],
   ];
@@ -263,7 +263,10 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("broker command transpor
             encoding: "buffer",
             stdin: "ignore",
             stripFinalNewline: false,
-            forceKillAfterDelay: 50,
+            // Children that honor SIGTERM must exit before execa's force-kill timer: a short
+            // timer that fires while the parent event loop stalls reports a SIGTERM exit as
+            // forcefully terminated on one side only. "forced cancel" opts back into 50 ms.
+            forceKillAfterDelay: 5000,
             cancelSignal: controller.signal,
             ...options,
           },

@@ -81,7 +81,7 @@ describe("Telegram formatting", () => {
       "<code>/queue followup debounce:0\n</code>",
     ],
     ['```bash\necho "hello"\n```', '<pre><code class="language-bash">echo "hello"\n</code></pre>'],
-    // #4071: overlapping bold and autolink ranges must nest, not cross.
+    // Overlapping bold and autolink ranges must nest, not cross.
     [
       "**start https://example.com** end",
       '<b>start <a href="https://example.com">https://example.com</a></b> end',

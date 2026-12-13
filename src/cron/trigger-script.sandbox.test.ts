@@ -99,7 +99,10 @@ if (args[0] === "exec") {
   if (args.at(-1) === "/proc/self/mountinfo") {
     finish(0, "1 0 8:1 / / rw - ext4 /dev/fixture rw\n" + state.mounts.map((m, i) => (i+2) + " 1 8:1 /bind" + i + " " + m.Destination + " rw - ext4 /dev/fixture rw\n").join(""));
   }
-  if (args.at(-1)?.endsWith("printf cron-sandbox-ready")) finish(0, "cron-sandbox-ready");
+  if (
+    args.at(-1) === ${JSON.stringify('eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"')} &&
+    process.env.OPENCLAW_EXEC_SCRIPT?.endsWith("printf cron-sandbox-ready")
+  ) finish(0, "cron-sandbox-ready");
 }
 finish(1, "Unexpected Docker fixture command: " + JSON.stringify(args));
 `,

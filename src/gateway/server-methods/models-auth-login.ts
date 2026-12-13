@@ -8,6 +8,7 @@ import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
@@ -117,9 +118,13 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const { models } = await buildModelsListResult({
           source: { kind: "gateway", context },
           agentId,
-          // Discover the new account's own catalog before choosing from it.
+          // An unfinished listing is not evidence that the account has no model.
+          waitForCatalogRefresh: true,
           params: { agentId, provider: choice.providerId, refresh: true },
         });
+        if (resolveNativeModelPrimary(context.getRuntimeConfig(), agentId)) {
+          return undefined;
+        }
         const usable = models
           .filter(
             (model) =>
@@ -258,12 +263,16 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               const profileId = result.profiles[0]?.profileId;
               const activation =
                 params.selectModel === true && profileId
-                  ? await resolveFirstModel(profileId, result.defaultModel)
+                  ? await racePromiseWithAbortSignal(() => {
+                      // The credential save is complete; model discovery is safe to cancel.
+                      runner.finishPreparation();
+                      return resolveFirstModel(profileId, result.defaultModel);
+                    }, signal)
                   : undefined;
               if (activation) {
                 try {
                   await runSetupActivation({
-                    activation,
+                    activation: { ...activation, requireUnconfiguredPrimary: true },
                     isLocalClient: client.internal?.isLocalClient === true,
                     prompter,
                     signal,

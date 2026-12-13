@@ -229,7 +229,7 @@ it("rejects an entry rebound after prepared manual-compaction admission", () =>
       return execute(...args);
     });
     await expect(f.compact({ authority: f.authority })).rejects.toThrow(
-      "SQLite session state changed while preparing session.transcript.manual-compact",
+      "Session state changed while preparing session.transcript.manual-compact",
     );
     expect(f.events()).toEqual(f.records);
     expect(f.read()?.lifecycleRevision).toBe("successor");

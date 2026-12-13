@@ -2,11 +2,11 @@ import { action, createOptimistic } from "solid-js";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
 import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { registerSessionMachineEnglish } from "../../../i18n/locales/en-session-machine.ts";
+import { registerSessionMachineDetailsEnglish } from "../../../i18n/locales/en-session-machine-details.ts";
 import "./session-worker-stop-dialog.css";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerSessionMachineEnglish);
+registerEnglishCatalog(registerSessionMachineDetailsEnglish);
 
 /** The placement owner retains the captured identity and performs the effect. */
 function SessionWorkerStopDialog(props: {

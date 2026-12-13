@@ -15,8 +15,8 @@ import {
   type CodexPluginConfig,
 } from "./src/app-server/config.js";
 import { joinPresentSections } from "./src/app-server/developer-instruction-sections.js";
-import { filterCodexDynamicTools } from "./src/app-server/dynamic-tool-profile.js";
 import { createCodexDynamicToolBridge } from "./src/app-server/dynamic-tools.js";
+import { filterCodexDynamicTools } from "./src/app-server/filter-dynamic-tools.js";
 import {
   flattenCodexDynamicToolFunctions,
   type CodexDynamicToolSpec,

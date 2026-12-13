@@ -15,7 +15,10 @@ import {
   withProviderCatalogDiscoveryBudget,
 } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
-import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
+import {
+  isProviderCatalogSourceAllowed,
+  resolveConfiguredProviderCatalogBaseUrl,
+} from "../plugins/provider-config-owner.js";
 import {
   groupPluginDiscoveryProvidersByOrder,
   normalizePluginDiscoveryResult,
@@ -177,7 +180,7 @@ async function resolvePluginImplicitProviders(
           includeProvider(
             providerId,
             useRuntimeCatalog
-              ? findNormalizedProviderValue(ctx.config?.models?.providers, providerId)?.baseUrl
+              ? resolveConfiguredProviderCatalogBaseUrl(ctx.config, providerId)
               : undefined,
           );
         const scopedProviderIds =

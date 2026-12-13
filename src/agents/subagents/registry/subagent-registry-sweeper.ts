@@ -15,6 +15,7 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
   reconcileDurableSubagentKillIntent,
@@ -179,88 +180,103 @@ export function createSubagentRegistrySweeper(params: {
           return;
         }
         readScope.assertCurrent();
-        const selected = runs.get(runId);
-        if (!selected || !isSameSubagentRunOwner(selected, snapshot)) {
-          continue;
-        }
-        if (
-          selected.killReconciliation &&
-          (await reconcileRetiredSubagentCancellation(selected, now)) === false
-        ) {
-          continue;
-        }
-        const reconciled = runs.get(runId);
-        if (!reconciled || !isSameSubagentRunOwner(reconciled, selected)) {
-          continue;
-        }
-        const entry = reconciled;
-        // A yielded run no continuation can reach settles instead of parking forever.
-        const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
-        if (
-          isYieldedSubagentRun(entry) &&
-          (await settleUnreachableYieldedSubagentRun({
-            runId,
-            entry,
-            readScope,
-            complete: params.completeSubagentRunWithRecovery,
-          }))
-        ) {
-          continue;
-        }
-        if (isDeliverySuspended(entry)) {
-          // Older builds parked this result. Settle it into requester history once, then
-          // finish cleanup as delivered.
-          if (await settleSubagentCompletionInHistory({ subagent: entry })) {
-            params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
+        try {
+          const selected = runs.get(runId);
+          if (!selected || !isSameSubagentRunOwner(selected, snapshot)) {
+            continue;
           }
-          continue;
-        }
-        // Retry live receipts even when the last child has already settled.
-        // The lifecycle and controller still own evaluation and turn admission.
-        if (
-          !executionRetired &&
-          entry.requesterSettleWake &&
-          entry.execution.status !== "running" &&
-          hasSubagentRunEnded(entry)
-        ) {
-          params.resumeRequesterSettleWake(runId, entry);
-          continue;
-        }
-        if (!executionRetired && entry.killIntent) {
-          await reconcileDurableSubagentKillIntent({
-            ...params,
-            runId,
-            entry,
-          });
-          continue;
-        }
-        if (!executionRetired && entry.killReconciliation) {
-          // Live operation settlement confirms kills immediately; this is the dormant fallback.
-          if (entry.killReconciliation.killedAt + PROVISIONAL_KILL_RECONCILIATION_MS <= now) {
-            await reconcileProvisionalSubagentKill({
+          if (
+            selected.killReconciliation &&
+            (await reconcileRetiredSubagentCancellation(selected, now)) === false
+          ) {
+            continue;
+          }
+          const reconciled = runs.get(runId);
+          if (!reconciled || !isSameSubagentRunOwner(reconciled, selected)) {
+            continue;
+          }
+          const entry = reconciled;
+          // A yielded run no continuation can reach settles instead of parking forever.
+          const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
+          if (
+            isYieldedSubagentRun(entry) &&
+            (await settleUnreachableYieldedSubagentRun({
+              runId,
+              entry,
+              readScope,
+              complete: params.completeSubagentRunWithRecovery,
+            }))
+          ) {
+            continue;
+          }
+          if (isDeliverySuspended(entry)) {
+            // Older builds parked this result. Settle it into requester history once, then
+            // finish cleanup as delivered.
+            if (await settleSubagentCompletionInHistory({ subagent: entry })) {
+              params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
+            }
+            continue;
+          }
+          // Retry live receipts even when the last child has already settled.
+          // The lifecycle and controller still own evaluation and turn admission.
+          if (
+            !executionRetired &&
+            entry.requesterSettleWake &&
+            entry.execution.status !== "running" &&
+            hasSubagentRunEnded(entry)
+          ) {
+            params.resumeRequesterSettleWake(runId, entry);
+            continue;
+          }
+          if (!executionRetired && entry.killIntent) {
+            await reconcileDurableSubagentKillIntent({
               ...params,
               runId,
               entry,
-              now,
             });
+            continue;
           }
-          continue;
-        }
-        if (typeof entry.execution.endedAt !== "number") {
-          // A running row from an earlier process never resumes; its requester still
-          // needs a terminal outcome. Any other unended row is retained history.
-          await settleRestartInterruptedSubagentRun({
-            runId,
-            entry,
-            readScope,
-            complete: params.completeSubagentRunWithRecovery,
-            now,
-          });
-          continue;
-        }
+          if (!executionRetired && entry.killReconciliation) {
+            // Live operation settlement confirms kills immediately; this is the dormant fallback.
+            if (entry.killReconciliation.killedAt + PROVISIONAL_KILL_RECONCILIATION_MS <= now) {
+              await reconcileProvisionalSubagentKill({
+                ...params,
+                runId,
+                entry,
+                now,
+              });
+            }
+            continue;
+          }
+          if (typeof entry.execution.endedAt !== "number") {
+            // A running row from an earlier process never resumes; its requester still
+            // needs a terminal outcome. Any other unended row is retained history.
+            await settleRestartInterruptedSubagentRun({
+              runId,
+              entry,
+              readScope,
+              complete: params.completeSubagentRunWithRecovery,
+            });
+            continue;
+          }
 
-        await readScope.sweepRun(runId, entry);
+          await readScope.sweepRun(runId, entry);
+        } catch (error) {
+          // One run's unreadable state (a cold requester transcript) must not starve every
+          // later run: keep it for the next sweep and continue while this sweep stays current.
+          if (isGatewayRestartDrainError(error)) {
+            throw error;
+          }
+          readScope.assertCurrent();
+          params.warn("subagent sweep skipped a run; retrying next sweep", { runId, error });
+        }
       }
+      await noticeStalledSubagentRuns({
+        runs: runs.values(),
+        now,
+        runDetached: runCleanupTail,
+        warn: params.warn,
+      });
       if (!(await readScope.sweepCollectorGroups())) {
         return;
       }

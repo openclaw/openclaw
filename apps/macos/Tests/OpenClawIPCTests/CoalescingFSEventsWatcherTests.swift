@@ -18,12 +18,8 @@ struct CoalescingFSEventsWatcherTests {
             paths: [dir.path],
             queue: DispatchQueue(label: "ai.openclaw.tests.coalescing-watcher"),
             coalesceDelay: 1,
-            shouldNotify: { _, eventPaths in
-                guard enabled.withLock({ $0 }), let eventPaths else { return false }
-                let paths = unsafeBitCast(eventPaths, to: NSArray.self)
-                guard paths.contains(where: { ($0 as? String)?.hasSuffix("/watched.txt") == true }) else {
-                    return false
-                }
+            shouldNotify: { path, _ in
+                guard enabled.withLock({ $0 }), path.hasSuffix("/watched.txt") else { return false }
                 accepted.open()
                 return true
             },

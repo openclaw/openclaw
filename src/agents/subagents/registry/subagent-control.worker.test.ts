@@ -46,7 +46,7 @@ import { abortControlledSubagents } from "../cancel-descendants.js";
 import { resolveStoredSubagentCapabilities } from "../spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import { holdQueuedSwarmRun, releaseSwarmRun, reserveSwarmRun } from "../swarm/swarm-scheduler.js";
-import { killSessionSubagentRuns } from "./subagent-control-kill.js";
+import { killSessionSubagentRuns, killSubagentRunAdmin } from "./subagent-control-kill.js";
 import { adoptSubagentProgressDraft } from "./subagent-progress-draft.js";
 import {
   childKey,
@@ -284,6 +284,7 @@ it.each(["same-ID replacement", "cold hydration"] as const)(
 
 it.each([
   "active",
+  "unattached",
   "queued",
   "queued without child store",
   "completion",
@@ -297,6 +298,7 @@ it.each([
     const siblingId = `${runId}-untouched`;
     const missingStore = kind === "queued without child store";
     const queued = kind === "queued" || missingStore;
+    const registryOnly = kind === "unattached";
     const missingPath = resolveOpenClawAgentSqlitePath({ agentId: "missing" });
     const key = (id: string) =>
       `agent:${missingStore && id === runId ? "missing" : "main"}:subagent:${id}`;
@@ -398,7 +400,9 @@ it.each([
       expect(existsSync(missingPath)).toBe(false);
     }
     const handles: Awaited<ReturnType<typeof admitNativeRun>>[] = [];
-    for (const id of [runId, siblingId].filter((candidate) => !queued || candidate !== runId)) {
+    for (const id of [runId, siblingId].filter(
+      (candidate) => !(queued || registryOnly) || candidate !== runId,
+    )) {
       handles.push(await admitNativeRun(id, key(id)));
     }
     const tool = await subagentsTool(config, requester);
@@ -451,6 +455,16 @@ it.each([
       }
       const result = await cancellation;
       expect(result.details).toMatchObject({ found: true, killed: !earlierSuccess, runId });
+      if (registryOnly) {
+        expect(result.details).toMatchObject({
+          cascadeKilled: 0,
+          targetState: { state: "terminal", task: { status: "cancelled" } },
+          reason: "no_controller_record",
+          warning: expect.stringContaining("may still be running"),
+        });
+      } else {
+        expect(result.details).not.toHaveProperty("warning");
+      }
       if (earlierSuccess) {
         expect(result.details).toMatchObject({ targetState: { task: { status: "succeeded" } } });
       }
@@ -495,9 +509,7 @@ it.each([
         });
       }
       expect(handles.find(({ id }) => id === siblingId)?.abort).not.toHaveBeenCalled();
-      if (!queued) {
-        expect(handles.find(({ id }) => id === runId)?.abort).toHaveBeenCalledOnce();
-      } else {
+      if (queued) {
         unexpectedHold = holdQueuedSwarmRun(runId);
         expect(unexpectedHold).toBeUndefined();
         if (!missingStore) {
@@ -506,6 +518,9 @@ it.each([
             outputTokens: 7,
           });
         }
+      }
+      if (!queued && !registryOnly) {
+        expect(handles.find(({ id }) => id === runId)?.abort).toHaveBeenCalledOnce();
       }
       if (earlierSuccess) {
         expect(target).toMatchObject({
@@ -712,6 +727,28 @@ describe("subagent progress drafts", () => {
       expectCard(draft, write === "rejected" ? 0 : 1);
     },
   );
+
+  it("shows a child stopped while its sibling runs as stopped, not failed", async () => {
+    const draft = await adoptCohort();
+    const native = await admitNativeRun("a", childKey("a"));
+    try {
+      const result = await killSubagentRunAdmin({
+        cfg: getRuntimeConfig(),
+        sessionKey: childKey("a"),
+        agentId: "main",
+        expectedRunId: "a",
+      });
+      expect(result).toMatchObject({ found: true, killed: true });
+      await fixture.settle();
+    } finally {
+      await native.finish();
+    }
+    const childItems = draft.push.mock.calls
+      .map(([item]) => item)
+      .filter((item) => item.itemId === "a" && item.kind === "subagent");
+    expect(childItems.at(-1)).toMatchObject({ phase: "end", status: "stopped" });
+    expect(childItems.map((item) => item.status)).not.toContain("failed");
+  });
 
   it("keeps the card until an uninterruptible child finishes", async () => {
     const draft = await adoptCohort(["a"]);

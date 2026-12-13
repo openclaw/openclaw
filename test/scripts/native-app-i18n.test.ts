@@ -4,6 +4,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { buildMacosCatalog } from "../../scripts/apple-app-i18n.ts";
 import {
   assignNativeI18nIds,
@@ -686,14 +687,9 @@ describe("native app i18n inventory", () => {
         "Scan QR code",
         "Test connection",
         "Searching…",
-        "Loading chat",
         "What would you like to work on?",
         "Check OpenClaw status",
-        "What can I control here?",
-        "Help me start voice chat",
         "Summarize the current OpenClaw status and tell me what needs attention.",
-        "Show me which phone controls and device capabilities are available right now.",
-        "Help me start a realtime voice session from this phone.",
         "DIARY",
         "ask OpenClaw $prompt",
         "OpenClaw is paused",
@@ -850,27 +846,16 @@ describe("native app i18n inventory", () => {
       "Done",
       (site) => site.path === "apps/ios/Sources/Settings/DashboardPageScreen.swift",
     );
-    expect
-      .soft(
-        entries
-          .filter(
-            (entry) => entry.source === "Update the gateway to load progress cards for this agent.",
-          )
-          .map((entry) => entry.surface)
-          .toSorted(),
-      )
-      .toEqual(["android", "apple"]);
-    expect
-      .soft(
-        entries
-          .filter(
-            (entry) =>
-              entry.source ===
-              "Update the gateway before sending queued messages. This version requires safe delivery routing.",
-          )
-          .map((entry) => entry.surface),
-      )
-      .toEqual(["apple"]);
+    for (const [source, surface] of [
+      ["Update the gateway to load progress cards for this agent.", "android"],
+      ["Update OpenClaw to see plans for this agent.", "apple"],
+      ["Update OpenClaw before sending queued messages.", "apple"],
+    ]) {
+      const matchingSurfaces = entries
+        .filter((entry) => entry.source === source)
+        .map((entry) => entry.surface);
+      expect.soft(matchingSurfaces, source).toEqual([surface]);
+    }
     expectSourceAtSite("Search threads", (site) => site.path.endsWith("/ChatSheets.swift"));
     expectSourceAtSite(
       "Direct mode supports device info, status, and notifications. Voice is included when you connect from iPhone Settings → Apple Watch. Chat and approvals still use the iPhone.",
@@ -929,6 +914,21 @@ describe("native app i18n inventory", () => {
     ).toBe(true);
     expect(NATIVE_I18N_LOCALES).toHaveLength(21);
     expect(NATIVE_I18N_LOCALES).toContain("sv");
+    expect(NATIVE_I18N_LOCALES).toContain("fr");
+    expect(NATIVE_I18N_LOCALES).not.toContain("pt-PT");
+  });
+
+  it("keeps the native locale refresh matrix aligned with the source registry", async () => {
+    const workflow = parseYaml(
+      await readFile(".github/workflows/native-app-locale-refresh.yml", "utf8"),
+    ) as {
+      jobs?: {
+        refresh?: {
+          strategy?: { matrix?: { locale?: unknown } };
+        };
+      };
+    };
+    expect(workflow.jobs?.refresh?.strategy?.matrix?.locale).toEqual(NATIVE_I18N_LOCALES);
   });
 
   it("migrates v1 translations deterministically and drops stale IDs after a source edit", async () => {

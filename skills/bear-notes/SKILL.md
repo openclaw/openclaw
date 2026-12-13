@@ -37,7 +37,7 @@ Requirements
 For operations that require a token (add-text, tags, open-note --selected), you need an authentication token:
 
 1. Open Bear -> Help -> API Token -> Copy Token
-2. Save it: `echo "YOUR_TOKEN" > ~/.config/grizzly/token`
+2. Save it locally to `~/.config/grizzly/token` using a private editor and owner-only file permissions. Keep the token out of chat, shell commands and history.
 
 ## Common Commands
 

@@ -2,9 +2,9 @@ import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import type { SkillStatusEntry } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { MiddleTruncated, splitTail } from "../../components/solid/middle-truncated.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
-import { MiddleTruncated, splitTail } from "../plugins/middle-truncated.tsx";
 import type { SkillsProps } from "./view-types.ts";
 
 /** A section of the reading column, labelled like the plugin page's README. */
@@ -112,7 +112,7 @@ export function SkillLinkFact(props: { href: string }) {
   return (
     <dd class="plugin-metadata__link-value">
       <a class="plugin-metadata__link" href={props.href} target="_blank" rel="noopener noreferrer">
-        <MiddleTruncated {...splitTail(text())} />
+        <span>{text()}</span>
         <Icon name="arrowUpRight" />
       </a>
     </dd>

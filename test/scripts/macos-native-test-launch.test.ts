@@ -104,6 +104,14 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 const tool = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
+if (tool === 'caffeinate') {
+  assert.equal(args[0], '-du');
+  fs.writeFileSync(process.argv[1] + '.pid', String(process.pid));
+  // The system executable drops the loader environment before invoking its command.
+  delete process.env.DYLD_FRAMEWORK_PATH;
+  delete process.env.DYLD_LIBRARY_PATH;
+  process.execve(args[1], args.slice(1), process.env);
+}
 const env = process.env;
 const resources = ['HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH'];
 const present = Object.fromEntries(resources.map(key => [key, !!env[key] && fs.existsSync(env[key])]));
@@ -227,6 +235,7 @@ if ((tool === 'swift' && args[0] === 'test') || tool === 'OpenClawRecoveryTestHo
 }
 `;
   for (const tool of [
+    "caffeinate",
     "security",
     "swift",
     "pnpm",
@@ -717,6 +726,7 @@ export async function runManagedCommand(options) {
       const result = f.run(`node scripts/test-macos-native.mts ${mode} --skip-build`);
       expect(result.status, result.stderr).toBe(0);
       const test = f.calls().find((call) => call.tool === "swift");
+      expect(Number(read(path.join(f.root, "bin/caffeinate.pid")))).toBe(test.pid);
       const ownedRoot = path.dirname(test.env.HOME);
       expect(test.env.OPENCLAW_PROFILE).toEqual(
         mode === "default" ? "default" : expect.stringMatching(/^test-[a-z0-9-]+$/),
@@ -812,13 +822,34 @@ export async function runManagedCommand(options) {
   it.each(["security", "swift"] as const)(
     "keeps resources alive until interrupted %s has stopped",
     async (tool) => {
-      const f = fixture("", "3", undefined, tool);
+      const testID = "fixture/active";
+      const report = records([
+        { kind: "test", payload: { kind: "function", id: testID } },
+        ...["testStarted", "testCaseStarted", "testCaseEnded"].map((kind) => ({
+          kind: "event",
+          payload: { kind, testID },
+        })),
+      ]);
+      const f = fixture("", "3", report, tool);
+      Object.assign(f.env, {
+        MACOS_SWIFT_JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + 90),
+      });
       const { child, completion, ready } = launchNamed(f, "fake-child-ready");
       try {
         await ready();
         const ownedRoot = path.dirname(f.calls()[0].env.HOME);
         expect(fs.existsSync(ownedRoot)).toBe(true);
         expect(fs.statSync(ownedRoot).mode & 0o777).toBe(0o700);
+        if (tool === "swift") {
+          const file = path.join(
+            f.env.RUNNER_TEMP,
+            "openclaw-native-test-logs",
+            `stall-${path.basename(ownedRoot)}.log`,
+          );
+          await expect
+            .poll(() => read(file), { timeout: 5000 })
+            .toContain(`Last completed test or case: ${testID}`);
+        }
         child.kill("SIGTERM");
         const [code] = await completion;
         expect(code).toBe(143);

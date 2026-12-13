@@ -9,8 +9,8 @@ import {
 } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { boundInFlightRunSnapshotForChatHistory } from "./chat-history-budget.js";
-import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
-import { resolveInFlightRunSnapshot } from "./chat-inflight-snapshot.runtime.js";
+import { projectInFlightRunSnapshot, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { selectInFlightRun } from "./chat-inflight-snapshot.runtime.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 import {
   readChatRunProgressEvents,
@@ -98,7 +98,7 @@ it.each(["", " The tool returned amber."])(
       const projected = boundInFlightRunSnapshotForChatHistory({
         snapshot: source,
         messages: encoded,
-        getMessagesBytes: () => encoded.byteLength,
+        messagesBytes: encoded.byteLength,
         maxBytes: encoded.byteLength + jsonUtf8Bytes(explicit),
       });
       if (expectOpaque) {
@@ -107,6 +107,14 @@ it.each(["", " The tool returned amber."])(
       return projected;
     };
     expect(budget(full)).toEqual({ ...explicit, text: suffix, textFromMessage: 1 });
+    const compressed = { ...explicit, text: suffix, textFromMessage: 1, textThroughEventSeq: 7 };
+    expect(
+      boundInFlightRunSnapshotForChatHistory({
+        snapshot: { ...snapshot, textThroughEventSeq: 7 },
+        messages: full,
+        maxBytes: jsonUtf8Bytes(full) + jsonUtf8Bytes(compressed),
+      }),
+    ).toEqual(compressed);
     let source: TranscriptPreambleSource | undefined;
     const minimum = { runId, text: "", events: [] };
     const packed = boundInFlightRunSnapshotForChatHistory({
@@ -181,7 +189,7 @@ it.each(["", " The tool returned amber."])(
   },
 );
 
-describe("resolveInFlightRunSnapshot", async () => {
+describe("in-flight run selection and snapshot", async () => {
   const inFlightEntry = async (
     sessionKey: string,
     opts?: {
@@ -215,7 +223,7 @@ describe("resolveInFlightRunSnapshot", async () => {
     );
     await claimRpcSourceForTest(source);
     if (opts?.aborted) {
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
     }
     return source;
   };
@@ -240,8 +248,7 @@ describe("resolveInFlightRunSnapshot", async () => {
     for (const [runId, plan] of Object.entries(p.plans ?? {})) {
       chatRunState.getOrCreate(runId).planSnapshot = plan;
     }
-    return resolveInFlightRunSnapshot({
-      chatRunState,
+    const selected = selectInFlightRun({
       storePath:
         p.storePath ??
         p.sources.values().next().value?.input.target?.storeScope ??
@@ -251,6 +258,7 @@ describe("resolveInFlightRunSnapshot", async () => {
       agentId: p.agentId,
       defaultAgentId: p.defaultAgentId,
     });
+    return selected && projectInFlightRunSnapshot({ chatRunState, ...selected });
   };
   const snap = (p: Parameters<typeof resolveSnap>[0]) => {
     const result = resolveSnap(p);
@@ -278,18 +286,19 @@ describe("resolveInFlightRunSnapshot", async () => {
       stream: "run_status",
       data: { phase: "preparing_worktree_base" },
     });
-    const resolve = () =>
-      resolveInFlightRunSnapshot({
-        chatRunState,
+    const resolve = () => {
+      const selected = selectInFlightRun({
         storePath,
         requestedSessionKey: sessionKey,
         canonicalSessionKey: sessionKey,
       });
+      return selected && projectInFlightRunSnapshot({ chatRunState, ...selected });
+    };
     expect(resolve()).toMatchObject({
       runId,
       events: [{ data: { phase: "preparing_worktree_base" } }],
     });
-    requestRpcSourceCancellation(source);
+    requestRpcSourceCancellation(source, undefined);
     expect(resolve()).toBeUndefined();
   });
 

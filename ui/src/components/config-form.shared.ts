@@ -60,6 +60,7 @@ export type ConfigTierGroupsProps = {
   schema: JsonSchema;
   path: Array<string | number>;
   hints: ConfigUiHints;
+  linkedSetting?: string | null;
   revealAdvanced: boolean;
   onShowAdvanced: () => void;
   onHideAdvanced?: () => void;

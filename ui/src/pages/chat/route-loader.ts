@@ -26,23 +26,20 @@ import {
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
 import { PendingSessionCreate } from "./pending-session-create-lazy.ts";
-import { draftSearchFromLocation, sessionRouteHints } from "./route-draft.ts";
+import { sessionRouteHints } from "./route-draft.ts";
 import { loadCatalogShareRouteFromLocation } from "./route-loader-catalog-share.ts";
 import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
 import {
   missingSessionRouteData,
   querySessionReference,
-  uniqueShortIdPrefix,
 } from "./route-loader-session-reference.ts";
 import {
   findCachedShortSession,
   findLocalSessionReference,
   findSnapshotSessionReference,
-  sessionKeyUuid,
 } from "./route-loader-short-cache.ts";
 import {
   resolveShortSessionReference,
-  type SessionReferenceResolution,
   type SessionRoutePresentation,
 } from "./route-loader-short-resolve.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
@@ -164,45 +161,6 @@ function mainSessionKey(
     agentId: target.agentId,
     mainKey: configuredMainKey(context),
   });
-}
-
-function ambiguousSessionRouteData(
-  context: ApplicationContext,
-  face: BoardFace,
-  resolution: Extract<SessionReferenceResolution, { kind: "ambiguous" }>,
-  location: RouteLocation,
-  preferenceDerived: boolean,
-  shortId: string,
-): Extract<ChatRouteData, { kind: "ambiguous" }> {
-  const resolvedRows = resolution.sessions.flatMap((row) => {
-    const uuid = sessionKeyUuid(row.key);
-    return uuid ? [{ row, uuid }] : [];
-  });
-  const uuids = resolvedRows.map(({ uuid }) => uuid);
-  const candidates = resolvedRows.flatMap(({ row, uuid }) => {
-    const prefix = uniqueShortIdPrefix(uuid, uuids, resolution.truncated);
-    if (!prefix) {
-      return [];
-    }
-    const agentId = resolveAgentIdFromSessionKey(row.key);
-    const candidateFace = preferenceDerived ? resolveSessionPreferredFace(row) : face;
-    const href = pathForSession(candidateFace, agentId, row.key, context.basePath, {
-      displayName: row.displayName,
-      mainKey: configuredMainKey(context),
-      shortIdLength: prefix.length,
-    });
-    return href
-      ? [
-          {
-            agentId,
-            displayName: row.displayName?.trim() || row.key,
-            href: `${href}${draftSearchFromLocation(location)}`,
-            idPrefix: prefix,
-          },
-        ]
-      : [];
-  });
-  return { kind: "ambiguous", shortId, candidates, truncated: resolution.truncated, face };
 }
 
 function resolvedSessionRouteData(params: {
@@ -433,8 +391,10 @@ export async function loadChatRoute(
           return missingSessionRouteData(context, face, target.agentId);
         }
         if (resolution?.kind === "ambiguous") {
+          const { ambiguousSessionRouteData } = await import("./route-loader-ambiguous.ts");
           return ambiguousSessionRouteData(
-            context,
+            context.basePath,
+            configuredMainKey(context),
             face,
             resolution,
             routeLocation,
@@ -584,8 +544,10 @@ export async function loadChatRoute(
       : notFound({ routeId: face });
   }
   if (resolution.kind === "ambiguous") {
+    const { ambiguousSessionRouteData } = await import("./route-loader-ambiguous.ts");
     return ambiguousSessionRouteData(
-      context,
+      context.basePath,
+      configuredMainKey(context),
       face,
       resolution,
       routeLocation,

@@ -4,7 +4,7 @@
 // journaled before a crash resume from the queue. The store key also includes
 // the database identity: a high-water from one chat.db must never seed
 // since_rowid for a different one, or repointing `dbPath`/`remoteHost` to a
-// lower-rowid database silently suppresses every row in it forever (#99638).
+// lower-rowid database silently suppresses every row in it forever.
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveIMessageHomeDir } from "../cli-path.js";
@@ -90,7 +90,7 @@ function recoveryCursorStoreKey(accountId: string, dbIdentity: string): string {
     .slice(0, 32);
 }
 
-// Composite key written before #184862. Only SQLite could store it.
+// Legacy composite key containing a NUL separator. Only SQLite could store it.
 function legacyNulRecoveryCursorStoreKey(accountId: string, dbIdentity: string): string {
   return `${accountId}\u0000${dbIdentity}`;
 }

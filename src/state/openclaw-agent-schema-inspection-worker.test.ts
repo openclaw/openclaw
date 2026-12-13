@@ -50,6 +50,18 @@ it("reads the agent floor without projecting ownership for a newer store", async
   });
 });
 
+it("selects the standalone image for its embedded child over Bun's disk runner", async () => {
+  vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", () => true);
+  vi.mocked(fork).mockClear();
+  try {
+    await using reader = createAgentSchemaInspectionWorker();
+    reader.prestart();
+    expect(vi.mocked(fork).mock.lastCall?.[2]?.env).toMatchObject({ BUN_BE_BUN: "0" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("hands its prestarted child to the first scheduler slot without spending inspection time", async () => {
   const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
   await using reader = createAgentSchemaInspectionWorker();

@@ -31,7 +31,11 @@ import {
   resolveConfiguredChannelAutoEnableCandidates,
   type ConfiguredPluginAutoEnableParams,
 } from "./plugin-auto-enable.channels.js";
-import { hasMaterialPluginEntryConfig } from "./plugin-auto-enable.materialize.js";
+import {
+  hasMaterialPluginEntryConfig,
+  needsPluginAllowlistRepair,
+  resolveAutoEnablePreferOverIds,
+} from "./plugin-auto-enable.materialize.js";
 import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
 import { resolveConfiguredTalkRealtimeProviderId } from "./talk.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -158,6 +162,7 @@ function hasAcpxSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
 function resolveRelevantSetupAutoEnablePluginIds(
   cfg: OpenClawConfig,
   registry: PluginManifestRegistry,
+  env: NodeJS.ProcessEnv,
 ): string[] {
   const pluginIds = new Set(
     Object.keys(asOptionalObjectRecord(cfg.plugins?.entries) ?? {})
@@ -174,21 +179,20 @@ function resolveRelevantSetupAutoEnablePluginIds(
   return [...pluginIds]
     .filter((pluginId) => {
       const plugin = registry.plugins.find((record) => record.id === pluginId);
-      // Enabled non-channel candidates are discarded unless they repair an allowlist
-      // or participate in prefer-over ordering. Avoid capturing their setup dependencies.
+      // Bundled channels can still need channels.<id>.enabled. An already enabled
+      // external setup candidate can only repair the allowlist or displace another owner.
       return (
         policy.entries[pluginId]?.enabled !== true ||
-        (policy.allow.length > 0 && !policy.allow.includes(pluginId)) ||
+        needsPluginAllowlistRepair(cfg, policy, pluginId) ||
         !plugin ||
-        plugin.channels.length > 0 ||
-        (plugin.channelConfigs?.[pluginId]?.preferOver?.length ?? 0) > 0 ||
-        (plugin.channelCatalogMeta?.preferOver?.length ?? 0) > 0
+        (plugin.origin === "bundled" && plugin.channels.length > 0) ||
+        resolveAutoEnablePreferOverIds(plugin, pluginId, env).length > 0
       );
     })
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
+export function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
   return (
     hasConfiguredPluginConfigEntry(cfg) ||
     hasBrowserSetupAutoEnableRelevantConfig(cfg) ||
@@ -209,14 +213,12 @@ export async function preparePluginAutoEnableSetup(params: {
   ) {
     return;
   }
-  const registry = resolvePluginAutoEnableManifestRegistry({
-    ...params,
-    env: params.env ?? process.env,
-  });
+  const env = params.env ?? process.env;
+  const registry = resolvePluginAutoEnableManifestRegistry({ ...params, env });
   await resolvePluginSetupRegistryAsync({
     ...params,
     manifestRegistry: registry,
-    pluginIds: resolveRelevantSetupAutoEnablePluginIds(params.config, registry),
+    pluginIds: resolveRelevantSetupAutoEnablePluginIds(params.config, registry, env),
   });
 }
 
@@ -446,6 +448,7 @@ export function resolveConfiguredPluginAutoEnableCandidates(
     const setupPluginIds = resolveRelevantSetupAutoEnablePluginIds(
       params.config,
       params.registry,
+      params.env,
     ).filter((pluginId) => !manifestMatchedPluginIds.has(pluginId));
     for (const entry of resolvePluginSetupAutoEnableReasons({
       config: params.config,

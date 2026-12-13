@@ -109,12 +109,20 @@ export function consumeGatewayBootstrapSteps(): GatewayBootstrapStep[] {
   return steps.toSorted((a, b) => a.startedAt - b.startedAt || a.name.localeCompare(b.name));
 }
 
+/** Whether this process writes the startup trace (`OPENCLAW_GATEWAY_STARTUP_TRACE`). */
+export function isGatewayStartupTraceEnabled(): boolean {
+  return isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
+}
+
 export async function measureGatewayBootstrapStep<T>(
   name: string,
   run: () => T | Promise<T>,
   metrics?: () => Readonly<Record<string, number | string>>,
 ): Promise<T> {
-  const traceEnabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
+  const traceEnabled =
+    isGatewayStartupTraceEnabled() ||
+    (process.env.OPENCLAW_GATEWAY_STARTUP_TRACE === "doctor-sections" &&
+      name.startsWith("doctor."));
   const progressEnabled =
     BOOTSTRAP_PROGRESS_PHASES.has(name) ||
     (isForegroundGatewayRunArgv(process.argv) &&
@@ -130,7 +138,19 @@ export async function measureGatewayBootstrapStep<T>(
   // Update filters the trace it enables internally; keep ordinary progress visible.
   const starting = `[gateway] startup ${progressEnabled ? "phase" : "trace"}: ${name} starting total=${startedAt.toFixed(1)}ms`;
   process.stderr.write(`${formatConsoleDiagnosticLine({ level: "info", message: starting })}\n`);
-  const result = await run();
+  const progress =
+    name === "cli.bootstrap.state-upgrade"
+      ? setInterval(() => {
+          const message = `[gateway] state upgrade still running: ${name}, ${(performance.now() - startedAt).toFixed(1)}ms elapsed`;
+          process.stderr.write(`${formatConsoleDiagnosticLine({ level: "info", message })}\n`);
+        }, 30_000).unref()
+      : undefined;
+  let result: T;
+  try {
+    result = await run();
+  } finally {
+    clearInterval(progress);
+  }
   const completedAt = performance.now();
   const facts = metrics?.() ?? {};
   recordGatewayBootstrapStep(name, startedAt, completedAt, facts);

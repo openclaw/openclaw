@@ -2,6 +2,7 @@ import type { Message } from "grammy/types";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  type ChannelCommandSource,
   implicitMentionKindWhen,
   matchesMentionWithExplicit,
   resolveInboundMentionDecision,
@@ -122,7 +123,6 @@ export function createTelegramInboundMedia({
     | "bot"
     | "opts"
     | "runtime"
-    | "mediaMaxBytes"
     | "logger"
     | "resolveGroupActivation"
     | "resolveGroupRequireMention"
@@ -135,7 +135,6 @@ export function createTelegramInboundMedia({
     bot,
     opts,
     runtime,
-    mediaMaxBytes,
     logger,
     resolveGroupActivation,
     resolveGroupRequireMention,
@@ -353,6 +352,7 @@ export function createTelegramInboundMedia({
       const captionParts = entry.messages
         .map(({ msg }) => msg)
         .filter((msg) => getTelegramTextParts(msg).text.trim());
+      let preparedCommandSource: ChannelCommandSource | undefined;
       if (captionParts.length > 1) {
         const botUsername = primary.ctx.me?.username;
         const commandCaptionIndex = captionParts.findIndex((msg) =>
@@ -367,10 +367,12 @@ export function createTelegramInboundMedia({
             captionParts.unshift(commandCaption);
           }
         }
-        const { text: caption, entities: captionEntities } = joinTelegramTextParts(
-          captionParts,
-          "\n",
-        );
+        const {
+          text: caption,
+          entities: captionEntities,
+          commandSource,
+        } = joinTelegramTextParts(captionParts, "\n");
+        preparedCommandSource = commandSource;
         const combinedMessage = {
           ...primary.msg,
           text: undefined,
@@ -408,7 +410,11 @@ export function createTelegramInboundMedia({
         albumMediaKinds.add(nativeKind);
         let media;
         try {
-          media = await resolveMedia({ ctx, maxBytes: mediaMaxBytes, ...mediaRuntime });
+          media = await resolveMedia({
+            ctx,
+            maxBytes: mediaRuntime.resolveLimit().maxBytes,
+            ...mediaRuntime,
+          });
         } catch (error) {
           // Only the album's owner leaving replays it. A failed attachment must not
           // hide the rest of the album or hold the chat behind it.
@@ -456,6 +462,7 @@ export function createTelegramInboundMedia({
         storeAllowFrom: entry.storeAllowFrom,
         options: {
           threadSpec: entry.threadSpec,
+          preparedCommandSource,
           ...(finalIngressMessageId != null
             ? { messageIdOverride: String(finalIngressMessageId) }
             : {}),

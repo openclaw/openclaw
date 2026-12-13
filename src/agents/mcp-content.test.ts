@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { consumeMcpCodeModeGuestResult, projectMcpCallToolResult } from "./mcp-content.js";
+import {
+  consumeMcpCodeModeGuestResult,
+  projectMcpCallToolResult,
+  setMcpCodeModeGuestResultFromAgentResult,
+} from "./mcp-content.js";
+import { markToolExecutionRefused } from "./tool-effect-receipt.js";
 
 function nestedStructuredContent(depth: number): Record<string, unknown> {
   let value: Record<string, unknown> = { leaf: true };
@@ -8,6 +13,26 @@ function nestedStructuredContent(depth: number): Record<string, unknown> {
   }
   return value;
 }
+
+it.each([
+  { label: "gated host refusal", kind: "gated", isError: true },
+  { label: "blocked host refusal", kind: "blocked", isError: true },
+  { label: "untrusted gated detail", kind: undefined, isError: false },
+] as const)("projects a $label into the MCP guest error contract", ({ kind, isError }) => {
+  const reason = "This tool is unavailable for this turn.";
+  const result = {
+    content: [{ type: "text" as const, text: reason }],
+    details: { gated: true },
+  };
+  if (kind) {
+    markToolExecutionRefused(result, { kind, reason });
+  }
+  setMcpCodeModeGuestResultFromAgentResult(result);
+  expect(consumeMcpCodeModeGuestResult(result)).toEqual({
+    content: [{ type: "text", text: reason }],
+    isError,
+  });
+});
 
 describe("projectMcpCallToolResult", () => {
   it.each([

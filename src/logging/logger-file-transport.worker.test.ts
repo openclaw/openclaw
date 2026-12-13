@@ -16,12 +16,23 @@ it("keeps log-tail redaction out of ordinary writer startup", () => {
   ).toEqual([]);
 });
 
-it("keeps ordinary logger I/O off the main thread while preserving recovery and shutdown", async () => {
+it.for([
+  {
+    name: "keeps ordinary logger I/O off the main thread while preserving recovery and shutdown",
+    args: [],
+  },
+  {
+    // An unsafe default directory drops file logs; resolving the path must not fail callers.
+    name: "resolves default log targets, including an unsafe directory, off the main thread",
+    args: ["--disposable-default-root"],
+  },
+])("$name", async ({ args }) => {
   const directory = directories.make("openclaw-file-worker-");
   const result = await runNodeScript(
     (workerArgv) => [
       ...workerArgv(resolveRuntimeWorkerUrl(nativeBoundaryTestEntrypoints.fileLogTransport)),
       directory,
+      ...args,
     ],
     { ...process.env, VITEST: "false", NODE_ENV: undefined, TSLOG_SOURCE_MAPS: undefined },
     undefined,

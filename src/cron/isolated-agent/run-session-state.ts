@@ -49,7 +49,7 @@ export async function withCronSessionPreparation<T>(
     storePath: string;
     sessionKey: string;
     signal?: AbortSignal;
-    onInterrupt: () => void;
+    onInterrupt: (reason?: unknown) => void;
     onLaneWait?: CronLaneWaitCallback;
   },
   run: (signal: AbortSignal) => Promise<T>,
@@ -125,20 +125,21 @@ export async function beginCronPreparationEffect(params: {
   runSessionKey: string;
   usesDetachedRunSession: boolean;
   signal?: AbortSignal;
-  onInterrupt: () => void;
+  onInterrupt: (reason?: unknown) => void;
 }) {
   const { cronSession, agentSessionKey, runSessionKey } = params;
   const initialSessionEntry = cronSession.initialSessionEntry;
   // Metadata and workspace custody follows the same controller as native execution.
   return await beginSessionEffect({
+    producer: "cron-session",
     agentId: params.agentId,
     target: captureSessionTarget({
       storeScope: cronSession.storePath,
       sessionKey: runSessionKey,
       incarnation: cronSession.sessionEntry.sessionId,
+      // The previous run can still own its session ID after the job starts a new one.
       aliases: [
         agentSessionKey,
-        initialSessionEntry?.sessionId,
         resolveCronLifecycleRevisionIdentity(cronSession.lifecycleRevision),
       ],
     }),

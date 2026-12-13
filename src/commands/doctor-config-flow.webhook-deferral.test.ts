@@ -9,7 +9,7 @@ import {
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
 import {
-  applyPluginDoctorCompatibilityMigrations as migrateCompatibility,
+  readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations as withDeferredMigrations,
 } from "../plugins/doctor-contract-registry.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
@@ -90,13 +90,17 @@ it("publishes deferred official Teams listener pins before candidate startup", a
       });
       const io = createConfigIO({ configPath, observe: false, shellEnvFallback: "defer" });
       const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
-      const migration = withDeferredMigrations(
+      const migration = await withDeferredMigrations(
         readDeferredPluginMigrations().map(({ pluginId }) => pluginId),
-        () =>
-          migrateCompatibility(snapshot.sourceConfig, {
+        async () => {
+          const contracts = await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            surface: "configRepair",
             pluginIds: ["msteams"],
             historicalWebhookListeners: true,
-          }),
+          });
+          return contracts.applyCompatibilityMigrations(snapshot.sourceConfig);
+        },
       );
       await replaceConfigFile({
         io,

@@ -249,7 +249,9 @@ export function mountComposerEditor(
               return false;
             },
             blur(event) {
-              forward(event);
+              if (!destroyed) {
+                forward(event);
+              }
               return false;
             },
             mousedown(event) {
@@ -516,9 +518,7 @@ export function mountComposerEditor(
     },
     sync,
     requestSync,
-    focus(focusOptions) {
-      view.contentDOM.focus(focusOptions);
-    },
+    focus: () => view.focus(),
     select,
     replace(text, from, to) {
       sync();

@@ -452,6 +452,7 @@ describe("gateway-hosted exec approvals", () => {
           setTestEnvValue(oldName, oldValue);
           setTestEnvValue(newName, newValue);
           return {
+            plugins: { enabled: false },
             hooks: { enabled: true, token: `\${${oldName}}` },
           };
         },

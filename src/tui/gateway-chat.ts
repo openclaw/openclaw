@@ -82,6 +82,7 @@ import type {
   TuiSessionMutationResult,
   TuiChatSendResult,
   TuiImageRequest,
+  TuiHistoryRequest,
   TuiImageData,
   TuiRequestScope,
 } from "./tui-backend.js";
@@ -177,7 +178,9 @@ export class GatewayChatClient implements TuiBackend {
         : { fitScopesToApprovedGrant: narrowTuiScopesToGrant }),
       caps: [
         GATEWAY_CLIENT_CAPS.AGENT_KIND,
+        GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
         GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS,
+        GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
         GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
         GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
         GATEWAY_CLIENT_CAPS.ULTRAFAST,
@@ -320,7 +323,11 @@ export class GatewayChatClient implements TuiBackend {
     return await this.requests.abortChat(opts);
   }
 
-  async loadHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
+  async abortSession(opts: { sessionKey: string; agentId?: string }) {
+    return await this.requests.abortSession(opts);
+  }
+
+  async loadHistory(opts: TuiHistoryRequest) {
     return await this.requests.loadHistory(opts);
   }
 

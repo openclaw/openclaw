@@ -9,6 +9,7 @@ import {
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { UserProfileOwnerError } from "../../state/user-profiles-schema.js";
 import type { ProfileDisplayRow } from "../../state/user-profiles.types.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { usersHandlers } from "./users.js";
 
 const linkEmail = vi.hoisted(() => vi.fn());
@@ -89,7 +90,7 @@ async function runUsersHandler(
   )({
     client,
     context: { getRuntimeConfig: () => ({}), ...context },
-    params,
+    ...gatewayHandlerRequest(method, params),
     respond,
     ...options,
   } as never);
@@ -399,7 +400,7 @@ it.each(["users.linkEmail", "users.merge"] as const)(
         movedAliasKinds: ["email"],
       });
     } else {
-      expectFailure(respond);
+      expect(respond).toHaveBeenCalledExactlyOnceWith(true, { profile });
     }
     expectUntouched(refresh, broadcast);
   },

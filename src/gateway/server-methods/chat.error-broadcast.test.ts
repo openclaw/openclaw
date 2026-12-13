@@ -131,6 +131,7 @@ describe("chat.send error broadcast", () => {
           false,
           undefined,
           expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+          { sessionKey: "agent:main:main" },
         );
         expect(ctx.recordClientActivity).not.toHaveBeenCalled();
         if (closedDuringAdmission) {

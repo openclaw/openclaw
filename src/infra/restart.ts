@@ -5,7 +5,7 @@ import {
   getActiveGatewayRootWorkCount,
   isGatewayRestartDraining,
   rollbackGatewayRestartSignalFence,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
@@ -68,6 +68,16 @@ let restartTransientGeneration = 0;
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
   const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
   return isUpdateRestart(next) && !isUpdateRestart(current);
+}
+
+function coalesceUpdateRunId(
+  current: GatewayRestartIntent["updateRunId"],
+  incoming: GatewayRestartIntent["updateRunId"],
+): GatewayRestartIntent["updateRunId"] {
+  if (current === undefined) {
+    return incoming;
+  }
+  return incoming === undefined || incoming === current ? current : null;
 }
 
 function clearPendingScheduledRestart(): void {
@@ -408,8 +418,8 @@ async function emitPreparedGatewayRestartUnderAdmission(
   // Drain parked emit hooks even when the caller supplies its own. Reload
   // deferral can win the emission race; without this drain the gateway-tool
   // sentinel/continuation is never written and session ownership goes stale.
-  // Keep the pending session key until the slot is fully consumed so
-  // different-session coalesces during preparation still hit the #86742 guard.
+  // Keep the pending session key until the slot is consumed. A request from another
+  // session can coalesce during preparation, but must not replace the owner's continuation.
   // Timing note: with an empty slot this stays await-free; mid-flight intent
   // and deferral consumers observe hookless emission at original latency.
   let nextParked = pendingRestartRequest?.takeEmitHooks();
@@ -502,12 +512,14 @@ async function emitPreparedGatewayRestartUnderAdmission(
     : undefined;
   const resolvedReason = preferredReason ?? reasonOverride;
   const successorOwner = pendingRestartSuccessorOwner ?? intent?.successorOwner;
+  const updateRunId = coalesceUpdateRunId(pendingRestartRequest?.updateRunId, intent?.updateRunId);
   const resolvedIntent =
-    preferredReason || successorOwner
+    preferredReason || successorOwner || updateRunId !== undefined
       ? {
           ...intent,
           ...(resolvedReason ? { reason: resolvedReason } : {}),
           ...(successorOwner ? { successorOwner } : {}),
+          ...(updateRunId !== undefined ? { updateRunId } : {}),
         }
       : intent;
   const emitResult = emitOwner?.emitRestart
@@ -548,7 +560,7 @@ async function emitPreparedGatewayRestart(
     // A delayed restart can become due after host suspension prepared. Independent
     // root admission makes the transition atomic: due restarts block preparation,
     // while a prepared suspension defers emission until it resumes.
-    return await runWithGatewayIndependentRootWorkAdmission(
+    return await runWithGatewayDetachedWorkAdmission(
       async () => {
         if (signal?.aborted || transientGeneration !== restartTransientGeneration) {
           return false;
@@ -728,7 +740,7 @@ export function deferGatewayRestartUntilIdle(
       const current = { controller, startedAt: monotonicNow() };
       preparation = current;
       // Same idle rule as the fenced attempt below, checked from this root.
-      void runWithGatewayIndependentRootWorkAdmission(
+      void runWithGatewayDetachedWorkAdmission(
         async () => {
           if (!timedOut && !isIdleOutsideCaller()) {
             return false;
@@ -877,6 +889,7 @@ export function scheduleGatewayRestart(opts?: {
   sessionKey?: string;
   skipDeferral?: boolean;
   successorOwner?: GatewayRestartIntent["successorOwner"];
+  updateRunId?: string;
 }): ScheduledRestart {
   const requestedDelayMs = normalizeGatewayRestartDelayMs(opts?.delayMs);
   const reason = normalizeRestartIntentReason(opts?.reason);
@@ -918,11 +931,16 @@ export function scheduleGatewayRestart(opts?: {
         emittedRestartIntent = { ...emittedRestartIntent, reason };
       }
     }
-    if (opts?.successorOwner) {
+    if (opts?.successorOwner || opts?.updateRunId !== undefined) {
       emittedRestartIntent = {
         ...emittedRestartIntent,
         ...(emittedRestartReason ? { reason: emittedRestartReason } : {}),
-        successorOwner: opts.successorOwner,
+        ...(opts.successorOwner ? { successorOwner: opts.successorOwner } : {}),
+        ...(opts.updateRunId !== undefined
+          ? {
+              updateRunId: coalesceUpdateRunId(emittedRestartIntent?.updateRunId, opts.updateRunId),
+            }
+          : {}),
       };
     }
     restartLog.warn(
@@ -934,6 +952,7 @@ export function scheduleGatewayRestart(opts?: {
 
   const requestOwner = (pendingRestartRequest ??= new PendingGatewayRestart());
   const requester = requestOwner.admit(opts?.emitHooks);
+  requestOwner.updateRunId = coalesceUpdateRunId(requestOwner.updateRunId, opts?.updateRunId);
   let nextPendingEmitHooks = opts?.emitHooks ? requester : undefined;
 
   if (pendingGatewayRestart.timer || pendingRestartPreparing) {
@@ -1033,4 +1052,3 @@ export function scheduleGatewayRestart(opts?: {
   armPendingRestartTimer(requestedDueAt, nowMs);
   return result(Math.max(0, requestedDueAt - nowMs), false, opts?.emitHooks !== undefined);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

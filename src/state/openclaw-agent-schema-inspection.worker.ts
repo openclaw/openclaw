@@ -160,6 +160,7 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect, {
         allowClosedWal: input.allowClosedWal || readVerification() !== undefined,
         preserveSourceArtifacts: input.preserveSourceArtifacts,
+        snapshotAfterClosedWalFailure: input.snapshotAfterClosedWalFailure,
       })?.value;
     }
     send({

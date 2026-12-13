@@ -366,9 +366,10 @@ async function runCli(args: string[]) {
   await program.parseAsync(args, { from: "user" });
 }
 
-async function occupyState() {
+async function occupyState(role: "gateway" | "agent-embedded" = "gateway") {
   owner = await acquireGatewayLock({
     env: process.env,
+    role,
     port: 18789,
     allowInTests: true,
     timeoutMs: 0,
@@ -383,6 +384,14 @@ describe("synthetic plugin commands respect the local state owner", () => {
   it("refuses offline memory access while the Gateway owns state", async () => {
     await occupyState();
     await expect(runCli(["memory", "status"])).rejects.toThrow("exclusive offline state ownership");
+    expect(fixture.memory).not.toHaveBeenCalled();
+  });
+
+  it("identifies the local command holding state instead of pointing to a Gateway", async () => {
+    await occupyState("agent-embedded");
+    const result = runCli(["memory", "status"]);
+    await expect(result).rejects.toThrow(`local OpenClaw command (PID ${process.pid})`);
+    await expect(result).rejects.not.toThrow(/gateway/i);
     expect(fixture.memory).not.toHaveBeenCalled();
   });
 

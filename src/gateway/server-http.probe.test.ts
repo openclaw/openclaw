@@ -159,6 +159,21 @@ async function withControlUi(
   }
 }
 
+it("refuses authenticated tool calls until startup plugins are ready", async () => {
+  await withProbeServer(
+    { isStartupPluginRuntimeReady: () => false },
+    async (probe) => {
+      const post = { path: "/tools/invoke", method: "POST" };
+      expect((await probe.request(post)).res.statusCode).toBe(401);
+      await probe.json({ ...post, authorization: "Bearer test-token" }, 503, {
+        ok: false,
+        error: { type: "unavailable" },
+      });
+    },
+    AUTH_TOKEN,
+  );
+});
+
 it("uses Accept to route only the unclaimed Control UI SPA fallback", async () => {
   let sidecarsReady = false;
   await withControlUi(
@@ -199,6 +214,59 @@ it("uses Accept to route only the unclaimed Control UI SPA fallback", async () =
     },
   );
 });
+
+it.each(
+  ["/webhooks/synthetic", "/unclaimed"].flatMap((path) =>
+    ["GET", "POST"].flatMap((method) =>
+      [false, true].map((claimed) => ({ path, method, claimed })),
+    ),
+  ),
+)(
+  "preserves retry semantics for $method $path with claimed=$claimed",
+  async ({ path, method, claimed }) => {
+    let ready = false;
+    let suppressed = false;
+    await withProbeServer(
+      {
+        handlePluginRequest: async (_req, res) => {
+          if (!claimed) {
+            return false;
+          }
+          res.statusCode = 202;
+          res.end("Accepted");
+          return true;
+        },
+        shouldEnforcePluginGatewayAuth: () => false,
+        isStartupPluginRuntimeReady: () => ready,
+        isChannelAutostartSuppressed: () => suppressed,
+      },
+      async (probe) => {
+        for (const [startupReady, held, status, body] of [
+          [false, false, 503, "Plugin runtime is starting"],
+          [false, true, 503, "Plugin runtime is starting"],
+          [true, true, 503, "Channel autostart is suppressed by crash-loop safe mode"],
+          [true, false, 404, "Not Found"],
+          [true, true, 503, "Channel autostart is suppressed by crash-loop safe mode"],
+          [true, false, 404, "Not Found"],
+        ] as const) {
+          ready = startupReady;
+          suppressed = held;
+          const response = await probe.request({ path, method });
+          expect([response.res.statusCode, response.getBody()]).toEqual(
+            claimed ? [202, "Accepted"] : [status, body],
+          );
+          if (!claimed && status === 503) {
+            expect(response.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
+            expect(response.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+          } else {
+            expect(response.setHeader).not.toHaveBeenCalledWith("Cache-Control", "no-store");
+            expect(response.setHeader).not.toHaveBeenCalledWith("Retry-After", "1");
+          }
+        }
+      },
+    );
+  },
+);
 
 it.each([
   ["disabled shell", false, "/__openclaw__/mcp-app"],

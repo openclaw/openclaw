@@ -144,20 +144,14 @@ export async function registerAttachCli(program: Command) {
           const claudeArgs = ["--strict-mcp-config", "--mcp-config", config.path];
 
           if (opts.printConfig) {
-            defaultRuntime.log(
-              JSON.stringify(
-                {
-                  sessionKey: grant.sessionKey,
-                  expiresAt,
-                  env: grant.env,
-                  configPath: config.path,
-                  launch: [opts.bin, ...claudeArgs],
-                },
-                null,
-                2,
-              ),
-            );
-            defaultRuntime.log(
+            defaultRuntime.writeJson({
+              sessionKey: grant.sessionKey,
+              expiresAt,
+              env: grant.env,
+              configPath: config.path,
+              launch: [opts.bin, ...claudeArgs],
+            });
+            defaultRuntime.writeStdout(
               `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.`,
             );
             keepGrant = true;

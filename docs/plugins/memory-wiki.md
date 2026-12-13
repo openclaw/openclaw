@@ -54,6 +54,10 @@ then confirm the active memory plugin supports public artifacts.
 - `bridge`: reads public memory artifacts and event logs from the active memory plugin through public plugin SDK interfaces. Use this to compile the memory plugin's exported artifacts without reaching into private plugin internals.
 - `unsafe-local`: explicit same-machine escape hatch for local private paths. Intentionally experimental and non-portable; use only when you understand the trust boundary and specifically need local filesystem access bridge mode cannot provide.
 
+Bridge imports read regular files within each provider's workspace and skip
+symlinked source paths. Use `unsafe-local` for explicit local paths outside that
+boundary.
+
 Bridge and unsafe-local source files must contain valid UTF-8. If a changed
 source contains malformed bytes, its import fails without replacing its existing
 wiki page or updating its synchronization metadata. Restore the source as valid
@@ -287,6 +291,22 @@ When `render.createDashboards` is enabled, compile maintains dashboards under
 | `reports/provenance-coverage.md`    | evidence class coverage                            |
 | `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
 
+To rebuild a missing dashboard, run `openclaw wiki compile` with
+`render.createDashboards` enabled. This recreates generated content, not notes
+or metadata from the deleted file.
+
+On these reports, compile sets `pageType`, `id`, and `title`. It keeps a nonblank
+string `status` or uses `active`, and sets `updatedAt` when it rewrites the file.
+In ordinary YAML frontmatter with string keys at the top level, compile keeps
+the fields you add, their order, comments, and numeric spellings such as `007`
+and `1.10`. Compile can still normalize spacing and rewrite a report whose
+generated content hasn't changed.
+
+If a valid mapping contains an anchor, an alias, an explicit YAML tag, or a
+non-string top-level key, compile writes the block from its parsed values
+instead. Comments and numeric spellings can be lost, and large numeric IDs can
+be rounded. Quote IDs that must keep every digit.
+
 ## Search and retrieval
 
 Two search backends:
@@ -389,6 +409,12 @@ supplements.
 
 ## Configuration
 
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix`.
+Doctor backs up the config and removes those settings. Ingest still reads local
+files, writes to the same vault still wait for each other, regeneration keeps
+handwritten notes, and writing a page does not open Obsidian.
+
 Put config under `plugins.entries.memory-wiki.config`:
 
 ```json5
@@ -408,7 +434,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
@@ -424,8 +449,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -435,7 +458,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },

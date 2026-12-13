@@ -283,6 +283,12 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     }
   };
 
+  const create = (name: string) =>
+    mutate(
+      (client) => client.request<SessionsGroupsListResult>("sessions.groups.create", { name }),
+      applyCatalogMutation,
+    );
+
   const rename = (from: string, to: string) =>
     mutate(
       (client) =>
@@ -326,6 +332,7 @@ export function createSessionGroupCatalog(host: SessionGroupCatalogHost) {
     );
 
   return {
+    create,
     delete: remove,
     dispose,
     invalidate,

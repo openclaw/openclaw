@@ -672,11 +672,7 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     const edited = f.original.replace("[Service]", "[Service]\nNice=7");
     const before = await fs.readdir(path.dirname(f.source));
     native.systemctl.mockImplementation(async (_env, args: string[]) => {
-      if (
-        args.includes(
-          "After,Wants,RestartUSec,KillMode,LoadState,TimeoutStopUSec,ControlGroup,Delegate,DelegateSubgroup",
-        )
-      ) {
+      if (args[0] === "show" && args.some((arg) => arg.split(",").includes("DelegateSubgroup"))) {
         await fs.writeFile(f.source, edited);
       }
       return nativeResult("", args[0] === "show" ? 1 : 0);

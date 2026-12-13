@@ -57,6 +57,8 @@ export type TemplateDiagnostic = {
   message: string;
   /** Runtime plugin id to add to plugins.allow when only the allowlist blocks the plugin. */
   allowlistPluginId?: string;
+  /** Validated manifest name; local server settings are never part of a review message. */
+  mcpServerName?: string;
 };
 
 export type TemplateOpenClawAgentSettings = {

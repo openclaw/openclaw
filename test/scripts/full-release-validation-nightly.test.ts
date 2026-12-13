@@ -2,6 +2,7 @@ import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import * as publication from "../../scripts/full-release-publication-contract.mjs";
 import * as validation from "../../scripts/full-release-validation-at-sha.mts";
+import { runAuthFixture } from "./ci-checkout-auth.test-support.js";
 import * as workflow from "./ci-workflow.test-support.js";
 
 const nightlyPath = ".github/workflows/full-release-validation-nightly.yml";
@@ -209,7 +210,12 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
   expect(watcher["timeout-minutes"]).toBe(waitMinutes);
   expect(steps[0]).toMatchObject({
     uses: expect.stringMatching(/^actions\/checkout@[0-9a-f]{40}$/u),
-    with: { ref: "${{ github.sha }}", "persist-credentials": false },
+    with: {
+      ref: "${{ github.sha }}",
+      "fetch-depth": 0,
+      filter: "blob:none",
+      "persist-credentials": false,
+    },
   });
   expect(helperStep?.env).toEqual({
     GH_TOKEN: "${{ github.token }}",
@@ -251,6 +257,28 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
     '{"publicationSelection":null,"trustedWorkflow":null,"validationPurpose":"main-qualification"}',
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps full nightly ancestry and reads omitted history without retaining credentials",
+  async () => {
+    const report = await runAuthFixture("public-history", JSON.stringify(steps[0]?.with));
+    expect(report).toMatchObject({
+      shallow: false,
+      missingHistoricalBlob: true,
+      verifierFetched: false,
+      historicalReadSucceeded: true,
+      nextMainBlobOmitted: true,
+      credentialPersisted: false,
+    });
+    expect(report.postCheckoutRequests.length).toBeGreaterThan(0);
+    expect(
+      report.postCheckoutRequests.every(
+        (request: { authorizationPresent: boolean }) => !request.authorizationPresent,
+      ),
+    ).toBe(true);
+  },
+  50_000,
+);
 
 it("keeps the nightly watcher on its own Boat runner and always cleans up", () => {
   const failedProvision = {

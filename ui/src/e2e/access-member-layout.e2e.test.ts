@@ -1,14 +1,43 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Locator } from "playwright";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Access confirmation layout" });
 const longName = "Mira Example — integration review";
 const names = [longName, "Bo", "Mira" + "LongIdentity".repeat(8)];
+
+async function seedAccessOwnerDevice(page: Page) {
+  // Fresh non-extractable fixture key exercises owner readiness, never signing or removal.
+  return page.evaluate(async () => {
+    const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+    const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open("openclaw-id", 1);
+      open.addEventListener("upgradeneeded", () => open.result.createObjectStore("owner-devices"));
+      open.addEventListener("error", () =>
+        reject(open.error ?? new Error("Could not open fixture key store")),
+      );
+      open.addEventListener("success", () => {
+        const db = open.result;
+        const tx = db.transaction("owner-devices", "readwrite");
+        tx.objectStore("owner-devices").put(pair, "synthetic-claw");
+        tx.addEventListener("complete", () => {
+          db.close();
+          resolve();
+        });
+        tx.addEventListener("error", () => {
+          db.close();
+          reject(tx.error ?? new Error("Could not store fixture key"));
+        });
+      });
+    });
+    return "ed25519:" + Array.from(raw, (value) => value.toString(16).padStart(2, "0")).join("");
+  });
+}
 
 async function expectContained(surface: Locator) {
   const overflow = await surface.evaluate((root) => {
@@ -45,14 +74,8 @@ suite.define(() => {
         reducedMotion: "reduce",
       },
       async ({ page }) => {
-        const gateway = await installNativePluginMockGateway(page, {
-          nativePlugins: [
-            {
-              pluginId: "openclaw-id-access",
-              rootDir: path.resolve("extensions/openclaw-id-access"),
-              source: "./browser/index.tsx",
-            },
-          ],
+        const gateway = await installMockGateway(page, {
+          openclawIdEnabled: true,
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],
           methodResponses: {
             "openclawId.status": {
@@ -64,38 +87,9 @@ suite.define(() => {
             "openclawId.people": { link: { linked: true } },
           },
         });
-        await page.goto(suite.server.baseUrl + "plugin?plugin=openclaw-id-access&id=access");
+        await page.goto(suite.server.baseUrl + "access");
         await page.locator(".ocid-access").waitFor();
-        // Fresh non-extractable fixture key exercises owner readiness, never signing or removal.
-        const devicePub = await page.evaluate(async () => {
-          const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
-          const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-          await new Promise<void>((resolve, reject) => {
-            const open = indexedDB.open("openclaw-id", 1);
-            open.addEventListener("upgradeneeded", () =>
-              open.result.createObjectStore("owner-devices"),
-            );
-            open.addEventListener("error", () =>
-              reject(open.error ?? new Error("Could not open fixture key store")),
-            );
-            open.addEventListener("success", () => {
-              const db = open.result;
-              const tx = db.transaction("owner-devices", "readwrite");
-              tx.objectStore("owner-devices").put(pair, "synthetic-claw");
-              tx.addEventListener("complete", () => {
-                db.close();
-                resolve();
-              });
-              tx.addEventListener("error", () => {
-                db.close();
-                reject(tx.error ?? new Error("Could not store fixture key"));
-              });
-            });
-          });
-          return (
-            "ed25519:" + Array.from(raw, (value) => value.toString(16).padStart(2, "0")).join("")
-          );
-        });
+        const devicePub = await seedAccessOwnerDevice(page);
         const now = Math.floor(Date.now() / 1000);
         const link = {
           linked: true,
@@ -193,6 +187,11 @@ suite.define(() => {
         await expect
           .poll(() => member.getByRole("button", { name: "Remove", exact: true }).isEnabled())
           .toBe(true);
+        // The owner's join-request prompt opens over the page; leave the request for this page.
+        await page
+          .locator("openclaw-modal-dialog .exec-approval-card")
+          .getByRole("button", { name: "Later" })
+          .click();
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.setViewportSize({ width: 1400, height: 1000 });
           const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
@@ -213,7 +212,7 @@ suite.define(() => {
           expect.stringContaining("guest"),
           expect.stringContaining("Viewer"),
         ]);
-        expect(await options.nth(2).textContent()).toContain("Sandbox required · not set up yet");
+        expect(await options.nth(2).textContent()).toContain("Required sandbox unavailable");
         expect(await options.nth(2).getAttribute("aria-disabled")).toBe("true");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [options.last()], {
@@ -224,7 +223,7 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await expect
           .poll(() => invite.textContent())
-          .toContain("Its sandbox isn't installed on this claw yet.");
+          .toContain("The image this role needs to start its sandbox is missing.");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [invite], {
             animations: "disabled",
@@ -253,6 +252,8 @@ suite.define(() => {
         const node = page.locator('[aria-labelledby="ocid-nodes"] .ocid-access__row').first();
         for (const width of [390, 820, 1400]) {
           await page.setViewportSize({ width, height: width === 390 ? 480 : 844 });
+          // Resize events update the shell's navigation layout before the next animation frame.
+          await page.evaluate(() => new Promise(requestAnimationFrame));
           await expectContained(surface);
           await node.getByRole("button", { name: "Remove node", exact: true }).click();
           const nodeConfirm = node.getByRole("button", {
@@ -307,6 +308,27 @@ suite.define(() => {
           .click({ trial: true });
         await page.getByText("Request details", { exact: true }).click();
         await expectContained(surface);
+        const nodeInviteLabel = "W".repeat(128);
+        await gateway.setMethodResponse("openclawId.people", {
+          link: {
+            ...link,
+            nodeInvites: [
+              {
+                inviteId: "synthetic-node-invite",
+                label: nodeInviteLabel,
+                status: "open",
+                createdAt: now,
+                expiresAt: now + 600,
+              },
+            ],
+          },
+        });
+        await gateway.emitGatewayEvent("openclawId.people.changed");
+        await surface.getByText(nodeInviteLabel, { exact: true }).waitFor();
+        await expectContained(surface);
+        await surface.getByRole("button", { name: "Review node", exact: true }).click();
+        await page.getByText(/Waiting for this device to join/).waitFor();
+        await page.locator(".ocid-node-dialog").getByRole("button", { name: "Close" }).click();
         await gateway.setOperatorScopes(["operator.read", "operator.write"]);
         await gateway.closeLatest();
         await expect
@@ -322,6 +344,153 @@ suite.define(() => {
           .toBe(0);
         await expectContained(surface);
         expect(await gateway.getRequests("openclawId.authority")).toEqual([]);
+      },
+    );
+  });
+
+  it.each([1280, 390])("keeps long roles, identities and Remove usable at %ipx", async (width) => {
+    const touch = width === 390;
+    const role64 = "w".repeat(64);
+    const role128 = "w".repeat(128);
+    await suite.withPage(
+      {
+        viewport: { width, height: touch ? 844 : 900 },
+        hasTouch: touch,
+        isMobile: touch,
+        serviceWorkers: "block",
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        const status = {
+          state: "on",
+          tunnel: { state: "ready", relayUrl: "https://relay.example.test" },
+        };
+        const link = { linked: true, clawId: "synthetic-claw" };
+        const gateway = await installMockGateway(page, {
+          openclawIdEnabled: true,
+          operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+          methodResponses: {
+            "openclawId.status": { status, owner: true, channel: "tunnel", link },
+            "openclawId.people": { link },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "access");
+        await page.locator(".ocid-access").waitFor();
+        const devicePub = await seedAccessOwnerDevice(page);
+        const now = Math.floor(Date.now() / 1000);
+        await gateway.setMethodResponse("openclawId.people", {
+          link: {
+            ...link,
+            ownerDevices: [{ devicePub, label: "Synthetic browser", peerKeys: [], cert: {} }],
+            roles: [
+              {
+                name: "viewer",
+                defined: true,
+                sessions: "view",
+                requiresSandbox: false,
+                admin: false,
+              },
+            ],
+            members: [role64, role128].map((role, index) => ({
+              accountId: "member-" + index,
+              displayName: index === 0 ? "Mira Example" : "Robin Example",
+              email: "member-" + index + "@example.test",
+              role,
+              roleDefined: true,
+              peerKeys: [],
+            })),
+            invites: [
+              {
+                inviteId: "open",
+                label: "Review teammate",
+                role: role64,
+                status: "open",
+                createdAt: now,
+                expiresAt: now + 3600,
+              },
+            ],
+          },
+        });
+        await gateway.emitGatewayEvent("openclawId.people.changed");
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+        });
+        for (const [name, role, member] of [
+          ["Mira Example", role64, true],
+          ["Robin Example", role128, true],
+          ["Review teammate", role64, false],
+        ] as const) {
+          const row = page
+            .getByRole("listitem")
+            .filter({ has: page.getByText(name, { exact: true }) });
+          const badge = row.getByText(role, { exact: true });
+          await row.scrollIntoViewIfNeeded();
+          if (member) {
+            const remove = row.getByRole("button", { name: "Remove", exact: true });
+            await expect.poll(() => remove.isEnabled()).toBe(true);
+            if (!touch) {
+              const picker = page.locator(".ocid-access__role-picker button").first();
+              expect(await picker.isEnabled()).toBe(true);
+              await picker.focus();
+              for (
+                let step = 0;
+                step < 12 && !(await remove.evaluate((el) => el === document.activeElement));
+                step++
+              ) {
+                await page.keyboard.press("Tab");
+              }
+              expect(await remove.evaluate((el) => el.matches(":focus-visible"))).toBe(true);
+            }
+          }
+          const layout = await badge.evaluate((pill) => {
+            const rowElement = pill.closest("li")!;
+            const title = rowElement.querySelector(".ocid-access__title")!;
+            const action = rowElement.querySelector(".ocid-access__remove");
+            const textRects = (el: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              return [...range.getClientRects()];
+            };
+            const within = (box: DOMRect, frame: DOMRect) =>
+              box.left >= Math.max(frame.left, 0) - 1 &&
+              box.right <= Math.min(frame.right, innerWidth) + 1;
+            const titleRects = textRects(title);
+            const pillBounds = pill.getBoundingClientRect();
+            const actionBounds = action?.getBoundingClientRect();
+            const hit =
+              actionBounds &&
+              document.elementFromPoint(
+                actionBounds.x + actionBounds.width / 2,
+                actionBounds.y + actionBounds.height / 2,
+              );
+            return {
+              roleContained:
+                within(pillBounds, rowElement.getBoundingClientRect()) &&
+                textRects(pill).every((box) => within(box, pillBounds)),
+              identityVisible:
+                titleRects.length === 1 && within(titleRects[0]!, title.getBoundingClientRect()),
+              removeClear:
+                !actionBounds ||
+                titleRects.every(
+                  (box) =>
+                    box.right <= actionBounds.left + 1 ||
+                    box.left >= actionBounds.right - 1 ||
+                    box.bottom <= actionBounds.top + 1 ||
+                    box.top >= actionBounds.bottom - 1,
+                ),
+              removeHit: action ? action.contains(hit ?? null) : null,
+            };
+          });
+          expect.soft(layout, name).toEqual({
+            roleContained: true,
+            identityVisible: true,
+            removeClear: true,
+            removeHit: member ? true : null,
+          });
+        }
+        expect(await gateway.getRequests("openclawId.authority")).toEqual([]);
+        expect(await gateway.getRequests("users.setRole")).toEqual([]);
+        expect(await page.locator(".ocid-access__confirmation").count()).toBe(0);
       },
     );
   });

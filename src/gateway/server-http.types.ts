@@ -58,6 +58,8 @@ export type GatewayHttpServerOptions = {
   /** Core request readiness is independent of optional startup sidecars. */
   isRequestRuntimeReady?: () => boolean;
   isStartupPluginRuntimeReady?: () => boolean;
+  /** Crash-loop safe mode withholds channel accounts and their webhook routes. */
+  isChannelAutostartSuppressed?: () => boolean;
   isTerminalEnabled?: () => boolean;
   tlsOptions?: TlsOptions;
   ingressTransport?: GatewayIngressTransport;

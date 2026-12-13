@@ -7,6 +7,7 @@ import {
   resolveSlackNativeLineTaskId,
   resolveSlackReasoningTaskIndex,
   type SlackNativeStreamSnapshot,
+  type SlackProgressFinalStatus,
 } from "../../progress-blocks.js";
 import { SLACK_REASONING_CONTINUED_TITLE } from "../../progress-reasoning.js";
 import { planSlackStreamUpdateFit, SlackStreamMessageLedger } from "../../stream-size.js";
@@ -185,10 +186,13 @@ export function resolveSlackRollReason(
     : roll.reason;
 }
 
-/** Rendered state of a task row: what a later result would change. */
+/**
+ * Rendered state of a task row: what a later result would change. The title
+ * is left out: a running row's title moves with its elapsed time.
+ */
 function resolveSlackFrozenRowState(chunk: AnyChunk): string | undefined {
   return chunk.type === "task_update"
-    ? JSON.stringify([chunk.title, chunk.status, chunk.details ?? "", chunk.output ?? ""])
+    ? JSON.stringify([chunk.status, chunk.details ?? "", chunk.output ?? ""])
     : undefined;
 }
 
@@ -400,7 +404,7 @@ export function planSlackMessageOpening(open: {
   text?: string;
   reserveText?: string;
   reserveFor?: AnyChunk[];
-  finalStatus?: "complete" | "error";
+  finalStatus?: SlackProgressFinalStatus;
   continuation: boolean;
   shownPlanSteps: SlackShownPlanSteps;
   /** Task rows a message may hold (see SlackStreamMessageLedger.taskLimit). */

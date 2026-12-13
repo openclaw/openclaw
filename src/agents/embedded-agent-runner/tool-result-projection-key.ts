@@ -1,4 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isOwnedTranscriptPayload,
+  retainOwnedTranscriptPayload,
+} from "../../config/sessions/transcript-json.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   freezeJsonSnapshot,
@@ -54,7 +58,7 @@ export function getToolResultProjectionKeys(
     if (!message || message.role !== "toolResult") {
       return undefined;
     }
-    // Stable identities keep ambiguous tool ids from rewriting cache-tail projections (#99495).
+    // Stable identities keep ambiguous tool ids from rewriting cache-tail projections.
     // SAFETY: Imported transcript messages may carry an entry id; only a string id is accepted below.
     const messageId = (message as { id?: unknown }).id;
     const sourceIdentity =
@@ -112,8 +116,15 @@ export function bindToolResultPromptProjectionKeys(
       return cached.message;
     }
     const projected = Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key });
-    if (isDeeplyFrozenPlainData(message)) {
-      freezeJsonSnapshot(projected);
+    // An imported own __proto__ key can change the prototype of the assigned envelope.
+    const owned =
+      isOwnedTranscriptPayload(message) && Object.getPrototypeOf(projected) === Object.prototype;
+    if (owned || isDeeplyFrozenPlainData(message)) {
+      if (owned) {
+        retainOwnedTranscriptPayload(Object.freeze(projected));
+      } else {
+        freezeJsonSnapshot(projected);
+      }
       if (!bound) {
         bound = new WeakMap();
         boundProjectionKeys.set(message, bound);

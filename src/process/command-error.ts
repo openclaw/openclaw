@@ -1,6 +1,6 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SpawnResult } from "./exec-result.js";
 import type { runCommandBuffered } from "./exec.js";
@@ -56,7 +56,14 @@ export function createCommandError(
   options: { timeoutMs: number },
 ): Error {
   const stderr = formatCommandOutput(result.stderr, 2_000);
-  const stdout = formatCommandOutput(result.stdout, 2_000);
+  // Stdout cut by its limit is data, never a diagnostic; a tail kept after a nonzero exit stays.
+  const stdout =
+    ("outputLimitExceeded" in result &&
+      result.outputLimitExceeded &&
+      result.stdoutTruncatedBytes) ||
+    ("outputLimitStream" in result && result.outputLimitStream === "stdout")
+      ? ""
+      : formatCommandOutput(result.stdout, 2_000);
   let detail = stderr || stdout;
   if (stderr && stdout) {
     const budget = 2_000 - "stderr: \nstdout: ".length;

@@ -71,7 +71,7 @@ export const sessionTypingHandler: GatewayRequestHandlers[string] = async (optio
     },
   );
   if (!actorFacts) {
-    while (projection.needsMembershipPreparation()) {
+    if (projection.needsMembershipPreparation()) {
       await projection.prepareMembership();
     }
   }

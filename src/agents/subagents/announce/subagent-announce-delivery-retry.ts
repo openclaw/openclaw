@@ -6,6 +6,8 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 const DEFAULT_SUBAGENT_ANNOUNCE_TIMEOUT_MS = 120_000;
 
 export class SourceOwnerChangedError extends Error {
+  /** Names this abort for the Gateway cancel owner wherever it aborts a source signal. */
+  readonly abortCause = "source-changed" as const;
   constructor() {
     super("subagent source lifecycle changed before completion delivery");
     this.name = "SourceOwnerChangedError";

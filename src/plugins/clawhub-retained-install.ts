@@ -1,20 +1,22 @@
+import path from "node:path";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
-import { validatePackagePluginInstallSource } from "./install-installed-package.js";
-import { loadPluginInstallRuntime } from "./install-shared.js";
+import { readInstalledPackageManifest } from "../infra/package-update-utils.js";
+import { installPluginFromSourceDir } from "./install-package.js";
 import type {
   InstallPluginResult,
   PackageInstallCommonParams,
   PluginInstallPolicyRequest,
 } from "./install-types.js";
 import { auditDeclaredOpenClawHostDependency } from "./plugin-peer-link.js";
+import {
+  buildManagedPluginDependencyStatus,
+  normalizePluginDependencySpecs,
+} from "./status-dependencies-core.js";
+import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
-/** Keep retained installs behind the same source policy and installed-package validation. */
 export async function prepareClawHubInstalledRetention(params: {
-  install: Pick<
-    PackageInstallCommonParams,
-    "mode" | "dryRun" | "expectedPluginId" | "onInstallPolicyWarning" | "config" | "logger"
-  > & {
+  install: PackageInstallCommonParams & {
     spec: string;
     retainInstalled?: { record: PluginInstallRecord; installPath: string };
   };
@@ -37,6 +39,7 @@ export async function prepareClawHubInstalledRetention(params: {
     },
   };
   let retainedResult: Extract<InstallPluginResult, { ok: true }> | undefined;
+  let repairDependencies: PluginDependencySpecMap | undefined;
   const retained = params.install.retainInstalled;
   // File-list-only releases still require extraction and verification; a saved
   // observed digest alone is not an attested artifact identity.
@@ -55,21 +58,35 @@ export async function prepareClawHubInstalledRetention(params: {
       packageName: params.canonicalPackageName,
     }))
   ) {
-    const validated = await validatePackagePluginInstallSource({
-      runtime: await loadPluginInstallRuntime(),
-      packageDir: retained.installPath,
-      expectedPluginId: params.install.expectedPluginId,
+    // A dry run classifies, validates and scans the installed copy exactly as installation would.
+    const validated = await installPluginFromSourceDir({
+      ...params.install,
+      sourceDir: retained.installPath,
+      dryRun: true,
       requirePluginManifest: true,
-      onInstallPolicyWarning: params.install.onInstallPolicyWarning,
       trustedSourceLinkedOfficialInstall: params.officialClawHubPackage,
-      config: params.install.config,
       installPolicyRequest,
       logger: params.install.logger ?? {},
-      mode: "update",
     });
-    if (validated.ok && validated.plugin.version === params.version) {
-      retainedResult = { ok: true, ...validated.plugin, targetDir: retained.installPath };
+    if (validated.ok && validated.version === params.version) {
+      const { dependencies } = normalizePluginDependencySpecs(
+        readInstalledPackageManifest(retained.installPath) ?? {},
+      );
+      if (
+        validated.artifactInspection?.format === "openclaw" &&
+        !buildManagedPluginDependencyStatus({
+          rootDir: retained.installPath,
+          dependencyRootDir: retained.installPath,
+          dependencies,
+        }).requiredInstalled
+      ) {
+        if (path.resolve(validated.targetDir) === path.resolve(retained.installPath)) {
+          repairDependencies = dependencies;
+        }
+      } else {
+        retainedResult = { ...validated, targetDir: retained.installPath };
+      }
     }
   }
-  return { retainedResult, installPolicyRequest };
+  return { retainedResult, repairDependencies, installPolicyRequest };
 }

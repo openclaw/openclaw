@@ -52,11 +52,16 @@ import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../prepared-model-runtime-generation-scope.js";
-import { PreparedModelRuntimeOwnerNotPublishedError } from "../prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "../prepared-model-runtime.js";
+import { getPreparedPluginGenerationConfiguredBase } from "../prepared-model-runtime.plugin-generation.js";
+import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
@@ -138,7 +143,11 @@ export function runEmbeddedAgent(
             assertCurrent: prepared.params.preparedRunAdmission?.assertSourceCurrent,
             signal: prepared.params.abortSignal,
           },
-          () => runEmbeddedAgentForSession(prepared),
+          () =>
+            runEmbeddedAgentForSession(
+              prepared,
+              internalParamsInput.pluginGeneration ? undefined : pluginGeneration,
+            ),
         );
       }),
   );
@@ -146,6 +155,7 @@ export function runEmbeddedAgent(
 
 async function runEmbeddedAgentForSession(
   prepared: Awaited<ReturnType<typeof prepareEmbeddedRunSession>>,
+  inheritedPluginGeneration: PreparedModelRuntimePluginGeneration | undefined,
 ): Promise<EmbeddedAgentRunResult> {
   const {
     params: paramsBase,
@@ -335,18 +345,33 @@ async function runEmbeddedAgentForSession(
           const acquireRuntime = isolatedReadOnly
             ? acquireReadOnlyPreparedModelRuntime
             : acquireAgentRunPreparedModelRuntime;
-          const preparedModelRuntimeLease = await acquireRuntime(preparedInput, {
-            abortSignal: laneController.abortSignal,
-            // Turns need only configured admission facts; inventory remains a lazy snapshot load.
-            catalogMode: "static",
-            ...(!isolatedReadOnly
-              ? {
-                  retainIdleRunOwner,
-                  ...(refreshed ? { waitForReplacementPublication: true } : {}),
-                  ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
-                }
-              : {}),
-          })
+          const admitRuntime = (pluginGeneration = params.pluginGeneration) =>
+            acquireRuntime(preparedInput, {
+              abortSignal: laneController.abortSignal,
+              // Turns need only configured admission facts; inventory remains a lazy snapshot load.
+              catalogMode: "static",
+              ...(!isolatedReadOnly
+                ? {
+                    retainIdleRunOwner,
+                    ...(refreshed ? { waitForReplacementPublication: true } : {}),
+                    ...(pluginGeneration ? { pluginGeneration } : {}),
+                  }
+                : {}),
+            });
+          const preparedModelRuntimeLease = await admitRuntime()
+            .catch((error: unknown) => {
+              const configuredGeneration =
+                error instanceof PreparedModelRuntimePublicationSupersededError &&
+                inheritedPluginGeneration &&
+                params.pluginGeneration === inheritedPluginGeneration
+                  ? getPreparedPluginGenerationConfiguredBase(inheritedPluginGeneration)
+                  : undefined;
+              if (!configuredGeneration || configuredGeneration === inheritedPluginGeneration) {
+                throw error;
+              }
+              throwIfAborted();
+              return admitRuntime(configuredGeneration);
+            })
             .catch((error: unknown) => {
               // A refreshed generation may already have executed tools. Only the first
               // acquisition can prove that this candidate never entered execution.
@@ -579,7 +604,10 @@ async function runEmbeddedAgentForSession(
                   return runPrepared();
                 }),
               );
-            if (!params.pluginGeneration) {
+            // Detached runs, such as queued follow-ups and session events, inherit no generation.
+            // Bind the one this run admitted so model setup reads its published routes, not
+            // transport-less native catalog rows. Isolated probes keep their independent snapshot.
+            if (!params.pluginGeneration && isolatedReadOnly) {
               return await runWithPreparedRuntime();
             }
             preparedSnapshotBorrow = createPreparedModelRuntimeSnapshotBorrow(
@@ -738,6 +766,7 @@ async function runEmbeddedAgentForSession(
           sessionKey: params.sessionKey,
           sessionId: params.sessionId,
           agentId: params.agentId,
+          storePath: params.sessionTarget?.storePath,
         },
         owners: requestOwners,
         abortSignal: params.abortSignal,

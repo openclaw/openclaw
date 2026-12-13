@@ -1,4 +1,10 @@
-import type { AgentHarness, AgentHarnessRegistrationOptions } from "../agents/harness/types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessLegacyImplementation,
+  AgentHarnessV3,
+  AgentHarnessRegistrationOptions,
+} from "../agents/harness/types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
@@ -23,7 +29,10 @@ import type {
 } from "./capability-provider.types.js";
 import type { CliBackendPlugin } from "./cli-backend.types.js";
 import type { PluginConversationBindingResolvedEvent } from "./conversation-binding.types.js";
-import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
+import type {
+  PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
+} from "./gateway-access-policy.types.js";
 import type {
   PluginHookHandlerMap,
   PluginHookName,
@@ -299,7 +308,9 @@ export type OpenClawPluginApi = {
     integration: import("./repository-integration.types.js").RepositoryIntegration,
   ) => void;
   /** Add a plugin-owned lifetime requirement to authenticated person admission. */
-  registerGatewayAccessPolicy: (policy: PluginGatewayAccessPolicy) => void;
+  registerGatewayAccessPolicy: (
+    policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
+  ) => void;
   /** Register a sandboxed board widget source kind owned by this plugin. */
   /** Register a read-only external-session catalog with optional native adoption actions. */
   registerSessionCatalog: (provider: SessionCatalogProvider) => void;
@@ -398,12 +409,15 @@ export type OpenClawPluginApi = {
       | import("../decisions/provider-types.js").DecisionProviderV1
       | import("../decisions/provider-types.js").DecisionProviderV2,
   ) => void;
-  /** Register a compaction provider (pluggable summarization backend). */
-  registerCompactionProvider: (
-    provider: import("./compaction-provider.js").CompactionProvider,
-  ) => void;
   /** Register an agent harness implementation. */
-  registerAgentHarness: (harness: AgentHarness, options?: AgentHarnessRegistrationOptions) => void;
+  registerAgentHarness: {
+    (
+      harness: AgentHarnessLegacyImplementation<AgentHarness>,
+      options?: AgentHarnessRegistrationOptions,
+    ): void;
+    (harness: AgentHarnessV3, options?: AgentHarnessRegistrationOptions): void;
+    (harness: AgentHarnessImplementation, options?: AgentHarnessRegistrationOptions): void;
+  };
   /**
    * Register runtime-neutral tool-result middleware. Declare
    * `contracts.agentToolResultMiddleware` for every targeted runtime.

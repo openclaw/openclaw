@@ -90,7 +90,8 @@ it("validates JSON and the selected event schema before allowing a save", () => 
     schema: { eventArguments: "cron.events.eventArgumentsSchema" },
     json: { eventArguments: "cron.events.eventArgumentsInvalid" },
   });
-  for (const unavailable of [{ loading: true }, { events: [] }, { available: false }]) {
+  expect(events.validateCronEventSelection(form, { ...source, loading: true })).toEqual({});
+  for (const unavailable of [{ loading: true, events: [] }, { events: [] }, { available: false }]) {
     expect(events.validateCronEventSelection(form, { ...source, ...unavailable })).toHaveProperty(
       "eventName",
     );
@@ -131,7 +132,7 @@ it("retains current diagnostics when the catalog fails and ignores retired sourc
   });
   const { controller, scope } = eventCatalog(request);
   await controller.load({ ...scope, jobId: "job", sourceIdentity: "new" });
-  expect(controller.error).toContain("catalog offline");
+  expect(controller.error).toEqual({ message: "catalog offline" });
   expect(controller.subscriptions).toEqual([current]);
   expect(controller.loading).toBe(false);
 });

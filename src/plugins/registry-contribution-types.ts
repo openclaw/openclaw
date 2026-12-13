@@ -41,29 +41,6 @@ export type ContextEngineRegistration = {
   lifecycle: ContextEngineRegistrationLifecycle;
 };
 
-type CompactionProviderSummarizationInstructions = {
-  identifierPolicy?: "strict" | "off" | "custom";
-  identifierInstructions?: string;
-};
-
-export interface CompactionProvider {
-  id: string;
-  label: string;
-  summarize(params: {
-    messages: unknown[];
-    signal?: AbortSignal;
-    compressionRatio?: number;
-    customInstructions?: string;
-    summarizationInstructions?: CompactionProviderSummarizationInstructions;
-    previousSummary?: string;
-  }): Promise<string>;
-}
-
-export type RegisteredCompactionProvider = {
-  provider: CompactionProvider;
-  ownerPluginId?: string;
-};
-
 export type MemoryEmbeddingProviderCreateOptions = Omit<EmbeddingProviderCreateOptions, "local"> & {
   fallback?: string;
   local?: NonNullable<EmbeddingProviderCreateOptions["local"]> & {

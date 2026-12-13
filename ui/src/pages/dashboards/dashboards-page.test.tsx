@@ -13,7 +13,6 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
-import { dashboardSessionListQuery } from "../../lib/sessions/session-requests.ts";
 import { sessionChanged } from "../../lib/sessions/session-rpc.test-support.ts";
 import { createNavigationPreferencesFixture } from "../../test-helpers/application-context-fixtures.ts";
 import {
@@ -158,10 +157,11 @@ it("keeps the gallery skeleton through a held first read and an error retry", as
     }),
   );
   pending = Promise.withResolvers<SessionsListResult>();
-  const retry = sessions.refreshList({ ...dashboardSessionListQuery(), force: true });
+  const retry = mounted.container.querySelector<HTMLButtonElement>('[role="alert"] button');
+  expect(retry?.textContent).toBe("Retry");
+  retry?.click();
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ busy: true, error: null }));
   pending.resolve(sessionsResult([]));
-  await retry;
   await waitForSolid(() => expect(mounted.status()).toMatchObject({ empty: true, busy: false }));
 });
 
@@ -174,7 +174,7 @@ it("preserves owner rows through agent-scope and route updates", async () => {
     ["writer", snapshot(null)],
   ]);
   const queryKey = (options: SessionListOptions) => options.agentId ?? "all";
-  const refreshList = async () => undefined;
+  const refreshList = vi.fn(async () => undefined);
   const subscribeList = (
     query: SessionListOptions,
     listener: (snapshot: SessionListSnapshot) => void,
@@ -236,7 +236,12 @@ it("preserves owner rows through agent-scope and route updates", async () => {
   publishWriter("Writer dashboard", "Writer refresh failed");
   expect(element.textContent).toContain("Writer dashboard");
   await waitForSolid(() => expect(mounted.status().error).toContain("Writer refresh failed"));
-  expect(element.querySelector('[role="alert"] button')).toBeNull();
+  const retry = element.querySelector<HTMLButtonElement>('[role="alert"] button');
+  expect(retry?.textContent).toBe("Retry");
+  retry?.click();
+  expect(refreshList).toHaveBeenLastCalledWith(
+    expect.objectContaining({ agentId: "writer", hasBoard: true, force: true }),
+  );
   publishWriter("Recovered dashboard");
   await waitForSolid(() => expect(element.textContent).toContain("Recovered dashboard"));
   expect(mounted.status().error).toBeNull();
@@ -336,14 +341,16 @@ it("matches all sigma forms in the gallery and its author picker", async () => {
   }
 });
 
-it("renders the route host and filters by search and author and sorts cards by title", async () => {
+it("filters dashboard cards, sorts them by title, and groups them by last update", async () => {
+  const today = new Date(2025, 1, 8).getTime();
+  vi.spyOn(Date, "now").mockReturnValue(today);
   const authoredRow = (key: string, name: string, updatedAt: number, id: string, label: string) =>
     row(`agent:main:dashboard:${key}`, name, {
       updatedAt,
       createdActor: { type: "human", id, label },
     });
   const data = routeData(
-    authoredRow("zulu", "Zulu monitor", 30, "peter", "Peter"),
+    authoredRow("zulu", "Zulu monitor", today, "peter", "Peter"),
     authoredRow("alpha", "Alpha signals", 10, "mira", "Mira"),
   );
   const { container } = await mountDashboard(undefined, data);
@@ -378,8 +385,21 @@ it("renders the route host and filters by search and author and sorts cards by t
   await waitForSolid(() =>
     expect(document.querySelector("#dashboards-display select")).not.toBeNull(),
   );
-  changeValue(document.querySelector<HTMLSelectElement>("#dashboards-display select")!, "title");
+  const [ordering, grouping] = document.querySelectorAll<HTMLSelectElement>(
+    "#dashboards-display select",
+  );
+  changeValue(ordering!, "title");
   expect(cardTitles(element)).toEqual(["Alpha signals", "Zulu monitor"]);
+  changeValue(grouping!, "updated");
+  expect(
+    Array.from(element.querySelectorAll<HTMLElement>(".dashboards-group"), (section) => [
+      section.querySelector("h3")?.textContent,
+      cardTitles(section),
+    ]),
+  ).toEqual([
+    ["Today", ["Zulu monitor"]],
+    ["Earlier", ["Alpha signals"]],
+  ]);
 });
 
 it("pins a dashboard to the sidebar rail from its card menu and unpins it again", async () => {

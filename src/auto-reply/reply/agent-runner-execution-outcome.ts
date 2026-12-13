@@ -4,14 +4,15 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
-import { bindGoalContinuationExecution } from "./goal-continuation-return.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
@@ -38,13 +39,18 @@ async function recordAgentTurnExecutionOutcome(
   }
   const executionStatus = resolveAgentTurnExecutionStatus(result?.outcome);
   if (
-    executionStatus !== "cancelled" &&
     !(
       result?.outcome.kind === "rejected" &&
       resolveReplyOperationRunState(params.opts)?.replyCompletion?.outcome === "pending"
     )
   ) {
-    params.opts?.onAgentRunTerminalOutcome?.(executionStatus === "ok" ? "completed" : "failed");
+    params.opts?.onAgentRunTerminalOutcome?.(
+      executionStatus === "ok"
+        ? "completed"
+        : executionStatus === "cancelled"
+          ? "aborted"
+          : "failed",
+    );
   }
   const sourceReplyDeliveryMode =
     params.followupRun.run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode;
@@ -123,9 +129,9 @@ export async function runAgentTurnWithOutcome(
   runId: string,
   run: () => Promise<AgentTurnExecutionResult>,
 ): Promise<AgentTurnExecutionResult> {
-  bindGoalContinuationExecution(runId, params.sessionKey ?? params.followupRun.run.sessionKey);
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
+  let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
@@ -135,6 +141,7 @@ export async function runAgentTurnWithOutcome(
       eventExecution.assertCurrent?.();
     }
     source.claim();
+    sourceContinuation = prepareSourceReplyContinuation(params, runId);
     const adapter = params.followupRun.controllerInput?.sourceAdapter;
     const result = await withExecRequestTurn(
       {
@@ -143,6 +150,10 @@ export async function runAgentTurnWithOutcome(
           sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
           sessionId: params.followupRun.run.sessionId,
           agentId: params.followupRun.run.agentId,
+          // Dequeued turns retain the physical source selected at admission.
+          storePath: params.followupRun.controllerInput
+            ? getSessionControllerSourceIdentity(params.followupRun.controllerInput).storePath
+            : params.storePath,
           // Unbound event wakes inherit custody; absent fields must not erase its original actor.
           ...(adapter?.requester?.connectionId !== undefined
             ? { ownerConnId: adapter.requester.connectionId }
@@ -186,6 +197,7 @@ export async function runAgentTurnWithOutcome(
         };
       }
     }
+    await sourceContinuation?.settle(result);
     await recordAgentTurnExecutionOutcome(params, result);
     terminalRecorded = true;
     await recordSessionEventTerminalOutcome(eventExecution, runId, result, params.replyOperation);
@@ -203,6 +215,10 @@ export async function runAgentTurnWithOutcome(
     }
     throw error;
   } finally {
-    source.close();
+    try {
+      source.close();
+    } finally {
+      sourceContinuation?.close();
+    }
   }
 }

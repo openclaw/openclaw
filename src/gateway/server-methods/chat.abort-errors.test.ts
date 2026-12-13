@@ -164,13 +164,13 @@ it.each(["exact", "session cascade", "typed stop", "channel stop", "embedded sto
     operation.attachBackend({
       kind: "embedded",
       isStreaming: () => true,
-      cancel: () => requestRpcSourceCancellation(parent),
+      cancel: () => requestRpcSourceCancellation(parent, undefined),
     });
     const context = createChatAbortContext({ getRuntimeConfig: () => cfg });
     const embedded = createEmbeddedRunHandle({
       runId: "parent",
       abort: () => {
-        requestRpcSourceCancellation(parent);
+        requestRpcSourceCancellation(parent, undefined);
         clearActiveEmbeddedRun("parent-session", embedded, sessionKey);
       },
     });
@@ -236,9 +236,9 @@ it.each(["exact", "session cascade", "typed stop", "channel stop", "embedded sto
         expect(error?.message).toContain("second-bad:");
       }
       if (typeof result !== "function") {
-        expect(
-          formatAbortReplyText(result.stoppedSubagents, undefined, result.failedSubagents),
-        ).toContain("Cancellation was incomplete for 2 sub-agents");
+        expect(formatAbortReplyText(result)).toContain(
+          "Cancellation was incomplete for 2 sub-agents",
+        );
       }
       await expectKilled(healthyKey);
       expect(healthyDispatch).not.toHaveBeenCalled();

@@ -36,7 +36,7 @@ export function retainGatewayOperatorInvocation(
     };
   };
   const assertCurrent = composeSessionSourceAssertion(
-    [() => captured.authority.signal?.throwIfAborted(), invocation.assertCurrent],
+    [() => captured.authority.signal?.throwIfAborted(), invocation.assertFenceCurrent],
     (assertSources) => {
       if (!references) {
         throw new Error("Operator invocation was released");
@@ -47,6 +47,7 @@ export function retainGatewayOperatorInvocation(
     { synchronousCheck: true },
   );
   assertCurrent();
+  invocation.assertCurrent();
   const signals = [captured.authority.signal, invocation.signal].filter(
     (signal): signal is AbortSignal => signal !== undefined,
   );

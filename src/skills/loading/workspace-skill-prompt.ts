@@ -6,7 +6,8 @@ import { resolveSkillKey } from "../skill-key.js";
 import type { SkillEligibilityContext, SkillEntry, SkillSnapshot } from "../types.js";
 import { WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION } from "../types.js";
 import { hasUnavailableSkillSecretOwners, isSkillSecretOwnerUnavailable } from "./config.js";
-import { compactSkillsPromptForContext, escapeSkillXml } from "./skill-contract.js";
+import { compactSkillsPromptForContext } from "./skill-contract.js";
+import { mapSkillsPromptCatalog } from "./skill-prompt-catalog.js";
 import { resolveWorkspaceSkillPromptEntries } from "./workspace-skill-loader.js";
 
 const skillsLogger = createSubsystemLogger("skills");
@@ -128,46 +129,15 @@ async function resolveSkillsPromptCatalog(params: ResolveSkillsPromptParams): Pr
         .filter(
           (skill) => skill.skillKey !== undefined && isSkillSecretOwnerUnavailable(skill.skillKey),
         )
-        .map((skill) => escapeSkillXml(skill.name)),
+        .map((skill) => skill.name),
     );
     if (unavailableNames.size === 0) {
       return snapshotPrompt;
     }
-    const catalogOpen = "<available_skills>";
-    const catalogClose = "</available_skills>";
-    const catalogStart = snapshotPrompt.indexOf(catalogOpen);
-    const catalogEnd = snapshotPrompt.indexOf(catalogClose, catalogStart + catalogOpen.length);
-    if (
-      catalogStart < 0 ||
-      catalogEnd < 0 ||
-      snapshotPrompt.includes(catalogOpen, catalogStart + catalogOpen.length) ||
-      snapshotPrompt.includes(catalogClose, catalogEnd + catalogClose.length)
-    ) {
-      return rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
-    }
-    const bodyStart = catalogStart + catalogOpen.length;
-    const catalogBody = snapshotPrompt.slice(bodyStart, catalogEnd);
-    const blockPattern = /\n[ ]{2}<skill>\n[\s\S]*?\n[ ]{2}<\/skill>/g;
-    let cursor = 0;
-    let filteredBody = "";
-    for (const match of catalogBody.matchAll(blockPattern)) {
-      const gap = catalogBody.slice(cursor, match.index);
-      const block = match[0];
-      const name = /^[ ]{4}<name>(.*)<\/name>$/m.exec(block)?.[1];
-      if (gap.trim() || !name) {
-        return rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
-      }
-      filteredBody += gap;
-      if (!unavailableNames.has(name)) {
-        filteredBody += block;
-      }
-      cursor = match.index + block.length;
-    }
-    const tail = catalogBody.slice(cursor);
-    if (tail.trim()) {
-      return rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
-    }
-    return `${snapshotPrompt.slice(0, bodyStart)}${filteredBody}${tail}${snapshotPrompt.slice(catalogEnd)}`.trim();
+    const filtered = mapSkillsPromptCatalog(snapshotPrompt, (name) =>
+      unavailableNames.has(name) ? null : undefined,
+    );
+    return filtered?.trim() ?? rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
   }
   return buildSkillsPromptFromEntries(params, params.entries);
 }

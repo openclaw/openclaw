@@ -2,7 +2,12 @@ import { EventEmitter } from "node:events";
 import { createServer, request as requestHttp } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+  withTestTimeout,
+} from "../../test/helpers/promise.js";
 import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
@@ -13,6 +18,7 @@ import {
   issueTicket,
   mocks,
   nowMs,
+  policyContext,
   request,
   resetStandaloneMcpAppTestState,
   resolveMcpAppActiveView,
@@ -23,67 +29,78 @@ import {
 describe("MCP App standalone request cancellation", () => {
   beforeEach(resetStandaloneMcpAppTestState);
 
-  it.each([false, true])("owns the HTTP request lifetime (disconnect=%s)", async (disconnect) => {
-    const started = createDeferred();
-    const finish = createDeferred();
-    const handled = createDeferred();
-    let signal: AbortSignal | undefined;
-    runtime.callTool.mockImplementationOnce(async () => {
-      signal = getSessionMcpRequestSignal();
-      started.resolve();
-      await finish.promise;
-      return { content: [{ type: "text", text: "completed once" }] };
-    });
-    const ticket = issueTicket({ sessionKey: "agent:main:main", view, nowMs }).ticket;
-    const server = createServer((req, res) => {
-      void handleMcpAppStandaloneHttpRequest(req, res, {
-        gatewayPort: 18_789,
-        sandboxPort: 18_790,
-      }).finally(() => handled.resolve());
-    });
-    const origin = await httpFixtures.listenLoopback(server);
-    const controller = new AbortController();
-    const response = fetch(`${origin}/__openclaw__/mcp-app/view`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { Authorization: `MCP-App ${ticket}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ method: "tools/call", params: { name: "app-only" } }),
-    }).then(
-      async (value) => ({ body: await value.json() }),
-      (error: unknown) => ({ error }),
-    );
-    try {
-      await withTestTimeout(started.promise, 2_000, "standalone HTTP tool did not start");
-      expect(signal?.aborted ?? false).toBe(false);
-      expect(view.activeRequests).toBe(1);
-      if (disconnect) {
-        controller.abort();
-        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+  it.for([false, true])(
+    "owns the HTTP request lifetime (disconnect=%s)",
+    async (disconnect, { signal: testSignal }) => {
+      const started = createDeferred();
+      const finish = createDeferred();
+      const handled = createDeferred();
+      let signal: AbortSignal | undefined;
+      runtime.callTool.mockImplementationOnce(async () => {
+        signal = getSessionMcpRequestSignal();
+        started.resolve();
+        await finish.promise;
+        return { content: [{ type: "text", text: "completed once" }] };
+      });
+      const ticket = issueTicket({ sessionKey: "agent:main:main", view, nowMs }).ticket;
+      const server = createServer((req, res) => {
+        void handleMcpAppStandaloneHttpRequest(req, res, {
+          gatewayPort: 18_789,
+          sandboxPort: 18_790,
+          policyContext,
+        }).finally(() => handled.resolve());
+      });
+      const origin = await httpFixtures.listenLoopback(server);
+      const controller = new AbortController();
+      const response = fetch(`${origin}/__openclaw__/mcp-app/view`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { Authorization: `MCP-App ${ticket}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "tools/call", params: { name: "app-only" } }),
+      }).then(
+        async (value) => ({ body: await value.json() }),
+        (error: unknown) => ({ error }),
+      );
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(
+            started.promise,
+            response,
+            "standalone HTTP tool did not start",
+          ),
+          testSignal,
+        );
+        expect(signal?.aborted ?? false).toBe(false);
         expect(view.activeRequests).toBe(1);
+        if (disconnect) {
+          controller.abort();
+          await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+          expect(view.activeRequests).toBe(1);
+        }
+        finish.resolve();
+        const result = await response;
+        if (!disconnect) {
+          expect(result).toMatchObject({
+            body: { ok: true, result: { content: [{ text: "completed once" }] } },
+          });
+        }
+        await withTestTimeout(handled.promise, 2_000, "standalone HTTP handler did not finish");
+        expect(view.activeRequests).toBe(0);
+        expect(runtime.callTool).toHaveBeenCalledTimes(1);
+      } finally {
+        finish.resolve();
+        controller.abort();
+        server.closeAllConnections();
+        await Promise.all([
+          response,
+          withTestTimeout(handled.promise, 2_000, "standalone HTTP cleanup did not finish"),
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+          }),
+        ]);
       }
-      finish.resolve();
-      const result = await response;
-      if (!disconnect) {
-        expect(result).toMatchObject({
-          body: { ok: true, result: { content: [{ text: "completed once" }] } },
-        });
-      }
-      await withTestTimeout(handled.promise, 2_000, "standalone HTTP handler did not finish");
-      expect(view.activeRequests).toBe(0);
-      expect(runtime.callTool).toHaveBeenCalledTimes(1);
-    } finally {
-      finish.resolve();
-      controller.abort();
-      server.closeAllConnections();
-      await Promise.all([
-        response,
-        withTestTimeout(handled.promise, 2_000, "standalone HTTP cleanup did not finish"),
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-      ]);
-    }
-  });
+    },
+  );
 
   it.each([false, true])(
     "settles a partial HTTP upload without leaking listeners (disconnect=%s)",
@@ -100,6 +117,7 @@ describe("MCP App standalone request cancellation", () => {
         void handleMcpAppStandaloneHttpRequest(req, res, {
           gatewayPort: 18_789,
           sandboxPort: 18_790,
+          policyContext,
         })
           .catch((error: unknown) => {
             handlerError = error;
@@ -174,7 +192,7 @@ describe("MCP App standalone request cancellation", () => {
       let cancelled = false;
       let otherSettled = false;
       const first = runWithSessionMcpRequestSignal(controller.signal, () =>
-        executeMcpAppOperation(active, operation),
+        executeMcpAppOperation(active, operation, { context: policyContext }),
       ).then(
         () => "unexpected success",
         () => {
@@ -182,7 +200,9 @@ describe("MCP App standalone request cancellation", () => {
           return "cancelled";
         },
       );
-      const second = executeMcpAppOperation(active, operation).finally(() => {
+      const second = executeMcpAppOperation(active, operation, {
+        context: policyContext,
+      }).finally(() => {
         otherSettled = true;
       });
       try {

@@ -42,7 +42,7 @@ type DraftPlaceBrowserSnapshot = Readonly<{
 }>;
 
 type DraftProjectSelection =
-  | { kind: "local"; id: string }
+  | { kind: "local"; project: ProjectRecord }
   | { kind: "remote"; project: DraftRemoteProject }
   | null;
 
@@ -62,7 +62,6 @@ export class DraftPlaceBrowser {
   #projectCatalogGateway: ApplicationContext["gateway"] | undefined;
   #lastProjectResult: ProjectCatalog["snapshot"]["result"] = null;
   #projectSelection: DraftProjectSelection = null;
-  #selectedProjectRecord: ProjectRecord | undefined;
   #projectQueryValue = "";
   #environmentQueryValue = "";
   #debouncedProjectQuery = "";
@@ -169,7 +168,7 @@ export class DraftPlaceBrowser {
       canCallGatewayMethod(
         this.read().context?.gateway.snapshot,
         "projects.searchRemote",
-        "operator.read",
+        "operator.write",
       ),
       this.#debouncedProjectQuery,
       this.gateway.connectionEpoch,
@@ -237,7 +236,7 @@ export class DraftPlaceBrowser {
   }
 
   get projectId(): string {
-    return this.#projectSelection?.kind === "local" ? this.#projectSelection.id : "";
+    return this.#projectSelection?.kind === "local" ? this.#projectSelection.project.id : "";
   }
 
   /** Remote and pasted repositories open through operator.write projectGitUrl. */
@@ -319,8 +318,14 @@ export class DraftPlaceBrowser {
       const result = this.#projectCatalog?.snapshot.result ?? null;
       if (result && result !== this.#lastProjectResult) {
         this.#lastProjectResult = result;
-        if (this.projectId && !result.projects.some((project) => project.id === this.projectId)) {
-          this.callbacks.onProjectMissing();
+        if (this.#projectSelection?.kind === "local") {
+          const id = this.projectId;
+          const project = result.projects.find((row) => row.id === id);
+          if (project) {
+            this.#projectSelection = { kind: "local", project };
+          } else {
+            this.callbacks.onProjectMissing();
+          }
         }
       }
       this.callbacks.changed();
@@ -335,16 +340,21 @@ export class DraftPlaceBrowser {
     await this.#projectCatalog?.refresh(invalidate);
   }
 
+  get listedProject(): ProjectRecord | undefined {
+    return this.#projectSelection?.kind === "local" && this.projectsReady
+      ? this.#projectSelection.project
+      : undefined;
+  }
+
   selectedProject(): ProjectRecord | undefined {
-    return (
-      this.projects.find((project) => project.id === this.projectId) ??
-      (this.gateway.connected ? undefined : this.#selectedProjectRecord)
-    );
+    // An offline draft keeps its choice; the picker only labels an accepted catalog row.
+    return !this.gateway.connected && this.#projectSelection?.kind === "local"
+      ? this.#projectSelection.project
+      : this.listedProject;
   }
 
   selectProject(selection: Exclude<DraftProjectSelection, null>) {
     this.#projectSelection = selection;
-    this.#selectedProjectRecord = this.projects.find((project) => project.id === this.projectId);
   }
 
   recordRemoteProjectId(cloneUrl: string, projectId: string) {
@@ -356,7 +366,6 @@ export class DraftPlaceBrowser {
 
   clearProjectSelection() {
     this.#projectSelection = null;
-    this.#selectedProjectRecord = undefined;
   }
 
   resolveProjectRecents(params: {
@@ -424,7 +433,7 @@ export class DraftPlaceBrowser {
       !this.gateway.connected ||
       !this.gateway.client ||
       !context ||
-      !canCallGatewayMethod(context.gateway.snapshot, "projects.searchRemote", "operator.read")
+      !canCallGatewayMethod(context.gateway.snapshot, "projects.searchRemote", "operator.write")
     ) {
       this.callbacks.changed();
       return;
@@ -437,7 +446,7 @@ export class DraftPlaceBrowser {
         return;
       }
       this.#debouncedProjectQuery = normalized;
-      this.#searchProjects([client, true, normalized, connectionEpoch]);
+      this.#searchProjects();
       this.callbacks.changed();
     }, PICKER_INPUT_DEBOUNCE_MS);
     this.callbacks.changed();

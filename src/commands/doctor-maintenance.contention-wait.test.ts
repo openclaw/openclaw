@@ -7,6 +7,7 @@ import {
   readGatewayLockProcessNamespace,
   type GatewayLockRole,
 } from "../infra/gateway-lock-payload.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger.js";
@@ -17,6 +18,7 @@ import {
   withOpenClawStateStartupMigrationCheckpointDatabase,
 } from "../state/openclaw-state-db.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
+import { mockDoctorMaintenancePollClock } from "./doctor-maintenance.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -63,9 +65,7 @@ function holdState(role: GatewayLockRole, update: boolean, pid = process.ppid) {
 
 /** `startMs` is how long this Doctor process ran before entering maintenance. */
 function startDoctor(startMs = 0, waitForMaintenance = false, serviceInspectionTimeoutMs?: number) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-  const clock = { ms: startMs };
-  vi.spyOn(performance, "now").mockImplementation(() => clock.ms);
+  const advancePoll = mockDoctorMaintenancePollClock(startMs);
   const firstLog = createDeferredCore();
   const log = vi.fn((..._args: unknown[]) => firstLog.resolve());
   let settled = false;
@@ -87,10 +87,7 @@ function startDoctor(startMs = 0, waitForMaintenance = false, serviceInspectionT
     .finally(() => {
       settled = true;
     });
-  const advanceTo = async (ms: number) => {
-    clock.ms = ms;
-    await vi.advanceTimersToNextTimerAsync();
-  };
+  const advanceTo = (ms: number) => advancePoll(result, ms);
   // Without the wait, admission settles before logging anything.
   const firstWait = Promise.race([firstLog.promise, result]);
   return { log, result, advanceTo, firstWait, isSettled: () => settled };
@@ -163,6 +160,40 @@ it.each([
     );
     expect(message).toContain(`The holder ${process.ppid} is alive on this host, stop it first.`);
     expect(message).toContain("then run openclaw doctor --fix from an independent shell.");
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "keeps a legacy Gateway lock and explains how to retry the update",
+  async () => {
+    using state = holdState("gateway", true);
+    state.holder.release();
+    const { stateLockPath, configPath, stateDir } = gatewayLock.resolveGatewayLockPaths(
+      process.env,
+    );
+    const legacy = JSON.stringify({
+      pid: process.ppid,
+      role: "gateway",
+      createdAt: new Date().toISOString(),
+      configPath,
+      stateDir,
+    });
+    fs.mkdirSync(path.dirname(stateLockPath), { recursive: true });
+    fs.writeFileSync(stateLockPath, legacy);
+    const acquire = gatewayLock.acquireGatewayLock;
+    vi.spyOn(gatewayLock, "acquireGatewayLock").mockImplementation((options) =>
+      acquire({ ...options, timeoutMs: 0 }),
+    );
+    const result = await state.startDoctor().result;
+    expect(result).toMatchObject({
+      error: {
+        message: expect.stringMatching(
+          /keep the Gateway stopped.*retry the same update.*when it succeeds, start the Gateway with openclaw gateway/i,
+        ),
+      },
+    });
+    expect(fs.readFileSync(stateLockPath, "utf8")).toBe(legacy);
+    expect(fs.readFileSync(state.databasePath)).toEqual(state.before);
   },
 );
 

@@ -388,6 +388,7 @@ export function DefaultModels(props: DefaultModelsViewProps) {
           props.utilityOverrides?.length ? (
             <UtilityOverrides
               overrides={props.utilityOverrides}
+              models={distinctModels()}
               basePath={props.basePath}
               onOpen={props.onOpenAgent}
             />

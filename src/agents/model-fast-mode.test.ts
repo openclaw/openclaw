@@ -67,13 +67,16 @@ describe("private selected Fast metadata", () => {
       catalog,
       metadataSnapshot: metadata(["openai", "xai", "minimax"]),
     });
-    const expected = [true, undefined];
     expect(
       catalog.map((entry) => [
         resolve(entry, available, "openclaw"),
         resolve(entry, available, "codex"),
       ]),
-    ).toEqual([expected, expected, expected]);
+    ).toEqual([
+      [true, undefined],
+      [true, undefined],
+      [undefined, undefined],
+    ]);
   });
   it("loads the provider's light policy for the exact model and auth facts", () => {
     const resolve = resolver();

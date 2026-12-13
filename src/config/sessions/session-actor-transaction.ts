@@ -13,6 +13,10 @@ let current:
       database: EngineConnection;
       state: SessionActorStoredState;
       publishTranscript?: PublishTranscript;
+      deferredRewrite?: {
+        generation: string;
+        prefix: NonNullable<SessionTranscriptAuthority["unchangedPrefix"]>;
+      };
     }
   | undefined;
 
@@ -43,14 +47,31 @@ export function withSessionActorTransactionState<T>(
   }
 }
 
+/** The actor appends a carrier and publishes its prompt rewrite in the same transaction. */
+export function retainSessionActorDeferredRewrite(
+  database: { db: EngineConnection },
+  generation: string,
+  prefix: NonNullable<SessionTranscriptAuthority["unchangedPrefix"]>,
+): void {
+  if (current?.database === database.db) {
+    current.deferredRewrite = { generation, prefix };
+  }
+}
+
 /** Enrich the mutation owner's one final authority receipt before it is published. */
 export function prepareSessionActorTranscriptAuthority(
   database: { db: EngineConnection },
   authority: SessionTranscriptAuthority,
 ): SessionTranscriptAuthority {
-  return current?.database === database.db && current.publishTranscript
-    ? current.publishTranscript(authority)
-    : authority;
+  if (current?.database !== database.db) {
+    return authority;
+  }
+  const rewrite = current.deferredRewrite;
+  const postimage =
+    rewrite && rewrite.generation === authority.generation
+      ? { ...authority, unchangedPrefix: rewrite.prefix }
+      : authority;
+  return current.publishTranscript?.(postimage) ?? postimage;
 }
 
 /** Unbound native and SDK callers keep their existing database readers. */

@@ -1,23 +1,82 @@
 import { resolveAuthProfileDisplayLabel } from "../agents/auth-profiles.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
+import { resolveSessionAuthProfilePreference } from "../agents/auth-profiles/selection-preference.js";
+import {
+  CliExecutionAuthProfileError,
+  readCliExecutionAuthSelection,
+} from "../agents/cli-execution-auth.js";
 import { resolveModelAuthLabelAsync } from "../agents/model-auth-label.js";
 import { prepareModelCatalogDecisions } from "../agents/model-catalog-decisions.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { getPreparedModelRuntimeAuthStore } from "../agents/prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.types.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
+import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { formatModelEndpointUrl } from "./status-model-endpoint.js";
 
-/** Status borrows the account and route selected by the prepared model owner. */
-export function createStatusModelResolver(params: {
+type StatusModelContext = {
   cfg: OpenClawConfig;
   agentId: string;
   agentDir: string;
   workspaceDir: string;
   sessionEntry?: SessionEntry;
   owner?: PreparedModelRuntimeSnapshot;
-}) {
+};
+
+type StatusModelAuth = { authLabel?: string; requiredAuthProfileId?: string };
+
+async function resolveClaudeCliStatusAuth(
+  params: StatusModelContext,
+  provider: string,
+  modelId: string,
+): Promise<StatusModelAuth> {
+  const preference = resolveSessionAuthProfilePreference({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    provider,
+    modelId,
+    sessionProfileId: params.sessionEntry?.authProfileOverride,
+    sessionProfileSource: resolveSessionAuthProfileOverrideSource(params.sessionEntry),
+  });
+  try {
+    const { selection, store } = await readCliExecutionAuthSelection({
+      config: params.cfg,
+      agentDir: params.agentDir,
+      cliExecutionProvider: "claude-cli",
+      authProfileProvider: provider,
+      readinessMode: "read-only",
+      metadataSnapshot: params.owner?.metadataSnapshot,
+      sessionBinding: getCliSessionBinding(params.sessionEntry, "claude-cli"),
+      selected: preference && {
+        authProfileId: preference.profileId,
+        authProfileIdSource: preference.source,
+      },
+    });
+    if (selection?.kind !== "stored") {
+      return { authLabel: "native (claude-cli)", requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID };
+    }
+    const { profileId } = selection;
+    const mode = store.profiles[profileId]?.type;
+    const label = isUserModelAuthProfileId(profileId)
+      ? "personal account"
+      : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
+    return {
+      authLabel: `${mode === "api_key" ? "api-key" : (mode ?? "unknown")} (${label})`,
+      requiredAuthProfileId: profileId,
+    };
+  } catch (error) {
+    if (!(error instanceof CliExecutionAuthProfileError)) {
+      throw error;
+    }
+    return { authLabel: "unknown" };
+  }
+}
+
+/** Status borrows the account and route selected by the prepared model owner. */
+export function createStatusModelResolver(params: StatusModelContext) {
   const { owner, sessionEntry } = params;
   const authStore = owner && getPreparedModelRuntimeAuthStore(owner);
   const preparation =
@@ -48,7 +107,7 @@ export function createStatusModelResolver(params: {
     runtimeId?: string;
     acceptedProviderIds: readonly string[];
     authLabelOverride?: string;
-  }): Promise<{ authLabel?: string; endpoint?: string }> => {
+  }): Promise<StatusModelAuth & { endpoint?: string }> => {
     const decisions = await preparation;
     const { provider, model, runtimeId } = selection;
     // Preserve SDK and built-in auth diagnostics; route display only borrows an
@@ -60,22 +119,34 @@ export function createStatusModelResolver(params: {
       runtimeId === "auto" ||
       provider === runtimeId;
     const hasAuthOverride = Object.hasOwn(selection, "authLabelOverride");
-    const authLabel = hasAuthOverride
-      ? selection.authLabelOverride
-      : usesHostAuth
-        ? await resolveModelAuthLabelAsync({
-            provider,
-            acceptedProviderIds: selection.acceptedProviderIds,
-            cfg: params.cfg,
-            sessionEntry,
-            agentDir: params.agentDir,
-            workspaceDir: params.workspaceDir,
-            includeExternalProfiles: false,
-            authStore,
-          })
-        : "unknown";
+    const cli =
+      provider === "claude-cli"
+        ? await resolveClaudeCliStatusAuth(
+            params,
+            selection.acceptedProviderIds[0] ?? provider,
+            model,
+          )
+        : undefined;
+    const auth: StatusModelAuth = cli ?? {
+      authLabel:
+        !hasAuthOverride && usesHostAuth
+          ? await resolveModelAuthLabelAsync({
+              provider,
+              acceptedProviderIds: selection.acceptedProviderIds,
+              cfg: params.cfg,
+              sessionEntry,
+              agentDir: params.agentDir,
+              workspaceDir: params.workspaceDir,
+              includeExternalProfiles: false,
+              authStore,
+            })
+          : "unknown",
+    };
+    if (hasAuthOverride) {
+      auth.authLabel = selection.authLabelOverride;
+    }
     if (!decisions?.isCurrent() || !authStore) {
-      return { authLabel };
+      return auth;
     }
     const entry = findModelInCatalog(decisions.snapshot.entries, provider, model);
     const variants = decisions.snapshot.routeVariants.filter(
@@ -88,18 +159,18 @@ export function createStatusModelResolver(params: {
     );
     const evaluation = entry ? decisions.evaluateNative(entry, host, runtimeId) : host;
     if (!decisions.isCurrent() || evaluation.availability !== true) {
-      return { authLabel };
+      return auth;
     }
     if (evaluation.runtimeAuth && evaluation.runtimeAuth.id !== runtimeId) {
-      return { authLabel };
+      return auth;
     }
     const endpoint = evaluation.selectedRoute?.baseUrl
       ? formatModelEndpointUrl(evaluation.selectedRoute.baseUrl)
       : undefined;
     // Prepared auth remains authoritative without a route; provider-wide labels
     // can prefer another stored credential over an explicitly configured key.
-    if (hasAuthOverride || (usesHostAuth && !evaluation.selectedCredential)) {
-      return { authLabel, endpoint };
+    if (hasAuthOverride || cli || (usesHostAuth && !evaluation.selectedCredential)) {
+      return { ...auth, endpoint };
     }
     const mode =
       evaluation.selectedAuthMode === "api_key" ? "api-key" : evaluation.selectedAuthMode;

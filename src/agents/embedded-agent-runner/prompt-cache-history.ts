@@ -7,7 +7,13 @@ import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 
 export const MAX_HISTORY_DIFF_FIELDS = 8;
 // Persistence-only metadata is absent from provider messages; content is hashed separately.
-const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set(["content", "__openclaw", "display", "provenance"]);
+const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set([
+  "content",
+  "__openclaw",
+  "display",
+  "provenance",
+  "idempotencyKey",
+]);
 
 export type PromptHistoryFingerprint = {
   role: string;
@@ -124,18 +130,24 @@ function fingerprintRecord(
   return fingerprint;
 }
 
+export function sameHistoryFingerprint(
+  a: PromptHistoryFingerprint,
+  b: PromptHistoryFingerprint,
+): boolean {
+  return (
+    a === b ||
+    (a.identityLength === b.identityLength &&
+      a.packed.startsWith(b.packed.slice(0, b.identityLength)))
+  );
+}
+
 export function fingerprintMessage(
   message: Message,
   previous?: PromptHistoryFingerprint,
 ): PromptHistoryFingerprint {
   const cached = messageFingerprints.get(message);
   if (cached) {
-    if (
-      previous &&
-      previous !== cached &&
-      previous.identityLength === cached.identityLength &&
-      previous.packed.startsWith(cached.packed.slice(0, cached.identityLength))
-    ) {
+    if (previous && previous !== cached && sameHistoryFingerprint(previous, cached)) {
       messageFingerprints.set(message, previous);
       return previous;
     }
@@ -223,7 +235,6 @@ export function fingerprintMessage(
 const HISTORY_ENVELOPE_FIELDS = new Set([
   "role",
   "timestamp",
-  "idempotencyKey",
   "usage",
   "api",
   "provider",

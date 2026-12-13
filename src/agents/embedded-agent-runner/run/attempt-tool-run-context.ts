@@ -60,6 +60,7 @@ export function buildEmbeddedAttemptToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
     thinkLevel?: ThinkLevel;
+    fastMode?: EmbeddedRunAttemptParams["fastMode"];
     thinkingExplicit?: boolean;
     trigger?: EmbeddedRunTrigger;
     jobId?: string;
@@ -129,6 +130,7 @@ export function buildEmbeddedAttemptToolRunContext(
     messageToolFinalByDefault: params.messageToolFinalByDefault,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
     requesterThinkingLevel: params.thinkLevel,
+    requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,
     // modelId may still be a configured alias; children need the prepared identity.
     requesterModel: params.model

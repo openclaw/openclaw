@@ -20,7 +20,6 @@ import {
   CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
   fitCodexProjectedContextForTurnStart,
   CodexContextAttachmentError,
-  isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
   resolveProjectionPromptBudgetTokens,
   type CodexProjectedImageGroup,
@@ -30,7 +29,9 @@ import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
 import { estimateCodexAppServerProjectedTurnTokens } from "./run-attempt-lifecycle.js";
 import {
+  hasCodexContinuity,
   resolveCodexPromptContinuity,
+  selectFreshHistory,
   selectCodexStaleBindingDelta,
 } from "./run-attempt-prompt-continuity.js";
 import {
@@ -130,17 +131,19 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     connection.assertCurrent();
     connection.runAbortController.signal.throwIfAborted();
   };
-  const inputAttachmentNote = await connection.prepareInputAttachments({
-    maxChars: Math.max(
-      0,
-      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
-        (nativeHistoryProvenancePrefix?.length ?? 0) -
-        params.prompt.length -
-        2,
-    ),
-    assertCurrent: assertProjectionCurrent,
-    signal: connection.runAbortController.signal,
-  });
+  const inputAttachmentNote = (
+    await connection.prepareInputAttachments({
+      maxChars: Math.max(
+        0,
+        CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
+          (nativeHistoryProvenancePrefix?.length ?? 0) -
+          params.prompt.length -
+          2,
+      ),
+      assertCurrent: assertProjectionCurrent,
+      signal: connection.runAbortController.signal,
+    })
+  )?.text;
   assertProjectionCurrent();
   const admittedMessage =
     params.userTurnTranscriptRecorder?.message ??
@@ -184,7 +187,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       );
     }
   };
-  const applyContinuityProjection = async (messages: typeof historyState.messages) => {
+  const applyContinuityProjection = async (
+    messages = selectFreshHistory(historyState.messages),
+  ) => {
     const projection = await projectContextEngineAssemblyForCodex({
       assembledMessages: [...messages, ...(params.continuation?.messages ?? [])],
       prompt: params.prompt,
@@ -546,19 +551,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     action: "started" | "resumed" | "forked",
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    // A bounded history can retain an answer after its user turn falls outside the window.
-    // Fresh threads need that text (or summaries), but tool-only suffixes are not continuity.
-    // Resumed bindings hand off only newer local conversation and durable notes.
-    const hasContinuity = historyState.messages.some(
-      (message) =>
-        message.role === "user" ||
-        isCodexDurableCustomMessage(message) ||
-        (action === "started" &&
-          (message.role === "compactionSummary" ||
-            message.role === "branchSummary" ||
-            (message.role === "assistant" &&
-              message.content.some((part) => part.type === "text" && part.text.trim())))),
-    );
     if (usesSelectedHistory) {
       if (configuredContextBudget !== undefined) {
         return false;
@@ -581,10 +573,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return true;
     }
     if (params.continuation) {
-      await applyContinuityProjection(action === "started" ? historyState.messages : []);
+      await applyContinuityProjection(action === "started" ? undefined : []);
       return true;
     }
-    if (!hasContinuity && !params.pluginRuntimeRefreshMessages?.length) {
+    if (
+      !hasCodexContinuity(historyState.messages, action === "started") &&
+      !params.pluginRuntimeRefreshMessages?.length
+    ) {
       return false;
     }
     if (action === "resumed" && precomputedStaleBindingContinuityProjectionApplied) {
@@ -600,7 +595,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return applyResumeStaleBindingContinuityProjection(binding);
     }
     if (action === "started") {
-      await applyContinuityProjection(historyState.messages);
+      await applyContinuityProjection();
       return true;
     }
     return false;
@@ -655,7 +650,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       precomputedStaleBindingContinuityProjectionApplied &&
       !inactiveThreadBootstrapBindingForcedFreshStart;
     if (staleBindingContinuityForcedFreshStart) {
-      await applyContinuityProjection(historyState.messages);
+      await applyContinuityProjection();
     }
     if (usesSelectedHistory) {
       promptState.contextEngineProjection = undefined;

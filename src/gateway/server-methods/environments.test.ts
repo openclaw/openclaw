@@ -10,6 +10,7 @@ import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js
 import * as rfbProbe from "../desktop/rfb-probe.js";
 import { collectNodeCatalogRuntimeState } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { makeClient } from "../node-registry.test-helpers.js";
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import {
   callEnvironmentMethod as call,
@@ -257,6 +258,55 @@ it("discovers profile catalogs independently of inventories and preserves provid
   expect(service.create).not.toHaveBeenCalled();
 });
 
+it("returns ready devices while cloud profile discovery is pending", async () => {
+  const discovery = Promise.withResolvers<undefined>();
+  const started = Promise.withResolvers<void>();
+  const service = workerService({
+    listMachineOptions: vi.fn(() => {
+      started.resolve();
+      return discovery.promise;
+    }),
+    listOperatingSystems: vi.fn(() => discovery.promise),
+  });
+  runtimeState.sessionHostNodeIds.add("node-live");
+  runtimeState.workerSlotsByNodeId.set("node-live", { total: 2, available: 1 });
+  let cloudSettled = false;
+  const cloudRead = call(
+    "environments.list",
+    { projection: "profiles" },
+    { service, scopes: ["operator.read"] },
+  ).finally(() => {
+    cloudSettled = true;
+  });
+  try {
+    await Promise.race([
+      started.promise,
+      cloudRead.then(() => {
+        throw new Error("Cloud discovery completed before reading provider metadata");
+      }),
+    ]);
+    const [ok, payload] = await call(
+      "environments.list",
+      { includeProfiles: false },
+      { service, scopes: ["operator.read"] },
+    );
+    expect(ok).toBe(true);
+    expect(payload.environments).toContainEqual(
+      expect.objectContaining({
+        id: "node:node-live",
+        status: "available",
+        sessionHost: true,
+        workerSlots: { total: 2, available: 1 },
+      }),
+    );
+    expect(payload).not.toHaveProperty("profiles");
+    expect(cloudSettled).toBe(false);
+  } finally {
+    discovery.resolve(undefined);
+    await cloudRead;
+  }
+});
+
 it.each([
   ["failed", "static-ssh", "node-live", false],
   ["orphaned", "static-ssh", undefined, true],
@@ -283,6 +333,92 @@ it.each([
     }
   },
 );
+
+it("advertises a ready reserve only while its node is connected through list and status", async ({
+  onTestFinished,
+}) => {
+  const record = workerRecord({
+    nodeDeviceId: "prepared-node",
+    preparation: {
+      purpose: "reserve",
+      key: "a".repeat(64),
+      demandAtMs: 1,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
+      consumedAtMs: null,
+    },
+  });
+  const service = workerService({ list: () => [record], get: () => record });
+  const context = mockContext(service);
+  const connect = () =>
+    context.nodeRegistry.register(makeClient("prepared-conn", "prepared-node"), {
+      pairingIdentity: "prepared-pairing",
+    });
+  onTestFinished(() => {
+    context.nodeRegistry.unregister("prepared-conn");
+  });
+  connect();
+  for (const connected of [true, false, true]) {
+    if (!connected) {
+      context.nodeRegistry.unregister("prepared-conn");
+    } else if (!context.nodeRegistry.get("prepared-node")) {
+      connect();
+    }
+    const [listOk, list] = await invoke("environments.list", {}, context);
+    const [statusOk, status] = await invoke("environments.status", workerId, context);
+    expect(listOk).toBe(true);
+    expect(statusOk).toBe(true);
+    for (const summary of [
+      (list as EnvironmentsListResult).environments.find(
+        (entry) => entry.id === record.environmentId,
+      ),
+      status,
+    ]) {
+      expect(summary).toMatchObject({
+        status: connected ? "available" : "unavailable",
+        worker: {
+          state: "ready",
+          ...(connected ? {} : { error: expect.stringContaining("node is not connected") }),
+        },
+        preparation: { purpose: "reserve" },
+      });
+      if (connected) {
+        expect(summary).not.toHaveProperty("worker.error");
+      }
+    }
+  }
+});
+
+it("reports unreadable worker ids without hiding healthy environments or advertising unconfirmed nodes", async () => {
+  const service = workerService({
+    listForDisplay: () => ({
+      environments: [workerRecord()],
+      unreadable: [
+        {
+          kind: "unreadable",
+          environmentId: "worker-corrupt",
+          reason: "Saved environment JSON is malformed.",
+        },
+      ],
+    }),
+    readPreparedPoolSummary: () => {
+      throw new Error("incomplete inventory");
+    },
+  });
+  const [ok, payload] = await call(
+    "environments.list",
+    { includePreparedDetails: true },
+    { service, scopes: ["operator.admin"] },
+  );
+  expect(ok).toBe(true);
+  const { environments, preparedPool } = payload as EnvironmentsListResult;
+  expect(environments.map((row) => row.id)).toEqual(["gateway", "worker-1", "worker-corrupt"]);
+  expect(environments.at(-1)).toMatchObject({
+    status: "error",
+    label: expect.stringMatching(/worker-corrupt.*malformed.*repair/),
+  });
+  expect(environments.at(-1)).not.toHaveProperty("worker");
+  expect(preparedPool).toBeUndefined();
+});
 
 it.each([
   ["environments.list", {}, "list", "Error: environment inventory unavailable"],

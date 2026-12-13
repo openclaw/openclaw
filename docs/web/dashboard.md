@@ -37,7 +37,7 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
 - Re-open or repair a browser anytime: `openclaw dashboard`. It copies/opens a single-use pairing link
   that grants administrator access to that exact signed browser, including recovery from a previously
   limited credential, without granting blanket remote auto-approval.
-- If clipboard and browser delivery both fail, run `openclaw dashboard --json` on the Gateway host
+- If clipboard and browser delivery both fail, run `openclaw dashboard --json --browser-only` on the Gateway host
   and open its short-lived `browserUrl` within ten minutes. Treat the URL and JSON output as credentials;
   do not share them in logs or support requests. Interactive logs print only the clean dashboard URL.
 - A clean URL or SSH tunnel gives network access, not browser pairing or Gateway authentication.
@@ -53,8 +53,9 @@ The Control UI is an **admin surface** (chat, config, exec approvals). Do not ex
   Gateway URL, not localStorage.
 - **Host-authorized browser handoff**: `openclaw dashboard` issues a short-lived, single-use bootstrap
   instead of putting the shared Gateway token in the browser launch URL. The bootstrap is bound to
-  that browser's signed device identity and exchanged for a durable administrator credential. A
-  different browser profile cannot redeem the same handoff or inherit the resulting access.
+  that browser's signed device identity and exchanged for a durable administrator credential. The
+  dashboard reconnects with that credential before it is ready to use; no page reload is needed.
+  A different browser profile cannot redeem the same handoff or inherit the resulting access.
 - **Missing-config runtime token**: if startup says it generated a runtime token, that token is ephemeral and cannot be recovered. Loopback still requires auth. Run `openclaw doctor --generate-gateway-token`, restart the Gateway, then run `openclaw gateway auth-token --show` in an interactive terminal and paste the output into Control UI settings.
 - If `gateway.auth.token` is SecretRef-managed, the interactive dashboard handoff still works because
   it carries only the short-lived browser bootstrap; the external shared token is not placed in
@@ -74,7 +75,7 @@ pairing failures, and rejected credentials do not trigger this recovery.
 
 This endpoint belongs to the deployment's authenticated proxy or handoff service. OpenClaw
 does not expose an unauthenticated credential issuer. The service must independently verify
-the browser's identity and authorization before using the host's `openclaw dashboard --json`
+the browser's identity and authorization before using the host's `openclaw dashboard --json --browser-only`
 handoff. Return only its single-use browser credential:
 
 ```json

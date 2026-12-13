@@ -56,6 +56,49 @@ const routeMedia = (page: Page) =>
   );
 
 suite.define(() => {
+  it("opens a remote dropdown at the tapped point and applies the tapped option", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        const tab = makeTab("survey", "Field survey", "https://survey.invalid/");
+        const options = ["April", "May"].map((label, index) => ({
+          label,
+          index,
+          selected: index === 0,
+        }));
+        const click = { kind: "clickCoords", x: 25, y: 25 };
+        const choice = { kind: "selectOption", menuId: "month", index: 1 };
+        await routeMedia(page);
+        const gateway = await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "browser.request"],
+          methodResponses: browserResponses(
+            browserCase(
+              "/operator/input",
+              { sent: 1, selectMenu: { id: "month", options } },
+              { body: { targetId: tab.targetId, inputs: [click] } },
+            ),
+            ...browserCases(tab, { ...tab, path: "/fixture/survey.png" }),
+          ),
+        });
+        await page.goto(`${suite.server.baseUrl}chat/main`);
+        await openChatSidePanelType(page, "Browser");
+        const preview = page.locator(".bp-input:visible");
+        const rect = (await preview.boundingBox())!;
+        await preview.tap({ position: { x: rect.width / 4, y: rect.height / 4 } });
+        await page.getByRole("option", { name: "May" }).tap();
+        await gateway.waitForRequest("browser.request", {
+          match: { path: "/operator/input", body: { targetId: tab.targetId, inputs: [choice] } },
+        });
+        expect(await page.getByRole("listbox").count()).toBe(0);
+      },
+    );
+  });
+
   it("cancels a phone address edit before closing the Browser panel", async () => {
     await suite.withPage(
       {
@@ -217,6 +260,62 @@ suite.define(() => {
         const inline = await geometry();
         expect(inline.verticalGap).toBeLessThan(0);
         expect(inline.horizontalGap).toBeGreaterThan(0);
+      },
+    );
+  });
+
+  it("keeps a long alternative address on one line and opens its full destination on a phone", async () => {
+    await suite.withPage(
+      {
+        locale: "en-US",
+        serviceWorkers: "block",
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      },
+      async ({ page }) => {
+        const tab = makeTab("existing", "Design review", "https://design.invalid/");
+        await routeMedia(page);
+        const gateway = await installMockGateway(page, {
+          featureMethods: ["browser.request"],
+          operatorScopes: ["operator.admin"],
+          methodResponses: browserResponses(
+            browserCase("/navigate", { targetId: tab.targetId }),
+            ...browserCases(tab, {
+              targetId: tab.targetId,
+              path: "/fixture/design.png",
+              url: tab.url,
+            }),
+            browserCase("/screencast", {
+              __mockError: { code: "UNAVAILABLE", message: "Still only" },
+            }),
+          ),
+        });
+        await page.goto(
+          `${suite.server.baseUrl}focus/browser?sessionKey=agent%3Amain%3Awork&target=host&profile=work&targetId=existing`,
+        );
+        const panel = page.locator("openclaw-browser-panel");
+        await panel.locator('.bp-shot[alt="Design review"]').waitFor();
+        const draft = "studio/assets/56f03e68c20240a98eeff51dfa791bc9";
+        const address = panel.getByRole("textbox", { name: "Page address" });
+        await address.fill("studio");
+        const short = panel.getByRole("button", { name: "Go to https://studio/", exact: true });
+        const height = await short.evaluate((button) => button.getBoundingClientRect().height);
+        await address.fill(draft);
+        const url = "https://" + draft;
+        const option = panel.getByRole("button", { name: "Go to " + url, exact: true });
+        expect(await option.evaluate((button) => button.getBoundingClientRect().height)).toBe(
+          height,
+        );
+        expect(await option.getAttribute("title")).toBe(url);
+        await option.tap();
+        await expect
+          .poll(async () =>
+            (await gateway.getRequests("browser.request")).map((request) => request.params),
+          )
+          .toContainEqual(
+            expect.objectContaining({ path: "/navigate", body: { targetId: tab.targetId, url } }),
+          );
       },
     );
   });

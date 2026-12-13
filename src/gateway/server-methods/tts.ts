@@ -53,8 +53,7 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
   );
   const provider = resolvePreparedTtsProvider({
     config: settings.config,
-    preference: settings.providerPreference,
-    providers: speechProviders,
+    prefs: settings.prefs,
     configuredByProvider,
   });
   return { configuredByProvider, provider, settings, speechProviders };
@@ -131,7 +130,8 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const providerRaw = normalizeOptionalString(params.provider);
       const modelId = normalizeOptionalString(params.modelId);
       const voiceId = normalizeOptionalString(params.voiceId);
-      const prefsPath = await resolveTtsPrefsPathAsync(resolveTtsConfig(cfg));
+      const config = resolveTtsConfig(cfg, { channelId: channel });
+      const prefsPath = await resolveTtsPrefsPathAsync(config);
       let overrides;
       try {
         // Explicit provider/model/voice requests are validated before synthesis
@@ -139,6 +139,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
         overrides = await resolveExplicitTtsOverridesAsync({
           cfg,
           prefsPath,
+          channelId: channel,
           provider: providerRaw,
           modelId,
           voiceId,

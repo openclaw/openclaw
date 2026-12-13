@@ -19,6 +19,7 @@ import type {
   PoolFixtureResult,
 } from "../../infra/worker-task-pool.test-support.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   resolveIncognitoOpenClawAgentSqlitePath,
   resolveOpenClawAgentSqlitePath,
@@ -55,6 +56,7 @@ vi.mock("../../infra/session-cost-usage.js", async () => ({
 import { loadSessionUsageOverviewFromCache } from "../../infra/session-cost-usage.js";
 import {
   createUsageSessionStoreFixture,
+  createUsageStorePaths,
   freshUsageBatch,
   invokeUsage,
   overviewFromSessionSummaries,
@@ -162,12 +164,33 @@ describe("sessions.usage result cache and owner attribution", () => {
               mtime: 1_000 - index,
             })),
           );
+          // The shared session answers in 10 ms; the unshared one in 1,000 ms.
+          const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+          for (const [index, sessionId] of sessionIds.entries()) {
+            db.prepare(
+              "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, 1, 2000, 2000) ON CONFLICT (session_id) DO UPDATE SET transcript_updated_at = excluded.transcript_updated_at",
+            ).run(sessionId, keys[index]!);
+            db.prepare(
+              "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, 0, ?, 1000, 'assistant')",
+            ).run(
+              sessionId,
+              JSON.stringify({
+                type: "message",
+                message: { role: "assistant", content: "x", durationMs: index ? 1_000 : 10 },
+              }),
+            );
+          }
           mocks.loadSessionCostSummariesFromCache.mockImplementation(
             async ({ sessions }: { sessions: Array<{ sessionId: string }> }) =>
               freshUsageBatch(
-                sessions.map((session) =>
-                  usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
-                ),
+                sessions.map((session) => {
+                  const ms = session.sessionId === sessionIds[0] ? 10 : 1_000;
+                  return {
+                    ...usageTotals(session.sessionId === sessionIds[0] ? 11 : 23),
+                    // The stored p95 differs from the transcript, so the result shows its source.
+                    latency: { count: 1, avgMs: ms, p95Ms: 1, minMs: ms, maxMs: ms },
+                  };
+                }),
               ),
           );
           const projection = await createSessionRowProjection({
@@ -196,18 +219,26 @@ describe("sessions.usage result cache and owner attribution", () => {
             );
             expect(ok, JSON.stringify(error)).toBe(true);
             const result = payload as SessionsUsageResult;
+            // The overview sums the store's usage rows in SQL, which this fixture does not
+            // write; its totals are the summed integration suite's. Both views show the rows
+            // the membership allows.
             return {
               keys: result.sessions.map((session) => session.key),
-              tokens: result.totals.totalTokens,
+              ...(projectionKind === "detail"
+                ? { tokens: result.totals.totalTokens, p95: result.aggregates.latency?.p95Ms }
+                : {}),
             };
           };
+          const usage = (rows: string[], tokens: number, p95?: number) =>
+            projectionKind === "detail" ? { keys: rows, tokens, p95 } : { keys: rows };
           try {
             const scope = { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env };
             await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
-            expect(await list(member.id)).toEqual({ keys: [keys[0]], tokens: 11 });
-            expect(await list(outsider.id)).toEqual({ keys: [], tokens: 0 });
+            // Detail reads the range p95 from the visible sessions' transcripts.
+            expect(await list(member.id)).toEqual(usage([keys[0]!], 11, 10));
+            expect(await list(outsider.id)).toEqual(usage([], 0));
             expect(await removeSessionMember(scope, member.id)).not.toBeNull();
-            expect(await list(member.id)).toEqual({ keys: [], tokens: 0 });
+            expect(await list(member.id)).toEqual(usage([], 0));
           } finally {
             projection.dispose();
           }
@@ -382,6 +413,7 @@ describe("sessions.usage result cache and owner attribution", () => {
 
 function fixture(entries: SessionEntry[], tokens: Record<string, number>) {
   const rows = Object.fromEntries(entries.map((entry) => [`agent:main:${entry.sessionId}`, entry]));
+  const storePathForAgent = createUsageStorePaths();
   const creatorConfig: OpenClawConfig = { agents: { entries: { main: {} } } };
   mocks.discoverAllSessions.mockResolvedValue(
     Object.keys(tokens).map((sessionId, index) => ({
@@ -416,7 +448,7 @@ function fixture(entries: SessionEntry[], tokens: Record<string, number>) {
       runtimeConfig,
       client ?? undefined,
       "sessions.usage",
-      { store: rows, agentId: "main", storePath: "/tmp/usage.sqlite" },
+      { store: rows, agentId: "main", storePath: storePathForAgent("main") },
     );
 }
 

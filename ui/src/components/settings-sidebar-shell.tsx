@@ -7,6 +7,7 @@ import {
   currentConfigObject,
 } from "../lib/config/config-state-model.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { SettingsTargetArrival } from "../lib/reactive/settings-target-arrival.ts";
 import {
   SettingsSaveIndicator,
   type SettingsSaveIndicatorProps,
@@ -87,18 +88,28 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
         host().shellRevision();
         return commandLifetime.promise;
       },
+      retryBlockedByGateway: context.runtimeConfig.retryBlockedByGateway,
       onRetry: () => context.runtimeConfig.retry(),
       onSave: () => context.runtimeConfig.save(),
       onReload: () => context.runtimeConfig.discardDraft(),
+      onRefresh: () => context.runtimeConfig.refresh(),
       onApply: () => context.runtimeConfig.apply(),
     };
   });
 }
 
-/** Floats over the page at every width, so a phone sees it with the drawer closed. */
-export function ShellSettingsSaveStatus(props: { host: ShellViewHost }) {
+/** Both kinds of feedback follow the Settings page, even when the sidebar is closed. */
+export function ShellSettingsFeedback(props: { host: ShellViewHost }) {
   const indicator = useSaveIndicatorProps(() => props.host);
-  return <SettingsSaveIndicator {...indicator()} />;
+  return (
+    <>
+      <SettingsTargetArrival
+        router={props.host.context!.router}
+        host={() => props.host.routeOutlet}
+      />
+      <SettingsSaveIndicator {...indicator()} />
+    </>
+  );
 }
 
 /** Prepare Settings-only state after its existing lazy renderer has loaded. */
@@ -154,7 +165,7 @@ export function ShellSettingsSidebar(props: {
       nativeDeviceSettings: context.nativeDeviceSettings,
     };
   });
-  const sidebarProps = createMemo<SettingsSidebarProps>(() => {
+  const sidebarProps = createMemo<Omit<SettingsSidebarProps, "searchQuery">>(() => {
     const host = props.host;
     host.shellRevision();
     const context = host.context!;
@@ -176,7 +187,6 @@ export function ShellSettingsSidebar(props: {
       activeHash: host.routeState.location?.hash ?? "",
       lastError: gatewaySnapshot.lastError,
       gatewayVersion: config.serverVersion ?? gatewaySnapshot.hello?.server?.version ?? "",
-      searchQuery: host.settingsSearchQuery,
       searchSchemaReady,
       onRetrySearchSchema: () => {
         // The receipt presents failure; consume unexpected activation rejection here too.
@@ -203,6 +213,7 @@ export function ShellSettingsSidebar(props: {
   return (
     <SettingsSidebar
       {...sidebarProps()}
+      searchQuery={props.host.settingsSearchQuery}
       searchParams={searchParams()}
       searchSchemaRequest={schemaReceipt().result}
     />

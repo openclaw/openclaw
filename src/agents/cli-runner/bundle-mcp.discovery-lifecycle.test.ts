@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSpawnBroker } from "../../process/spawn-broker/context.js";
@@ -115,9 +115,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
               });
             }
             const started = (await children()).slice(before);
-            const retained = started.filter((child) => child.server !== "excluded");
-            expect(retained.map((child) => child.server).toSorted()).toEqual(expectedServers);
-            expect(retained.flatMap((child) => child.pids).every(isPidAlive)).toBe(true);
+            // A cold catalog is listed by short-lived processes; each call keeps one per server.
+            const liveServers = () =>
+              started
+                .filter((child) => child.server !== "excluded" && child.pids.every(isPidAlive))
+                .map((child) => child.server)
+                .toSorted();
+            await vi.waitFor(() => expect(liveServers()).toEqual(expectedServers));
             const excluded = started.filter((child) => child.server === "excluded");
             expect(excluded.flatMap((child) => child.pids).filter(isPidAlive)).toEqual([]);
           } else {
@@ -130,7 +134,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
           });
           expect((await children()).flatMap((child) => child.pids).filter(isPidAlive)).toEqual([]);
         }
-        expect((await children()).filter((child) => child.server !== "excluded")).toHaveLength(6);
+        // One short-lived listing per server for the cold catalog, then one process per
+        // called server in each of the three sessions; warm sessions start no listing.
+        expect((await children()).filter((child) => child.server !== "excluded")).toHaveLength(8);
       } finally {
         for (const sessionId of sessions) {
           await retireSessionMcpRuntime({ sessionId, reason: "discovery-test-cleanup" });
