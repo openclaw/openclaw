@@ -128,7 +128,6 @@ describe("Code Mode nested TTS delivery", () => {
       await started.promise;
       harness.runAbortController.abort(new Error("cancel nested speech"));
       await rejected;
-      // The outer abort race settles before nested terminal cleanup finishes.
       await expect(lifecycle.mock.results[0]?.value).rejects.toMatchObject({ name: "AbortError" });
       releaseSpeech.resolve();
       await expect(execute.mock.results[0]?.value).resolves.toMatchObject({

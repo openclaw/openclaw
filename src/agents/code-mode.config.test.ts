@@ -1,5 +1,3 @@
-/** Tests pure Code Mode config without loading the guest or test runtime. */
-
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
