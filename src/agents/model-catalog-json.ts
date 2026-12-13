@@ -2,9 +2,7 @@ export function parseModelCatalogJson(input: string, generated = false): unknown
   if (generated) {
     try {
       return JSON.parse(input) as unknown;
-    } catch {
-      // Imported generated catalogs retain the authored JSONC syntax below.
-    }
+    } catch {}
   }
   const json = input
     .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (match) => (match[0] === '"' ? match : ""))

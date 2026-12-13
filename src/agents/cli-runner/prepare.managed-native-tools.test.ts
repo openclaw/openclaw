@@ -132,7 +132,6 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
       natives.push(context.params.cliToolAvailability?.native);
       await context.preparedBackend.cleanup?.();
     }
-    // One list on both turn kinds keeps the cached prefix; completions refuse the call instead.
     expect(natives).toEqual([kept, kept]);
   },
 );

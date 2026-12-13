@@ -413,8 +413,6 @@ it.for([
             expect(
               getSessionControllerEntryForOperation(operation).successorBarrier,
             ).toBeUndefined();
-            // The continuation may retain admitted policy, but never the yielded
-            // invocation's retired receipt or aborted signal.
             try {
               composePreparedOnlySessionSource(getGatewayToolCallerIdentity())?.();
             } catch (error) {
@@ -431,7 +429,6 @@ it.for([
               cancel: () => false,
               accepted: (async () => {
                 if (outcome === "reset") {
-                  // A same-ID reset rotates the lifecycle before the abandoned resume reports.
                   await upsertSessionEntryCore(scope, {
                     sessionId,
                     updatedAt: 2,
@@ -452,7 +449,6 @@ it.for([
               }),
             };
           });
-        // A long run leaves unpolled exec completions queued for the resumed turn.
         const passive = outcome === "published-behind-full-queue" ? 20 : 0;
         for (let index = 0; index < passive; index++) {
           enqueueSystemEventWithReceipt(`Exec completed (${index})`, {
@@ -480,7 +476,6 @@ it.for([
                 inheritedToolAllowlist: ["github_publish", "read"],
                 inheritedToolDenylist: ["exec"],
                 sessionPermissionPolicy: { root: state.workspaceDir, mode: "guarded" },
-                // An ordinary local Docker conversation, as the visibility rule admits.
                 sandbox: localPublication
                   ? undefined
                   : createSandboxTestContext({
@@ -614,13 +609,11 @@ it.for([
                 executionStarted: true,
               });
               expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
-              // The resume may stay silent when the yielding turn already reported the outcome.
               expect(runEmbeddedAgentMock.mock.lastCall?.[0].terminalReplyExpectation).toBe(
                 "optional",
               );
               expect(forbidden).not.toHaveBeenCalled();
               expect(publish).toHaveBeenCalledOnce();
-              // The resumed internal turn drains passive notices like an ordinary turn.
               expect(peekSystemEvents(sessionKey)).toEqual([]);
               if (passive > 0) {
                 expect(resumedContext).toContain(`Exec completed (${passive - 1})`);
@@ -671,7 +664,6 @@ it.for([
                 { scopes, operatorRunAuthority: participant?.authority },
                 () =>
                   exec.withExecRequestTurn({ identity: { ...scope, sessionId, runId } }, () =>
-                    // Production callers carry the turn batch receipt and the run abort signal.
                     withGatewayToolCallerIdentity(
                       {
                         ...scope,

@@ -335,14 +335,10 @@ export function createSessionsListTool(opts?: {
           if (!key || key === opts?.excludeSessionKey) {
             continue;
           }
-          // Cross-session tool output is copied into durable transcripts, so exposing
-          // incognito rows here would defeat their process-only lifetime.
           if (isIncognitoSessionKey(key)) {
             continue;
           }
           if (classifySessionKeyShape(key) === "malformed_agent") {
-            // A malformed scoped key is not an unscoped fixed-store row. Treating
-            // it as bare would let the compatibility owner adopt invalid input.
             continue;
           }
           let resolvedAgentId: string;
@@ -355,10 +351,8 @@ export function createSessionsListTool(opts?: {
               requesterAgentId,
             });
           } catch {
-            // An unowned fixed-store row is unavailable rather than adopted by the requester.
             continue;
           }
-          // Sentinel keys repeat across agent stores; incarnation IDs distinguish replacements.
           const identity = JSON.stringify([resolvedAgentId, key, readStringValue(entry.sessionId)]);
           if (seenSessions.has(identity)) {
             continue;
@@ -404,7 +398,6 @@ export function createSessionsListTool(opts?: {
           break;
         }
         nextOffset = pageNextOffset;
-        // Continue in a later tool call instead of throwing away a sparse partial page.
         if (pageIndex + 1 >= SESSIONS_LIST_MAX_SCAN_PAGES + Number(splitFirstPage)) {
           break;
         }
@@ -446,10 +439,8 @@ export function createSessionsListTool(opts?: {
         });
 
         const sessionId = readStringValue(entry.sessionId);
-        // Sentinel keys alone carry no agent identity; use the prepared store owner.
         const stateVersion = stateVersions[resolvedAgentId]?.[key];
         const rowLabel = readStringValue(entry.label);
-        // Gateway rows carry groups under the legacy wire field `category`.
         const group = readStringValue(entry.category);
         const displayName = readStringValue(entry.displayName);
         const derivedTitle = readStringValue(entry.derivedTitle);
@@ -461,8 +452,6 @@ export function createSessionsListTool(opts?: {
           : undefined;
         const updatedAt = typeof entry.updatedAt === "number" ? entry.updatedAt : undefined;
         const model = readStringValue(entry.model);
-        // sessions.list owns runtime/context provenance; this tool only filters and
-        // narrows its GatewaySessionListRow without reinterpreting raw session state.
         const contextTokens =
           typeof entry.contextTokens === "number" ? entry.contextTokens : undefined;
         const totalTokens = typeof entry.totalTokens === "number" ? entry.totalTokens : undefined;
@@ -563,7 +552,6 @@ export function createSessionsListTool(opts?: {
       await pMap(
         titleTargets,
         async (target) => {
-          // Named titles still consume the first-100 budget without rereading a transcript.
           const titleRead = prepareSessionTitleRead(target.titleEntry, undefined, {
             includeDerivedTitles: includeDerivedTitles && !target.row.derivedTitle,
             includeLastMessage,
@@ -691,8 +679,6 @@ export function createSessionsListTool(opts?: {
         if (fitsText(text)) {
           return textResult(text, result);
         }
-        // A large optional preview must not make an otherwise usable inventory fail.
-        // Keep identity/metadata intact and report the enrichment downgrade explicitly.
         if (retainedRows.length > 0 && !fits(1)) {
           for (const row of retainedRows) {
             enrichmentOmitted ||=

@@ -144,7 +144,6 @@ describe("gateway tool defaults", () => {
     await callGatewayTool("health", readGatewayCallOptions(retiredConnectionFields), {});
     const call = capturedGatewayCall();
     expect(call).toMatchObject({ method: "health", timeoutMs: 5000, scopes: ["operator.read"] });
-    // callGateway resolves the configured connection itself.
     expect(call.url).toBeUndefined();
     expect(call.token).toBeUndefined();
   });

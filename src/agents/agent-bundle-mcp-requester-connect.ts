@@ -31,8 +31,6 @@ async function connectRequesterOAuthServer(params: {
   const result = await params
     .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
     .catch(() => {
-      // A stopped or steered turn keeps its own message. Other authorization errors can
-      // carry server text; connect results stay OpenClaw-authored.
       params.assertCurrent?.();
       throw new Error("MCP sign-in could not be started. Try connecting again.");
     });
@@ -55,7 +53,6 @@ async function connectRequesterOAuthServer(params: {
   };
 }
 
-/** The sign-in address reaches the human only as a button; model text never carries it. */
 function connectButtonText(serverName: string): string {
   return (
     `The user now sees a sign-in button for ${serverName} with your reply. ` +
@@ -127,7 +124,6 @@ export function listOAuthServers(
     });
 }
 
-/** Shared sign-in returns a link, never credentials or an authorization claim. */
 export function formatOperatorMcpOAuthLinkResult(
   result: McpOAuthLinkStart,
 ): AgentToolResult<unknown> {
@@ -154,10 +150,6 @@ export function formatOperatorMcpOAuthLinkResult(
   };
 }
 
-/**
- * The sign-in surface a requester sees before connecting, built from config
- * alone. Turns without a verified requester list it so their catalog matches.
- */
 export function buildConfiguredRequesterConnectCatalog(params: {
   serverNames: Iterable<string>;
   mcpServers: Record<string, BundleMcpServerConfig>;
@@ -172,7 +164,6 @@ export function buildConfiguredRequesterConnectCatalog(params: {
     : undefined;
 }
 
-/** Builds the per-message requester sign-in surface without opening MCP transports. */
 export async function createRequesterMcpConnect(params: {
   serverNames: ReadonlySet<string>;
   mcpServers: Record<string, BundleMcpServerConfig>;
@@ -248,7 +239,6 @@ export async function createRequesterMcpConnect(params: {
   };
 }
 
-/** Adds transient connect entries only for servers absent from the live catalog. */
 export function mergeMcpConnectCatalog(
   liveCatalog: McpToolCatalog,
   requesterConnect?: RequesterMcpConnect,

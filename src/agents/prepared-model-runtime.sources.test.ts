@@ -364,7 +364,6 @@ describe("prepared catalog source composition", () => {
         },
       ],
     });
-    // Single-provider static hooks answer under the canonical id and every runtime alias.
     const providerStaticModels = [providerId, aliasId].flatMap((provider) =>
       staticConfig.models.map((row) => ({
         ...row,

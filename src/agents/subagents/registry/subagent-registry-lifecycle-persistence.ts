@@ -74,6 +74,5 @@ export async function commitSubagentLifecycleMutation(
       },
     },
   );
-  // Runtime Gateway custody belongs to this ACK's published row, not the private draft.
   return publishedEntry ?? plannedEntry;
 }

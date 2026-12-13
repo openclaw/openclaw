@@ -284,7 +284,6 @@ describe.runIf(process.platform !== "win32")("remote skill mount enforcement", (
   });
 });
 
-// Canonical path checks execute the real GNU readlink/stat scripts.
 describe.runIf(process.platform === "linux")("remote skill canonical paths", () => {
   it("allows writes under absent skill roots", async () => {
     const { bridge, remoteRoot } = remoteBridge(makeTempWorkspace());

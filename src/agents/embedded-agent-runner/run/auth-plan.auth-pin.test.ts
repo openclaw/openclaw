@@ -72,7 +72,6 @@ async function prepare(
 ) {
   let model = initialModel;
   let harness: AgentHarnessImplementation = openClawHarness;
-  // Mock discovery only; store loading and auth preparation retain their real owners.
   vi.spyOn(modelRuntime, "resolveModelAsync").mockImplementation(
     async (provider, id, _dir, cfg) => ({
       ...stores,

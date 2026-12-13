@@ -371,7 +371,6 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       tools: [...harness.tools, ...targets],
     });
     await prepareEmbeddedAttemptAgentSession(fixture.input);
-    // Permission refresh removes the previously registered tool, not just an invented unknown.
     toolSearch.restrictToolSearchCatalog({
       catalogRef: harness.catalogRef,
       allowedToolNames: new Set(["llm-task", "llm_task", "mcp_remote_write"]),

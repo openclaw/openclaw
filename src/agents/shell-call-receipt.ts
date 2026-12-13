@@ -17,8 +17,6 @@ export function bindShellProcess(
   }
 }
 
-// The registry retains the exact same object after exit. A reused public process id
-// or a poll from a different run cannot attribute an effect to this invocation.
 export function markShellPollResult<T extends object>(
   result: T,
   session: ProcessSession,
@@ -45,8 +43,6 @@ export function hasObservedExit<
     noOutputTimedOut?: boolean;
   },
 >(result: T): result is T & { exitCode: number } {
-  // Remote nodes may report only an exit code. When the supervisor has a cause,
-  // a kill, cancellation or memory limit cannot establish the command's effect.
   return (
     typeof result.exitCode === "number" &&
     (!result.exitReason || result.exitReason === "exit") &&
@@ -55,7 +51,6 @@ export function hasObservedExit<
   );
 }
 
-/** Only the native shell can bind an observed process result to its pre-dispatch identity. */
 export function markShellCallResult<T extends { details: ExecToolDetails }>(
   result: T,
   receipt: ShellCallReceipt | undefined,
@@ -64,7 +59,6 @@ export function markShellCallResult<T extends { details: ExecToolDetails }>(
   const detail = result.details;
   if (
     receipt &&
-    // The root can exit normally while the process owner still cannot confirm its descendants stopped.
     (!session || isShellCleanupCertain(session)) &&
     !getInternalToolResultProvenance(result) &&
     (detail.status === "completed" || detail.status === "failed") &&
