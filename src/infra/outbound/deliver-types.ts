@@ -215,6 +215,9 @@ export class OutboundDeliveryError extends Error {
   }
 }
 
+/** A required queue start write failed before calling the platform. */
+export class OutboundDeliveryQueueStartError extends Error {}
+
 /** Internal control flow for lifecycle closure before recipient-visible dispatch. */
 export class OutboundDeliveryAdmissionClosedError extends Error {}
 
