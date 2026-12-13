@@ -6,7 +6,7 @@ import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import { createApplicationGateway } from "../test-helpers/application-context.ts";
 import { deviceSystemInfo } from "../test-helpers/devices-fixtures.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
-import { readSystemInfo } from "./system-info.ts";
+import { readSystemInfo } from "./system-info-read.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -97,6 +97,22 @@ describe("shared system information reads", () => {
     visibility.mockReturnValue("visible");
     expect((await readSystemInfo(gateway)).value).toEqual(deviceSystemInfo);
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("upgrades diagnostics without cancelling a pending plain read or splitting subsequent polls", async () => {
+    const plain = createDeferred<typeof deviceSystemInfo>();
+    const request = vi.fn().mockReturnValueOnce(plain.promise).mockResolvedValue(deviceSystemInfo);
+    const { gateway } = source(request);
+    const first = readSystemInfo(gateway);
+    const params = { includeSessionHealth: true };
+    const rich = await readSystemInfo(gateway, undefined, { params });
+    expect(request.mock.calls.map(([, payload]) => payload)).toEqual([{}, params]);
+    expect(request.mock.calls[0]?.[2].signal.aborted).toBe(false);
+    plain.resolve(deviceSystemInfo);
+    await expect(first).resolves.toMatchObject({ value: deviceSystemInfo });
+    expect(await readSystemInfo(gateway)).toBe(rich);
+    await readSystemInfo(gateway, undefined, { fresh: true });
+    expect(request.mock.calls.map(([, payload]) => payload)).toEqual([{}, params, params]);
   });
 
   it("shares pending manual reads, preserves sample metadata, and refreshes only settled results", async () => {

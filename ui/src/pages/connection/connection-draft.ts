@@ -14,11 +14,8 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { useGatewayPage, GatewayPageChange } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
-import {
-  canReadSystemInfo,
-  readSystemInfo,
-  SYSTEM_INFO_POLL_INTERVAL_MS,
-} from "../../lib/system-info.ts";
+import { readSystemInfo } from "../../lib/system-info-read.ts";
+import { canReadSystemInfo, SYSTEM_INFO_POLL_INTERVAL_MS } from "../../lib/system-info.ts";
 
 const CONNECTION_PING_SAMPLE_LIMIT = 100;
 

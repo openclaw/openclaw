@@ -31,6 +31,7 @@ suite.define(() => {
         sessionKey: row.key,
         sessions: [row],
         operatorScopes: scenario.scopes,
+        featureCapabilities: ["system-info-session-health"],
         featureMethods: [...defaultControlUiFeatureMethods, "system.info", "sessions.files.reveal"],
         methodResponses: {
           "system.info": scenario.systemReads
@@ -50,11 +51,12 @@ suite.define(() => {
       const workspace = pane.getByRole("button", {
         name: "Workspace actions for scoped-proof",
       });
+      expect(await gateway.getRequests("system.info")).toHaveLength(0);
       await workspace.click();
       const menu = pane.locator(".chat-pane__workspace-menu");
       await menu.getByRole("menuitem", { name: "Copy path" }).waitFor();
       if (scenario.systemReads) {
-        await gateway.waitForRequest("system.info");
+        await gateway.waitForRequest("system.info", { match: {}, exactParams: true });
       }
       if (scenario.revealLabel) {
         await menu.getByRole("menuitem", { name: scenario.revealLabel }).waitFor();

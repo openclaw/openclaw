@@ -290,9 +290,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
           if (historyCommitted) {
             this.markSessionRead(selectedChatSessionRow(state));
           }
-          if (client) {
-            void this.loadHeaderPlatform(client, connectionGeneration);
-          }
           void loadChatBranches(state);
           void this.probeSessionDiscussion(sessionKey);
           this.hydrateSessionCompanion(sessionKey);

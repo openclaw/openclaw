@@ -96,6 +96,7 @@ export type ChatHeaderWorkspaceDataOwner = Pick<
   "context" | "ownsHeaderOutcome"
 > & {
   headerPresentation: {
+    platform: string | null;
     worktreePaths: Map<string, { loading?: boolean; path?: string | null }>;
     branches: Map<string, { loading?: boolean; value?: string | null }>;
   };

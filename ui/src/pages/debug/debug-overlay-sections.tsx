@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import type { SystemInfoResult } from "../../../../packages/gateway-protocol/src/index.js";
+import type { SYSTEM_INFO_SESSION_HEALTH } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
@@ -22,8 +23,9 @@ import {
   loadCommandLaneDiagnostics,
   type CommandLaneDiagnostics,
 } from "../../lib/gateway-diagnostics.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { readSystemInfo } from "../../lib/system-info.ts";
+import { readSystemInfo } from "../../lib/system-info-read.ts";
 import {
   DEBUG_OVERLAY_SECTION_HEADERS,
   type DebugOverlaySectionId,
@@ -217,7 +219,14 @@ export const DEBUG_OVERLAY_SECTIONS: readonly DebugOverlaySectionDescriptor[] = 
   section({
     ...DEBUG_OVERLAY_SECTION_HEADERS.status,
     load: async (context, signal): Promise<DebugOverlayStatusSnapshot> => {
-      const sample = await readSystemInfo(context.gateway, signal);
+      const sample = await readSystemInfo(context.gateway, signal, {
+        params: isGatewayCapabilityAdvertised(
+          context.gateway.snapshot,
+          "system-info-session-health" satisfies typeof SYSTEM_INFO_SESSION_HEALTH,
+        )
+          ? { includeSessionHealth: true }
+          : undefined,
+      });
       return { ...sample.value, pingMs: sample.roundTripMs, sampledAt: sample.at };
     },
     render: (props) => <Status status={props.value} history={props.history} />,

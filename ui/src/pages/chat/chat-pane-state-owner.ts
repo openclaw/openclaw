@@ -748,10 +748,6 @@ export abstract class ChatPaneStateOwner {
     | ReturnType<typeof resolveUiConversationIdentity>
     | undefined;
   protected abstract secondarySessionReadsReady(explicit?: boolean): boolean;
-  protected abstract loadHeaderPlatform(
-    client: GatewayBrowserClient,
-    generation: number,
-  ): Promise<void>;
   protected abstract applyGatewaySnapshot(
     snapshot: ApplicationContext["gateway"]["snapshot"],
   ): void;

@@ -23,6 +23,7 @@ import {
   isNativeCatalogAdoptionSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { runSessionNavigationAction } from "../../lib/sessions/session-menu-navigation.ts";
+import { readSystemInfo } from "../../lib/system-info-read.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import type {
   ChatHeaderSessionActionSource,
@@ -117,7 +118,21 @@ export async function loadHeaderWorkspaceData(
     return;
   }
   const header = owner.headerPresentation;
-  const loads: Promise<void>[] = [];
+  const gateway = owner.context.gateway;
+  const loads: Promise<void>[] = [
+    readSystemInfo(gateway)
+      .then((sample) => sample.value.platform)
+      .catch(() => null)
+      .then((platform) => {
+        if (
+          owner.context.gateway === gateway &&
+          gateway.snapshot.client === client &&
+          owner.ownsHeaderOutcome(outcomeOwner)
+        ) {
+          header.platform = platform;
+        }
+      }),
+  ];
   // Same precedence as resolveChatPaneWorkspace/loadSessionFileRoot.
   const immediateRoot =
     row.deviceFolder?.path ||

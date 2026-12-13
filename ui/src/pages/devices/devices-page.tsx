@@ -41,7 +41,8 @@ import { useGatewayPage, type GatewayPageChange } from "../../lib/reactive/gatew
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
-import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
+import { readSystemInfo } from "../../lib/system-info-read.ts";
+import { canReadSystemInfo } from "../../lib/system-info.ts";
 import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";

@@ -1,4 +1,3 @@
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type {
@@ -25,7 +24,6 @@ import {
   canArchiveSessionRow,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
-import { readSystemInfo } from "../../lib/system-info.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
@@ -125,23 +123,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     })();
     return true;
   };
-
-  protected async loadHeaderPlatform(
-    client: GatewayBrowserClient,
-    generation: number,
-  ): Promise<void> {
-    const gateway = this.context.gateway;
-    const platform = await readSystemInfo(gateway)
-      .then((sample) => sample.value.platform)
-      .catch(() => null);
-    if (
-      this.context.gateway === gateway &&
-      this.connectedClient === client &&
-      this.connectionGeneration === generation
-    ) {
-      this.headerPresentation.platform = platform;
-    }
-  }
 
   async openHeaderSessionGroup(
     moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
@@ -339,14 +320,12 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       return;
     }
     const owner = this.headerOutcomeOwner;
-    const platform = this.loadHeaderPlatform(client, this.connectionGeneration);
     try {
       const { loadHeaderWorkspaceData } = await import("./chat-pane-session-menu-actions.ts");
       await loadHeaderWorkspaceData(this, row, agentWorkspace, workspaceGit, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);
     }
-    await platform;
   }
 
   protected handleHeaderMenuAction(

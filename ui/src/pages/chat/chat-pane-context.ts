@@ -616,7 +616,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.headerPresentation.branches = new Map();
       this.headerPresentation.platform = null;
       if (catalogRouteKey) {
-        void this.loadHeaderPlatform(startupClient, startupGeneration);
         void this.loadCatalogSession(catalogRouteKey, false);
         return;
       }

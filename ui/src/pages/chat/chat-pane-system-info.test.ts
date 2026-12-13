@@ -11,18 +11,13 @@ it("resumes deferred platform discovery when the workspace menu opens", async ()
   const client = createTestGatewayClient(request);
   const { pane } = createTestChatPane({ client });
   pane.context.gateway.snapshot.hello = gatewayHelloForMethods(["system.info"]);
-  // SAFETY: the fixture exposes this inherited protected UI boundary for lifecycle coverage.
-  const header = pane as typeof pane & {
-    loadHeaderPlatform: (client: typeof pane.connectedClient, generation: number) => Promise<void>;
-  };
-  await header.loadHeaderPlatform(client, pane.connectionGeneration);
-  expect(header.headerPresentation.platform).toBeNull();
-  expect(request).not.toHaveBeenCalled();
-
-  visibility.mockReturnValue("visible");
   const row = { key: "agent:main:current", kind: "direct", updatedAt: 0 } as const;
   await pane.loadHeaderMenuData(row, "/workspace", false);
-  expect(header.headerPresentation.platform).toBe("darwin");
+  expect(pane.headerPresentation.platform).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  visibility.mockReturnValue("visible");
+  await pane.loadHeaderMenuData(row, "/workspace", false);
+  expect(pane.headerPresentation.platform).toBe("darwin");
   await pane.loadHeaderMenuData(row, "/workspace", false);
   expect(request).toHaveBeenCalledOnce();
 });
@@ -37,7 +32,7 @@ it.each([false, true])(
     pane.context.gateway.snapshot.hello = gatewayHelloForMethods(["system.info"]);
     const row = { key: "agent:main:current", kind: "direct", updatedAt: 0 } as const;
     const pending = pane.loadHeaderMenuData(row, "/workspace", false);
-    expect(request).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
     if (replaced) {
       pane.connectedClient = createTestGatewayClient(async () => ({}));
       pane.context.gateway.snapshot.client = pane.connectedClient;

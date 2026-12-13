@@ -32,6 +32,7 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycle.js";
 import {
   readSessionTurnHealth,
   recordResolvedSessionTurn,
@@ -246,7 +247,9 @@ vi.mock("./dispatch-acp-media.runtime.js", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../../logging/diagnostic.js", () => ({
+vi.mock("../../logging/diagnostic.js", async (importOriginal) => ({
+  logMessageProcessed: (await importOriginal<typeof import("../../logging/diagnostic.js")>())
+    .logMessageProcessed,
   markDiagnosticSessionProgress: diagnosticMocks.markDiagnosticSessionProgress,
 }));
 
@@ -395,14 +398,35 @@ describe("tryDispatchAcpReplyCore", () => {
         transformReplyPayload: (payload) => (kind === "transform" ? null : payload),
         deliver: async () => {},
       });
+      const lifecycle = createDiagnosticMessageLifecycle({
+        enabled: true,
+        channel: "webchat",
+        source: "dispatch",
+        startedAtMs: Date.now() - 30_000,
+        runId,
+        trackSessionState: false,
+      });
+      const recordProcessed = vi.spyOn(lifecycle, "markProcessed");
       await runDispatch({
         bodyForAgent: "respond",
         runId,
+        recordProcessed,
         dispatcher,
         ctxOverrides: kind === "wake" ? { InternalTurnSource: "heartbeat" } : undefined,
       });
       dispatcher.markComplete();
       await dispatcher.waitForIdle();
+      if (kind !== "cancelled") {
+        expect(recordProcessed).toHaveBeenCalledExactlyOnceWith(
+          "completed",
+          expect.objectContaining({
+            answerDelivered: kind === "answer" || kind === "wake",
+          }),
+        );
+      }
+      if (kind === "answer") {
+        expect(readSessionTurnHealth().replyLatency.p95Ms).toBeGreaterThanOrEqual(30_000);
+      }
       expect(readSessionTurnHealth()).toEqual({
         turnErrors: kind === "timeout" ? 1 : 0,
         replyLatency:

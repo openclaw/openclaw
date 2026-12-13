@@ -11,7 +11,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { readSystemInfo } from "../../lib/system-info.ts";
+import { readSystemInfo } from "../../lib/system-info-read.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import {
   loadSystemsInventory,

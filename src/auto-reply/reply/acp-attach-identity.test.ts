@@ -90,7 +90,10 @@ it.each(["message", "steer"] as const)(
         sessionKeyOverride: sessionKey,
         recordProcessed,
       });
-      expect(recordProcessed).toHaveBeenCalledWith("completed", { reason: "acp_dispatch" });
+      expect(recordProcessed).toHaveBeenCalledWith("completed", {
+        reason: "acp_dispatch",
+        answerDelivered: false,
+      });
     } else {
       // Command processing copies public fields; attach evidence remains on the original context.
       const params = Object.assign(buildCommandTestParams(body, cfg, ctx), {

@@ -6,11 +6,8 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
-import {
-  canReadSystemInfo,
-  readSystemInfo,
-  SYSTEM_INFO_POLL_INTERVAL_MS,
-} from "../../lib/system-info.ts";
+import { readSystemInfo } from "../../lib/system-info-read.ts";
+import { canReadSystemInfo, SYSTEM_INFO_POLL_INTERVAL_MS } from "../../lib/system-info.ts";
 
 /** Appearance samples admit observer model reads; their request lifetime stays together. */
 export function createConfigPageModels(options: {
