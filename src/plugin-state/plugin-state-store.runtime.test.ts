@@ -42,6 +42,7 @@ import { createVisitorAccessPluginConfig } from "../test-utils/visitor-access-co
 import { resetPluginBlobStoreForTests } from "./plugin-blob-store.js";
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
 import {
+  createCorePluginStateKeyedStoreV2,
   createPluginStateKeyedStore,
   createPluginStateKeyedStoreV2,
   createPluginStateRuntimeStores,
@@ -495,6 +496,72 @@ describe("plugin-state-store.runtime", () => {
 
   const keyedOptions = { namespace: "runtime", maxEntries: 10 };
   const blobOptions = { ...keyedOptions, maxBytesPerEntry: 1024, maxBytesPerNamespace: 4096 };
+  it.for([
+    ["runtime", "transaction"],
+    ["runtime", "commit"],
+    ["direct", "transaction"],
+    ["direct", "commit"],
+    ["core", "transaction"],
+    ["core", "commit"],
+    ["withCurrent", "transaction"],
+    ["withCurrent", "commit"],
+  ] as const)(
+    "preserves the %s action-authority receiver through %s admission",
+    async ([entrypoint, revocation], { state }) => {
+      const pluginId = `authority-receiver-${entrypoint}-${revocation}`;
+      const runtime = setup(pluginId).runtime;
+      const authority = {
+        current: false,
+        assertCurrent() {
+          if (!this.current) {
+            throw new Error("Action expired");
+          }
+        },
+      };
+      const open = (maxEntries: number) => {
+        const options = { namespace: "receiver", maxEntries, env: state.env };
+        switch (entrypoint) {
+          case "runtime":
+            return runtime.openKeyedStoreV2<string>(options, authority);
+          case "direct":
+            return createPluginStateKeyedStoreV2<string>(pluginId, options, authority);
+          case "core":
+            return createCorePluginStateKeyedStoreV2<string>(
+              { ...options, ownerId: `core:${pluginId}` },
+              authority,
+            );
+          case "withCurrent":
+            return runtime.openKeyedStore<string>(options).withCurrent!(authority);
+        }
+      };
+      expect(() => open(entrypoint === "withCurrent" ? 10 : 1)).toThrow("Action expired");
+      authority.current = true;
+      const store = open(10);
+      await store.register("key", "before");
+      expect(await store.lookup("key")).toBe("before");
+      const stages: string[] = [];
+      replacementAdmission.observe = (stage) => {
+        stages.push(stage);
+        if (stage === revocation) {
+          authority.current = false;
+        }
+      };
+      try {
+        await expect(store.register("key", "denied")).rejects.toMatchObject({
+          code: "PLUGIN_STATE_WRITE_FAILED",
+        });
+        expect(stages).toEqual(
+          revocation === "transaction" ? ["transaction"] : ["transaction", "commit"],
+        );
+      } finally {
+        replacementAdmission.observe = undefined;
+      }
+      await expect(store.lookup("key")).rejects.toThrow("Action expired");
+      authority.current = true;
+      expect(await open(10).lookup("key")).toBe("before");
+    },
+  );
+
   it("does not reserve namespace options for refused V2 opens", async ({ state: _state }) => {
     const previous = setup("refused-v2-open");
     const actionOptions = { namespace: "action", maxEntries: 1 };
