@@ -243,8 +243,10 @@ describe("event automation durable admission", () => {
 
     const customRegistry = createEmptyPluginRegistry();
     customRegistry.services.push({
+      id: "custom-events",
       pluginId: "custom-events",
       source: "test",
+      origin: "workspace",
       service: { id: "custom-events", start() {} },
     });
     const added = { kind: "event" as const, source: "custom-events", options: { topic: "orders" } };
