@@ -94,6 +94,10 @@ type SessionIngestionScan = {
   fileState?: SessionIngestionFileState;
   legacyMatch?: { firstLine: number; count: number };
   scannedEndIndex: number;
+  preservedDreamingLine?: number;
+  preservedBackfillLine?: number;
+  canAdvanceDreaming?: boolean;
+  firstProvenanceSkipIndex?: number;
 };
 
 type DayDisposition = "include" | "skip" | "block";
@@ -419,6 +423,7 @@ export async function scanSessionIngestionSource(params: {
       previous.contentHash === terminalState.contentHash) ||
       (previous.lineCount < summary.lineCount && summary.prefixHash === previous.contentHash));
   let scan = first;
+  let actualStartIndex = startIndex;
   if (!previousSnapshotMatches && previous && startIndex > 0 && summary.lineCount > 0) {
     const rescan = await scanSessionEntryLines(params, 0);
     // A transcript that changed between both reads retries from its checkpoint next sweep.
@@ -430,6 +435,7 @@ export async function scanSessionIngestionSource(params: {
       return emptyScan("unavailable", params.previous);
     }
     scan = rescan;
+    actualStartIndex = 0;
   }
   const nextCursor = Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity);
   const preservedBackfill =
@@ -442,17 +448,28 @@ export async function scanSessionIngestionSource(params: {
       (previous.size === fileFingerprint.size && previous.mtimeMs === fileFingerprint.mtimeMs))
       ? Math.min(summary.lineCount, previous.lastContentLine)
       : 0;
+  const canAdvanceDreaming = actualStartIndex <= preservedDreaming;
+  const advancedDreaming =
+    isBackfill && canAdvanceDreaming
+      ? Math.min(nextCursor, scan.firstProvenanceSkipIndex ?? Infinity)
+      : 0;
   const backfillContentLine = isBackfill ? nextCursor : preservedBackfill;
   return {
     status: "scanned",
     candidates: scan.candidates,
     fileState: {
       ...terminalState,
-      lastContentLine: isBackfill ? preservedDreaming : nextCursor,
+      lastContentLine: isBackfill ? Math.max(preservedDreaming, advancedDreaming) : nextCursor,
       ...(backfillContentLine !== undefined ? { backfillContentLine } : {}),
     },
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
     scannedEndIndex: scan.scannedEndIndex,
+    preservedDreamingLine: preservedDreaming,
+    ...(preservedBackfill !== undefined ? { preservedBackfillLine: preservedBackfill } : {}),
+    ...(isBackfill ? { canAdvanceDreaming } : {}),
+    ...(scan.firstProvenanceSkipIndex !== undefined
+      ? { firstProvenanceSkipIndex: scan.firstProvenanceSkipIndex }
+      : {}),
   };
 }
 
@@ -473,6 +490,7 @@ async function scanSessionEntryLines(
     legacyMatch?: { firstLine: number; count: number };
     candidates: SessionIngestionCandidate[];
     progressBlockIndex?: number;
+    firstProvenanceSkipIndex?: number;
     scannedEndIndex: number;
   } => ({
     seen: new Set<string>(),
@@ -514,6 +532,7 @@ async function scanSessionEntryLines(
       ? { ...parsedProvenance, originClass: "untrusted" as const }
       : parsedProvenance;
     if (params.acceptProvenance && !params.acceptProvenance(provenance)) {
+      state.firstProvenanceSkipIndex ??= index;
       return;
     }
     // Rendered provenance already falls back to the export's activity time.

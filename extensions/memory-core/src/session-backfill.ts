@@ -1,7 +1,12 @@
 import path from "node:path";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { removeBackfillDiaryEntries, writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
+import {
+  readDreamsFile,
+  removeBackfillDiaryEntries,
+  resolveDreamsPath,
+  writeBackfillDiaryEntries,
+} from "./dreaming-dreams-file.js";
 import {
   readSessionIngestionState,
   writeSessionIngestionState,
@@ -25,6 +30,7 @@ import {
   SESSION_BACKFILL_TOP_CANDIDATE_LIMIT,
 } from "./session-backfill-drain.js";
 import {
+  hasSessionBackfillRewindBaseline,
   markSessionBackfillRewindBaseline,
   openSessionBackfillJournal,
   type SessionBackfillJournal,
@@ -64,6 +70,9 @@ type SessionBackfillScan = {
   revision: string;
   fileState: SessionIngestionFileState;
   endIndex: number;
+  preservedDreaming: number;
+  canAdvanceDreaming: boolean;
+  firstProvenanceSkipIndex?: number;
   legacyMatch?: { firstLine: number; count: number };
   // Priority follows timestamps; the durable consumption cursor follows transcript order.
   byTime: Map<string, SessionBackfillCandidate>;
@@ -192,9 +201,10 @@ async function collectSessionBackfillCandidates(params: {
       }
       const pendingCandidates: SessionBackfillCandidate[] = [];
       let legacyMatch = scan.legacyMatch;
+      const dreamingConsumedLine = scan.preservedDreamingLine ?? 0;
       let endIndex = scan.fileState.backfillContentLine ?? scan.fileState.lastContentLine;
       for (const candidate of scan.candidates) {
-        const prior = await params.journal.inspect(candidate);
+        const prior = await params.journal.inspect(candidate, { dreamingConsumedLine });
         if (prior === "copy") {
           // The logical hash is already owned. Rollback only needs to reopen this source at its earliest copy.
           if (!copies.has(candidate.stateKey)) {
@@ -218,6 +228,9 @@ async function collectSessionBackfillCandidates(params: {
         revision,
         fileState: scan.fileState,
         endIndex,
+        preservedDreaming: dreamingConsumedLine,
+        canAdvanceDreaming: Boolean(scan.canAdvanceDreaming),
+        firstProvenanceSkipIndex: scan.firstProvenanceSkipIndex,
         legacyMatch,
         byLine,
         byTime: new Map(
@@ -525,9 +538,14 @@ async function executeSessionBackfillBatchCore(
       scan.byLine.delete(hash);
     }
     hasMore ||= scan.byTime.size > 0;
+    const nextBackfillLine = Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity);
+    const advancedDreaming = scan.canAdvanceDreaming
+      ? Math.min(nextBackfillLine, scan.firstProvenanceSkipIndex ?? Infinity)
+      : 0;
     scan.fileState = {
       ...scan.fileState,
-      backfillContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
+      lastContentLine: Math.max(scan.preservedDreaming, advancedDreaming),
+      backfillContentLine: nextBackfillLine,
     };
     nextFiles[scan.stateKey] = scan.fileState;
   }
@@ -535,6 +553,26 @@ async function executeSessionBackfillBatchCore(
   let writtenDiaryEntries = 0;
   let replacedDiaryEntries = 0;
   let stagedEntries = 0;
+
+  if (
+    params.apply &&
+    selectedDays.length > 0 &&
+    !(await hasSessionBackfillRewindBaseline({ workspaceDir, agentId: params.agentId }))
+  ) {
+    const [existingStaged, dreamsPath] = await Promise.all([
+      readShortTermRecallEntries({ workspaceDir, nowMs }),
+      resolveDreamsPath(workspaceDir),
+    ]);
+    const hasGroundedStaged = existingStaged.some(
+      (entry) => entry.groundedCount > 0 && entry.recallCount === 0 && entry.dailyCount === 0,
+    );
+    const hasBackfillDiary =
+      !hasGroundedStaged &&
+      (await readDreamsFile(dreamsPath, workspaceDir)).includes("openclaw:dreaming:backfill-entry");
+    if (!hasGroundedStaged && !hasBackfillDiary) {
+      await markSessionBackfillRewindBaseline({ workspaceDir, agentId: params.agentId });
+    }
+  }
 
   if (selectedDays.length > 0 && (params.rem || params.apply)) {
     const diaryEntries = await buildSessionBackfillDiaryEntries({

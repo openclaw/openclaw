@@ -254,7 +254,7 @@ describe("session ingestion", () => {
 
     await fs.writeFile(archiveFile, older + recent("Confirm weekly failover drill edited first."));
     const preDreamBackfill = checkpoint(await backfill(checkpoint(edited)));
-    expect(cursors(preDreamBackfill)).toEqual([0, 1]);
+    expect(cursors(preDreamBackfill)).toEqual([1, 1]);
     const resumed = await scan({
       previous: preDreamBackfill,
       verifyContent: false,

@@ -45,6 +45,19 @@ type SessionBackfillBaseline = {
   agentId: string;
 };
 
+export async function hasSessionBackfillRewindBaseline(params: {
+  workspaceDir: string;
+  agentId: string;
+}): Promise<boolean> {
+  const entries = await readRewindEntries(params.workspaceDir);
+  return entries.some(
+    (entry) =>
+      entry.key === `${SESSION_BACKFILL_BASELINE_KEY_PREFIX}${params.agentId}` &&
+      "complete" in entry.value &&
+      entry.value.agentId === params.agentId,
+  );
+}
+
 export async function markSessionBackfillRewindBaseline(params: {
   workspaceDir: string;
   agentId: string;
@@ -191,21 +204,18 @@ async function readBackfillHistory(workspaceDir: string) {
       continue;
     }
     for (const item of value.candidates.filter(isSessionBackfillRewindCandidate)) {
-      rewindFrom.set(
-        item.stateKey,
-        Math.min(rewindFrom.get(item.stateKey) ?? Infinity, item.contentIndex),
-      );
       if (value.applied) {
+        rewindFrom.set(
+          item.stateKey,
+          Math.min(rewindFrom.get(item.stateKey) ?? Infinity, item.contentIndex),
+        );
         applied.add(item.hash);
         if (item.output) {
           written.add(item.output);
         }
       } else if (isReleasedHash(item.hash)) {
         released.push(item);
-      } else if (
-        typeof item.output === "string" &&
-        /^\d{4}-\d{2}-\d{2}\.[A-Za-z0-9_-]{43}$/u.test(item.output)
-      ) {
+      } else if (isCorpusOutput(item.output)) {
         pending.push({ hash: item.hash, output: item.output });
       }
     }
@@ -223,6 +233,46 @@ async function readBackfillHistory(workspaceDir: string) {
 
 function isReleasedHash(hash: string) {
   return /^[0-9a-f]{40}$/u.test(hash);
+}
+
+function isCorpusOutput(output: unknown): output is string {
+  return typeof output === "string" && /^\d{4}-\d{2}-\d{2}\.[A-Za-z0-9_-]{43}$/u.test(output);
+}
+
+function candidateCorpusDays(candidate: SessionIngestionCandidate): string[] {
+  const days = new Set([candidate.day]);
+  const ts = candidate.released.timestampMs || candidate.provenance.observedAt;
+  if (ts > 0) {
+    for (const offset of [-86_400_000, 0, 86_400_000]) {
+      const date = new Date(ts + offset);
+      if (Number.isFinite(date.getTime())) {
+        days.add(date.toISOString().slice(0, 10));
+      }
+    }
+  }
+  return [...days];
+}
+
+export function openSessionCorpusLookup(workspaceDir: string) {
+  const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
+  const readDay = (day: string) =>
+    readWorkspaceText(workspaceDir, path.join(corpusDir, day + ".txt")).catch(emptyIfMissing(""));
+  const days = new Map<string, Promise<ReturnType<typeof indexCorpusDay>>>();
+  const corpusDay = (day: string) =>
+    getOrCreate(days, day, async () => indexCorpusDay(day, await readDay(day)));
+  return {
+    corpusDir,
+    readDay,
+    corpusDay,
+    hasRenderedLine: async (candidate: SessionIngestionCandidate): Promise<boolean> => {
+      for (const day of candidateCorpusDays(candidate)) {
+        if ((await corpusDay(day)).count(candidate.rendered) > 0) {
+          return true;
+        }
+      }
+      return false;
+    },
+  };
 }
 
 function historicalSource(item: SessionBackfillRewindCandidate) {
@@ -248,12 +298,7 @@ export function openSessionBackfillJournal(
   workspaceDir: string,
   seenMessages: Record<string, string[]>,
 ) {
-  const corpusDir = path.join(workspaceDir, SESSION_CORPUS_RELATIVE_DIR);
-  const readDay = (day: string) =>
-    readWorkspaceText(workspaceDir, path.join(corpusDir, day + ".txt")).catch(emptyIfMissing(""));
-  const days = new Map<string, Promise<ReturnType<typeof indexCorpusDay>>>();
-  const corpusDay = (day: string) =>
-    getOrCreate(days, day, async () => indexCorpusDay(day, await readDay(day)));
+  const { corpusDir, readDay, corpusDay, hasRenderedLine } = openSessionCorpusLookup(workspaceDir);
   let corpusFiles: ReturnType<typeof listWorkspaceDirectory> | undefined;
   const undated = new Map<string, Promise<ReleasedQuotes>>();
   const releasedSeen = new Map<string, Set<string>>();
@@ -364,6 +409,7 @@ export function openSessionBackfillJournal(
   return {
     async inspect(
       candidate: SessionIngestionCandidate,
+      options?: { dreamingConsumedLine?: number },
     ): Promise<"applied" | "copy" | "unresolved" | SessionBackfillCandidate["existingCorpusLine"]> {
       const prior = await (history ??= readBackfillHistory(workspaceDir));
       if (prior.applied.has(candidate.hash)) {
@@ -388,7 +434,16 @@ export function openSessionBackfillJournal(
           disputed = true;
         }
       }
-      return disputed || (await matchesRelease(candidate, prior)) ? "unresolved" : undefined;
+      if (disputed || (await matchesRelease(candidate, prior))) {
+        return "unresolved";
+      }
+      if (
+        candidate.contentIndex < (options?.dreamingConsumedLine ?? 0) &&
+        (await hasRenderedLine(candidate))
+      ) {
+        return "applied";
+      }
+      return undefined;
     },
     recordCopies: (copies: SessionIngestionCandidate[]) =>
       write(
@@ -477,15 +532,33 @@ export async function rewindSessionBackfillIngestionState(params: {
     if (current) {
       files[stateKey] = {
         ...current,
-        lastContentLine: Math.min(current.lastContentLine, lastContentLine),
-        ...(current.backfillContentLine !== undefined
-          ? { backfillContentLine: Math.min(current.backfillContentLine, lastContentLine) }
-          : {}),
+        backfillContentLine: Math.min(
+          current.backfillContentLine ?? current.lastContentLine,
+          lastContentLine,
+        ),
       };
     }
   }
   await writeSessionIngestionState(params.workspaceDir, { ...state, files, seenMessages });
-  await deleteSessionBackfillRewindBatches(params.workspaceDir, batchEntries);
+  const toDelete: Array<{ key: string }> = [];
+  for (const entry of batchEntries) {
+    if (
+      isSessionBackfillRewindBatch(entry.value) &&
+      entry.value.candidates.some((item) => isCorpusOutput(item.output))
+    ) {
+      if (entry.value.applied) {
+        await writeMemoryCoreWorkspaceEntry<SessionBackfillRewindBatch>({
+          namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+          workspaceDir: params.workspaceDir,
+          key: entry.key,
+          value: { version: 1, candidates: entry.value.candidates },
+        });
+      }
+    } else {
+      toDelete.push(entry);
+    }
+  }
+  await deleteSessionBackfillRewindBatches(params.workspaceDir, toDelete);
   return { completeCoverage, rewoundCandidates: candidates.length };
 }
 

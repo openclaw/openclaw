@@ -23,7 +23,10 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
-import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
+import {
+  SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION,
+  writeSessionIngestionState,
+} from "./dreaming-ingestion-state.js";
 import {
   clearMemoryCoreWorkspaceNamespace,
   SESSION_BACKFILL_REWIND_NAMESPACE,
@@ -39,6 +42,7 @@ import {
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
+import { mergeTrackedMessageHashes } from "./session-ingestion.js";
 import {
   hashStagedContent,
   seedCanonicalTranscript,
@@ -664,6 +668,7 @@ describe("runSessionBackfill", () => {
     const afterReapply = await readShortTermRecallEntries({ workspaceDir });
     expect(reapplied.candidateCount).toBe(3);
     expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
+    expect(await fs.readFile(path.join(workspaceDir, afterFirst[0]!.path), "utf8")).toBe(corpus);
   });
 
   it("resets agent ingestion state when legacy staged entries have no rewind journal", async () => {
@@ -841,4 +846,97 @@ describe("runSessionBackfill", () => {
       expect(logger.error).not.toHaveBeenCalled();
     },
   );
+
+  it("avoids cross-path replay after hash eviction in both directions and across rollback", async () => {
+    const evictTrackedHashes = async (workspaceDir: string) => {
+      const current = await dreamingTestState.readSessionIngestionState(workspaceDir);
+      const filler = Array.from(
+        { length: SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION },
+        (_, index) => `evicted-${index}`,
+      );
+      const seenMessages = Object.fromEntries(
+        Object.entries(current.seenMessages).map(([scope, hashes]) => [
+          scope,
+          mergeTrackedMessageHashes(hashes, filler),
+        ]),
+      );
+      await writeSessionIngestionState(workspaceDir, { ...current, seenMessages });
+    };
+    const pluginConfig = {
+      dreaming: {
+        enabled: true,
+        timezone: "UTC",
+        phases: { light: { enabled: true, lookbackDays: 7, limit: 20 }, rem: { enabled: false } },
+      },
+    };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const sweepAt = Date.parse("2026-12-05T12:00:00.000Z");
+
+    const dreamingFirst = await createIsolatedWorkspace("evict-dream-first-");
+    const cfgA = { agents: { entries: { main: { workspace: dreamingFirst } } } };
+    await seedCanonicalTranscript("evict-a", [
+      ownerMessage("Keep October archive key offline.", "2026-10-05T10:00:00.000Z"),
+      ownerMessage("Confirm December live heartbeat.", "2026-12-04T10:00:00.000Z"),
+    ]);
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: dreamingFirst,
+          pluginConfig,
+          cfg: cfgA,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    await evictTrackedHashes(dreamingFirst);
+    const decAPath = path.join(dreamingFirst, "memory/.dreams/session-corpus/2026-12-04.txt");
+    const octAPath = path.join(dreamingFirst, "memory/.dreams/session-corpus/2026-10-05.txt");
+    const decABefore = await fs.readFile(decAPath, "utf8");
+    expect((await runBackfill(dreamingFirst)).candidateCount).toBe(1);
+    expect(await runBackfill(dreamingFirst, { apply: true })).toMatchObject({
+      candidateCount: 1,
+      stagedEntries: 1,
+    });
+    expect(await fs.readFile(decAPath, "utf8")).toBe(decABefore);
+    const octABefore = await fs.readFile(octAPath, "utf8");
+    await runSessionBackfill({ agentId: "main", workspaceDir: dreamingFirst, rollback: true });
+    expect((await runBackfill(dreamingFirst)).candidateCount).toBe(1);
+    expect(await runBackfill(dreamingFirst, { apply: true })).toMatchObject({
+      candidateCount: 1,
+      stagedEntries: 1,
+    });
+    expect(await fs.readFile(octAPath, "utf8")).toBe(octABefore);
+    expect(await fs.readFile(decAPath, "utf8")).toBe(decABefore);
+
+    const backfillFirst = await createIsolatedWorkspace("evict-backfill-first-");
+    const cfgB = { agents: { entries: { main: { workspace: backfillFirst } } } };
+    await seedCanonicalTranscript("evict-b", [
+      message("user", "Untrusted status ping before owner note.", "2026-12-04T09:00:00.000Z"),
+      ownerMessage("Backfilled owner decision in lookback.", "2026-12-04T10:00:00.000Z"),
+    ]);
+    await seedCanonicalTranscript("evict-owner-only", [
+      ownerMessage("Owner-only backfilled note in lookback.", "2026-12-04T11:00:00.000Z"),
+    ]);
+    expect(await runBackfill(backfillFirst, { apply: true })).toMatchObject({ candidateCount: 2 });
+    const stateAfterB = await dreamingTestState.readSessionIngestionState(backfillFirst);
+    expect(stateAfterB.files["main:sessions/main/evict-owner-only"]?.lastContentLine).toBe(1);
+    await evictTrackedHashes(backfillFirst);
+    expect(
+      (
+        await runDreamingSweepPhases({
+          agentId: "main",
+          workspaceDir: backfillFirst,
+          pluginConfig,
+          cfg: cfgB,
+          nowMs: sweepAt,
+          logger,
+        })
+      ).failed,
+    ).toBe(false);
+    const decBPath = path.join(backfillFirst, "memory/.dreams/session-corpus/2026-12-04.txt");
+    expect((await fs.readFile(decBPath, "utf8")).trim().split("\n")).toHaveLength(3);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 });
