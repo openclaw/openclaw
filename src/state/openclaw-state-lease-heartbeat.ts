@@ -21,6 +21,7 @@ import {
   isSqliteLockError,
 } from "../infra/sqlite-error-diagnostics.js";
 import { retainSqliteWriteAdmissionService } from "../infra/sqlite-transaction.js";
+import { SqliteWorkerAdmissionTimeoutError } from "../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { createSqliteDatabaseAdmissionRelay } from "../infra/sqlite-worker-operation-admission.js";
 import { createCpuTrackedWorker } from "../infra/worker-cpu.js";
@@ -118,7 +119,10 @@ export function startOpenClawStateLeaseTimer(params: {
           }
         }
         params.onRenewError(error);
-        if (!stopped && isSqliteLockError(error)) {
+        if (
+          !stopped &&
+          (isSqliteLockError(error) || error instanceof SqliteWorkerAdmissionTimeoutError)
+        ) {
           retry = setTimeout(renew, LEASE_CONTENTION_RETRY_MS);
           retry.unref?.();
         }

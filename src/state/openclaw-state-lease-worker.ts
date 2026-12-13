@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
+import { SQLITE_WORKER_ADMISSION_DEADLINE_MS } from "../infra/sqlite-worker-admission-retry.js";
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import {
@@ -94,6 +95,9 @@ function assertOpenClawStateLeaseWorkerOwned(
   const expiresAt = readOwnedLeaseExpiry(database, identity);
   requestSqliteWorkerOperationAdmission({
     stage,
+    ...(purpose === "renew" && !isPostgresSqlConnection(database)
+      ? { deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS }
+      : {}),
     facts: {
       kind: purpose === "write" ? "state-lease" : `state-lease-${purpose}`,
       identity,
