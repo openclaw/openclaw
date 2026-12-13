@@ -28,9 +28,12 @@ import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
+import { createAgentHarnessHostCapabilities } from "../src/agents/harness/host-capability.js";
+import { admissionFixture } from "../src/agents/harness/host-capability.shard.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
+import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
@@ -48,6 +51,7 @@ import {
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
+import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -696,4 +700,108 @@ it("selects only granted operations, including the overlapping oldest-first sinc
   const undo = { ...(await pair()), undo: true };
   await expect(call("merge", undo)).rejects.toThrow(/No permitted/);
   await expect(call("unmerge", undo)).resolves.toHaveProperty("id");
+});
+
+it("persists observed listing activity through the plugin-harness tool surface", async () => {
+  const f = await register();
+  const src = "agent:main:readable";
+  const msgs = [
+    { role: "user", timestamp: 1001, content: "Earlier context." },
+    { role: "user", timestamp: 1003, content: "We chose glass for underwater legibility." },
+  ];
+  let listedAt = 1046;
+  const gateway = vi
+    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
+    .mockImplementation(async ({ method, params }) => {
+      const { offset = 0, limit = 2 } = (params ?? {}) as { offset?: number; limit?: number };
+      const start = Math.max(0, 2 - offset - limit);
+      return method === "sessions.list"
+        ? { sessions: [{ key: src, sessionId: "src-1", updatedAt: listedAt }], hasMore: false }
+        : method === "sessions.resolve"
+          ? { key: src, agentId: "main" }
+          : {
+              messages: msgs.slice(start, 2 - offset),
+              offset,
+              nextOffset: 2 - start,
+              hasMore: start > 0,
+              totalMessages: 2,
+            };
+    });
+  const pluginResolve = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockImplementation(async ({ options }) => {
+      f.context.toolBindings = options?.toolBindings;
+      return f.registeredTools();
+    });
+  const { admittedAttempt, closeAdmissions } = admissionFixture();
+  const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+  const base = { config, workspaceDir: f.f.stateRoot, cwd: f.f.stateRoot };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(() => {
+    gateway.mockRestore();
+    pluginResolve.mockRestore();
+    closeAdmissions();
+    clearRuntimeConfigSnapshot();
+  });
+  const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
+  const open = async (runId: string, extra?: Record<string, unknown>) => {
+    const { attempt } = await admittedAttempt(runId, {
+      ...base,
+      sessionKey: "agent:main:scribe",
+      prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+      toolBindings: { knowledge_scribe: "conversations" },
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    onTestFinished(host.close);
+    const tools = await host.capabilities.createToolSurfaceAsync!({
+      ...base,
+      agentId: "main",
+      sessionKey: attempt.sessionKey,
+      toolBindings: { knowledge_scribe: "conversations", ...extra },
+    });
+    const call = (n: string, a: Record<string, unknown>) =>
+      tools
+        .find((t) => t.name === n)!
+        .execute(n, a)
+        .then((r) => r.details);
+    await call("sessions_list", {});
+    return call;
+  };
+  const plan = (c: Awaited<ReturnType<typeof open>>) =>
+    c("knowledge_plan_conversations", { sources: [{ sessionKey: src, updatedAt: listedAt }] });
+  const hist = (c: Awaited<ReturnType<typeof open>>, a: Record<string, unknown>) =>
+    c("sessions_history", { sessionKey: src, conversationOnly: true, ...a });
+  const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[] = [lesson]) =>
+    c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
+
+  const s1 = await open("codex-scribe-1");
+  expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
+  for (const a of [
+    { offset: 1, limit: 1 },
+    { offset: 0, maxChars: 10 },
+    { offset: 0, limit: 1 },
+  ]) {
+    await hist(s1, a);
+    await expect(fin(s1)).rejects.toThrow("No complete read");
+  }
+  await hist(s1, { offset: 1, limit: 1 });
+  const pub = (await fin(s1)) as { requestId: string; items: { key: string; id: string }[] };
+  expect(pub).toMatchObject({ state: "published", through: 1003 });
+  const cpId = pub.items.find((i) => i.key === "checkpoint")!.id;
+  expect((await f.detail(cpId)).body).toContain(`\t${listedAt}\t${pub.requestId}`);
+  const cov = () => ({
+    pending: [],
+    covered: [{ sessionKey: src, updatedAt: listedAt, through: 1003, requestId: pub.requestId }],
+  });
+
+  expect(await plan(await open("codex-scribe-2"))).toEqual(cov());
+
+  listedAt += 1;
+  const s3 = await open("codex-scribe-3", { knowledge_finish_conversation: () => 999_999 });
+  expect(await plan(s3)).toEqual({
+    pending: [src],
+    covered: [],
+    previousCursors: [{ sessionKey: src, through: 1003 }],
+  });
+  await expect(fin(s3, [])).rejects.toThrow("No complete read");
 });

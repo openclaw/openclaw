@@ -292,6 +292,8 @@ export async function compileStandaloneArtifacts({
           target: "bun",
           splitting: true,
           format: "esm",
+          // Bun otherwise resolves leftover package names from node_modules above the output.
+          packages: "external",
           external,
           ...(artifact.mode === "bytecode" ? { bytecode: true } : {}),
           compile: {
