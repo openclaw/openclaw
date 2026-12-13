@@ -90,9 +90,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       kind: "internal_system",
       sourceTool: PROGRESS_CARD_REFRESH_SOURCE_TOOL,
     });
-    // A direct completion saves only its reply, under the announce run id.
     await reply(3, "announce:v1:agent:main:subagent:child:run-2");
-    // A stopped reply's partial is the model's own output; a Gateway notice is not.
     const gatewayRow = (tick: number, text: string, stopped: boolean) =>
       append(tick, {
         ...buildAssistantMessage({
@@ -126,7 +124,6 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     await turn(4, "What did the review find?");
     expect(await preserved()).toBeUndefined();
 
-    // The newest eight are carried; older ones stay in saved history.
     for (let index = 5; index < 14; index++) {
       await reply(index, `announce:v1:agent:main:subagent:child:run-${index}`);
     }
