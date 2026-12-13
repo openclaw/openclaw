@@ -32,8 +32,6 @@ type ResourceOperation =
   | ({ op: "cleanup" } & ResourceLocation)
   | ({ op: "write"; files: ResourceChunk[] } & ResourceLocation);
 
-// Only the canonical workspace crosses argv validation; resource-relative names stay in stdin.
-// The next admitted turn reclaims uncertain copies; generation retention owns unused workspaces.
 const RESOURCE_SCRIPT = String.raw`
 const fs=require('node:fs'), crypto=require('node:crypto');
 const workspace=process.argv[1];
@@ -105,13 +103,11 @@ try {
 }catch(e){process.stderr.write(String(e.message));process.exitCode=1;}
 `;
 
-/** Stages private turn inputs in the workspace generation, excluded from Git and reconciliation. */
 export async function transferSkillResources(params: {
   snapshot?: SkillSnapshot;
   workspaceDir?: string;
   tunnel: Pick<WorkerWorkspaceTunnelHandle, "runWorkspaceCommand">;
   remoteWorkspaceDir: string;
-  // Placement ownership authorizes cleanup even after the run closes.
   assertCurrent: () => void;
   assertRunCurrent?: () => void;
   signal?: AbortSignal;
@@ -140,8 +136,6 @@ export async function transferSkillResources(params: {
       signal: cleanup ? undefined : params.signal,
       timeoutMs: cleanup ? 5000 : 60000,
     });
-    // Accept the returned identity before observing cancellation; cleanup still requires
-    // exact placement authority. The next turn or generation retirement reclaims lost replies.
     if (operation.op !== "init") {
       assertDispatchCurrent();
     }
@@ -152,8 +146,6 @@ export async function transferSkillResources(params: {
     }
     return result.stdout;
   };
-  // Recheck the claim after read-only discovery, then delete only that captured identity.
-  // A delayed old request cannot enumerate and delete a newer turn's private inputs.
   const locationPattern = new RegExp(`^(${WORKER_ATTACHMENT_DIRECTORY_PATTERN}) (\\d+:\\d+)$`);
   for (;;) {
     const candidate = await execute({ op: "discover" });
@@ -248,7 +240,6 @@ export async function transferSkillResources(params: {
           const bytes = file.bytes.subarray(offset, offset + chunkBytes);
           chunk.data = bytes.toString("base64");
           offset += bytes.length;
-          // Fill the transport budget across files; only a continuing large file needs an early flush.
           if (offset < file.bytes.length) {
             await flush();
           }
@@ -294,7 +285,6 @@ export async function transferSkillResources(params: {
     }
     await flush();
     check();
-    // Keep the producer's bounded catalog: node skills stay, delivered ones move, skipped ones go.
     const prompt = projectSkillsPromptCatalog(params.snapshot.prompt, resolvedSkills);
     const snapshot = {
       ...params.snapshot,

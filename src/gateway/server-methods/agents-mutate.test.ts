@@ -261,7 +261,6 @@ vi.mock("../../agents/agent-dir-registry.js", () => ({
   unregisterResolvedAgentDir: mocks.unregisterResolvedAgentDir,
 }));
 
-// The synthetic filesystem cannot load a worker. The integration suite exercises the real lease.
 vi.mock("../../plugins/plugin-lifecycle-lease.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/plugin-lifecycle-lease.js")>()),
   withPluginLifecycleLeaseAsync: (_options: unknown, run: () => Promise<unknown>) => run(),
@@ -441,7 +440,6 @@ vi.mock("../../infra/fs-safe.js", async (importOriginal) => {
   };
 });
 
-// Cover both namespace and default imports of the filesystem.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const patched = {
     ...(await importOriginal<typeof import("node:fs/promises")>()),
@@ -477,7 +475,6 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  // The roster fixture owns synthetic storage; cancellation authority stays real.
   const lifecyclePersistence = vi
     .spyOn(lifecycleState, "persistGatewaySessionLifecycleEvent")
     .mockImplementation(async (params) => params.assertCommitAllowed?.());
@@ -1212,7 +1209,6 @@ describe("agents.delete", () => {
       const savedDev = inputDev ?? 42;
       const observedDev = inputObservedDev ?? 42n;
       const workspaceDir = path.resolve("/journal/workspace");
-      // v2026.10.2 persisted the prepared numeric identity in cleanup_paths_json.
       const journal = deletionJournal({
         workspaceDir,
         cleanupPaths: [cleanupPath(workspaceDir, { dev: savedDev, ino: savedIno })],
@@ -1396,8 +1392,6 @@ describe("agents.delete", () => {
         isFile: () => stat.file,
       });
     });
-    // The live runtime reopens the agent database while deletion awaits config,
-    // cron, and session-purge work, recreating -wal/-shm after preparation.
     mocks.cronRemoveAgentJobsTransactional.mockImplementation(
       async (_agentId: string, commit: () => Promise<unknown>) => {
         presentStats.set(walPath, { dev: 1, ino: 40, file: true });
@@ -1490,7 +1484,6 @@ describe("agents.files.list", () => {
     mocks.isWorkspaceSetupCompleted.mockReset().mockResolvedValue(false);
   });
 
-  // A private list once left a retired file visible as a permanently-missing tab.
   it("lists the canonical filenames without BOOTSTRAP.md once setup completed", async () => {
     mocks.isWorkspaceSetupCompleted.mockResolvedValue(true);
     const names = (await listAgentFiles()).map((file) => file.name);
@@ -1515,7 +1508,6 @@ describe("agents.files.list", () => {
     expectUncalled(mocks.fsMkdir, mocks.rootWrite);
   });
 
-  // Clients merge get over list; dropping expectedAbsent turned optional files into faults.
   it("carries expectedAbsent through agents.files.get for a missing file", async () => {
     mocks.rootRead.mockRejectedValue(new FsSafeError("not-found", "no such file"));
 

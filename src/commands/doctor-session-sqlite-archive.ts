@@ -1,4 +1,3 @@
-/** Plans Doctor archive paths; publication and receipts remain with the migration owner. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -102,7 +101,6 @@ export function planSessionJsonlArchiveMove(params: {
   const importedAt = Date.now();
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const suffix = `.imported-${importedAt}${attempt === 0 ? "" : `.${attempt}`}`;
-    // Slugs are ASCII, so slicing this prefix cannot split a UTF-8 sequence.
     const name =
       Buffer.byteLength(prefix + suffix, "utf8") <= 255
         ? prefix + suffix
@@ -131,7 +129,6 @@ export async function archiveImportedLegacySessionStores(
   const byStore = groupRecords(owners, (owner) => owner.target.storePath);
   for (const [storePath, entries] of byStore) {
     assertCurrent?.();
-    // A historical-only target may never have had an index; losing an admitted index is a failure.
     if (!coverage.indexIdentities.has(storePath) && !fs.existsSync(storePath)) {
       continue;
     }
@@ -211,8 +208,6 @@ export async function archiveImportedLegacySessionStores(
           code: "legacy_store_archive_failed",
           message: `${storePath}: ${formatErrorMessage(error)}`,
         });
-        // A recorded index plan already protects its dependencies and can reconcile on retry.
-        // Earlier failures have no artifact record, so retain that failure on the owner instead.
         if (!publicationPlanned) {
           assertCurrent?.();
           updateMigrationManifestTarget(activeRun, target, report.issues);

@@ -387,7 +387,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectionScopeLabel,
       currentOverride,
       defaultModel,
-      modelOverrideSource,
       modelOptions,
       activeModelOption,
       pickerValue,
@@ -516,12 +515,17 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             : resolveCatalogTriggerStatus(catalogState, modelOptions.length);
     const hasResolvableModel =
       catalogState.hasSnapshot &&
-      (catalogState.status === "ready" ||
-        catalogState.status === "error" ||
-        catalogState.status === "loading" ||
-        catalogState.status === "offline") &&
+      catalogState.status !== "idle" &&
       activeModelOption?.disabled !== true &&
       modelOptions.some((option) => !option.disabled);
+    const showPendingSessionEffort =
+      !catalogState.hasSnapshot &&
+      !retired &&
+      (catalogState.status === "loading" || catalogState.status === "idle") &&
+      props.sessionRowCurrent &&
+      !props.modelSwitching &&
+      props.selectedSession?.thinkingLevels?.length &&
+      thinking.selection.kind === "anchored";
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
@@ -670,7 +674,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           props.onFastModeSelect?.(next, targetSessionKey),
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
-        reserved: !hasResolvableModel,
+        reserved: !hasResolvableModel && !showPendingSessionEffort,
       },
     };
   });

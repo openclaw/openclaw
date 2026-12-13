@@ -48,7 +48,6 @@ export async function* streamSessionFileWindows(params: {
   }
 }
 
-/** Byte transport borrows the file-route owner's exact session, repository and host grants. */
 export async function respondSessionFileDownload(params: {
   options: GatewayRequestHandlerOptions;
   path: string;

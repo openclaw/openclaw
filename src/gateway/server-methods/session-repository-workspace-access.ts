@@ -319,7 +319,6 @@ export async function resolveDeviceFolderWorkspaceAccess(
   };
 }
 
-/** Repository identity never resolves through the Gateway's local workspace defaults. */
 export async function resolveRepositoryWorkspaceAccess(
   loaded: LoadedSession,
   context: GatewayRequestContext | undefined,
@@ -487,7 +486,6 @@ export async function resolveRepositoryWorkspaceAccess(
         };
         const run = async (assertOperation = assertAuthorized) => {
           assertOperation();
-          // Editor wake belongs to the mutation owner, before its result/readiness gate.
           if (
             operation !== "set" &&
             repository.diskAuthority &&
@@ -513,8 +511,6 @@ export async function resolveRepositoryWorkspaceAccess(
             },
           });
         };
-        // Stop, sharing changes, and identity rewrites use this same lifecycle owner.
-        // They must not rotate authority while an admitted editor save is in flight.
         if (operation !== "set") {
           return await run();
         }
@@ -539,7 +535,6 @@ export async function resolveRepositoryWorkspaceAccess(
               sessionId,
               sessionKey: repository.sessionKey,
               agentId: repository.agentId,
-              // Native grants retain caller lifetime without invoking host row readers.
               assertCurrent: () => {
                 authorize?.();
                 assertRoutingCurrent(

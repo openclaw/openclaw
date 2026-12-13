@@ -121,7 +121,6 @@ async function handleSessionFilesRead(
     },
     context.getRuntimeConfig(),
     async (source, assertSourceCurrent, readEntry) => {
-      // HTTP delivery borrows the download grant's retained row, not this shorter callback.
       const hostRead = createSessionFileReadAuthority(options, {
         ...source,
         agentId,
@@ -131,7 +130,6 @@ async function handleSessionFilesRead(
       });
       readAuthority = hostRead;
       const authority = readGatewayRequestMutationAuthority(options);
-      // Namespace inspection must retain the reader without capturing its own returned guard.
       const assertReaderCurrent = () => {
         authority.assertCurrent();
         read?.assertCurrent();
@@ -161,8 +159,6 @@ async function handleSessionFilesRead(
       let retainedRepository: SessionWorkspaceAccess;
       try {
         assertCurrent();
-        // A download grant outlives this request's planning-row borrow, including
-        // memory-backed repositories. Its retained read owns all later assertions.
         const loaded = await loadSessionFiles(
           source,
           context,
@@ -563,7 +559,6 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           resolvePath(update.root, update.file.workspacePath) ===
             resolvePath(workspaceDir, DEFAULT_IDENTITY_FILENAME)
         ) {
-          // A pre-write worker reply must settle before the event admits a new identity read.
           await loadAgentIdentityFromWorkspaceAsync(workspaceDir);
           authorize();
           context.broadcast("agent.identity.changed", { agentId });

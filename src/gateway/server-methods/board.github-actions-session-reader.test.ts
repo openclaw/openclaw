@@ -290,7 +290,6 @@ it("does not delegate manual flexible Actions queries through an existing reposi
     const ticket = await f.ticketFor();
     expect((await f.read({ ticket })).mock.calls[0]).toEqual([true, projected]);
     await expectDenied(f.flexibleRead({ ticket, params }));
-    // The broader result was already cached; neither admission nor projection can borrow it.
     expect(f.actionCalls()).toHaveLength(1);
   }, true));
 
@@ -427,7 +426,6 @@ it.for(["visibility", "grant"] as const)(
       }
       await expectDenied(pending);
       await expectDenied(f.read());
-      // An independently authorized query proves that the populated cache is deliverable.
       expect((await f.read({ ticket: controlTicket }, f.owner)).mock.calls[0]).toEqual([
         true,
         projected,

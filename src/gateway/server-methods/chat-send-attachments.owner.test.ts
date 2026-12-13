@@ -296,7 +296,6 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
           testSignal,
         );
         controller.abort(reason);
-        // Cancellation must settle while another owner still retains the lease.
         await withinTest(
           expect(pending).rejects.toSatisfy(
             (error: unknown) =>

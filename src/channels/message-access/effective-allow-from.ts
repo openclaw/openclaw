@@ -1,9 +1,5 @@
 import { mergeDmAllowFromSources, resolveGroupAllowFromSources } from "../allow-from.js";
 
-/**
- * Merge configured direct, group, and pairing-store allowlists into the
- * effective lists consumed by sender and context-visibility checks.
- */
 export function resolveChannelIngressEffectiveAllowFromLists(params: {
   allowFrom?: Array<string | number> | null;
   groupAllowFrom?: Array<string | number> | null;

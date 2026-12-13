@@ -1,4 +1,3 @@
-// Serial sqlite-vec queries stay OS-killable even while native SQLite is busy.
 import { deserialize } from "node:v8";
 import { ensureSqliteLibrarySelected } from "../bun-sqlite-library.js";
 import { openNodeSqliteDatabase, supportsNodeSqliteExtensionLoading } from "../node-sqlite.js";
@@ -38,9 +37,6 @@ async function run(input: VectorKnnChildInput): Promise<VectorKnnResponse> {
   });
   try {
     db.exec("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000");
-    // The cosine rerank reads each candidate's float32 vector out of a vec0 chunk blob
-    // (16 MiB at 4096 dims), far more than the default 2 MiB page cache holds, so deep
-    // candidate reads repeat instead of hitting cache. The budget ends with this handle.
     configureSqliteMaintenanceCache(db);
     if (extensionLoadingSupported) {
       const loaded = await loadSqliteVecExtension({ db, extensionPath: input.extensionPath });
@@ -80,7 +76,6 @@ for await (const chunk of process.stdin) {
   if (newline < 0) {
     continue;
   }
-  // The parent sends one request at a time; coalesced frames violate that contract.
   if (newline !== chunk.length - 1) {
     throw new Error("invalid memory vector KNN child framing");
   }
@@ -91,7 +86,6 @@ for await (const chunk of process.stdin) {
     throw new Error("invalid memory vector KNN child input");
   }
   try {
-    // Reopen for each query so publication and path replacement stay visible.
     writeResult({ status: "ok", value: await run(input) });
   } catch (error) {
     writeResult({

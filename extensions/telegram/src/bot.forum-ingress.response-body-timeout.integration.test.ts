@@ -102,7 +102,6 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       ownerAgentId: "main",
       bot,
       cfg: { messages: { inbound: { debounceMs: 0 } } },
-      mediaMaxBytes: 1,
       opts: {
         token: "123456:integration-token",
         botInfo,

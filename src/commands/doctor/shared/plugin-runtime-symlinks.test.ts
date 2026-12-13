@@ -60,7 +60,6 @@ it.runIf(process.platform !== "win32")(
     await fs.mkdir(path.join(physicalRoot, "current"), { recursive: true });
     await writePackage(dependency, contents);
     await fs.symlink(path.join(physicalRoot, "current"), path.join(runtimeRoot, "current"), "dir");
-    // Keep .. in the stored link: POSIX follows the directory symlink before ascending.
     const target = `${path.relative(path.dirname(link), runtimeRoot)}/current/../dep`;
     await fs.symlink(target, link, "dir");
     expect(await readPackage(link)).toBe(contents);
@@ -149,7 +148,6 @@ it.each(["symlink", "file", "target"] as const)(
       if (replacement === "target") {
         await writePackage(missingTarget, contents);
       } else {
-        // Retain the old inode so the replacement cannot reuse its identity.
         await fs.rename(staleLink, originalLink);
         await (replacement === "symlink"
           ? fs.symlink(liveTarget, staleLink, "dir")

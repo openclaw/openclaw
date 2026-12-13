@@ -1,5 +1,3 @@
-/** Real handler and registry proof for session-wide descendant cancellation ownership. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import path from "node:path";
@@ -145,13 +143,10 @@ describe("descendant cascade ownership", () => {
       await writeSession(childKey, "stopped-research");
       await registerDescendant("stopped-research", childKey, {
         label: "Layout research",
-        // A session Stop also reaches children that an earlier, finished turn started.
         requesterTurnRunId: scope === "session" ? "earlier-turn" : "parent-turn",
       });
       const parent = mainRun({ connId: "request-owner" });
       const respond = await stop({
-        // The session Stop arrives while only an unowned scheduled turn runs; the session's
-        // creator still stops the whole session, including the earlier turn's child.
         handler: scope === "session" ? cascade : handleChatAbortRequestWithLifecycle,
         context: createChatAbortContext({
           sources:
@@ -202,8 +197,6 @@ describe("descendant cascade ownership", () => {
         ["worker-turn"],
         cancelInference,
       );
-      // Children of the stopped turn, a preserved /btw side run, a worker run this Stop does
-      // not cancel, and an earlier finished turn.
       const turns = ["parent-turn", "side-turn", "worker-turn", "earlier-turn"];
       for (const requesterTurnRunId of turns) {
         const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
@@ -243,7 +236,6 @@ describe("descendant cascade ownership", () => {
 
   it("cancels the native children of every turn a run-less Stop stops", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
-    // Each live turn holds its native child's custody until the turn unwinds after Stop.
     const turns = ["first-turn", "second-turn"].map((runId) => {
       const identity: ExecRequestIdentity = {
         ...mainIdentity,
@@ -1003,7 +995,6 @@ describe("descendant cascade ownership", () => {
           runIds: ["run-mine"],
         });
         expect(mine.input.abortSignal.aborted).toBe(true);
-        // The run retires once its producer's partial save settles.
         await mine.input.settlement.promise;
         expect(rpcSourceTesting.has("run-mine")).toBe(false);
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);

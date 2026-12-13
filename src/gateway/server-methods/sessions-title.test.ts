@@ -419,7 +419,6 @@ describe("sessions.title.prepare", () => {
         } else {
           inference.resolve({ text: "Title after authority ended" });
         }
-        // Drain both promises without masking an earlier setup failure.
         await Promise.allSettled([pending, inference.promise]);
       }
       expect(await pending).toEqual([refusal("FORBIDDEN")]);

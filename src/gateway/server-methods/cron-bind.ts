@@ -37,7 +37,6 @@ const BIND_WRONG_CONVERSATION =
 const BIND_OTHER_AGENT =
   "cron bind: this automation runs as a different agent than this conversation, so it cannot use it as its parent.";
 
-/** The caller's own conversation, admitted only for an owner turn holding the management grant. */
 function resolveBindCaller(
   options: Pick<GatewayRequestHandlerOptions, "client">,
 ): { callerScope: CronCallerScope } | { refusal: string } {
@@ -52,11 +51,9 @@ function resolveBindCaller(
   if (!getCronManagementAuthority(identity)) {
     return { refusal: BIND_OWNER_TURN_REQUIRED };
   }
-  // Management access widens job visibility; bind stays limited to the caller's own jobs.
   return { callerScope: { ...callerScope, manageAll: undefined } };
 }
 
-/** Refusal for a job this conversation cannot bind, or the parent key it binds. */
 function resolveBindTarget(
   job: CronStoredJob,
   callerScope: CronCallerScope,
@@ -69,18 +66,12 @@ function resolveBindTarget(
   if (!cronJobMatchesCallerScope({ job, callerScope, defaultAgentId })) {
     return { refusal: BIND_WRONG_CONVERSATION };
   }
-  // Binding creates a new parent link; matching the original owner alone is not enough.
   if (tryResolveCronJobEffectiveAgentId(job, defaultAgentId) !== callerScope.agentId) {
     return { refusal: BIND_OTHER_AGENT };
   }
   return parent.parentSessionKey;
 }
 
-/**
- * `cron.bind`: records the current incarnation of a key-only job's parent conversation as
- * its `sourceConversation`, moving it from `unbound-parent` to an exact parent principal.
- * The conversation comes from the caller's signed runtime identity, never from params.
- */
 export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHandler(
   "cron.bind",
   validateCronBindParams,
@@ -116,9 +107,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
     let creator: Awaited<ReturnType<typeof prepareCronCreatorSession>>;
     let capture: Awaited<ReturnType<typeof captureCronCreatorSession>>;
     try {
-      // One read pins the parent incarnation for the commit fence; the capture reads the
-      // same row to build sourceConversation and, for a Control UI operator turn, the
-      // operator-source snapshot exactly as creation from this turn would.
       creator = await prepareCronCreatorSession({
         context,
         client,
@@ -175,7 +163,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
         jobId,
         {},
         (lockedJob) => {
-          // The definition the caller inspected must still be the one it binds.
           if (resolveCronJobConfigRevision(lockedJob) !== expectedConfigRevision) {
             throw new CronJobConfigRevisionConflictError(
               expectedConfigRevision,
@@ -188,7 +175,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
           ...(capture.operatorSource
             ? {
                 operatorSource: capture.operatorSource,
-                // The snapshot binds to the definition as it will be stored, link included.
                 operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
                   ...job,
                   sourceConversation,
@@ -217,7 +203,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
       true,
       {
         ...cronJobReadView(bound),
-        // Report what was stored: the store drops a capture that does not fit the job.
         bound: { operatorSource: context.cron.getJob(jobId)?.operatorSource !== undefined },
       },
       undefined,

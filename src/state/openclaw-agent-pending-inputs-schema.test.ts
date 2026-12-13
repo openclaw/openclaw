@@ -60,7 +60,6 @@ async function previousDatabase(filename: string, version?: 42 | 43) {
   fs.renameSync(`${filename}.previous`, filename);
   const database = new DatabaseSync(filename);
   if (version !== undefined) {
-    // These historical stores recorded their reader floor implicitly as the writer version.
     if (tableHasColumn(database, "schema_meta", "min_reader")) {
       database.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
     }
@@ -242,7 +241,6 @@ describe("pending input additive schema", () => {
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
     try {
       await migratePreviousDatabase(options, filename);
-      // The step owns only its declared tables; the next start's whole-file check finds the orphan.
       expect(prepare.mock.calls.map(([sql]) => sql)).not.toContainEqual(
         expect.stringMatching(/^PRAGMA (?:quick_check|foreign_key_check);?$/u),
       );

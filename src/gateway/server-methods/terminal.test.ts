@@ -690,7 +690,6 @@ describe("terminal gateway policy", () => {
       const nodePayload = {
         path: "/tmp/node/report.pdf",
         size: 4,
-        // A remote reply cannot opt an undeclared receiver into native insertion.
         ...(uploadPathStyle === undefined ? { uploadPathStyle: "native" } : {}),
       };
       const invoke = vi.fn(async () => ({ ok: true, payloadJSON: JSON.stringify(nodePayload) }));

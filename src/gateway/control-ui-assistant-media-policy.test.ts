@@ -1193,7 +1193,6 @@ it.each([
       preparedFile = file;
       try {
         if (change === "dispatch") {
-          // Admission alone withdraws local access; activation requires an attached environment.
           await placements.startDispatch({
             sessionId: entry.sessionId,
             sessionKey,
@@ -1212,7 +1211,6 @@ it.each([
         }
         changed = true;
       } catch (error) {
-        // Fixture failures must not become the handler's expected 404.
         changeError = error;
       }
     });

@@ -1,4 +1,3 @@
-// Register shared mocks before loading the engine and request handlers.
 import "./system-agent.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -81,7 +80,6 @@ it.for([
       assertCaller();
       preparationStarted.resolve();
       await releasePreparation.promise;
-      // The real host owner must revalidate before accepting this prepared intent.
       return { execute: nativeEffect, dispose };
     });
     let serving = true;
@@ -344,7 +342,6 @@ it.for([
           summary: `Scheduled Gateway ${action}`,
         });
         if (action === "stop") {
-          // The accepted intent survives its caller; run-loop tests own drain/close ordering.
           controller.abort();
           expect(releaseAgentRunDelegatedAuthority(authority)).toBe(loss !== "run");
           await expect(host.finishStop()).resolves.toEqual({ outcome: "accepted" });

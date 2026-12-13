@@ -46,8 +46,6 @@ function safeNodeReadProjection(
     pendingDeclaredPermissions: _pendingDeclaredPermissions,
     ...safeNode
   } = node;
-  // A read-scoped mobile client may guide its user to approve this phone, but must not expose
-  // another node's approval target or any pending capability declaration.
   return node.nodeId === ownDeviceId && pendingRequestId
     ? { ...safeNode, pendingRequestId }
     : safeNode;
@@ -125,8 +123,6 @@ const handlePluginSurfaceRefresh: GatewayRequestHandler = ({ params, respond, cl
       url: currentUrl,
     })
   ) {
-    // A prior in-flight request already rotated this capability. Return its
-    // result instead of invalidating it with a second rotation.
     respond(
       true,
       {
@@ -318,9 +314,6 @@ export const nodeReadHandlers: GatewayRequestHandlers = {
         ? currentSession.pairingGeneration
         : undefined;
     if (!connId || !pairingGeneration) {
-      // A registered session without a pairing generation usually means the
-      // node's capability surface is still awaiting operator approval; name
-      // that state and the exact approve command instead of a generic retry.
       const pendingSurface = (await listNodePairing()).pending.find(
         (entry) => entry.nodeId === nodeId,
       );
