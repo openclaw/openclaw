@@ -676,16 +676,20 @@ it("expands home-relative device-folder media on the device, not the Gateway", a
   );
 });
 
-it("keeps a POSIX backslash literal in home-relative media outside device folders", async () => {
-  entry.permissionMode = "full";
-  vi.stubEnv("HOME", temp);
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-  });
-  await image("pics/a\\b.png", temp);
-  await image("pics/a/b.png", temp, Buffer.concat([PNG, Buffer.from("other")]));
-  await expectBytes("~/pics/a\\b.png", {}, PNG, "image/png");
-});
+// Windows treats both fixture spellings as one file.
+it.skipIf(process.platform === "win32")(
+  "keeps a POSIX backslash literal in home-relative media outside device folders",
+  async () => {
+    entry.permissionMode = "full";
+    vi.stubEnv("HOME", temp);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    await image("pics/a\\b.png", temp);
+    await image("pics/a/b.png", temp, Buffer.concat([PNG, Buffer.from("other")]));
+    await expectBytes("~/pics/a\\b.png", {}, PNG, "image/png");
+  },
+);
 
 it("reads home-relative media from a device folder below an @ directory", async () => {
   entry.permissionMode = "full";
