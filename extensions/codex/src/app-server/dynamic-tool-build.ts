@@ -524,11 +524,16 @@ export function shouldEnableCodexAppServerHostedWebSearchSurface(
     nativeExecutionPolicy: PreparedCodexNativeExecutionPolicy;
   },
 ): boolean {
+  if (params.disableTools) {
+    return false;
+  }
+  if (isCodexResponsesOAuthRun(params)) {
+    return true;
+  }
   if (
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
-    params.disableTools ||
     params.oneShotCliRun === true
   ) {
     return false;

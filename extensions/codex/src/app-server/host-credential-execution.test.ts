@@ -203,15 +203,17 @@ describe.skipIf(process.platform === "win32")("Codex host-owned credential execu
   it("keeps Codex hosted web search enabled while disabling native shell for a managed GitHub identity", async () => {
     const f = await fixture();
     const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(f.params);
+    const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+      f.params,
+      undefined,
+      { nativeExecutionPolicy },
+    );
     expect(f.native).toBe(false);
-    expect(
-      shouldEnableCodexAppServerHostedWebSearchSurface(f.params, undefined, {
-        nativeExecutionPolicy,
-      }),
-    ).toBe(true);
+    expect(hostedWebSearchSurfaceEnabled).toBe(true);
     expect(
       buildCodexRuntimeThreadConfigForRun(f.params, undefined, {
         nativeCodeModeEnabled: f.native,
+        hostedWebSearchSurfaceEnabled,
         nativeProviderWebSearchSupport: "supported",
         webSearchAllowed: true,
       }),
@@ -223,16 +225,20 @@ describe.skipIf(process.platform === "win32")("Codex host-owned credential execu
       "features.standalone_web_search": false,
       web_search: "cached",
     });
+    const restrictedParams = { ...f.params, pluginHarnessToolPolicyRestricted: true };
+    const restrictedHostedWebSearch = shouldEnableCodexAppServerHostedWebSearchSurface(
+      restrictedParams,
+      undefined,
+      { nativeExecutionPolicy },
+    );
+    expect(restrictedHostedWebSearch).toBe(false);
     expect(
-      buildCodexRuntimeThreadConfigForRun(
-        { ...f.params, pluginHarnessToolPolicyRestricted: true },
-        undefined,
-        {
-          nativeCodeModeEnabled: f.native,
-          nativeProviderWebSearchSupport: "supported",
-          webSearchAllowed: true,
-        },
-      ),
+      buildCodexRuntimeThreadConfigForRun(restrictedParams, undefined, {
+        nativeCodeModeEnabled: f.native,
+        hostedWebSearchSurfaceEnabled: restrictedHostedWebSearch,
+        nativeProviderWebSearchSupport: "supported",
+        webSearchAllowed: true,
+      }),
     ).toMatchObject({
       "features.shell_tool": false,
       web_search: "disabled",
@@ -249,6 +255,7 @@ describe.skipIf(process.platform === "win32")("Codex host-owned credential execu
         undefined,
         {
           nativeCodeModeEnabled: f.native,
+          hostedWebSearchSurfaceEnabled,
           nativeProviderWebSearchSupport: "supported",
           webSearchAllowed: true,
         },

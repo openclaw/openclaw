@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   buildDynamicTools,
+  shouldEnableCodexAppServerHostedWebSearchSurface,
   shouldEnableCodexAppServerNativeToolSurface,
 } from "./dynamic-tool-build.js";
 import {
@@ -178,13 +179,20 @@ export function registerThreadWebSearchBindingTests({
       threadStartResult((requestParams as { threadId: string }).threadId),
     );
     const { client, request } = fixture;
-    const runTurn = async () => {
+    const runTurn = async (options?: { legacyDisabledSearch?: boolean }) => {
+      const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(params);
       const nativeToolSurfaceEnabled = shouldEnableCodexAppServerNativeToolSurface(
         params,
         undefined,
-        { nativeExecutionPolicy: await prepareTestNativeExecutionPolicy(params) },
+        { nativeExecutionPolicy },
       );
+      const hostedWebSearchSurfaceEnabled = options?.legacyDisabledSearch
+        ? false
+        : shouldEnableCodexAppServerHostedWebSearchSurface(params, undefined, {
+            nativeExecutionPolicy,
+          });
       expect(nativeToolSurfaceEnabled).toBe(false);
+      expect(hostedWebSearchSurfaceEnabled).toBe(!options?.legacyDisabledSearch);
       let persistentWebSearchAllowed: boolean | undefined;
       let webSearchAllowed = false;
       await buildDynamicTools({
@@ -194,6 +202,9 @@ export function registerThreadWebSearchBindingTests({
         sandboxSessionKey: params.sessionKey!,
         sandbox: null,
         nativeToolSurfaceEnabled,
+        hostedWebSearchSurfaceEnabled,
+        nativeProviderWebSearchSupport: options?.legacyDisabledSearch ? "unsupported" : "supported",
+        nativeExecutionPolicy,
         runAbortController: new AbortController(),
         sessionAgentId: "main",
         policyAgentId: "main",
@@ -206,29 +217,46 @@ export function registerThreadWebSearchBindingTests({
           webSearchAllowed = allowed;
         },
       });
-      expect(persistentWebSearchAllowed).toBe(true);
-      expect(webSearchAllowed).toBe(true);
+      expect(persistentWebSearchAllowed).toBe(!options?.legacyDisabledSearch);
+      expect(webSearchAllowed).toBe(!options?.legacyDisabledSearch);
       return startOrResumeThread({
         client,
         params,
         nativeCodeModeEnabled: nativeToolSurfaceEnabled,
-        nativeProviderWebSearchSupport: "supported",
+        hostedWebSearchSurfaceEnabled,
+        nativeProviderWebSearchSupport: options?.legacyDisabledSearch ? "unsupported" : "supported",
         persistentWebSearchAllowed,
         webSearchAllowed,
       });
     };
 
-    const started = await runTurn();
-    await fixture.endTurn(started.threadId);
+    const legacy = await runTurn({ legacyDisabledSearch: true });
+    await fixture.endTurn(legacy.threadId);
+    const upgraded = await runTurn();
+    await fixture.endTurn(upgraded.threadId);
     const resumed = await runTurn();
 
-    expect(started.threadId).toBe("thread-1");
-    expect(resumed.threadId).toBe("thread-1");
+    expect(legacy.threadId).toBe("thread-1");
+    expect(upgraded.threadId).toBe("thread-2");
+    expect(resumed.threadId).toBe("thread-2");
     const lifecycle = request.mock.calls.filter(
       ([method]) => method === "thread/start" || method === "thread/resume",
     );
-    expect(lifecycle.map(([method]) => method)).toEqual(["thread/start", "thread/resume"]);
+    expect(lifecycle.map(([method]) => method)).toEqual([
+      "thread/start",
+      "thread/start",
+      "thread/resume",
+    ]);
     expect(lifecycle[0]?.[1]).toMatchObject({
+      config: {
+        "features.code_mode": false,
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.standalone_web_search": false,
+        web_search: "disabled",
+      },
+    });
+    expect(lifecycle[1]?.[1]).toMatchObject({
       config: {
         "features.code_mode": false,
         "features.shell_tool": false,
@@ -237,7 +265,7 @@ export function registerThreadWebSearchBindingTests({
         web_search: "cached",
       },
     });
-    expect(lifecycle[1]?.[1]).toMatchObject({
+    expect(lifecycle[2]?.[1]).toMatchObject({
       config: {
         "features.code_mode": false,
         "features.shell_tool": false,

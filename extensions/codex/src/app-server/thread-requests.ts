@@ -25,7 +25,6 @@ import { joinPresentSections } from "./developer-instruction-sections.js";
 import {
   isMessageOnlyCodexSourceReply,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
-  normalizeCodexDynamicToolName,
 } from "./dynamic-tool-profile.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
@@ -158,12 +157,6 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
     | "scheduledRuntimeAuthority"
     | "requireWorkspaceOnly"
     | "trigger"
-  > &
-  Partial<
-    Pick<
-      AgentHarnessSessionRuntimeParamsV1,
-      "hostCapabilities" | "memoryFlushWritePath" | "oneShotCliRun"
-    >
   >;
 
 export function buildCodexThreadConfiguration(
@@ -419,43 +412,6 @@ export function isCodexNativeDelegationDisabledForRun(
   );
 }
 
-export function resolveCodexThreadHostedWebSearchSurfaceEnabled(
-  params: CodexThreadConfigurationContext,
-  options: {
-    nativeCodeModeEnabled?: boolean;
-    hostedWebSearchSurfaceEnabled?: boolean;
-    nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"];
-  } = {},
-): boolean {
-  if (options.hostedWebSearchSurfaceEnabled !== undefined) {
-    return options.hostedWebSearchSurfaceEnabled;
-  }
-  if (options.nativeCodeModeEnabled !== false) {
-    return true;
-  }
-  if (
-    params.requireWorkspaceOnly === true ||
-    params.pluginHarnessToolPolicyRestricted === true ||
-    params.disableTools === true ||
-    params.oneShotCliRun === true ||
-    (params.trigger === "memory" && Boolean(params.memoryFlushWritePath?.trim())) ||
-    options.nativeExecutionPolicy?.nativeToolSurfaceAllowed === false
-  ) {
-    return false;
-  }
-  const toolsAllow = params.toolsAllow;
-  const toolsAllowWildcard =
-    toolsAllow === undefined ||
-    toolsAllow.some((name) => normalizeCodexDynamicToolName(name) === "*");
-  if (!toolsAllowWildcard) {
-    return false;
-  }
-  return (
-    isCodexResponsesOAuthRun(params) ||
-    params.hostCapabilities?.preparedEnvironment?.().hostExecutionRequired === true
-  );
-}
-
 export function buildCodexRuntimeThreadConfigForRun(
   params: CodexThreadConfigurationContext,
   config: JsonObject | undefined,
@@ -503,7 +459,9 @@ export function buildCodexRuntimeThreadConfigForRun(
   const webSearchConfig = resolveCodexWebSearchPlan({
     config: params.config,
     disableTools: params.disableTools,
-    nativeToolSurfaceEnabled: resolveCodexThreadHostedWebSearchSurfaceEnabled(params, options),
+    nativeToolSurfaceEnabled:
+      options.hostedWebSearchSurfaceEnabled ??
+      (isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled),
     nativeProviderWebSearchSupport: options.nativeProviderWebSearchSupport,
     webSearchAllowed: webSearchDenied ? false : options.webSearchAllowed,
   }).threadConfig;

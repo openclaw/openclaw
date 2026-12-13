@@ -334,3 +334,41 @@ it.each([
     expect(allowed).toHaveBeenCalledExactlyOnceWith(false);
   },
 );
+
+it("preserves hosted web search for ChatGPT token-sharing one-shot runs", async () => {
+  params.oneShotCliRun = true;
+  params.preparedWebSearchPolicy = { allowed: true, persistentAllowed: true };
+  params.runtimePlan = {
+    ...params.runtimePlan,
+    auth: {
+      providerForAuth: "openai",
+      authProfileProviderForAuth: "openai",
+      selectedAuthMode: "oauth",
+      selectedAuthFlow: "chatgpt-token-sharing",
+    },
+    prompt: { resolveSystemPromptContribution: () => undefined },
+  } as unknown as NonNullable<RunParams["runtimePlan"]>;
+  const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(params);
+  const nativeToolSurfaceEnabled = shouldEnableCodexAppServerNativeToolSurface(params, undefined, {
+    nativeExecutionPolicy,
+  });
+  const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+    params,
+    undefined,
+    { nativeExecutionPolicy },
+  );
+  expect(nativeToolSurfaceEnabled).toBe(false);
+  expect(hostedWebSearchSurfaceEnabled).toBe(true);
+
+  setCodexTestToolFactory(params, () => ["web_search", "message"].map(createRuntimeDynamicTool));
+  const allowed = vi.fn();
+  const tools = await buildDynamicToolsForTest(params, workspaceDir, {
+    nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
+    nativeProviderWebSearchSupport: "supported",
+    nativeExecutionPolicy,
+    onWebSearchPolicyResolved: allowed,
+  });
+  expect(tools.map((tool) => tool.name)).toEqual(["message"]);
+  expect(allowed).toHaveBeenCalledExactlyOnceWith(true);
+});

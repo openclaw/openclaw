@@ -53,6 +53,7 @@ import {
   type CodexServiceTier,
   type JsonObject,
 } from "./protocol.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { readScheduledCodexAppManagedRequirementsFingerprint } from "./scheduled-app-authority.js";
 import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import {
@@ -85,7 +86,6 @@ import {
   CODEX_RING_ZERO_BASE_INSTRUCTIONS,
   CODEX_RING_ZERO_RESTRICTED_FEATURES,
   readCodexInheritedMcpServerNames,
-  resolveCodexThreadHostedWebSearchSurfaceEnabled,
 } from "./thread-requests.js";
 import { mergeCodexNativeShellEnvironment } from "./thread-shell-environment.js";
 import { resolveCodexWebSearchPlan } from "./web-search.js";
@@ -532,10 +532,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
-      nativeToolSurfaceEnabled: resolveCodexThreadHostedWebSearchSurfaceEnabled(
-        params.params,
-        params,
-      ),
+      nativeToolSurfaceEnabled:
+        params.hostedWebSearchSurfaceEnabled ??
+        (isCodexResponsesOAuthRun(params.params) || params.nativeCodeModeEnabled),
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
       webSearchAllowed: webSearchDenied ? false : params.webSearchAllowed,
     }),
