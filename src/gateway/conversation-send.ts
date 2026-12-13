@@ -106,6 +106,7 @@ export async function runGatewayConversationSend(params: {
       completed ??
       (await sendGatewayConversationMessage({
         scope,
+        roomOrigin: params.fence?.origin,
         context: {
           agentId: params.agentId,
           ...(params.sourceSessionKey ? { sourceSessionKey: params.sourceSessionKey } : {}),

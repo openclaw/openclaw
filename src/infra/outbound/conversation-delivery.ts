@@ -100,6 +100,7 @@ export function resultFromExistingOperation(
 export async function sendGatewayConversationMessage(params: {
   scope: PreparedConversationRegistryScope & { roomHandoff?: true };
   context: ConversationDeliveryContext;
+  roomOrigin?: string;
   conversation: ConversationRecord;
   message: string;
   operationId: string;
@@ -145,6 +146,15 @@ export async function sendGatewayConversationMessage(params: {
     const action = await runMessageAction({
       cfg: params.context.config,
       action: "send",
+      ...(params.roomOrigin
+        ? {
+            toolContext: {
+              currentChannelId: params.roomOrigin,
+              currentChannelProvider: params.conversation.channel,
+              currentChatType: "group" as const,
+            },
+          }
+        : {}),
       params: {
         channel: params.conversation.channel,
         to: params.conversation.target,

@@ -389,6 +389,7 @@ export async function executeRoomHandoff(params: {
             },
             {
               authority,
+              origin,
               signal,
               onClaimed: () => {
                 claimed = true;

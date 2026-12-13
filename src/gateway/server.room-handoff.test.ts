@@ -53,7 +53,12 @@ installGatewayTestHooks({
       tools: {
         ...cfg.tools,
         sessions: { visibility: "all" },
-        message: { actions: { allow: ["send", "send_and_run"] } },
+        message: {
+          actions: { allow: ["send", "send_and_run"] },
+          crossContext: {
+            marker: { enabled: true, prefix: "source-prefix: ", suffix: " :source-end" },
+          },
+        },
       },
     });
     kernel = await captureGatewayKernel(async () => {
@@ -75,6 +80,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     targetId = "receiver-window";
   const question = "Review the synthetic agenda.",
     answer = "The fixture agenda is ready.";
+  const marked = (text: string) => "source-prefix: " + text + " :source-end";
   const rejectedText = "Reject this synthetic post.";
   let rejectedAttempts = 0;
   let lostAttempts = 0;
@@ -117,11 +123,11 @@ it("completes a claimed handoff across a neutral config reload and source capabi
         roomHandoff?: true;
       }) => {
         expect(roomHandoff).toBe(text === answer ? undefined : true);
-        if (text === lostText) {
+        if (text === marked(lostText)) {
           lostAttempts += 1;
           throw new Error("connection closed after dispatch");
         }
-        if (text === rejectedText) {
+        if (text === marked(rejectedText)) {
           rejectedAttempts += 1;
           throw new PlatformMessageNotDispatchedError("permanent fixture refusal", {
             cause: undefined,
@@ -129,10 +135,10 @@ it("completes a claimed handoff across a neutral config reload and source capabi
           });
         }
         writes.push({ to, text });
-        if (text === stoppedText) {
+        if (text === marked(stoppedText)) {
           sessionChanges.emit({ agentId, sessionKey: targetKey, factsInvalidated: true });
         }
-        if (text === question) {
+        if (text === marked(question)) {
           expect(revokeMessageActionTurnCapability(token)).toBe(true);
           sessionChanges.emit({ all: true, scope: "config" });
         }
@@ -188,8 +194,9 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     const opts = input as AgentCommandOpts;
     targetRunId = opts.runId;
     expect(opts.sessionKey).toBe(targetKey);
-    expect(writes).toEqual([{ to: target, text: question }]);
+    expect(writes).toEqual([{ to: target, text: marked(question) }]);
     expect(opts.message).toContain(question);
+    expect(opts.message).not.toContain("source-prefix");
     await opts.onExecutionStarted?.();
     await expectDefined(opts.userTurnTranscriptRecorder, "target turn recorder").persistApproved();
     pending.resolve();
@@ -267,7 +274,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     await vi.waitFor(
       () =>
         expect(writes).toEqual([
-          { to: target, text: question },
+          { to: target, text: marked(question) },
           { to: target, text: answer },
         ]),
       { timeout: 15_000 },

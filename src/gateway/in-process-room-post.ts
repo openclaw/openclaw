@@ -3,6 +3,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export type RoomPostFence = {
   authority: ConversationAuthority;
+  origin: string;
   signal?: AbortSignal;
   onClaimed: () => void;
 };
