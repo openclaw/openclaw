@@ -3,10 +3,8 @@ import type { TSchema } from "typebox";
 import { Errors } from "typebox/schema";
 import type { ValidationError } from "./validation-errors.js";
 
-/** Runtime validator shape shared by gateway clients and server handlers. */
 export type ProtocolValidator<T = unknown> = ((data: unknown) => data is T) & {
-  errors: ValidationError[] | null; // Ajv-style last validation errors.
-  /** Original schema used by the validator, exposed for diagnostics/tests. */
+  errors: ValidationError[] | null;
   schema: unknown;
 };
 
@@ -36,7 +34,6 @@ export function createProtocolValidator<T>(
       errors = null;
     } else {
       const originalErrors = Errors(schema, data)[1];
-      // Diagnostic views never admit input or expand the validator's error budget.
       errors = normalizeTypeBoxValidationErrors(
         (diagnostics?.(data) ?? originalErrors).slice(0, originalErrors.length),
       );
@@ -50,7 +47,6 @@ export function createProtocolValidator<T>(
       enumerable: true,
       get: () => errors,
       set: (nextErrors: ValidationError[] | null | undefined) => {
-        // Preserve Ajv-compatible mutability for callers/tests that clear errors.
         errors = nextErrors ?? null;
       },
     },
