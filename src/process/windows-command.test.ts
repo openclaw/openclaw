@@ -61,6 +61,19 @@ for (const [name, command, PATHEXT, searchDir, childDir, expected] of resolution
   });
 }
 
+windowsIt("resolves commands under a cwd containing a semicolon", async ({ cwd }) => {
+  const childCwd = path.join(cwd, "project;literal");
+  await mkdir(path.join(childCwd, "bin"), { recursive: true });
+  await writeFile(path.join(childCwd, "bin", "tool.exe"), "");
+  const expected = path.join(childCwd, "bin", "tool.exe");
+  expect(resolveCommand(["tool.exe"], { PATH: "bin", PATHEXT: ".EXE" }, childCwd).command).toBe(
+    expected,
+  );
+  expect(resolveCommand(["./bin/tool"], { PATH: "", PATHEXT: ".EXE" }, childCwd).command).toBe(
+    expected,
+  );
+});
+
 windowsIt("explicit paths ignore PATHEXT", ({ cwd }) => {
   const exe = path.join(cwd, "tool.exe");
   expect(resolveCommand([exe], { PATH: "", PATHEXT: ".CMD;.BAT" }, cwd).command).toBe(exe);
