@@ -158,9 +158,10 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
   }
   const entry = normalizeLowercaseStringOrEmpty(command.args[command.entryIndex]);
   const launcher = path.posix.basename(entry.replace(/\/dist\/(?:entry|index)\.m?js$/u, ""));
-  return (
-    EXTRA_MARKERS.find((marker) => launcher === marker || launcher === `${marker}.mjs`) ?? null
-  );
+  if (launcher === "clawdbot" || launcher === "clawdbot.mjs") {
+    return "clawdbot";
+  }
+  return entry.includes("openclaw") ? "openclaw" : null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {

@@ -571,6 +571,7 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
     await writePlist(label, [...args]);
   }
   await writePlist("org.example.program", ["/usr/bin/alias", "gateway"], "/usr/bin/openclaw");
+  await writePlist("ai.openclaw.release", ["node", "/opt/openclaw-launcher.mjs", "gateway"]);
   await writePlist("org.example.argv-alias", undefined, "/usr/bin/node");
   await write(
     "/Library/LaunchDaemons/ai.openclaw.node.plist",
@@ -583,7 +584,7 @@ it("includes user and global launchd Gateways without admitting Node or legacy j
   await expectProjections(home, {
     managed: scopedLabels(
       "ai.openclaw.gateway org.example.global",
-      "ai.openclaw.gateway ai.openclaw.gateway.dev org.example.direct-wrapper org.example.env org.example.program org.example.rescue org.example.shell org.example.wrapped",
+      "ai.openclaw.gateway ai.openclaw.gateway.dev ai.openclaw.release org.example.direct-wrapper org.example.env org.example.program org.example.rescue org.example.shell org.example.wrapped",
     ),
     extras: scopedLabels(
       "ai.openclaw.gateway org.example.global",
@@ -638,7 +639,7 @@ it("admits an unrelated unreadable launchd plist and still fences a live Gateway
   Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
   const home = tempDirs.make("openclaw-launchd-fence-");
   isolateDirectoryReads(home);
-  const checkout = path.join(home, "openclaw");
+  const checkout = path.join(home, "openclaw-dev");
   await fs.mkdir(path.join(checkout, "dist"), { recursive: true });
   await fs.writeFile(path.join(checkout, "package.json"), '{"name":"openclaw"}\n');
   await fs.writeFile(path.join(checkout, "dist", "index.js"), "gateway\n");
