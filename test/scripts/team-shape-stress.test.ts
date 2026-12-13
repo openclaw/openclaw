@@ -537,6 +537,11 @@ it("never awards passing latency for failed probes or a Stop without positive id
     const rows = judgeUsabilityTargets(outage, baseline);
     expect(rows.find((row) => row.id === "T3a")?.verdict).toBe("FAIL");
     expect(rows.find((row) => row.id === "T3b")?.verdict).toBe("PASS");
+    const invalidFault = usabilityMeasurementsForRun(run, { preloadRequested: true });
+    expect(invalidFault.invalidFault).toBeTruthy();
+    expect(
+      judgeUsabilityTargets(invalidFault, baseline).find((row) => row.id === "T3a")?.verdict,
+    ).toBe("FAIL");
   }
   for (const requested of [
     { storm: resolveRefusedCallStormOptions({ preset: "workboard-forbidden" }) },

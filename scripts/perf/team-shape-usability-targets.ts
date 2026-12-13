@@ -46,7 +46,7 @@ export type UsabilityTargetRow = {
 type Latency = { p99Ms: number; count: number };
 
 export type UsabilityMeasurements = {
-  /** Set when the injected fault did not behave as designed; no target is judged then. */
+  /** Invalid fault attribution prevents passing verdicts; observed failures remain visible. */
   invalidFault?: string;
   chatSend?: Latency;
   /** busyPercent: main-thread CPU, in percent of one core; not event-loop utilization. */
@@ -218,7 +218,7 @@ export function judgeUsabilityTargets(
   });
   if (m.invalidFault) {
     for (const row of rows) {
-      if (row.verdict === "PASS" || row.verdict === "FAIL" || row.verdict === "BASELINE") {
+      if (row.verdict === "PASS" || row.verdict === "BASELINE") {
         row.verdict = "INVALID FAULT";
       }
     }
