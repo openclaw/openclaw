@@ -30,7 +30,6 @@ const closeGateway = createGatewayCloseTestHandlerFactory(
 );
 const closeDeps = createGatewayCloseTestDepsFactory(mocks);
 
-// Public synthetic identity; the loopback relay never authenticates or sends messages.
 const keys: ReefKeys = {
   signing: {
     secretKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
@@ -88,8 +87,6 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
     server.listen(claim.port, "127.0.0.1");
     await once(server, "listening");
     server.unref();
-    // Exclude fixture-owned handles from the census. The real client remains
-    // referenced; the relay deliberately never reads its close frame.
     server.on("connection", (socket) => socket.unref());
     relay.on("connection", (socket) => socket.pause());
     await runtime.state
@@ -105,7 +102,6 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
     setReefRuntime(runtime);
     setActivePluginRegistry(registry);
     vi.stubEnv("REEF_TEST_KEY", "test-only-credential");
-    // Fixed REST responses isolate the inbox from the shared HTTP connection pool.
     vi.spyOn(ReefTransportClient.prototype, "listFriends").mockResolvedValue({ friendships: [] });
     vi.spyOn(ReefTransportClient.prototype, "pull").mockResolvedValue({ entries: [], cursor: 0 });
     const connect = vi.spyOn(tls, "connect");
@@ -130,7 +126,6 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
     await closeGateway(closeDeps({ channelIds: ["reef"], stopChannel: manager.stopChannel }))({
       reason: "Reef shutdown regression",
     });
-    // Node removes destroyed handles after the close callbacks have run.
     await nextTurn();
     expect.soft(clientSocket?.destroyed).toBe(true);
     expect(resources()).toEqual(before);
