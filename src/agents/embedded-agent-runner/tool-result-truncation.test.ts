@@ -434,7 +434,6 @@ describe("truncateOversizedToolResultsInMessages", () => {
     const retained = toolResult("retained".repeat(100_000), "retained_after_compaction");
     const projected = truncate([removed, retained], 128_000, 5_000, 20_000, state);
 
-    // Provider-specific filtering is not authoritative; the removed result can return on fallback.
     truncate([retained], 128_000, 5_000, 20_000, state);
     expect(state.sourceHashByKey.size).toBe(2);
 
@@ -586,7 +585,6 @@ describe("truncateOversizedToolResultsInMessages", () => {
       expect(result.truncatedCount).toBeGreaterThan(0);
       expect(totalText(result.messages)).toBeLessThanOrEqual(8);
     } else {
-      // Without a disclosed file, no notice points at one.
       expect(
         texts.some((text) => /\[\.\.\. \d+ chars omitted\]|^\[tool result elided/u.test(text)),
       ).toBe(true);
@@ -815,8 +813,6 @@ describe("truncateOversizedToolResultsInSession", () => {
   it("truncates SQLite runtime transcripts without treating the marker as a file", async () => {
     const scope = await createSession("runtime-sqlite-tool-truncation", "agent:main:test");
     await append(scope, user("run tools"));
-    // A Responses item-recovery receipt before the rewritten results survives truncation.
-    // Like `recordOpenAIResponsesItemRecovery`, the anchor rides beside the replay state fields.
     const recoveryReceipt = {
       v: 1 as const,
       type: "openai-responses-compaction-suppression",
@@ -1033,7 +1029,6 @@ describe("truncateToolResultText head+tail strategy", () => {
   });
 
   it("keeps the tail when the omitted count gains a digit", () => {
-    // 9,999 chars past a full-budget prefix, but over 10,000 once head, tail and notice share it.
     const text = `${"a".repeat(25_990)}LAST-TAIL`;
     const result = truncateToolResultText(text, 16_000);
 

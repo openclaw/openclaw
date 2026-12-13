@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-// E2E tests for run-reply-agent execution and generated session artifacts.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -296,7 +295,6 @@ vi.mock("./queue.js", async (importOriginal) => ({
 }));
 
 beforeAll(async () => {
-  // Avoid attributing the initial agent-runner import cost to the first test case.
   modelFallbackModule = await import("../../agents/model-fallback-runner.js");
   ({ onAgentEvent } = await import("../../infra/agent-events.js"));
   await getRunReplyAgent();
@@ -397,7 +395,6 @@ function createMinimalRun(params?: {
       skillsSnapshot: {},
       provider: "anthropic",
       model: "claude",
-      // Mocked reply routes already have prepared input facts; discovery has its own vision tests.
       thinkingCatalog: [
         { provider: "anthropic", id: "claude", input: ["text"] },
         { provider: "anthropic", id: "claude-opus-4-7", input: ["text"] },
@@ -419,7 +416,6 @@ function createMinimalRun(params?: {
       blockReplyBreak: "message_end",
       skipProviderRuntimeHints: process.env.OPENCLAW_TEST_FAST === "1",
       ...params?.runOverrides,
-      // Mailbox admission and persistence must select the same physical store.
       config: params?.storePath
         ? { ...config, session: { ...config.session, store: params.storePath } }
         : config,
@@ -683,7 +679,6 @@ describe("runReplyAgent active steering", () => {
         return result;
       });
     const firstAdmission = firstController.admitUserTurn(recorder);
-    // A retired admission may reject; its successor must keep the same source either way.
     let firstAdmissionReturned = false;
     const firstSettled = firstAdmission
       .then(
@@ -698,8 +693,6 @@ describe("runReplyAgent active steering", () => {
       await withinTest(committed.promise, signal);
       expect(recorder.getPersistedMessage?.()?.idempotencyKey).toBe("source-first");
       clearReplyRunForResetBySessionId("session");
-      // The write has committed; only this fixture's response wrapper remains held.
-      // Its manually created operation has no execution callback to release its owner.
       await withinTest(firstController.release(), signal);
       first.complete();
       const replacementEntry = makeSessionEntry({ sessionId: "replacement-session" });
@@ -1264,9 +1257,6 @@ describe("runReplyAgent active steering", () => {
   });
 
   it("steers against the session's registered run owner, not a source-keyed reservation", async () => {
-    // A native command continuation whose target-slot adoption was skipped
-    // still carries its slash-source reservation; steering must
-    // target the operation that owns this session's run slot.
     state.backendQueueMessageMock.mockReturnValueOnce(true);
     const targetOwner = createReplyOperation({
       sessionKey: "main",
@@ -1440,7 +1430,6 @@ describe("runReplyAgent active steering", () => {
     const activeAbortByUser = vi.spyOn(active, "abortByUser");
     state.backendQueueMessageMock.mockImplementationOnce(() => {
       active.complete();
-      // The native injection still owns its source even after the active turn returns.
       expect(() =>
         createReplyOperation({
           sessionKey: "main",
@@ -2139,8 +2128,6 @@ describe("runReplyAgent pending final delivery capture", () => {
         if (!operation) {
           throw new Error("expected admitted reply operation");
         }
-        // Match the dispatcher's initiating context so the injected deletion reaches
-        // final-delivery persistence instead of the competing-work guard.
         await runWithReplyOperationLifecycleAdmission(operation, () =>
           applySessionEntryLifecycleMutation({
             removals: [{ sessionKey }],
@@ -2160,7 +2147,6 @@ describe("runReplyAgent pending final delivery capture", () => {
       sessionStore,
       sessionKey,
       storePath,
-      // Explicitly disabled verbosity lets this case reach final-intent persistence.
       runOverrides: { verboseLevelOverride: "off" },
     });
 
@@ -2314,8 +2300,6 @@ describe("runReplyAgent pending final delivery capture", () => {
     } finally {
       off();
     }
-    // The Gateway lifecycle observer owns durable status; this runner fixture
-    // proves the terminal facts it receives, without a delivery-driven writer.
     expect(terminalEvents).toEqual([
       expect.objectContaining({ phase: "end", providerStarted: false, executionSettled: true }),
     ]);

@@ -99,7 +99,6 @@ async function fixtureEnteredBeforeSettlement(
       throw new Error(`Child ${status} before writing ${filename}`, { cause });
     }
   };
-  // The peer writes the marker before its receipt or reply; separate transports can reorder.
   await withinTest(
     Promise.race([
       receipts.waitFor(filename, expected),
@@ -270,7 +269,6 @@ it("restores Antigravity's catalog effort after clearing an explicit level", asy
       const firstReply: { sessionId: string } = JSON.parse(first.assistantTexts.join(""));
       expect(firstReply).toMatchObject({ sessionId: expect.any(String), effort: "low" });
 
-      // /think default removes requestedThinkLevel; it does not start a new native session.
       const next = await attemptFor(state, config, "antigravity", "full");
       try {
         const second = await runAgentHarnessAttempt({ ...next.input, model });
@@ -497,7 +495,6 @@ it.for([
                 },
               }),
             );
-          // Observe upstream admission while the earlier native control keeps its queue occupied.
           run = runAgentHarnessAttempt(attempt.input);
           void run.catch(() => {});
           await withinTest(

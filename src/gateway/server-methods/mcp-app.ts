@@ -261,7 +261,6 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
             stop();
           }
         }
-        // Stale board leases remain renderable but lose every interactive capability.
         const interactive = await supportsMcpAppInteraction(view);
         const openFilesSupported =
           interactive && Boolean(active.runtime.sessionKey) && (await canOpenMcpAppFiles(view));
@@ -285,8 +284,6 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
             ).allowed,
           });
         } catch (error) {
-          // Standalone links are additive; issuance must never break the
-          // existing authenticated Control UI view payload.
           logWarn(`mcp-app: standalone ticket unavailable: ${formatErrorMessage(error)}`);
         }
         assertRequestCurrent();
@@ -330,7 +327,6 @@ export const mcpAppHandlers: GatewayRequestHandlers = {
                 standaloneExpiresAtMs: standalone.expiresAtMs,
               }
             : {}),
-          // Reconstruction marks views read-only; fresh runs may legitimately grant zero App tools.
           messageSupported: interactive,
           updateModelContextSupported,
         };

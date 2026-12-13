@@ -198,7 +198,7 @@ it("reuses and refreshes source-only templates without running host filters", as
   const third = await createSourceOnly("template-third");
   expect(await fs.readFile(path.join(third.path, "README.md"), "utf8")).toBe("new revision\r\n");
   expect(backend.createTemplate).toHaveBeenCalledTimes(2);
-  expect(backend.cloneTemplate).toHaveBeenCalledTimes(5); // Refresh stages an independent generation.
+  expect(backend.cloneTemplate).toHaveBeenCalledTimes(5);
   expect((await readTemplateAsync(process.env, original!.cacheKey))?.id).not.toBe(
     policyTemplate?.id,
   );
@@ -257,7 +257,6 @@ it("fast-forwards the source default without executing clean or smudge filters",
   await git(path.join(root, "remote.git"), "symbolic-ref", "HEAD", "refs/heads/main");
   await configure("repository", "clean", repo);
   await configure("repository", "smudge", repo);
-  // Force status to examine file contents instead of reusing its index stat cache.
   await fs.writeFile(path.join(repo, "README.md"), "base\n");
 
   const created = await service.create({
@@ -355,7 +354,6 @@ it.skipIf(process.platform === "win32")(
     );
     await git(repo, "config", "log.showSignature", "true");
     await git(repo, "config", "gpg.program", verifier);
-    // Prove the configured verifier is executable before exercising creation.
     await git(repo, "show", "-s", "--format=%ct", commit);
     expect(await fs.readFile(marker, "utf8")).toContain("verified");
     await fs.unlink(marker);

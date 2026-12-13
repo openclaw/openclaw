@@ -32,7 +32,6 @@ import { createTestApprovalManager } from "../exec-approval-manager.test-support
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { systemAgentHandlers } from "./system-agent.js";
 
-// Exact config commands use the real tool, dispatch, human approval and persistent writer.
 it("returns an approved change after its requesting run ends before result delivery", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
     const config: OpenClawConfig = {
@@ -111,7 +110,6 @@ it("returns an approved change after its requesting run ends before result deliv
           expect.objectContaining({ applicationStatus: "applied" }).asymmetricMatch(payload)
         ) {
           applied = true;
-          // The approval owner has applied the change, but the waiting RPC has not resumed yet.
           admission.close();
         }
       };

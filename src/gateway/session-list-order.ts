@@ -1,5 +1,3 @@
-// Bounded session-list ordering shared by synchronous and asynchronous projections.
-
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import {
   isPinnableSessionEntry,
@@ -46,7 +44,6 @@ export function compareSessionEntryPairs(
   if (byTimestamp !== 0) {
     return byTimestamp;
   }
-  // Stable key ties keep offset paging deterministic across calls.
   return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
 }
 
@@ -68,7 +65,6 @@ export function sortAndLimitSessionEntries(
     }
     indices[index] = index;
   }
-  // Typed keys avoid boxing timestamp reads and differences in the comparison loop.
   return sortAndLimitBy(indices, limit, (a, b) => {
     if (pins && pins[a] !== pins[b]) {
       return pins[b]! > pins[a]! ? 1 : -1;
@@ -82,7 +78,6 @@ export function sortAndLimitSessionEntries(
   }).map((index) => entries[index]!);
 }
 
-/** Partition pages are disjoint and ordered; read only the heads needed by this page. */
 export function mergeSessionEntryPages(
   pages: SessionEntryPair[][],
   limit: number | undefined,

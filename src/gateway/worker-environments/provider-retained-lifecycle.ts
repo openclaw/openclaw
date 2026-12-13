@@ -16,7 +16,6 @@ export type WorkerRetainedRequest = {
   signal?: AbortSignal;
 };
 
-/** Existing provider queue and environment writer own retained effects and their recovery. */
 export function createWorkerRetainedLifecycle(
   options: WorkerProviderLifecycleOptions & {
     ownerSignal: AbortSignal;
@@ -130,7 +129,6 @@ export function createWorkerRetainedLifecycle(
       throw new Error("Worker provider cannot replay retained lifecycle operations");
     }
     if (action === "pause") {
-      // Join native command settlement before asking the provider to suspend compute.
       await options.tunnelManager?.stop(live.environmentId, live.ownerEpoch);
       current(live, assertCurrent, signal);
     }
@@ -167,12 +165,10 @@ export function createWorkerRetainedLifecycle(
   };
   const reconcile = async (record: WorkerEnvironmentRecord, signal: AbortSignal) => {
     let live = await observe(record, () => {}, signal);
-    // Persisted resume intent retains custody, not caller authority to start compute.
     if (live.retention!.operation?.action === "pause") {
       live = await mutate(live, "pause", () => {}, signal);
     }
     const observation = live.retention!.observation;
-    // Maintenance may close an expired work window, never authorize another one.
     if (
       !live.retention!.operation &&
       observation &&
@@ -210,7 +206,6 @@ export function createWorkerRetainedLifecycle(
     }
     const observed = live.retention!.observation!;
     if (observed.state !== "running" || observed.computeExpiresAtMs <= now()) {
-      // Provider idle suspension closes compute only after an explicit observed pause.
       live = await mutate(live, "pause", assertCurrent, signal);
       live = await mutate(live, "resume", assertCurrent, signal);
     }
@@ -286,7 +281,6 @@ export function createWorkerRetainedLifecycle(
         if (!options.waitForRetainedNode || !options.ensureNodeWorkerBundle) {
           throw new Error("Retained node reconnect admission is unavailable");
         }
-        // Restart must not mistake a partial runtime refresh for usable readiness.
         await setRuntimeAdmission(resumed, request.assertCurrent, signal, false);
         const reconnectSignal = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
         await options.resumeNode(resumed.environmentId, {
@@ -333,7 +327,6 @@ export function createWorkerRetainedLifecycle(
     });
   return {
     reconcile,
-    // Only a fresh creation retry supplies this authority; maintenance never calls it.
     resumeProvision: async (
       record: WorkerEnvironmentRecord,
       assertCurrent: () => void,

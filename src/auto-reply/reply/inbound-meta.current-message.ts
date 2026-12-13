@@ -1,7 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-// The Telegram "Current message:" block. It has two projections: the inline one
-// inside the inbound user-context prefix, and the self-contained carrier one that
-// get-reply-run-context.ts applies to the runtime-context conversation-data fragment.
 import { cleanReplyText } from "../../sessions/reply-preview.js";
 import type { TemplateContext } from "../templating.js";
 import { formatContextJson } from "./channel-prompt-context.js";
@@ -69,25 +66,10 @@ function formatCurrentMessageBlock(ctx: TemplateContext, stateBody: boolean): st
   return ["Current message:", attribution, header].filter((line) => line !== undefined).join("\n");
 }
 
-/**
- * Inline projection: a bare "#<id>:" header. Inline consumers (the CLI runner
- * and every other reader of `CurrentInboundPromptContext.text`) join it to the
- * complete, unsanitized user body with the " " prompt joiner, so the header must
- * not restate the body.
- */
 export function formatTelegramCurrentMessageContext(ctx: TemplateContext): string | undefined {
   return formatCurrentMessageBlock(ctx, false);
 }
 
-/**
- * Carrier projection of the inbound user context. The runtime-context carrier
- * ships as its own model-facing message while the live body arrives as a
- * separate user turn, so no joiner completes the header there. This projection
- * includes the canonical body in the carrier, sanitized like every other
- * transcript projection; bodyless turns keep the bare header.
- * The block is always the last one in the prefix,
- * so only that trailing block is swapped; any other input is returned unchanged.
- */
 export function projectTelegramCurrentMessageCarrier(
   inboundUserContext: string,
   ctx: TemplateContext,

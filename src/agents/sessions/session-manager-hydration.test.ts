@@ -77,8 +77,6 @@ it("shares physical text strings with active history across reloads without shar
       );
     }
     await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-    // Value equality cannot distinguish physical string copies. Keep V8 diagnostics
-    // in a fresh Node isolate, including when the suite runs under Bun.
     const output = execNodeEvalSync(
       `
       import assert from "node:assert/strict";
@@ -245,7 +243,6 @@ it.each(["canonical", "shared"])(
         expect(detached.buildSessionContext()).toEqual(expectedBounded);
         detached.appendMessage(makeUserMessage("detached only", 20));
         expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
-        // Warm admission must use the requested lane, not the cold reader's reserved-lane fallback.
         const warm = openOpenClawAgentDatabase({ agentId: database.agentId, path: database.path });
         expect(warm.db.isOpen).toBe(true);
         probes.forEach((probe) => probe.mockClear());
@@ -639,7 +636,6 @@ it.each([
             await manager.appendMessageAsync(added);
             expectMessages(await SessionManager.openAsync(original), initial, added);
           } else {
-            // A boolean prevents a failed environment capture from printing process secrets.
             expect(JSON.stringify(manager.getSessionTarget()).includes(canary)).toBe(false);
             expect(manager.getSessionTarget()?.env?.OPENCLAW_SUPERVISOR_MODE).toBeUndefined();
             await manager.appendThinkingLevelChange("high");

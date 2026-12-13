@@ -12,7 +12,6 @@ export function hasSqliteSnapshotCapacityCode(error: Error): boolean {
   return code === "ENOSPC" || code === "EDQUOT" || errcode === 13;
 }
 
-/** Ordinary staging-worker error hydration preserves the owner's name, not its prototype. */
 export function isSqliteSnapshotCapacityError(error: unknown): error is Error {
   return (
     error instanceof Error &&

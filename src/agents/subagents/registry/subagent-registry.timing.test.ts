@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
-// Preserve the fixture's announcement mock before registry consumers.
+
 // oxfmt-ignore
 import { announceSpy as announce, useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -49,7 +49,6 @@ it("persists overlapping completion timing without warnings or duplicate announc
   });
 
   const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
-  // Exclude setup maintenance from the FIFO interleaving below.
   for (const [sessionKey, sessionId] of [
     [childSessionKey, "session-overlap"],
     [requesterSessionKey, "requester-overlap"],
@@ -100,7 +99,6 @@ it("persists overlapping completion timing without warnings or duplicate announc
   };
   const entered = createDeferred();
   const released = createDeferred();
-  // Hold the real FIFO without keeping a SQLite transaction open.
   const blocker = patchSessionEntryCore(
     { storePath, sessionKey: childSessionKey },
     async () => {
@@ -130,7 +128,6 @@ it("persists overlapping completion timing without warnings or duplicate announc
     emitTerminal();
     await racePromiseWithAbortSignal(lifecycleQueued.promise, signal);
     expect(queue.pending.length).toBe(1);
-    // Overlap the wait result with the blocked lifecycle callback.
     waiting.resolve(terminal);
     await waitReturned.promise;
   } finally {

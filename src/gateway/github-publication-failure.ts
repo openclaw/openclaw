@@ -22,7 +22,6 @@ export type GitHubPublicationPreparation = {
 
 const RETRY_HINT = "Retry the publication.";
 
-/** One redacted line, then the retry hint: the whole failure a user or agent sees. */
 function gitHubPublicationNextAction(message: string): string {
   const line = redactToolPayloadText(
     sanitizeForLog(message.split(/\r?\n/u, 1)[0]!.trim()).replace(
@@ -33,7 +32,6 @@ function gitHubPublicationNextAction(message: string): string {
   return `${/[.!?]$/u.test(line) ? line : `${line}.`} ${RETRY_HINT}`;
 }
 
-/** A failure whose message is already the one line to show; the code feeds the protocol enum. */
 export class GitHubPublicationKnownFailure extends Error {
   readonly failure: PublicationFailure;
   constructor(
@@ -46,10 +44,8 @@ export class GitHubPublicationKnownFailure extends Error {
   }
 }
 
-/** Raised while a publication cannot settle yet; the row stays pending and the next sweep retries. */
 export class GitHubPublicationRecoveryPendingError extends Error {}
 
-/** Only transport outcome facts cross into a public receipt, never command output. */
 export class GitHubPublicationApiError extends Error {
   constructor(result: BufferedCommandResult, timeoutMs: number) {
     const reason = createCommandError(
@@ -68,16 +64,13 @@ export function rejectGitHubPublicationSelection(
 ): never {
   let rejection: GitHubPublicationSelectionRejectedErrorDetails | undefined;
   try {
-    // Check at rejection, not before awaited preparation. Another invocation may have admitted.
     if (preparation && !preparation.hasRequest()) {
       rejection = {
         code: GatewayErrorDetailCodes.GITHUB_PUBLICATION_SELECTION_REJECTED,
         idempotencyKey: preparation.idempotencyKey,
       };
     }
-  } catch {
-    // An unreadable receipt cannot establish that publication was not admitted.
-  }
+  } catch {}
   throw new GitHubPublicationKnownFailure(message, { code: "identity_changed" }, rejection);
 }
 
@@ -124,7 +117,6 @@ export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnow
   }
 }
 
-/** The persisted code and one-line next action for any publication error. */
 export function resolveGitHubPublicationFailure(error: unknown): PublicationFailure {
   if (error instanceof GitHubPublicationKnownFailure) {
     return error.failure;
@@ -137,5 +129,3 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
       : "unavailable";
   return { code, nextAction: gitHubPublicationNextAction(message || "GitHub publication failed") };
 }
-
-/** Repository publication keeps its call site; the failure itself is the whole record. */

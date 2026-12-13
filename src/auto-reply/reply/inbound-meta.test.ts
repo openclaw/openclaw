@@ -1,4 +1,3 @@
-// Tests inbound metadata normalization before prompt injection.
 import { describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { SessionEntry, SessionGoalStatus } from "../../config/sessions/types.js";
@@ -21,7 +20,6 @@ import { telegramPartialQuote } from "./telegram-quote.test-support.js";
 
 const EMPTY_CFG = {} as OpenClawConfig;
 
-// Delivery formatting has its own reply-turn coverage; keep these tests on the metadata block.
 vi.mock("../../infra/outbound/delivery-format-prompt.js", () => ({
   buildDeliveryFormatPrompt: () => undefined,
 }));

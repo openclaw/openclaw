@@ -17,7 +17,6 @@ import { wrapToolWithGatewayCallerIdentity } from "../tools/gateway-caller-conte
 import type { AgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { isWorkspaceTool } from "./host-capability-workspace.js";
 
-/** Assemble each host tool's policy, caller and readiness gates in their execution order. */
 export function bindHostToolSurface(
   tools: AnyAgentTool[],
   params: {
@@ -68,7 +67,6 @@ export function gateBoundTool(
       workspaceReadiness?.assertCurrent();
     });
   const acceptResult = <T>(result: T): T => {
-    // Completed results keep their run binding; transcript changes fence the next effect.
     (assertActive.assertScopeCurrent ?? assertActive)();
     workspaceReadiness?.assertCurrent();
     observeResult(result, toolName);
@@ -93,8 +91,6 @@ export function gateBoundTool(
                 await assertCurrent();
               }
             } catch (error) {
-              // This gate precedes dispatch; a revoked owner must not look like
-              // a tool that started and failed in downstream terminal evidence.
               throw registerTrustedToolNoStartError(error);
             }
             return acceptResult(await execute(...args));

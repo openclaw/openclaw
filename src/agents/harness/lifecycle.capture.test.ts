@@ -1,4 +1,3 @@
-// Verifies harness lifecycle content capture on harness and child run diagnostics.
 import { afterEach, describe, expect, it } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
@@ -200,8 +199,6 @@ describe("AgentHarness lifecycle content capture", () => {
 
   it("bounds captured harness prompts and responses before diagnostic dispatch", async () => {
     setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
-    // Mirrors the private per-field budget in src/infra/diagnostic-content.ts; the
-    // production constant stays unexported because only tests would consume it.
     const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
     const oversizedContent = `${"x".repeat(MAX_DIAGNOSTIC_CONTENT_CHARS - 1)}🚀tail`;
     const params = { ...createAttemptParams(), prompt: oversizedContent };

@@ -43,7 +43,6 @@ type CutOff =
 type Hold = { marker: string; aborted: boolean; release: () => void };
 
 const ROLES: Record<string, GatewayOperatorRoleDefinition> = {
-  // Admission assigns this role before the first connection.
   "member-label": {
     sessions: { others: "none" },
     agents: "*",
@@ -134,7 +133,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         return;
       }
       if (pending.includes("PLEASE_SPAWN")) {
-        // Deferred tools are reached through dispatch_action.
         writeToolCall(response, "dispatch_action", {
           id: "sessions_spawn",
           args: { task: "CHILD_HOLD investigate" },
@@ -310,7 +308,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
         closeCode: () => closeCode,
       };
     };
-    // First connection creates each linked profile under the membership label.
     const firstMember = await connect(people.member.origin);
     const firstAdmin = await connect(people.admin.origin);
     const memberProfile = firstMember.profileId!;
@@ -342,7 +339,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     const create = async () =>
       (await member.client.request<{ key: string }>("sessions.create", { agentId: "main" })).key;
 
-    // Work the member owns before the cut-off.
     const cronSession = await create();
     report.cronCreateTurn = await sendChatAndWait(
       member.client,
@@ -368,7 +364,6 @@ async function runScenario(cutOff: CutOff, signal: AbortSignal) {
     report.spawnTurn = await send(member.client, s2, "PLEASE_SPAWN a helper");
     report.childStarted = await until(() => holds.has("CHILD_HOLD"));
 
-    // An owner device linked to a person profile; role-only changes must leave it alone.
     const person = await ensureCanonicalUserProfileForEmail("owner-person@example.test");
     setOpenClawIdOwnerAccountResolver(() => "acct_owner");
     await linkCanonicalOpenClawIdUserProfile({
@@ -476,7 +471,6 @@ it.for<CutOff>([
   "openclaw-id-remove",
 ])("applies OpenClaw ID member access changes (%s)", async (cutOff, { signal }) => {
   const report = await runScenario(cutOff, signal);
-  // The assigned profile role controls tunnel admission.
   expect(report.profileRoleApplies).toMatchObject({
     member: ["operator.approvals", "operator.read", "operator.write"],
     memberProfileId: true,
@@ -494,9 +488,7 @@ it.for<CutOff>([
     cutOff === "openclaw-id-remove" ? 1008 : cut ? 4001 : "still open",
   );
   expect(report.inFlightTurnAborted).toBe(cut);
-  // Queued follow-ups and scheduled automation runs re-admit when they start.
   expect(report.queuedFollowupRanAfterCut).toBe(!cut);
-  // The independently admitted child keeps its own authority in every case.
   expect(report.childRunAborted).toBe(false);
   expect(report.cronTurnReachedModelAfterCut).toBe(!cut);
   if (cut) {
@@ -509,7 +501,6 @@ it.for<CutOff>([
   if (cutOff === "admin-sets-null") {
     expect(report.ownerDeviceUntouched).toEqual({ open: true, adminCall: "allowed" });
   }
-  // B5: reconnect.
   const reconnect = {
     control: { connected: true, scopes: ["operator.read", "operator.write", "operator.approvals"] },
     "admin-sets-null": { connected: false, error: expect.stringMatching(/Gateway access/) },
