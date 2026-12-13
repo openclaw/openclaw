@@ -44,7 +44,7 @@ export function setPluginEnabled(
   client: GatewayBrowserClient,
   pluginId: string,
   enabled: boolean,
-  options?: Pick<PluginsSetEnabledParams, "acknowledgeCapabilities">,
+  options?: Pick<PluginsSetEnabledParams, "acknowledgeCapabilities" | "allowlistPolicy">,
 ): Promise<PluginMutationResult> {
   return client.request<PluginMutationResult>("plugins.setEnabled", {
     pluginId,

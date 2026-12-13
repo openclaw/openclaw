@@ -27,6 +27,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
+import { showToast } from "../../lib/toast.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
 import {
   resolveConfiguredDreaming,
@@ -59,6 +60,7 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 /** Explicit-off sentinel; resolveSlotSelection maps it to an `off` selection. */
 const MEMORY_SLOT_OFF = "none";
+const ACTIVE_MEMORY_PLUGIN_ID = "active-memory";
 const MEMORY_SLOT_PATH = ["plugins", "slots", "memory"];
 // This compatible Dreaming placement is owned by Memory Core; the current engine
 // remains the config owner, including custom engines and same-ID overrides.
@@ -106,8 +108,15 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const catalogSource = projectMutableSource(catalogState, (state) => state);
   const catalog = createMemo(async () => catalogSource.read().read);
   let pageConnection: CatalogConnection | null = null;
+  let activeMemoryUndo: AbortController | undefined;
+  function retireActiveMemoryUndo() {
+    const undo = activeMemoryUndo;
+    activeMemoryUndo = undefined;
+    undo?.abort();
+  }
   let mutationPresentationLifetime = Promise.withResolvers<void>();
   function retireMutationPresentation() {
+    retireActiveMemoryUndo();
     mutationPresentationLifetime.resolve();
     mutationPresentationLifetime = Promise.withResolvers<void>();
   }
@@ -296,6 +305,8 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     }
     if (nextCatalog.kind === "ready" && !nextCatalog.mutationAllowed) {
       retireMutationPresentation();
+    } else if (activeMemoryUndo && !activeMemoryIsOff(nextCatalog)) {
+      retireActiveMemoryUndo();
     }
     catalogState.value = nextCatalog;
     catalogState.read = read;
@@ -342,7 +353,17 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     }
   }
 
-  async function changeAddon(pluginId: string, enabled: boolean) {
+  function activeMemoryIsOff(snapshot = catalogState.value) {
+    return (
+      pluginState(snapshot, findMemoryPlugin(snapshot, ACTIVE_MEMORY_PLUGIN_ID)) === "disabled"
+    );
+  }
+
+  async function changeAddon(
+    pluginId: string,
+    enabled: boolean,
+    undoConnection?: CatalogConnection,
+  ) {
     const addonMutation = addonMutations.get(pluginId);
     if (
       !addonMutation ||
@@ -358,8 +379,19 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     const addonState = pluginState(catalogState.value, entry);
     const connection = pageConnection;
     const client = connection?.connected ? connection.client : null;
-    if (!connection || !client || (addonState !== "enabled" && addonState !== "disabled")) {
+    if (
+      !connection ||
+      !client ||
+      (addonState !== "enabled" && addonState !== "disabled") ||
+      (undoConnection &&
+        (connection !== undoConnection ||
+          addonState !== "disabled" ||
+          activeTab(props.admittedRoute.read()) !== "settings"))
+    ) {
       return;
+    }
+    if (pluginId === ACTIVE_MEMORY_PLUGIN_ID) {
+      retireActiveMemoryUndo();
     }
     const noticeOperation = {};
     addonNoticeOperations.set(pluginId, noticeOperation);
@@ -369,6 +401,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     });
     const view = addonMutation.capture();
     const retired = mutationPresentationLifetime.promise;
+    let offCommitted = false;
     const pending = (async () => {
       try {
         const mutation = await runPluginConfigMutation(
@@ -377,15 +410,23 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           async (current) => {
             const bootId = application.gateway.snapshot.hello?.server?.bootId;
             return {
-              result: await setPluginEnabled(current, pluginId, enabled),
+              result: undoConnection
+                ? await setPluginEnabled(current, pluginId, enabled, {
+                    allowlistPolicy: "preserve",
+                  })
+                : await setPluginEnabled(current, pluginId, enabled),
               bootId,
             };
           },
           {
-            canDispatch: () => canDispatchPluginMutation(connection),
+            canDispatch: () =>
+              canDispatchPluginMutation(connection) &&
+              (!undoConnection ||
+                (activeMemoryIsOff() && activeTab(props.admittedRoute.read()) === "settings")),
           },
         );
         const { result, bootId } = mutation.value;
+        offCommitted = result.plugin !== undefined && !result.plugin.enabled;
         const warnings = "warnings" in result ? (result.warnings ?? []) : [];
         const notice = warnings.join(" ");
         if (addonNoticeOperations.get(pluginId) === noticeOperation) {
@@ -423,6 +464,35 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     // Publish the configuration owner's admission before starting optimistic presentation.
     await Promise.resolve();
     await addonMutation.run(view, enabled, pending, retired);
+    if (
+      pluginId === ACTIVE_MEMORY_PLUGIN_ID &&
+      addonState === "enabled" &&
+      !enabled &&
+      offCommitted &&
+      retired === mutationPresentationLifetime.promise &&
+      canDispatchPluginMutation(connection) &&
+      activeTab(props.admittedRoute.read()) === "settings" &&
+      activeMemoryIsOff()
+    ) {
+      const undo = new AbortController();
+      activeMemoryUndo = undo;
+      showToast({
+        severity: "success",
+        message: t("memoryPage.addons.activeMemory.offToast"),
+        actionLabel: t("common.undo"),
+        signal: undo.signal,
+        onAction: () => {
+          if (activeMemoryUndo === undo) {
+            void changeAddon(pluginId, true, connection);
+          }
+        },
+        onDismiss: (reason) => {
+          if (reason !== "action" && activeMemoryUndo === undo) {
+            activeMemoryUndo = undefined;
+          }
+        },
+      });
+    }
   }
 
   function catalogCanMutate() {
@@ -557,13 +627,19 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   }
   onSettled(() => {
     active = true;
+    const admittedRoute = props.admittedRoute;
     const unsubscribe = [
       // Retire pending reads on every connection transition, even within one render.
       application.gateway.subscribe(() => syncGateway(application.gateway.snapshot)),
       // Config receipts retire obsolete support probes before their results can settle.
       runtime.subscribe(() => syncSupport(application.runtimeConfig)),
       // Route receipts retire the plugin's settings scope before its pending reads settle.
-      props.admittedRoute.subscribe(publishSettings),
+      admittedRoute.subscribe(() => {
+        if (activeTab(admittedRoute.read()) !== "settings") {
+          retireActiveMemoryUndo();
+        }
+        publishSettings();
+      }),
     ];
     syncGateway(gateway.read().snapshot);
     return () => {
