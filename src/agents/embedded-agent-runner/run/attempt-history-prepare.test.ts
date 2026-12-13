@@ -16,6 +16,7 @@ import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { boundContextEngineAssembly } from "../../../context-engine/bounded-context.js";
+import { LegacyContextEngine } from "../../../context-engine/legacy.js";
 import * as engineRegistry from "../../../context-engine/registry.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import {
@@ -395,6 +396,83 @@ it("sends a switch view that the configured transcript byte limit's later cut ke
     transcript.push(pending, answer);
   }
 });
+
+it.each([16_000, 30_000])(
+  "sends a fallback's admitted %i-byte tool turn once beside the history the final cut bounds",
+  async (pendingBytes) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    fixture.messages.splice(0, fixture.messages.length, {
+      role: "user",
+      content: "GOAL: ship the handoff",
+      timestamp: 1,
+    });
+    for (let turn = 0; turn < 40; turn++) {
+      const assistant = createAssistantOutput(previous);
+      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(1_000)}` }];
+      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+    }
+    // The fallback's admitted turn: the user's request and the tool batch it already completed.
+    const user = {
+      role: "user" as const,
+      content: "Read both files.",
+      idempotencyKey: "turn",
+      timestamp: 3,
+    };
+    const half = "r".repeat(Math.floor(pendingBytes / 2));
+    const [call, result] = completedRead("read-1", half);
+    const [secondCall, secondResult] = completedRead("read-2", half);
+    const pending = [user, call, result, secondCall, secondResult];
+    fixture.messages.push(...pending);
+    const limit = 24_000;
+    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+    byteLimit.mockReturnValue(limit);
+    Object.assign(fixture.input, {
+      activeContextEngine: new LegacyContextEngine(),
+      agentDir: "/tmp/s11-hierarchy/agent",
+    });
+    Object.assign(fixture.input.setup, { effectiveCwd: "/tmp/s11-hierarchy/task" });
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+      contextTokenBudget: 64_000,
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { compaction: { maxActiveTranscriptBytes: limit } } },
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const sent = fixture.agent.state.messages;
+    // The final cut kept the pointer and the goal, and the admitted turn follows once, whole.
+    expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+    expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+    expect(sent.slice(-pending.length)).toEqual([
+      user,
+      call,
+      expect.objectContaining({ toolCallId: "read-1" }),
+      secondCall,
+      expect.objectContaining({ toolCallId: "read-2" }),
+    ]);
+    expect(
+      sent.filter((message) => Reflect.get(message, "idempotencyKey") === "turn"),
+    ).toHaveLength(1);
+    expect(sent.filter((message) => Reflect.get(message, "toolCallId") === "read-1")).toHaveLength(
+      1,
+    );
+    const history = sent.slice(0, -pending.length);
+    expect(
+      boundContextEngineAssembly({ messages: history, estimatedTokens: 0 }, limit).messages,
+    ).toEqual(history);
+  },
+);
 
 it("names each parallel tool result's own entry in its switch-view stub", async () => {
   mocks.rewriteCallIds.on = true;

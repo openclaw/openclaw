@@ -477,9 +477,12 @@ pings warm that view, while a summary has to read the whole history. A history
 that fits the switch cap, or that the model returned to while its cache was
 warm, is replayed whole and keeps its idle summary. Keep-warm judges this from
 the same history window the next request reads, with heartbeat rows filtered and
-the channel's history limit applied. A summary still held for the
-previous model is then read by no view, so keep-warm discards it and the current
-model gets its own summary slot.
+the channel's history limit applied. When that limit leaves out earlier
+messages, the session gets pings but no idle summary: the summary request reads
+only the window, while its cut would replace the earlier messages too. A summary
+still held for the previous model is then read by no view, so keep-warm discards
+it and the current model gets its own summary slot. A summary held for the
+selected model stays while a fallback answers, because the fallback's view reads it.
 
 If applying a held summary fails, the Gateway keeps it for the next eligible
 request. It reloads the transcript before allowing the current request to

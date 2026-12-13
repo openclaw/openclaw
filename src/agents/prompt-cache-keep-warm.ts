@@ -474,8 +474,9 @@ async function readPlan(
           promptCacheTtl: extraParams?.promptCacheTtl,
         }),
     });
+  const contextMessages = manager.buildSessionContext().messages;
   const switchView =
-    !replaysWhole(manager.buildSessionContext().messages) ||
+    !replaysWhole(contextMessages) ||
     ((copiedChat || (!interactive && summaryCandidate)) &&
       !replaysWhole(
         (await SessionManager.openModelContextAsync(scope, { signal })).buildSessionContext()
@@ -488,8 +489,14 @@ async function readPlan(
   // summary, unless compaction is off or a selected context engine may own it.
   // A session whose next request on this route is a bounded switch view only pings: the pings
   // warm that view, and an idle summary would read the whole history instead.
+  // The summary request reads the foreground window, but its cut replaces all history before
+  // the kept tail, so a window that leaves out earlier messages only pings.
+  const filtered = filterHeartbeatTranscriptArtifacts([...contextMessages]);
+  const windowCoversHistory =
+    limitHistoryTurns(filtered, historyLimit, { groupConsecutiveUserTurns }).length ===
+    filtered.length;
   let compaction: Series["compaction"];
-  if (summaryCandidate && !switchView) {
+  if (summaryCandidate && !switchView && windowCoversHistory) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,

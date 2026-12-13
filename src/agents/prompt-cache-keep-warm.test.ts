@@ -1611,24 +1611,40 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       slot: "ping",
     },
-    // The group's history window holds only this route's answers: the foreground replays it
-    // whole, so the idle summary stays eligible.
+    // The group's history window holds only this route's answers, so the foreground replays it
+    // whole; the window still leaves out the earlier turns a summary would replace.
     {
       name: "a large group session whose history window excludes another model's answer",
       promptTokens: 160_000,
       pings: 2,
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       historyLimit: 1,
-      slot: "summary",
+      slot: "ping",
     },
-    // Only the observed peer resolves this DM key's per-peer window, as the foreground reads it.
+    // The summary request reads only the window, and its cut would replace the earlier turns it
+    // left out, so the session pings instead.
     {
-      name: "a large DM whose per-peer history window excludes another model's answer",
+      name: "a large group session whose history window leaves out earlier turns",
       promptTokens: 160_000,
       pings: 2,
-      firstAnswer: { provider: "anthropic", bytes: 200_000 },
-      routePeer: "direct:peer",
+      historyLimit: 1,
+      slot: "ping",
+    },
+    {
+      name: "a large group session whose history window covers its history",
+      promptTokens: 160_000,
+      pings: 2,
+      historyLimit: 50,
       slot: "summary",
+    },
+    // Only the observed peer resolves this DM key's per-peer window, as the foreground reads it;
+    // the default DM limit would cover the history and allow a summary.
+    {
+      name: "a large DM whose per-peer history window leaves out earlier turns",
+      promptTokens: 160_000,
+      pings: 2,
+      routePeer: "direct:peer",
+      slot: "ping",
     },
     // Another model answered earlier, but the history fits the switch cap: this route replays it
     // whole, so the idle summary reuses its prefix.

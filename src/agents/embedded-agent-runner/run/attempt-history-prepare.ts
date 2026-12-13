@@ -378,9 +378,10 @@ export async function prepareEmbeddedAttemptHistory(
             }
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      const pendingStart = historyLengthBeforeUser(limited, admission?.idempotencyKey);
       const view = selectSwitchView({
         messages: limited,
-        pendingStart: historyLengthBeforeUser(limited, admission?.idempotencyKey),
+        pendingStart,
         route: `${attempt.provider}/${attempt.modelId}`,
         now: Date.now(),
         cacheLifetimeMs: (history) =>
@@ -423,7 +424,15 @@ export async function prepareEmbeddedAttemptHistory(
         },
       });
       if (view) {
-        limited = view.messages;
+        // The view ends with the admitted turn, sent whole and once; the final transcript cut
+        // bounds only the history before it, so the turn travels beside that history.
+        const pending = activeContextEngine && !activeTurn ? limited.slice(pendingStart) : [];
+        if (pending.length > 0) {
+          activeTurn = pending;
+          limited = view.messages.slice(0, view.messages.length - pending.length);
+        } else {
+          limited = view.messages;
+        }
         projectedHistory = true;
         if (view.switched) {
           log.info(

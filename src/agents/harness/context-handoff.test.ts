@@ -117,14 +117,14 @@ it("stubs a long tool-result body and keeps short ones", () => {
   expect(stubHandoffToolResult(long, "e-9", true).content).toEqual([
     {
       type: "text",
-      text: "[tool result elided: 4001 bytes; messageId e-9; sessions_history returns the first 4,000 chars; re-run the tool for the rest only if it is read-only]",
+      text: "[tool result elided: 4001 bytes; messageId e-9; sessions_history returns the first 4,000 chars; re-run the tool for the rest only if this run still has it and it is read-only]",
     },
   ]);
   // Without the history tool, the stub does not send the model to it.
   expect(stubHandoffToolResult(long, "e-9", false).content).toEqual([
     {
       type: "text",
-      text: "[tool result elided: 4001 bytes; re-run the tool only if it is read-only; otherwise ask the user]",
+      text: "[tool result elided: 4001 bytes; re-run the tool only if this run still has it and it is read-only; otherwise ask the user]",
     },
   ]);
   const short = { role: "toolResult", content: [{ type: "text", text: "ok" }] };

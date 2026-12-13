@@ -239,8 +239,8 @@ export function stubHandoffToolResult<M extends { role: string; content?: unknow
     return message;
   }
   const recover = historyTool
-    ? `${id ? ` messageId ${id};` : ""} sessions_history returns the first 4,000 chars; re-run the tool for the rest only if it is read-only`
-    : " re-run the tool only if it is read-only; otherwise ask the user";
+    ? `${id ? ` messageId ${id};` : ""} sessions_history returns the first 4,000 chars; re-run the tool for the rest only if this run still has it and it is read-only`
+    : " re-run the tool only if this run still has it and it is read-only; otherwise ask the user";
   return {
     ...message,
     content: [
