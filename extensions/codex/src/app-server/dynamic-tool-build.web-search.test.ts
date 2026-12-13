@@ -283,6 +283,7 @@ it("keeps hosted web search enabled when hostExecutionRequired disables native l
   const allowed = vi.fn();
   const tools = await buildDynamicToolsForTest(params, workspaceDir, {
     nativeToolSurfaceEnabled,
+    hostedWebSearchSurfaceEnabled,
     nativeExecutionPolicy,
     onPersistentWebSearchPolicyResolved: persistent,
     onWebSearchPolicyResolved: allowed,
@@ -318,16 +319,18 @@ it.each([
     expect(
       shouldEnableCodexAppServerNativeToolSurface(params, undefined, { nativeExecutionPolicy }),
     ).toBe(false);
-    expect(
-      shouldEnableCodexAppServerHostedWebSearchSurface(params, undefined, {
-        nativeExecutionPolicy,
-      }),
-    ).toBe(false);
+    const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+      params,
+      undefined,
+      { nativeExecutionPolicy },
+    );
+    expect(hostedWebSearchSurfaceEnabled).toBe(false);
 
     setCodexTestToolFactory(params, () => ["message"].map(createRuntimeDynamicTool));
     const allowed = vi.fn();
     await buildDynamicToolsForTest(params, workspaceDir, {
       nativeToolSurfaceEnabled: false,
+      hostedWebSearchSurfaceEnabled,
       nativeExecutionPolicy,
       onWebSearchPolicyResolved: allowed,
     });

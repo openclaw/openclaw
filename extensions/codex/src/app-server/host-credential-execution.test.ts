@@ -70,9 +70,15 @@ async function fixture(options: { mode?: "full" | "deny"; mutateSelection?: bool
   const native = shouldEnableCodexAppServerNativeToolSurface(params, undefined, {
     nativeExecutionPolicy,
   });
+  const hostedWebSearchSurfaceEnabled = shouldEnableCodexAppServerHostedWebSearchSurface(
+    params,
+    undefined,
+    { nativeExecutionPolicy },
+  );
   const tools = await buildDynamicToolsForTest(params, root, {
     sandbox: null,
     nativeToolSurfaceEnabled: native,
+    hostedWebSearchSurfaceEnabled,
     nativeExecutionPolicy,
   });
   const bridge = createCodexDynamicToolBridge({ tools, signal: new AbortController().signal });

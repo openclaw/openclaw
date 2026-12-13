@@ -182,13 +182,7 @@ export async function buildDynamicTools(
     const nativeExecutionPolicy = preparedExecution.policy;
     const hostedWebSearchSurfaceEnabled =
       input.hostedWebSearchSurfaceEnabled ??
-      (input.nativeToolSurfaceEnabled !== false ||
-        ((isCodexResponsesOAuthRun(params) || isCodexHostExecutionRequired(params)) &&
-          shouldEnableCodexAppServerHostedWebSearchSurface(params, input.sandbox ?? undefined, {
-            agentId: input.policyAgentId,
-            runtimeSessionKey: input.sandboxSessionKey,
-            nativeExecutionPolicy: preparedExecution,
-          })));
+      (input.nativeToolSurfaceEnabled !== false || isCodexResponsesOAuthRun(params));
     const webSearchPlan = resolveCodexWebSearchPlan({
       config: params.config,
       disableTools: params.disableTools,
