@@ -229,7 +229,6 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  // Compile the real Control UI owner during setup, before the HTTP request deadline starts.
   await import("./control-ui.js");
 });
 
@@ -545,8 +544,6 @@ it("keeps native asset cookies Secure for each independently present forwarded h
   await withConfig(
     async () => {
       activateFixture();
-      // Exercise the post-authentication issuer, not an earlier proxy-attribution
-      // denial. Each header must prevent the HTTP exception on its own.
       for (const header of [
         "forwarded",
         "x-real-ip",
@@ -698,7 +695,6 @@ it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserv
     expect(
       reportControlUiPluginActivation(browser, activation(third.plugins[0]!.revision, "failed")),
     ).toBe(true);
-    // Failed activations still use the first renderer, including its later imports.
     const retainedChunk = await read(entry.entryUrl.replace(/index\.js$/u, "lazy.js"));
     expect(responseHeader(retainedChunk, "cache-control")).toBe(immutableCache);
     expectBody(retainedChunk, firstChunk);
@@ -883,7 +879,6 @@ it("refuses reloads past 64 MiB without evicting advertised assets", async () =>
     });
     expectBody(original, firstSource);
   });
-  // Selecting an already advertised build needs no additional cache capacity.
   fixture.write("index.js", firstSource);
   expect((await reloadControlUiPluginCatalog("native-ui")).plugins).toEqual(first.plugins);
 });

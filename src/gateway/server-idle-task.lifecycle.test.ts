@@ -69,7 +69,6 @@ it.each(["complete", "shutdown"] as const)(
     vi.spyOn(agentRuns, "getActiveAgentRunContextCount").mockReturnValue(1);
     const recoveryReady = createDeferred();
     let recovering = false;
-    // A resumed turn stays active for hours; only recovery still waiting for a slot gates.
     vi.spyOn(commandQueue, "getQueueSize").mockReturnValue(1);
     const snapshot = commandQueue.getCommandLaneSnapshot;
     vi.spyOn(commandQueue, "getCommandLaneSnapshot").mockImplementation((lane) => ({

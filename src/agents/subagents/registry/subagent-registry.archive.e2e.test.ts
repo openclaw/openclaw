@@ -1,5 +1,3 @@
-// Subagent registry archive tests cover keep/delete cleanup modes, retryable
-// session deletion, and context-engine lifecycle callbacks.
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -121,8 +119,6 @@ describe("subagent registry archive behavior", () => {
     try {
       await mod.testing.sweepOnceForTests();
     } finally {
-      // Sweeping admits detached cleanup and requester-settlement work. Join
-      // those real promises; a fixed number of microtasks cannot prove retirement.
       await settleRootWork(true);
     }
   };

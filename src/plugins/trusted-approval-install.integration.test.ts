@@ -67,7 +67,6 @@ function writeProbePackage(root: string, version: "1.0.0" | "2.0.0") {
       },
     },
   });
-  // The installed plugin owns real hook callbacks and file I/O; no hook runner is mocked.
   fs.writeFileSync(
     path.join(dir, entry),
     `const fs = require("node:fs");

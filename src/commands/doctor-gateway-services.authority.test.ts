@@ -56,7 +56,6 @@ const refusals = [
 type Scenario = (typeof refusals)[number][0] | "writable" | "repairable";
 type CustodyLoss = (typeof custodyCases)[number][0];
 
-// All tokens are synthetic. Assertions report equality booleans, never token bytes.
 const embeddedToken = "doctor-fixture-embedded-token";
 const existingToken = "doctor-fixture-config-token";
 const inspectionCanary = "doctor-fixture-private-inspection-detail";
@@ -208,7 +207,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       });
     }
 
-    // Model one synthetic OS account; the real install-identity guard still runs.
     mockDoctorServicePlatform("linux");
     if (runtimeRepair) {
       const access = fs.access.bind(fs);
@@ -469,7 +467,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
             })
           : undefined;
         if (scenario === "rejected") {
-          // Native filesystem failures return a capability; also exercise an adapter rejection.
           vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
             ...service,
             readDefinitionMutationCapability: async () => {
@@ -479,7 +476,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         }
         let result = cfg;
         if (custodyLoss) {
-          // Installation inspection has separate coverage; keep the real native writer here.
           vi.spyOn(servicePlan, "inspectManagedGatewayServiceBeforeUpdate").mockResolvedValue({
             kind: "owned",
             root: path.join(root, "old-prefix"),
@@ -669,7 +665,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
     "preserves config and service when %s repair is refused",
     async (scenario, kind, reason, guidance, tokenPresent) => {
       const { observations, diagnostics } = await runRepair(scenario, { tokenPresent });
-      // Rejected adapters fail after native inspection; both paths must preserve the repair.
       if (scenario !== "rejected") {
         expect(observations.capability).toMatchObject({ kind, reason });
       }

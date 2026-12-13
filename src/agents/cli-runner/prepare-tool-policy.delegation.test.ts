@@ -172,7 +172,6 @@ it("keeps observed MCP names literal on completion instead of expanding write or
 function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   return makeInput(
     {
-      // Resolve by the policy agent, so per-agent selections follow the turn's owner.
       resolveManagedNativeTools: ({ agentId }) => (agentId === "coder" ? managedNative : []),
       ...overrides,
     },
@@ -186,7 +185,6 @@ it.each([{}, { params: completion }])(
     await expectPolicy(withManagedNative(overrides), { native: managedNative, openClaw: [] }, [
       "*",
     ]);
-    // Prepare reads this list to know the selection confers no file capability.
     const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides));
     expect(result.managedNativeTools).toEqual(managedNative);
   },

@@ -60,7 +60,6 @@ type CanonicalSessionRepairOptions = Omit<
   "transform" | "updateDeliveryProjection"
 >;
 
-/** Scan or rewrite legacy delivery fields inside existing session row JSON. */
 export function repairCanonicalSessionDeliveryStates(params: CanonicalSessionRepairOptions) {
   return repairCanonicalSessionEntries({
     ...params,
@@ -203,7 +202,6 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
         isSqliteSnapshotCapacityError(error)
       ) {
-        // Missing disposable snapshot space says nothing about the source, which stays unchanged.
         const warning = `Session entry state inspection deferred for agent ${target.agentId}: ${formatErrorMessage(error)}. Free temporary snapshot space, then run ${formatCliCommand("openclaw doctor --fix")} after the update.`;
         note(warning, "Doctor warning");
         deferredWarnings.push(warning);
@@ -268,7 +266,6 @@ function needsLegacySessionEntryRepair(entry: Record<string, unknown>): boolean 
   );
 }
 
-/** Raw repair and its backup precede all canonical session readers. */
 export async function repairLegacySessionEntryStates(params: {
   apply: boolean;
   cfg: OpenClawConfig;

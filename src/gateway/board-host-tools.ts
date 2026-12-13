@@ -50,7 +50,6 @@ export type BoardRequestAuthority = {
 export type BoardCapabilityAuthority = BoardRequestAuthority & {
   boardSession: Required<BoardSessionTarget>;
   query?: BoardWidgetDataQuery;
-  /** Validate the stored grant and start work together; assertActive only checks request liveness. */
   useCurrent: <T>(start: () => T) => Promise<Awaited<T>>;
 };
 
@@ -75,7 +74,6 @@ export function boardDataBindingCapability(
     : bindingId;
 }
 
-/** Retained reads/actions own the exact live widget grant, not just its Gateway. */
 export function captureBoardCapabilityAuthority(
   store: BoardStore,
   ticket: string,
@@ -167,7 +165,6 @@ export function captureBoardRequestAuthority(
     ],
     (assertSources) => {
       try {
-        // Retained board work also belongs to the requesting caller and session authorization.
         invocation.signal?.throwIfAborted();
         assertSources();
         if (
@@ -215,7 +212,6 @@ export function respondBoardError(
     error instanceof BoardValidationError &&
     error.code === "conflict"
   ) {
-    // A fresh read resolves the current store. Writes must preserve their original outcome.
     respond(
       false,
       undefined,
@@ -298,7 +294,6 @@ export async function readBoardDataBinding(
       handler,
       bindingId,
       params,
-      // Board reads are one-shot and cannot converge an incomplete marker.
       bindingId === "usage.status" ? { ...invocation, client: null } : invocation,
       authority,
       publish,

@@ -4,13 +4,10 @@ import type {
   GatewayOperatorRolesConfig,
 } from "../config/types.gateway.js";
 
-/** Persist the existing role-policy shape until saved-source writers are retired. */
 export function sourceRolePolicy(role: GatewayOperatorRoleDefinition | undefined) {
   if (!role) {
     return undefined;
   }
-  // Keep the durable JSON shape while readers derive restrictions from current policy.
-  // Model policies and project grants are read live, so editing them retires no authority.
   return {
     sessions: role.sessions,
     agents: role.agents,
@@ -37,7 +34,6 @@ function sourceRolePolicies(roles: GatewayOperatorRolesConfig | undefined) {
     : undefined;
 }
 
-/** Compare role keys as record keys; administrator-chosen names may contain dots. */
 export function haveSameOperatorRoleSourcePolicies(
   previous: GatewayOperatorRolesConfig | undefined,
   next: GatewayOperatorRolesConfig | undefined,

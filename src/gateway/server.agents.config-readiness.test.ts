@@ -1,4 +1,3 @@
-// Load the Gateway's deferred runtime during collection, outside the RPC deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
@@ -236,7 +235,6 @@ it("publishes agent mutations before acknowledging immediate session and roster 
       ),
       signal,
     );
-    // Finish a wire read after creation bookkeeping, while publication remains held.
     await expect(rpc("agents.list", {})).resolves.toMatchObject({
       agents: expect.not.arrayContaining([expect.objectContaining({ id: agentId })]),
     });
@@ -369,9 +367,6 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
                 operator.request("agents.delete", deletion),
                 otherOperator.request("agents.delete", deletion),
               ]);
-              // Keep-files deletion keeps the database registration, so the loser may delete the
-              // retired agent again or outlast its five-second lease wait. Either way it
-              // must not change what the winner did.
               expect(results).toContainEqual({
                 status: "fulfilled",
                 value: expect.objectContaining({ ok: true, agentId: overlapAgentId }),
@@ -393,11 +388,8 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
                 );
                 expect(result.reason.message).toContain("code=OPENCLAW_STATE_LEASE_HELD");
               }
-              // The lease serializes the two requests, so the loser runs as a repeat delete of a
-              // completed keep-files deletion. Repeat it explicitly to compare the stores.
               const workspace = path.join(state.home, overlapAgentId);
               const journal = await readAgentDeletionJournalAsync(overlapAgentId);
-              // The winner's journal, not a fresh one begun by the loser.
               expect(journal).toMatchObject({
                 deleteFiles: false,
                 cleanupCompleted: true,
@@ -455,7 +447,6 @@ it("repeats a completed keep-files deletion as a no-op and later deletes its rec
   assert.isDefined(journal);
   const registered = await readRegisteredAgentDatabasePaths(id);
   expect(registered).not.toHaveLength(0);
-  // The path a fresh journal would resolve for the id once config no longer names it.
   const defaultWorkspaceFile = path.join(state.stateDir, `workspace-${id}`, "keep.txt");
   await fs.mkdir(path.dirname(defaultWorkspaceFile), { recursive: true });
   await fs.writeFile(defaultWorkspaceFile, "keep");
@@ -476,7 +467,6 @@ it("repeats a completed keep-files deletion as a no-op and later deletes its rec
     sessions: expect.arrayContaining([expect.objectContaining({ key: peerKey })]),
   });
 
-  // Deleting with files later removes the recorded workspace, not the default path.
   await matches(rpc("agents.delete", { agentId: id, deleteFiles: true }), {
     ok: true,
     agentId: id,
@@ -560,7 +550,6 @@ it("reports unavailable publication and saved-only mutations", async ({ signal }
     await scheduler.stop();
   }
 
-  // Reload-off changes the shared Gateway config, so this case must remain last.
   const saved = (await readConfigFileSnapshot()).sourceConfig;
   await state.writeConfig({
     ...saved,

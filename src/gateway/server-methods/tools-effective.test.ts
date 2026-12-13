@@ -402,7 +402,6 @@ describe("tools.effective handler", () => {
     const cfg: OpenClawConfig = {
       tools: { web: { search: { enabled: true, provider: "brave" } } },
     };
-    // Keep all other cache inputs and time fixed across both override transitions.
     for (const webSearch of [undefined, false, true, undefined]) {
       const { tools } = await previewInventory(cfg, { toolOverrides: { webSearch } });
       expect(tools.some((tool) => tool.id === "web_search")).toBe(webSearch !== false);
@@ -410,7 +409,6 @@ describe("tools.effective handler", () => {
   });
 
   it("previews managed GitHub tools through the real inventory without credential discovery", async () => {
-    // Keep the session and cache clock fixed while its selected runtime changes.
     freezeInventoryClock();
     for (const scenario of [
       { runtime: "openclaw", historical: "external", expected: true },

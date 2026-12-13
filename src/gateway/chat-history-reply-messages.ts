@@ -10,7 +10,6 @@ import {
 } from "./chat-display-projection.core.js";
 import type { SessionTranscriptPageReader } from "./session-transcript-read.types.js";
 
-/** Batch label projection includes quoted originals without recursively following their replies. */
 export async function projectChatHistoryWithReplies(
   messages: Record<string, unknown>[],
   project: (
@@ -55,7 +54,6 @@ export function readChatHistoryReplyMessageId(message: unknown): string | undefi
   );
 }
 
-/** Page-local reads share the admitted transcript owner and never start client RPCs. */
 export async function attachChatHistoryReplyMessages(
   messages: unknown[],
   params: ChatHistoryPageParams,
@@ -82,7 +80,6 @@ export async function attachChatHistoryReplyMessages(
     }
     let reply = replies.get(messageId);
     if (!reply && messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
-      // Pending custody is joined separately; its namespace cannot select transcript rows.
       reply = { ok: false, unavailableReason: "not_found" };
     }
     if (!reply) {
@@ -111,8 +108,6 @@ export async function attachChatHistoryReplyMessages(
               : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
           })
         : undefined;
-      // Quoted previews do not display model identity; keep role-specific model policy
-      // at the response owner without introducing a nested disclosure site.
       const preview = projected ? { ...projected } : undefined;
       if (preview) {
         delete preview.provider;

@@ -1,5 +1,3 @@
-// Per-connection viewer presence declarations. Message subscriptions are transport state,
-// while this replace-set records only the sessions a client is actually rendering.
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { upsertPresence } from "../infra/system-presence.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
@@ -11,7 +9,6 @@ type SessionViewerPresenceDeclarationsDeps = {
   publishPresence: () => void;
 };
 
-/** Owns one replace-set per websocket connection until empty declaration or disconnect. */
 export function createSessionViewerPresenceDeclarations(
   deps: SessionViewerPresenceDeclarationsDeps,
 ) {
@@ -45,12 +42,10 @@ export function createSessionViewerPresenceDeclarations(
   const unsubscribe = (connId: string) => {
     const client = deps.clients.getByConnectionId(connId.trim());
     if (client) {
-      // The close boundary clears the published row; retire its live declaration first.
       client.watchedSessions = undefined;
     }
   };
 
-  /** True only while an open connection of this paired device currently renders the session. */
   const isViewedOnDevice = (deviceId: string, sessionKey: string): boolean => {
     if (stopped) {
       return false;
@@ -71,7 +66,6 @@ export function createSessionViewerPresenceDeclarations(
     return false;
   };
 
-  /** True while any open connection signed in as this profile currently renders the session. */
   const isViewedByProfile = (profileId: string, sessionKey: string): boolean => {
     if (stopped) {
       return false;

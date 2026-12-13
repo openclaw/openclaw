@@ -11,7 +11,6 @@ import { isSubagentRunLive } from "./subagent-run-liveness.js";
 
 const QUEUED_NOTICE_MS = 5 * 60_000;
 
-/** One notice per child run; in memory only, so a restart can repeat it once. */
 const noticed = new WeakSet<object>();
 
 function describeRun(entry: SubagentRunRecord): string {
@@ -20,7 +19,6 @@ function describeRun(entry: SubagentRunRecord): string {
   return `${shown} (run ${entry.runId})`;
 }
 
-/** Waiting for its first admission; a started run that re-queues for capacity is not "queued". */
 function isQueuedNotStarted(entry: SubagentRunRecord): boolean {
   return (
     isAgentRunWaitingForCapacity(entry.runId) &&
@@ -28,12 +26,6 @@ function isQueuedNotStarted(entry: SubagentRunRecord): boolean {
   );
 }
 
-/**
- * Tell each requester once about ordinary children that are queued and not started. The
- * notice uses the completion custody captured at spawn and never stops the child. Collector
- * children have no custody: their parent waits in agents_wait, which reports a stuck
- * collector. A child that outlived a Gateway restart without re-bound custody gets no notice.
- */
 export async function noticeStalledSubagentRuns(params: {
   runs: Iterable<SubagentRunRecord>;
   now: number;
@@ -69,7 +61,6 @@ export async function noticeStalledSubagentRuns(params: {
       if (batched.has(getSubagentRunRuntimeKey(anchor))) {
         continue;
       }
-      // A sibling never supplies another spawn's authority: one notice per shared custody.
       const batch = subagentRuns.selectCompletionAuthorityBatch(
         candidates.filter((entry) => !batched.has(getSubagentRunRuntimeKey(entry))),
         anchor,
@@ -122,7 +113,6 @@ export async function noticeStalledSubagentRuns(params: {
               });
             }
           };
-          // The requester turn can outlive this tick; the custody scope stays with it.
           params.runDetached(first.runId, "stall notice", () =>
             authority.requesterOrigin || authority.runtimePolicySessionKey
               ? authority.runWithRequester(deliver)

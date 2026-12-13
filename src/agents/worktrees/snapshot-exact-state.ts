@@ -63,7 +63,6 @@ const identity = {
 const assertSnapshotCurrent = () =>
   requestGitWorkerEffect<"worktree.assert-current">({ type: "worktree.assert-current", input: {} });
 
-/** Keep raw Git path bytes, but never allow archive paths to traverse or alias Git metadata. */
 function checkedPath(hex: string): Buffer {
   const bytes = Buffer.from(hex, "hex");
   if (
@@ -99,8 +98,6 @@ async function checkParents(root: string, relative: Buffer, allowMissing = false
       return { parent, stat };
     }),
   );
-  // Raw Git paths need Buffer names. Recheck every captured parent immediately
-  // before the synchronous mutation, without yielding to another workspace writer.
   return () => {
     for (const { parent, stat } of observed) {
       const current = fsSync.lstatSync(parent, { bigint: true, throwIfNoEntry: !allowMissing });
@@ -121,7 +118,6 @@ function quotePath(bytes: Buffer) {
   return '"' + [...bytes].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("") + '"';
 }
 
-/** Capture before publication, then recapture at deletion admission. Ignored bytes stay in SQLite. */
 export async function captureExactState(input: {
   checkoutPath: string;
   branch: string;
@@ -202,7 +198,6 @@ export async function captureExactState(input: {
     metadataEntries.push(`100644 blob ${blob}\t${name}\0`);
     return blob;
   };
-  // Validate source metadata before publishing bytes to the shared object store.
   const hashSize = head.length === 64 ? 32 : 20;
   const indexObjects = exactIndexObjects(indexBytes, hashSize);
   const index = {
@@ -220,7 +215,6 @@ export async function captureExactState(input: {
     }
     const { buffer: bytes } = await readRegularFile({ filePath: source });
     const sharedObjects = exactIndexObjects(bytes, hashSize);
-    // Git skips loading a null split-index base, so verify its content identity here.
     if (bytes.subarray(-hashSize).toString("hex") !== name.slice("sharedindex.".length)) {
       throw new Error("Invalid split-index dependency");
     }
@@ -229,8 +223,6 @@ export async function captureExactState(input: {
       indexObjects.set(object, kind);
     }
   }
-  // A raw index is not Git reachability. Pin cache entries and extension
-  // dependencies, including cache-tree and resolve-undo objects.
   for (const [object, kind] of indexObjects) {
     metadataEntries.push(
       `${kind === "tree" ? "040000" : "100644"} ${kind} ${object}\tindex-object-${object}\0`,
@@ -243,7 +235,6 @@ export async function captureExactState(input: {
       p,
     ]),
   );
-  // Directory permissions and mtimes are independent of Git's executable bit.
   const filePaths = Array.from(paths.values());
   for (const entry of filePaths) {
     for (let slash = entry.indexOf(47); slash !== -1; slash = entry.indexOf(47, slash + 1)) {
@@ -405,7 +396,6 @@ export async function readExactStateSnapshot(
   return metadata;
 }
 
-/** A receipt owns an incarnation, not arbitrary files added during an interrupted attempt. */
 async function assertExactRestorePaths(
   cwd: string,
   metadata: ExactStateSnapshot,
@@ -449,7 +439,6 @@ async function assertExactRestorePaths(
   assertCurrent();
 }
 
-/** Worktree bytes are materialized through the native source-only Git checkout; restore metadata last. */
 export async function restoreExactStateMetadata(params: {
   checkoutPath: string;
   metadata: ExactStateSnapshot;
@@ -537,8 +526,6 @@ export async function restoreExactStateMetadata(params: {
       if (entry.kind === "symlink") {
         assertCurrent();
         assertParents();
-        // Creating a symlink is already atomic and no-replace. Darwin link()
-        // follows symlink sources, so a staged hard link cannot preserve it.
         fsSync.symlinkSync(content, target);
       } else {
         await fs.writeFile(temporary, content, { flag: "wx", mode: 0o600 });
@@ -552,13 +539,10 @@ export async function restoreExactStateMetadata(params: {
       throw new Error("Unexpected trailing exact-state object bytes");
     }
   }
-  // Children precede directories so the final directory timestamps survive file creation.
   for (const entry of metadata.files.toSorted((a, b) => b.path.length - a.path.length)) {
     assertCurrent();
     if (entry.kind === "missing") {
       const relative = checkedPath(entry.path);
-      // A captured deletion can include the entire parent tree. Existing ancestors
-      // must remain safe directories; absent ones must stay absent through this check.
       const assertParents = await checkParents(cwd, relative, true);
       const exists = await rawPathExists(checkoutPathFromGitBytes(cwd, relative));
       assertCurrent();
@@ -612,10 +596,6 @@ export async function restoreExactStateMetadata(params: {
     fsRoot(temporaryFiles),
   ]);
   const atomicIndexFile = async (target: string, bytes: Buffer, mode: number, mtimeMs?: number) => {
-    // Keep index.lock held by the caller; publish whole files without releasing
-    // native Git exclusion before the registry commits the restored lifecycle.
-    // The source repository's Git directory can be writable by a sandbox. Stage
-    // in the restore workspace, then let the filesystem owner publish the file.
     const temporary = `index-${randomUUID()}`;
     assertCurrent();
     await stagingRoot.create(temporary, bytes, {
@@ -671,7 +651,6 @@ export async function restoreExactStateMetadata(params: {
   if (sha256(index) !== metadata.indexSha256) {
     throw new Error("Exact-state index digest mismatch");
   }
-  // This last atomic publication is the fallback materialization commit point.
   await atomicIndexFile(destination, index, metadata.index.mode, metadata.index.mtimeMs);
   assertCurrent();
 }

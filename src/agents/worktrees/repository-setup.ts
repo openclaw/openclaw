@@ -89,8 +89,6 @@ async function runSetupScript(
   }
   const timeoutMs = 120_000;
   params.onProgress?.("setup");
-  // Checkout may outlive its caller. Revalidate before starting repository code,
-  // then retain process ownership through cancellation and rollback.
   const runInCallerContext = AsyncLocalStorage.snapshot();
   const cancellation = new AbortController();
   const signal = params.signal
@@ -102,7 +100,6 @@ async function runSetupScript(
     const operation = await withWorktreeSource(params, (current) => {
       current.signal?.throwIfAborted();
       current.commitGuard?.();
-      // Spawn is synchronous; its continuation keeps the caller's original context.
       pending = runInCallerContext(() =>
         runCommandWithTimeout([setupScript], {
           timeoutMs,
@@ -141,7 +138,6 @@ export async function materializeRepositoryWorktree(
   accelerationEnabled: () => boolean,
 ): Promise<MaterializedRepositoryWorktree & { warmPool?: WorktreeWarmPoolRequest }> {
   const { root, worktreePath, branch } = destination;
-  // Default-base resolution fetches remote refs; it is an effect, not just discovery.
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   await requireAllocationSpace(params, env, worktreePath, repository);
@@ -256,8 +252,6 @@ export async function materializeRepositoryWorktree(
     provisionedBytes,
     setupBytes: setupBytes(),
     runRepositorySetup,
-    // A cached-base fallback is usable for this checkout, but it must not arm the
-    // idle default-branch refresher to repeat the same failed transfer unattended.
     warmPool: base.fetchSucceeded === false ? undefined : added.warmPool,
   };
 }
@@ -280,8 +274,6 @@ export async function prepareWarmWorktree(
     if (current?.status !== "ready") {
       throw new Error("Managed template recipe is no longer ready");
     }
-    // Selection owns validation and reader custody. If retirement removes this
-    // policy checkout before selection, the next idle pass retries the failed read.
     const prepared = await prepareManagedWorktreeTemplate({
       ...guard,
       env,

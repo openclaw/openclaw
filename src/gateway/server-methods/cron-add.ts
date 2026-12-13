@@ -50,7 +50,6 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-// A title is optional. Share one short budget across setup and both model attempts.
 const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
 
 export const cronAddHandler: GatewayRequestHandler = async (request) => {
@@ -78,7 +77,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   sessionMutationCommitGuard();
   const commandCreation = readPluginCommandCreation(rawParams);
   const params = commandCreation.params;
-  // Normalization fills a missing name from the prompt's first line; a model name replaces it below.
   const rawName = asOptionalObjectRecord(params)?.name;
   const nameProvided = typeof rawName === "string" && rawName.trim().length > 0;
   let candidate: unknown;
@@ -188,7 +186,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       { client, context, signal },
       jobCreate.payload,
     );
-    // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
     capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
     creatorOptions = await captureCronCreatorSession(
@@ -228,8 +225,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       : jobCreate.payload.kind === "systemEvent"
         ? jobCreate.payload.text
         : undefined;
-  // Only the interactive editor requests model naming. Other callers keep the
-  // deterministic name without disclosing the prompt to a title provider.
   if (
     !nameProvided &&
     client?.internal?.authenticatedControlUi &&
@@ -259,12 +254,10 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         jobCreate.name = name;
       }
     } catch {
-      // Naming is best effort: keep the prompt-derived name.
     } finally {
       clearTimeout(timer);
     }
   }
-  // Resolve the preview before durable add so a preview failure cannot duplicate a retry.
   const previewContext = { cfg, defaultAgentId: context.cron.getDefaultAgentId() };
   const setupSession = creator.session;
   const creatorProfileId = sessionCreatorProfileId(creatorOptions.createdActor);
@@ -303,7 +296,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           });
         })()
       : undefined;
-    // Once dispatched, only the scheduler can confirm that its initial plan was rejected.
     beforeMutation = false;
     result = await withCronStreamExecApproval({
       context,
@@ -323,7 +315,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           sessionEntryCurrent: creator.sessionEntryCurrent,
 
           enabledExplicit,
-          // Pending chat setup only fills verified slots. Ordinary adds still converge after setup.
           keepDeclarationFor,
           ...creatorOptions,
           ...(commandCreation.creation

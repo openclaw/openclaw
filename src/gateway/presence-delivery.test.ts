@@ -45,15 +45,12 @@ describe("presence wire size", () => {
         order: source.map(getSystemPresenceKey),
       });
       expect(visibleDelta).toContain('"set":{"watchedSessions":["visible"]}');
-      // Two resets and two distinct baseline/audience deltas, including field comparisons.
       const encoded = stringify.mock.calls.filter(
         ([value]) => value && typeof value === "object" && ("reset" in value || "upsert" in value),
       );
       expect(encoded).toHaveLength(4);
-      // Only delivered payloads need UTF-8 buffers; reset size comparisons use text.
       expect(bufferFrom.mock.calls.map(([value]) => value)).toEqual([hiddenDelta, visibleDelta]);
 
-      // A dropped recipient must reset even when its audience already has a delta.
       second.presenceSnapshot = undefined;
       const reset = encode(second, hidden, 2);
       expect(JSON.parse(`{${reset.slice(1)}}`).payload).toMatchObject({ reset: true, version: 2 });
@@ -62,7 +59,6 @@ describe("presence wire size", () => {
         visibleDelta,
         reset,
       ]);
-      // Reusing the view with a new source must not retain the old wire keys.
       upsertPresence("replacement-delivery", { text: "replacement" });
       const replacement = listSystemPresence().filter((row) => row.text === "replacement");
       const changedSource = preparePresenceDelivery({} as GatewayWsClient, replacement, hidden, 2);
@@ -112,7 +108,6 @@ describe("presence wire size", () => {
     const client = {} as GatewayWsClient;
     const initial = preparePresenceDelivery(client, source, source, 1);
     client.presenceSnapshot = initial.snapshot;
-    // The raw roster has not changed: only this recipient's session visibility changed.
     const projected = source.map((row, index) =>
       index === 0 ? { ...row, watchedSessions: undefined } : row,
     );
@@ -121,7 +116,6 @@ describe("presence wire size", () => {
     try {
       updated = preparePresenceDelivery(client, source, projected, 2);
       expect(stringify).not.toHaveBeenCalledWith(expect.objectContaining({ reset: true }));
-      // Immutable fields shared with the prior row need no wire comparison.
       expect(stringify).not.toHaveBeenCalledWith(source[0]!.user);
       expect(stringify).not.toHaveBeenCalledWith(source[0]!.scopes);
       expect(stringify).not.toHaveBeenCalledWith(source[0]!.host);

@@ -24,7 +24,6 @@ import {
 import { describeSessionWorkspaceBlocker } from "./session-work-blocker.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
-/** The yielded caller owns admission; siblings keep their original shared source. */
 export async function adoptUnboundPullRequestWorkspace(params: {
   context: GatewayRequestContext;
   target: { agentId: string; sessionKey: string; storePath: string };

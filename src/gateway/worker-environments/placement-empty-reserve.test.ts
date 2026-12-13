@@ -83,7 +83,6 @@ describe("empty reserve production lifecycle", () => {
       logger: { warn },
       generateWorkerCredential: () => `${support.CREDENTIAL}-${++credentialSequence}`,
       prepareNodeArtifacts: async () => {
-        // Pause activation-driven retention after the initial dispatch admitted its artifacts.
         if (++artifactCalls > 1) {
           retentionEntered.resolve();
           await releaseRetention.promise;
