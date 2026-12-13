@@ -362,7 +362,12 @@ class TalkModeManagerTest {
   @Test
   fun microphoneMuteDuringPushToTalkReleaseKeepsTheFinalTranscript() =
     runBlocking {
-      withNativeTalk { proof, sends ->
+      val lookups = ConcurrentLinkedQueue<JsonObject>()
+      withNativeTalk(interceptRequest = { request, _ ->
+        if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") lookups.add(request)
+        false
+      }) { proof, sends ->
+        proof.manager.setMainSessionKey("agent:main:phone")
         setPrivateField(proof.manager, "enabledSessionKey", "agent:scout:custom")
         val beginning = proof.scope.async { proof.manager.beginPushToTalk(allowNewCapture = true) }
         awaitTalkWork(proof) { beginning.isCompleted }
@@ -383,7 +388,8 @@ class TalkModeManagerTest {
         awaitTalkWork(proof) { sends.isNotEmpty() }
         assertEquals(1, sends.size)
         val destination = sends.single().getValue("sessionKey")
-        assertEquals("main", destination.jsonPrimitive.content)
+        assertEquals("agent:main:phone", destination.jsonPrimitive.content)
+        assertTrue(lookups.isEmpty())
         assertEquals(
           "book tomorrow",
           sends
@@ -2013,6 +2019,31 @@ class TalkModeManagerTest {
         }
       } finally {
         closeNodeRuntimeTestFixture(runtime)
+      }
+    }
+
+  @Test
+  fun allResponseSpeechUsesOnlyTheResolvedLegacyRow() =
+    runBlocking {
+      withNativeTalk(
+        enable = { it.setEnabled(true, sessionKey = "agent:ops:Legacy", selectedKey = "Legacy") },
+        chatAck = """{"runId":"native-talk-turn","status":"started"}""",
+        interceptRequest = { request, socket ->
+          if (request.getValue("method").jsonPrimitive.content == "sessions.resolve") {
+            val id = request.getValue("id").jsonPrimitive.content
+            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true,"key":"Legacy","agentId":"ops"}}""")
+            true
+          } else {
+            false
+          }
+        },
+      ) { proof, _ ->
+        proof.manager.ttsOnAllResponses = true
+        val event = chatFinalPayload("typed", "reply")
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"agent:ops:legacy\""))
+        assertEquals(0L, playbackGeneration(proof.manager).get())
+        proof.manager.handleGatewayEvent("chat", event.replace("\"main\"", "\"Legacy\""))
+        assertEquals(1L, playbackGeneration(proof.manager).get())
       }
     }
 

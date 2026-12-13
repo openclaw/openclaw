@@ -349,7 +349,7 @@ class TalkModeManager internal constructor(
 
   @Volatile private var selectedChatKey: String? = null
 
-  @Volatile private var pendingResolvedKey: String? = null
+  @Volatile private var resolvedCallKey: String? = null
 
   private val callSessionKey get() = if (_isEnabled.value) enabledSessionKey ?: mainSessionKey else mainSessionKey
   private val nativeSessionKey get() = if (finishingPttCaptureId != null) mainSessionKey else callSessionKey
@@ -487,6 +487,7 @@ class TalkModeManager internal constructor(
   ) {
     synchronized(realtimeCapturePauseLock) {
       if (_isEnabled.value == enabled) return
+      resolvedCallKey = null
       selectedChatKey = selectedKey?.takeUnless { it.equals("global", true) || it.equals("main", true) || it == sessionKey }
       enabledSessionKey = sessionKey?.trim()?.takeIf { it.isNotEmpty() }
       if (enabled) finishChimesLocked()
@@ -1029,19 +1030,20 @@ class TalkModeManager internal constructor(
     message: JsonElement?,
   ) {
     val activeSession = nativeSessionKey
-    if (sessionKey != null && sessionKey != activeSession) {
+    val resolved = resolvedCallKey?.takeIf { _isEnabled.value && finishingPttCaptureId == null }
+    if (resolved != null) {
+      if (sessionKey != resolved) return
+      val owner = activeSession.substringAfter("agent:").substringBefore(':')
+      if (agentId != null && agentId != owner) return
+      if (runId != pendingRunId && resolved == "global" && agentId == null) return
+    } else if (sessionKey != null && sessionKey != activeSession) {
       val parts = activeSession.split(":", limit = 3)
       if (parts.size != 3 || parts[0] != "agent") return
       if (agentId != null && agentId != parts[1]) return
       val routing = session.sessionRouting
       val suffix = parts[2]
       val mainAlias = suffix.equals("main", true) || suffix.equals(routing?.mainKey, true)
-      val resolved = pendingResolvedKey
       when {
-        runId == pendingRunId && resolved != null && sessionKey == resolved -> {
-          // The Gateway found an existing row, including a legacy bare key.
-        }
-
         mainAlias && routing?.mainSessionKey == "global" -> {
           if (sessionKey != "global" || runId != pendingRunId) return
         }
@@ -1604,8 +1606,18 @@ class TalkModeManager internal constructor(
       disableRealtimeModeAndNotifyOwner(generation, nativeText("Speech recognizer unavailable"))
       return
     }
+    // Resolve once per selected call, never on the independent push-to-talk send path.
+    val pinned = enabledSessionKey
+    val resolved =
+      if (pinned != null && pinned.startsWith("agent:")) {
+        val lease = session.captureRequestLease(gatewayStableId()) ?: error("Gateway not connected")
+        resolveChatKey(lease, pinned, selectedChatKey ?: pinned)
+      } else {
+        null
+      }
     synchronized(realtimeCapturePauseLock) {
       if (generation != startGeneration.get() || !_isEnabled.value || stopRequested) return
+      resolvedCallKey = resolved
       retireRecognizer()
     }
     audioRetirement.await()
@@ -2863,7 +2875,6 @@ class TalkModeManager internal constructor(
       val lease =
         session.captureRequestLease(gatewayStableId()?.trim()?.takeIf { it.isNotEmpty() })
           ?: throw GatewayRequestNotEnqueued("not connected")
-      pendingResolvedKey = resolveChatKey(lease, sessionKey, nativeChatKey(sessionKey))
       val params =
         buildJsonObject {
           putChatAddress(sessionKey)
@@ -2940,7 +2951,6 @@ class TalkModeManager internal constructor(
   private fun armPendingRun(runId: String): CompletableDeferred<Boolean> {
     pendingFinal?.cancel()
     val deferred = CompletableDeferred<Boolean>()
-    pendingResolvedKey = null
     pendingRunId = runId
     pendingFinal = deferred
     return deferred
