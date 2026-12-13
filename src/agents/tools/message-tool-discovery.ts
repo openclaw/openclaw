@@ -547,7 +547,7 @@ function* resolveMessageToolActionSchemaActionsSteps(
     allow.has("send_and_run") &&
     (params.preparedMessageToolCatalog
       ? params.preparedMessageToolCatalog.getChannel(channel)?.roomHandoff
-      : getLoadedChannelPluginById(channel)?.capabilities.roomHandoff)
+      : getLoadedChannelPluginById(channel)?.messaging?.verifyRoomHandoffGroup)
   ) {
     filtered.push("send_and_run");
   }

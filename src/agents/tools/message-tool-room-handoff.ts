@@ -102,7 +102,8 @@ export async function executeRoomHandoff(params: {
       return reject(phase);
     }
     const plugin = getLoadedChannelPlugin(channel);
-    if (!plugin?.capabilities.roomHandoff) {
+    const verifyGroup = plugin?.messaging?.verifyRoomHandoffGroup;
+    if (!plugin || !verifyGroup) {
       return reject("provider_not_enabled");
     }
     if (
@@ -124,11 +125,15 @@ export async function executeRoomHandoff(params: {
         : `call-${sha256Hex(JSON.stringify([options.runId, params.toolCallId]))}`;
     receipt.requestId = requestId;
     const normalize = (value: string) => plugin.messaging?.normalizeTarget?.(value);
+    const origin = normalize(toolContext.currentChannelId);
+    if (!origin || toolContext.currentChatType !== "group") {
+      return reject("room_group_unverified");
+    }
     const target = normalize(args.target);
     if (!target || !plugin.messaging?.targetResolver?.looksLikeId?.(args.target)) {
       return reject("exact_room_required");
     }
-    if (normalize(toolContext.currentChannelId) === target) {
+    if (origin === target) {
       return reject("self_handoff");
     }
     phase = "invalid_text";
@@ -290,6 +295,13 @@ export async function executeRoomHandoff(params: {
           current.conversation?.conversationRef !== room.conversationRef
         ) {
           throw new Error("Room no longer has one exact owner.");
+        }
+        phase = "room_group_unverified";
+        if (
+          !(await verifyGroup({ cfg: config, accountId, target: origin })) ||
+          !(await verifyGroup({ cfg: config, accountId, target }))
+        ) {
+          throw new Error("Room handoff requires two verified group conversations.");
         }
         phase = "post_permission_denied";
         const post = bindAgentToolGatewayRequest({ hostedOnly: true, forwardAbortSignal: false });

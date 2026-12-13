@@ -41,6 +41,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
   roomToken: string;
   runtime?: RuntimeEnv;
   timeoutMs?: number;
+  verifyGroup?: boolean;
 }): Promise<NextcloudTalkRoomKind | undefined> {
   const { account, roomToken, runtime } = params;
   const apiCredentials = resolveNextcloudTalkApiCredentials({
@@ -53,6 +54,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
     return undefined;
   }
   const key = JSON.stringify([
+    params.verifyGroup === true,
     account.accountId,
     baseUrl,
     roomToken,
@@ -61,7 +63,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
     account.config.network?.dangerouslyAllowPrivateNetwork === true,
   ]);
   const cached = roomCache.get(key);
-  if (cached && performance.now() < cached.expiresAt) {
+  if (!params.verifyGroup && cached && performance.now() < cached.expiresAt) {
     return cached.kind;
   }
   roomCache.delete(key);
@@ -108,9 +110,17 @@ export async function resolveNextcloudTalkRoomKind(params: {
     }
     try {
       const payload = await readProviderJsonResponse<{
-        ocs?: { data?: { type?: number | string } };
+        ocs?: { data?: { type?: number | string; token?: string }; meta?: { status?: string } };
       }>(response, "Nextcloud Talk room info failed");
-      const kind = resolveRoomKindFromType(parseStrictPositiveInteger(payload.ocs?.data?.type));
+      const type = parseStrictPositiveInteger(payload.ocs?.data?.type);
+      if (params.verifyGroup) {
+        return payload.ocs?.meta?.status === "ok" &&
+          payload.ocs.data?.token === roomToken &&
+          (type === 2 || type === 3)
+          ? "group"
+          : undefined;
+      }
+      const kind = resolveRoomKindFromType(type);
       return kind ? cacheRoomInfo(key, kind, ROOM_CACHE_TTL_MS) : undefined;
     } catch (error) {
       return fallback(error);

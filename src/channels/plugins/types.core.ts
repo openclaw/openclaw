@@ -176,7 +176,6 @@ export type ChannelTtsVoiceDeliveryCapabilities = {
 
 export type ChannelCapabilities = {
   chatTypes: Array<ChatType | "thread">;
-  roomHandoff?: boolean;
   polls?: boolean;
   reactions?: boolean;
   reactionSlots?: "single" | "multiple";
@@ -364,6 +363,11 @@ type ChannelDirectTargetResolution =
     };
 
 export type ChannelMessagingAdapter = {
+  verifyRoomHandoffGroup?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    target: string;
+  }) => Promise<boolean>;
   resolveDirectTarget?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

@@ -51,7 +51,7 @@ export function settlePreparedMessageToolCatalog(
   }
   const channels = listLoadedChannelPluginsForRegistry(registry).map((plugin) => ({
     id: plugin.id,
-    roomHandoff: plugin.capabilities.roomHandoff,
+    roomHandoff: Boolean(plugin.messaging?.verifyRoomHandoffGroup),
     actions: plugin.actions,
     outboundDiscovery: createConfiguredMessageToolDiscoveryAdapter(plugin),
     reconcilesUnknownSend:

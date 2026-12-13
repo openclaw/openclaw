@@ -529,7 +529,7 @@ export async function withAuthorizedQueuedConversationDelivery<T>(
     operationId: string;
     routeFingerprint: string;
   },
-  capturedScope: ConversationRegistryScope & { roomHandoff?: true },
+  capturedScope: ConversationRegistryScope,
   initiate: () => Promise<T>,
 ): Promise<T> {
   const operation = await getConversationDeliveryOperation(capturedScope, params.operationId);
@@ -560,10 +560,7 @@ export async function withAuthorizedQueuedConversationDelivery<T>(
   try {
     return await withConversationAuthority(
       capturedScope,
-      {
-        operationId: params.operationId,
-        ...(capturedScope.roomHandoff ? { roomHandoff: true as const } : {}),
-      },
+      { operationId: params.operationId },
       ({ operation: currentOperation, conversation: currentConversation }) => {
         if (!currentOperation || currentOperation.conversationRef !== authority.conversationRef) {
           throw new PlatformMessageNotDispatchedError(

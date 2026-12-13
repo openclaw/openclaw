@@ -76,6 +76,7 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     answer = "The fixture agenda is ready.";
   const rejectedText = "Reject this synthetic post.";
   let rejectedAttempts = 0;
+  let verified = true;
   const writes: Array<{ to: string; text: string }> = [];
   const { nextcloudTalkPlugin } = await loadBundledPluginFacade<{
     nextcloudTalkPlugin: ChannelPlugin;
@@ -88,7 +89,11 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       id: channel,
       capabilities: nextcloudTalkPlugin.capabilities,
     }),
-    messaging: nextcloudTalkPlugin.messaging,
+    messaging: {
+      ...nextcloudTalkPlugin.messaging,
+      verifyRoomHandoffGroup: async ({ target: address }: { target: string }) =>
+        address === origin || (address === target && verified),
+    },
     outbound: {
       deliveryMode: "direct" as const,
       sendText: async ({ to, text }: { to: string; text: string }) => {
@@ -257,6 +262,13 @@ it("completes a claimed handoff across a neutral config reload and source capabi
       status: "sent",
       platformMessageId: "ordinary",
     });
+    verified = false;
+    expect(await invoke(question, "unverified")).toMatchObject({
+      post: "not_attempted",
+      turn: "not_started",
+      reason: "room_group_unverified",
+    });
+    verified = true;
     const rejected = { post: "rejected", turn: "not_started", final: "not_started" };
     expect(await invoke(rejectedText, "rejected")).toMatchObject({
       ...rejected,

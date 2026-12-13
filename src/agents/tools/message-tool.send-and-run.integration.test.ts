@@ -60,10 +60,11 @@ it.each([
     registerMessageChannel({
       ...createChannelTestPluginBase({
         id: channel,
-        capabilities: { chatTypes: ["group"], roomHandoff: true },
+        capabilities: { chatTypes: ["group"] },
       }),
       outbound: { deliveryMode: "direct", sendText: post },
       messaging: {
+        verifyRoomHandoffGroup: async () => true,
         normalizeTarget: (s) => (s.startsWith("nextcloud-talk:") ? s : "nextcloud-talk:" + s),
         targetResolver: { looksLikeId: () => true },
       },

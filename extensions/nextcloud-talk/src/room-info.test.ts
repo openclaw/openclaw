@@ -196,3 +196,45 @@ describe("probeNextcloudTalkBotResponseFeature", () => {
     expect(fetchWithSsrFGuard).not.toHaveBeenCalled();
   });
 });
+
+it("requires a fresh response for the exact group, independent of the ingress fallback", async () => {
+  const account = lookupAccount("handoff");
+  const roomToken = "handoffgroup";
+  const verify = () => resolveNextcloudTalkRoomKind({ account, roomToken, verifyGroup: true });
+  const response = (type: number, token = roomToken, status = "ok") =>
+    Response.json({ ocs: { meta: { status }, data: { token, type } } });
+  mockResponse(
+    roomResponse(2),
+    response(1),
+    response(2),
+    response(5),
+    response(6),
+    response(3),
+    response(4),
+    response(99),
+    response(2, "another"),
+    response(2, roomToken, "failure"),
+  );
+  expect(await resolveNextcloudTalkRoomKind({ account, roomToken })).toBe("group");
+  for (const expected of [
+    undefined,
+    "group",
+    undefined,
+    undefined,
+    "group",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]) {
+    expect(await verify()).toBe(expected);
+  }
+  expect(
+    await resolveNextcloudTalkRoomKind({
+      account: { ...account, config: {} },
+      roomToken,
+      verifyGroup: true,
+    }),
+  ).toBeUndefined();
+  expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(10);
+});

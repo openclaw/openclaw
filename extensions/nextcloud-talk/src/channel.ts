@@ -209,7 +209,6 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
       setupWizard: nextcloudTalkSetupWizard,
       capabilities: {
         chatTypes: ["direct", "group"],
-        roomHandoff: true,
         reactions: true,
         threads: false,
         media: true,
@@ -264,6 +263,20 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         resolveToolPolicy: resolveNextcloudTalkGroupToolPolicy,
       },
       messaging: {
+        verifyRoomHandoffGroup: async ({ cfg, accountId, target }) => {
+          const roomToken = stripNextcloudTalkTargetPrefix(target);
+          if (!roomToken || !/^[a-z0-9]+$/i.test(roomToken)) {
+            return false;
+          }
+          const { resolveNextcloudTalkRoomKind } = await import("./room-info.js");
+          return (
+            (await resolveNextcloudTalkRoomKind({
+              account: resolveNextcloudTalkAccount({ cfg, accountId }),
+              roomToken,
+              verifyGroup: true,
+            })) === "group"
+          );
+        },
         targetPrefixes: ["nextcloud-talk", "nc-talk", "nc"],
         normalizeTarget: normalizeNextcloudTalkMessagingTarget,
         inferTargetChatType: ({ to }) =>

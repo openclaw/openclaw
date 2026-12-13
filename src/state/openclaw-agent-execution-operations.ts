@@ -511,7 +511,7 @@ async function loadConversationRegistryOperations() {
       });
     },
     "conversation.authority": (
-      input: { conversationRef: string } | { operationId: string; roomHandoff?: true },
+      input: { conversationRef: string } | { operationId: string },
       { writeTransaction, admit },
     ) =>
       writeTransaction("conversation.authority", "Conversation authority", (database) => {

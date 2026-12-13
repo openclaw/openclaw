@@ -100,7 +100,6 @@ export async function buildRecoveryDeliverParams(
           conversationDeliveryAttemptAuthority: {
             agentId: conversationCompletion.agentId,
             operationId: conversationCompletion.operationId,
-            ...(conversationCompletion.roomHandoff ? { roomHandoff: true as const } : {}),
             ...(conversationCompletion.storePath
               ? { storePath: conversationCompletion.storePath }
               : {}),

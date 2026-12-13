@@ -36,7 +36,7 @@ export function cloneSessionActorMemoryConversations(
 export type SessionActorMemoryConversationReads = {
   "session.conversation.read": { input: ConversationReadQuery; output: ConversationRecord[] };
   "session.conversation.authority": {
-    input: { conversationRef: string } | { operationId: string; roomHandoff?: true };
+    input: { conversationRef: string } | { operationId: string };
     output: {
       operation: { conversationRef: string } | undefined;
       conversation: ConversationRecord | undefined;
