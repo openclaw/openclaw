@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
-import { createActionGate, stringEnum } from "openclaw/plugin-sdk/channel-actions";
+import {
+  createActionGate,
+  stringEnum,
+  ToolAuthorizationError,
+} from "openclaw/plugin-sdk/channel-actions";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
 import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import { mulawToPcm } from "openclaw/plugin-sdk/realtime-voice";
@@ -32,6 +36,9 @@ const MEOWCALLER_MAX_DURATION = "65s";
 
 const activeCallAccounts = new Set<string>();
 
+const NO_WHATSAPP_REQUESTER_REFUSAL =
+  "I did not run whatsapp_call. It can only call the verified WhatsApp requester of the current turn, and this turn has none. Do not retry whatsapp_call in this turn.";
+
 const WhatsAppCallToolSchema = Type.Object(
   {
     action: stringEnum(["status", "call"] as const, {
@@ -55,21 +62,22 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
       const cfg =
         context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config ?? api.config;
       const isActionEnabled = createActionGate(cfg.channels?.whatsapp?.actions);
-      const requesterSenderId = context.requesterSenderId?.trim();
-      if (
-        !isActionEnabled("calls", false) ||
-        context.messageChannel !== "whatsapp" ||
-        !requesterSenderId
-      ) {
+      if (!isActionEnabled("calls", false)) {
         return null;
       }
+      // Keep the definition listed on every turn once calls are enabled, so a
+      // session's tool catalog does not change between WhatsApp turns and turns
+      // without a WhatsApp requester (agent reports, background completions).
+      // A changed catalog resets claude-cli native sessions (`prompt-tools`).
+      // The requester check runs at execution, from this turn's context only.
+      const requesterSenderId =
+        context.messageChannel === "whatsapp" ? context.requesterSenderId?.trim() : undefined;
 
       const accountId = normalizeAccountId(context.agentAccountId);
       const stateDir = path.join(resolveOAuthDir(), "whatsapp-calls", accountId);
       const sessionStorePath = path.join(stateDir, SESSION_DATABASE);
 
-      const resolveRequesterE164 = async (): Promise<string | null> => {
-        const senderId = requesterSenderId.trim();
+      const resolveRequesterE164 = async (senderId: string): Promise<string | null> => {
         if (!senderId.includes("@")) {
           return normalizeE164(senderId.replace(/^whatsapp:/i, ""));
         }
@@ -103,9 +111,12 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
         name: "whatsapp_call",
         label: "WhatsApp Call",
         description:
-          "Call the current WhatsApp requester and play a synthesized spoken message. This tool cannot call arbitrary phone numbers.",
+          "Call the current WhatsApp requester and play a synthesized spoken message. This tool cannot call arbitrary phone numbers. Works only in turns with a verified WhatsApp requester.",
         parameters: WhatsAppCallToolSchema,
         async execute(_toolCallId, rawParams, signal) {
+          if (!requesterSenderId) {
+            throw new ToolAuthorizationError(NO_WHATSAPP_REQUESTER_REFUSAL);
+          }
           const params = rawParams as WhatsAppCallToolParams;
           const binaryFound = await detectBinary(MEOWCALLER_COMMAND);
           const sessionStoreFound = (await safeStat(sessionStorePath))?.isFile() === true;
@@ -147,7 +158,7 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
             );
           }
 
-          const target = await resolveRequesterE164();
+          const target = await resolveRequesterE164(requesterSenderId);
           if (!target) {
             throw new Error("Could not resolve the current WhatsApp requester to a phone number");
           }
