@@ -205,6 +205,11 @@ it.each([
       ) {
         expect(result.details).toMatchObject({ nextStep: expect.stringContaining("permissions") });
       }
+      if (scenario.reason === "room_binding_ambiguous") {
+        expect(result.details).toMatchObject({
+          nextStep: expect.stringContaining("No request was posted. Ask the operator"),
+        });
+      }
       expect(JSON.stringify(result)).not.toMatch(/private-(?:binding|incarnation)-/);
     } finally {
       revokeMessageActionTurnCapability(capability);

@@ -116,7 +116,13 @@ export async function observeRoomHandoff(params: {
     },
   );
   if (!input) {
-    return { ...base, turn: "unknown", final: "unknown", reason: "admission_unconfirmed" };
+    return {
+      ...base,
+      turn: "unknown",
+      final: "unknown",
+      reason: "admission_unconfirmed",
+      nextStep: uncertainPostNextStep,
+    };
   }
   const result = params.context.dedupe.get(`agent:${params.runId}`);
   const payload = result?.payload;

@@ -48,6 +48,37 @@ import { prepareSessionsSendCommunication } from "./sessions-send-communication.
 type Turn = ReturnType<ReturnType<typeof createMessageToolTurnAuthority>["beginInvocation"]>;
 const fields = new Set(["action", "channel", "accountId", "target", "message", "requestId"]);
 
+function handoffNextStep(reason: string): string {
+  switch (reason) {
+    case "room_binding_ambiguous":
+      return "No request was posted. Ask the operator to resolve the destination room's binding or choose another room.";
+    case "room_binding_unavailable":
+    case "room_binding_changed":
+      return "Ask the operator to verify both groups have distinct, current bindings on the same account and agent.";
+    case "room_single_account_required":
+      return "Handoffs require a single configured account. Use an ordinary send if only a post is needed.";
+    case "room_lookup_unavailable":
+      return "Room lookup is temporarily unavailable. Retry later with the same request ID, target and text.";
+    case "room_group_unverified":
+      return "Ask the operator to check the channel's API credentials and access to both group rooms.";
+    case "post_permission_denied":
+    case "turn_permission_denied":
+      return "Ask the operator to check the sending agent's message and session permissions.";
+    case "provider_not_enabled":
+      return "This channel does not support handoffs. Use an ordinary send if only a post is needed.";
+    case "invalid_request":
+    case "invalid_text":
+      return "Use a nonempty text message, an exact room target and an optional request ID of up to 128 characters.";
+    case "self_handoff":
+    case "exact_room_required":
+      return "Choose the exact address of a different bound group on the same account.";
+    case "post_rejected":
+      return rejectedPostNextStep;
+    default:
+      return uncertainPostNextStep;
+  }
+}
+
 export async function executeRoomHandoff(params: {
   options?: MessageToolOptions;
   args: Record<string, unknown>;
@@ -64,32 +95,7 @@ export async function executeRoomHandoff(params: {
   const reject = (reason: string): RoomHandoffReceipt => ({
     ...receipt,
     reason,
-    ...(reason === "post_rejected" ? { nextStep: rejectedPostNextStep } : {}),
-    ...(reason === "post_unconfirmed" ? { nextStep: uncertainPostNextStep } : {}),
-    ...(reason === "room_single_account_required"
-      ? {
-          nextStep:
-            "Handoffs require a single configured Talk account. Use an ordinary send if only a post is needed.",
-        }
-      : {}),
-    ...(reason === "room_lookup_unavailable"
-      ? {
-          nextStep:
-            "Room lookup is temporarily unavailable. Retry later with the same request ID, target and text.",
-        }
-      : {}),
-    ...(reason === "room_group_unverified"
-      ? {
-          nextStep:
-            "Ask the operator to check Talk API credentials and access to both group rooms.",
-        }
-      : {}),
-    ...(reason === "post_permission_denied" || reason === "turn_permission_denied"
-      ? {
-          nextStep:
-            "Ask the operator to check the sending agent's message and session permissions.",
-        }
-      : {}),
+    nextStep: handoffNextStep(reason),
   });
   let phase = "post_permission_denied";
   let communication: Awaited<ReturnType<typeof prepareSessionsSendCommunication>> | undefined;
