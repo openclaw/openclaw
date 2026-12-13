@@ -33,7 +33,7 @@ extension View {
         self.onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, topDistance in
-            // A failed read stays manual until "Show earlier" succeeds (web `chat-pane-history.ts:332-337`).
+            // A failed read stays manual until "Try again" succeeds (web `chat-pane-history.ts:332-337`).
             guard reader.observe(topDistance: topDistance, readerScrolling: scroll.isUserScrolling),
                   viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
                   !viewModel.olderHistoryLoadFailed else { return }
@@ -67,11 +67,17 @@ struct ChatOlderHistoryBoundaryRow: View {
                         .accessibilityLabel(Text("Loading earlier messages"))
                 } else if self.viewModel.olderHistoryLoadFailed {
                     Button(action: self.load) {
-                        Text("Show earlier")
+                        (self.failure.foregroundStyle(.secondary) +
+                            Text(verbatim: " · ").foregroundStyle(.secondary) +
+                            Text("Try again").foregroundStyle(.primary))
                             .font(OpenClawChatTypography.footnote)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(self.failure + Text(verbatim: ", ") + Text("Try again"))
+                    .accessibilityHint(Text("Loads the earlier messages again."))
                     .accessibilityIdentifier("chat-older-history-retry")
                 }
             }
@@ -80,6 +86,10 @@ struct ChatOlderHistoryBoundaryRow: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
         }
+    }
+
+    private var failure: Text {
+        Text("Couldn’t load earlier messages")
     }
 }
 #endif
