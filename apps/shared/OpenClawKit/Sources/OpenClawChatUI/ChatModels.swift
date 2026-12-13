@@ -140,6 +140,13 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public let sizeBytes: Int?
     public internal(set) var durationSeconds: Double?
     public internal(set) var playback: OpenClawChatPlaybackMode?
+    #if os(iOS)
+    private(set) var pluginId: String?
+    private(set) var packageName: String?
+    private(set) var displayName: String?
+    private(set) var status: String?
+    private(set) var error: String?
+    #endif
     private var payload: ContentPayload?
     public internal(set) var content: AnyCodable? {
         get { self.payload?.wireValue }
@@ -369,11 +376,17 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         case type, text, textSignature, thinking, thinkingSignature, mimeType, fileName, artifactId, url, openUrl
         case alt, width, height, sizeBytes, durationSeconds, playback, preview, runId, id, name, arguments, details
         case isError, exitCode, parentToolCallId, kind
+        #if os(iOS)
+        case pluginId, packageName, displayName, status, error
+        #endif
         case payload = "content"
     }
 
     private enum DecodingKeys: String, CodingKey {
         case attachment, kind
+        #if os(iOS)
+        case pluginId, packageName, displayName, status, error, registryId, iconUrl, official
+        #endif
         case type
         case text
         case textSignature
@@ -461,7 +474,34 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             try? container.decodeIfPresent(String.self, forKey: .parentToolCallId))
 
         self.payload = try container.decodeIfPresent(AnyCodable.self, forKey: .content).map(ContentPayload.wire)
+        #if os(iOS)
+        if self.type == "template_plugin_install" {
+            try? self.decodeTemplatePlugin(from: container)
+        }
+        #endif
     }
+
+    #if os(iOS)
+    private mutating func decodeTemplatePlugin(from container: KeyedDecodingContainer<DecodingKeys>) throws {
+        func required(_ key: DecodingKeys) throws -> String? {
+            try ChatPayloadDecoding.trimmedNonEmptyString(container.decode(String.self, forKey: key))
+        }
+        let status = try container.decode(String.self, forKey: .status)
+        guard let pluginId = try required(.pluginId), let packageName = try required(.packageName),
+              let name = try required(.displayName),
+              status == "installed" || status == "error" else { return }
+        for key in [DecodingKeys.registryId, .iconUrl] where container.contains(key) {
+            _ = try container.decode(String.self, forKey: key)
+        }
+        if container.contains(.official) { _ = try container.decode(Bool.self, forKey: .official) }
+        let error = container.contains(.error) ? try container.decode(String.self, forKey: .error) : nil
+        self.pluginId = pluginId
+        self.packageName = packageName
+        self.displayName = name
+        self.status = status
+        self.error = ChatPayloadDecoding.trimmedNonEmptyString(error)
+    }
+    #endif
 
     /// Integer `exitCode`/`exit_code` of a tool result's details record.
     static func exitCode(in details: AnyCodable?) -> Int? {
