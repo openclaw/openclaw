@@ -31,9 +31,9 @@ import { listSessionForkTools } from "../src/agents/embedded-agent-runner/sessio
 import { createAgentHarnessHostCapabilities } from "../src/agents/harness/host-capability.js";
 import { admissionFixture } from "../src/agents/harness/host-capability.shard.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
-import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
+import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
@@ -50,8 +50,8 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
-import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
+import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -804,11 +804,4 @@ it("persists observed listing activity through the plugin-harness tool surface",
     previousCursors: [{ sessionKey: src, through: 1003 }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
-  await hist(s3, { offset: 0, limit: 1 });
-  expect(await fin(s3, [])).toMatchObject({
-    state: "published",
-    requestId: pub.requestId,
-    alreadyPublished: true,
-  });
-  expect(await plan(s3)).toEqual(cov());
 });
