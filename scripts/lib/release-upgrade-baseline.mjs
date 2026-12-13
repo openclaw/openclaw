@@ -41,9 +41,6 @@ function isExtendedStableTrain(parsed) {
   return parsed !== undefined && classifyReleaseTrain(parsed) === "extended-stable";
 }
 
-// Extended-stable installs follow the npm extended-stable selector, which only
-// ever names a final patch-33+ release. The newest such release below the
-// candidate is the predecessor those installs upgrade from.
 function newestExtendedStablePredecessor(candidate, newestFirstStable) {
   return newestFirstStable.find(
     (version) =>
@@ -107,7 +104,6 @@ export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersion
     return `openclaw@${baseline}`;
   }
 
-  // Frozen lines cannot upgrade from a newer release with a possibly incompatible SQLite schema.
   const line = /^extended-stable\/(?<year>\d{4})\.(?<month>[1-9]\d?)\.33$/u.exec(
     targetContextRef,
   )?.groups;
@@ -127,8 +123,6 @@ export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersion
     );
   }
 
-  // The previous extended-stable release is what the extended-stable selector
-  // serves until this candidate publishes, so it is the primary predecessor.
   const isFrozenLinePredecessor = (version) => {
     const baseline = parseVersion(version);
     return (
@@ -152,8 +146,6 @@ export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersion
   return `openclaw@${baseline}`;
 }
 
-// Extended-stable candidates upgrade primarily from the previous extended-stable
-// release; every other candidate upgrades from its newest stable predecessor.
 function primaryQualificationBaseline(candidateVersion, survivorVersions) {
   const candidate = parseVersion(candidateVersion);
   const newestFirst = survivorVersions.toSorted((left, right) =>
@@ -220,7 +212,6 @@ export function validateQualificationBaselines(value, context = {}) {
   };
 }
 
-// Resolve once before dispatch. Later attempts consume this tuple, never current dist-tags.
 export function resolveQualificationBaselines({
   candidateVersion,
   targetContextRef,
@@ -247,7 +238,6 @@ export function resolveQualificationBaselines({
   const newestFirst = compatible.toSorted((left, right) => compareOpenClawVersions(right, left));
   const baselines = [upgradeBaseline];
   if (normalizeTargetContextRef(targetContextRef).startsWith("extended-stable/")) {
-    // Keep the frozen month's own stable predecessor beside the extended-stable one.
     const sameMonth = newestFirst.find((version) =>
       isEarlierStableSameReleaseMonth({ baseline: parseVersion(version), candidate }),
     );
@@ -255,7 +245,6 @@ export function resolveQualificationBaselines({
       baselines.push(`openclaw@${sameMonth}`);
     }
   } else {
-    // Keep supported-line breadth, bounded by the candidate rather than current latest.
     baselines.push(
       ...newestFirst
         .filter((version) => classifyReleaseTrain(parseVersion(version)) === "stable")

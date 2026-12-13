@@ -53,8 +53,6 @@ test.each(["initial", "follow-up"] as const)(
         { fileName: "orders.csv", mimeType: "text/csv", content: bytes.toString("base64") },
       ],
     };
-    // Keep public input admission, workspace preparation, and reply staging real.
-    // Only model execution is replaced with an observation of its prepared input.
     gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
       getReplyFromConfig(ctx, opts, withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig())),
     );

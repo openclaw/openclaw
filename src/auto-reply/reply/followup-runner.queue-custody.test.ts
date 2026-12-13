@@ -349,7 +349,6 @@ it("acquires fresh required placement for a queued successor after its predecess
           identity.sessionKey,
           createFollowupRunner({ typingMode: "never", defaultModel: "gpt-test" }),
         );
-        // Settlement wakes the successor from the predecessor's retained async context.
         retirement = releasePredecessor.promise.then(() => predecessor.complete());
       }),
     );

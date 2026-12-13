@@ -297,8 +297,10 @@ must ask an administrator or choose a compatible runtime.
 
 When a native agent advertises HTTP MCP servers in its ACP `initialize`
 response (`agentCapabilities.mcpCapabilities.http`), each chat turn also gives it
-that turn's OpenClaw tools, such as `message`, `sessions_spawn` and `cron`, as an
-MCP server named `openclaw`. OpenClaw serves the tools from the Gateway's local
+that turn's OpenClaw tools, such as `message`, `sessions_spawn`, `cron` and
+`show_widget`, as an MCP server named `openclaw`. Google Antigravity (`agy`)
+accepts HTTP MCP servers without advertising them, so its turns get this server
+too. OpenClaw serves the tools from the Gateway's local
 tool server with a fresh credential for each turn. Before each prompt, OpenClaw
 restarts the agent process and reattaches the conversation (`session/resume`, or
 `session/load`), so the agent never keeps an earlier turn's credential.
@@ -306,6 +308,14 @@ restarts the agent process and reattaches the conversation (`session/resume`, or
 The `openclaw` server also carries the tools of your enabled `mcp.servers`
 entries, named `<server>__<tool>`. The Gateway runs those servers, so the agent
 process never receives their commands, environment or credentials.
+
+With [Tool Search](/tools/tool-search) on (the default), the `openclaw` server
+lists `tool_search`, `tool_describe` and `dispatch_action`, plus tools that
+stay direct, such as `message`. The agent finds the other tools of that turn
+with `tool_search` and runs them through `dispatch_action`. The MCP server
+instructions carry the tool directory. Agents that keep only part of a long
+tool list, such as `agy`, can reach every tool this way. Set
+`tools.toolSearch: false` to list every tool directly.
 
 OpenClaw's own tool policy and approvals apply inside these tools. When the agent
 asks for permission to call an `openclaw` tool, OpenClaw allows it without a

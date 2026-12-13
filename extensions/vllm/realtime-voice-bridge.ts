@@ -54,7 +54,6 @@ function readWireConfig(config: RealtimeVoiceBridgeCreateRequest["providerConfig
   if (!["ws:", "wss:"].includes(url.protocol) || url.username || url.password || url.hash) {
     return invalid("baseUrl", "a ws:// or wss:// URL without credentials or a fragment");
   }
-  // The first client session.update carries model and initial-only options.
   url.searchParams.set("duplex", "1");
   url.searchParams.set("autostart", "0");
   const apiKey = normalizeResolvedSecretInputString({

@@ -1,4 +1,3 @@
-/** Drives api.runtime.agent.explainToolAvailability from a real plugin loaded by the loader. */
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -26,7 +25,6 @@ afterEach(() => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-/** `bundledPluginIds` also loads those bundled plugins (for example a channel's policy adapter). */
 function loadProbePlugin(
   policy: OpenClawConfig,
   bundledPluginIds: readonly string[] = [],
@@ -62,7 +60,6 @@ function loadProbePlugin(
   for (const id of [plugin.id, ...bundledPluginIds]) {
     expect(registry.plugins.find((entry) => entry.id === id)?.status).toBe("loaded");
   }
-  // The Gateway publishes this snapshot during startup; runtime calls read it live.
   setRuntimeConfigSnapshot(config);
   const runtime = (globalThis as Record<string, unknown>)[RUNTIME_KEY] as PluginRuntime;
   return runtime.agent;
@@ -116,7 +113,6 @@ describe("api.runtime.agent.explainToolAvailability", () => {
           block: expect.objectContaining({ stage: "allowlist", source: "tools.allow" }),
         },
       ]);
-      // The plugin-ID allowlist entry admits every tool that plugin owns.
       const owned = await agent.explainToolAvailability({
         toolNames: ["probe_tool"],
         pluginId: PLUGIN_ID,
@@ -168,7 +164,6 @@ describe("api.runtime.agent.explainToolAvailability", () => {
       const agent = loadProbePlugin({
         channels: {
           telegram: {
-            // The default account's restriction must not apply to the work account's session.
             groups: { [groupId]: { tools: { deny: ["read"] } } },
             accounts: { work: { groups: { [groupId]: { tools: { deny: ["exec"] } } } } },
           },
@@ -176,7 +171,6 @@ describe("api.runtime.agent.explainToolAvailability", () => {
       });
       const sessionKey = `agent:main:telegram:group:${groupId}`;
       const to = `telegram:${groupId}`;
-      // Seed the session through the host store owner that channel ingress writes through.
       await upsertSessionEntry({
         agentId: "main",
         sessionKey,

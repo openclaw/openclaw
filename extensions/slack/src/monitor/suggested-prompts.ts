@@ -38,9 +38,6 @@ export async function updateSlackSuggestedPrompts(
     });
     return "accepted";
   } catch (error) {
-    // The threadless call discriminates Agent View: not_agent_app/missing_scope reject up front.
-    // Agent apps answer ok or internal_error (live-verified 2026-09-02).
-    // Transport failures prove nothing about Agent View.
     const code = error instanceof WebAPIPlatformError ? error.data.error : undefined;
     if (
       params.retryTransientErrors &&

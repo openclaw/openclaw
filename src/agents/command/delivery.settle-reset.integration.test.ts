@@ -123,7 +123,6 @@ it.each([false, true])("yielded settle final after requester reset=%s", async (r
     }
     expect(writes).toEqual(reset ? [] : ["Uptime: 14 days"]);
 
-    // A later queue drain must not resend the old final into the reset session.
     hold = false;
     await recoveryFor(cfg, state.stateDir, "matrix:settle-reset")();
     expect(writes).toEqual(reset ? [] : ["Uptime: 14 days"]);

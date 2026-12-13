@@ -1,4 +1,3 @@
-// Shared fixtures for Reef transport tests.
 import { ReefTransportClient } from "./transport.js";
 import type { InboxEntry, ReefKeys } from "./types.js";
 

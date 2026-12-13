@@ -20,22 +20,12 @@ export const UpdateStateSchemaVersionsSchema = z.array(
   }),
 );
 export type UpdateStateSchemaVersion = z.infer<typeof UpdateStateSchemaVersionsSchema>[number];
-/** Environment agent directories own an agent database without a config entry. */
 export function resolveAgentDirOverrideDatabasePaths(env: NodeJS.ProcessEnv | undefined): string[] {
   return [env?.OPENCLAW_AGENT_DIR, env?.PI_CODING_AGENT_DIR].flatMap((directory) =>
     directory?.trim() ? [path.join(resolveUserPath(directory, env), "openclaw-agent.sqlite")] : [],
   );
 }
 
-/**
- * Released callers receive only the rows their own verifier can classify.
- * Drivers that omit includeLocalStoreVersions (2026.11.3 and older) check every
- * non-shared row against the agent schema, and their own baseline lists only
- * shared and agent databases. Their replies therefore omit supplemental stores
- * (plugin databases such as Workboard, retained roots, local stores); discovery
- * still captures, backs up, and fingerprints those stores.
- * Released daemon-aware callers cannot classify the newer client credential family.
- */
 export function publishStateDatabaseVersions(
   files: Map<string, StateDatabaseDiscovery>,
   inspected: Map<string, Omit<UpdateStateSchemaVersion, "path">>,
@@ -75,7 +65,6 @@ export function resolveUpdateStateContentVersion(entry: UpdateStateSchemaVersion
   return entry.contentVersion ?? entry.userVersion;
 }
 
-/** Shared, agent, and local stores retain their own independently versioned contracts. */
 export function resolveUpdateStateTargetVersion(
   databasePath: string,
   params: { sharedPath: string; candidateSchemaVersions?: OpenClawSchemaVersions },
@@ -109,7 +98,6 @@ export function updateStateSchemaVersionsMatch(
   );
   const candidate = params.candidateSchemaVersions;
   if (!candidate) {
-    // An older baseline cannot name new, still absent local stores.
     const legacyOmissions = [clientPath, daemonPath].filter(
       (file) => versions.get(file) === null && !baseline.has(file),
     ).length;
@@ -135,7 +123,6 @@ export function updateStateSchemaVersionsMatch(
   );
 }
 
-/** Inventory databases owned by or registered to an agent. */
 export function addAgentInventoryPaths(
   agentPaths: Set<string>,
   files: ReadonlyMap<string, StateDatabaseDiscovery>,
@@ -147,7 +134,6 @@ export function addAgentInventoryPaths(
   }
 }
 
-/** Shared and agent stores the candidate Doctor must migrate before activation completes. */
 export function listIncompleteUpdateMigrations(
   versions: readonly UpdateStateSchemaVersion[],
   params: {

@@ -71,7 +71,6 @@ export function registerServiceCollectionTests() {
           label: "systemd",
           isLoaded: async () => true,
           readCommand: async () => structuredClone(command),
-          // systemd can collect the stopped unit between command and runtime reads.
           readRuntime: async () =>
             running
               ? {

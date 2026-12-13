@@ -1,4 +1,3 @@
-// Zalo tests cover status issues plugin behavior.
 import assert from "node:assert/strict";
 import { expectOpenDmPolicyConfigIssue } from "openclaw/plugin-sdk/channel-test-helpers";
 import { describe, it } from "vitest";

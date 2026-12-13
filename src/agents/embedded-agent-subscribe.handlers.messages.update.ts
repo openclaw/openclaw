@@ -111,7 +111,6 @@ export function handleMessageUpdate(
       ctx.params.sessionKey,
     );
   if (resolveAssistantMessagePhase(msg) === "commentary" && !isResponsesTextEvent) {
-    // Even hidden commentary closes the preceding visible-text scope.
     ctx.flushAssistantStream();
     const index = resolveAssistantStreamContentIndex(assistantRecord?.contentIndex);
     const pending = ctx.state.commentaryAppend;
@@ -152,25 +151,16 @@ export function handleMessageUpdate(
     const thinkingContent =
       typeof assistantRecord?.content === "string" ? assistantRecord.content : "";
     recordRawStream("assistant_thinking_stream", evtType, thinkingDelta, thinkingContent);
-    // Emit-always: emitReasoningStream always reaches the bus/archive; the
-    // streamReasoning rendering hook and message_tool_only source suppression
-    // are gated downstream (dispatch wrapProgressCallback), so emission
-    // here stays unconditional.
     ctx.emitReasoningStream(
       Array.isArray(msg.content) ? msg.content : [],
       thinkingContent || thinkingDelta,
     );
     if (evtType === "thinking_end" && !suppressSourceReplyOutput) {
-      // Mirror the open gate above: when confirmed source delivery has made the
-      // reasoning lane private, do not force-open it just to close it — that
-      // would fire the lane's end hook (onReasoningEnd) for a lane that never
-      // rendered, leaking the boundary signal.
       if (!ctx.state.reasoningStreamOpen) {
         openReasoningStream(ctx);
       }
       emitReasoningEnd(ctx);
       if (ctx.state.includeReasoning && ctx.state.blockReplyBreak === "text_end") {
-        // Waiting for message_end lets text_end answer blocks overtake completed reasoning.
         emitPersistentReasoning(ctx, extractAssistantThinking(msg) || thinkingContent);
       }
     }
@@ -197,8 +187,6 @@ export function handleMessageUpdate(
     streamContentIndex !== undefined &&
     streamContentIndex < priorBlockIndex
   ) {
-    // Terminal annotations can correct an already delivered item. Keep the active reply
-    // scope: message_end publishes the corrected snapshot without replaying old prose.
     return undefined;
   }
   const streamItemId = resolveAssistantStreamItemId({
@@ -256,8 +244,6 @@ export function handleMessageUpdate(
       streamContentIndex === previousStreamContentIndex &&
       previousStreamItemId
     ) {
-      // Snapshot-extension items can rotate provider ids while retaining one logical block.
-      // Keep the original live key so downstream commentary accumulators do not split it.
       deliveryItemId = previousStreamItemId;
     }
     ctx.state.lastAssistantStreamItemId = deliveryItemId;
@@ -278,8 +264,6 @@ export function handleMessageUpdate(
   });
   ctx.state.streamBlockText += chunk;
   ctx.state.streamBlockFinal = evtType === "text_end";
-  // Responses text_start snapshots may already contain text replayed by the first delta.
-  // Keep starts lifecycle-only so commentary and final-answer lanes consume each byte once.
   if (evtType === "text_start" && isResponsesApiAssistantMessage(partialAssistant)) {
     return undefined;
   }
@@ -290,7 +274,6 @@ export function handleMessageUpdate(
     const isResponsesCommentary = isResponsesApiAssistantMessage(partialAssistant);
     const hadResponsesCommentaryText = isResponsesCommentary && Boolean(ctx.state.deltaBuffer);
     if (isResponsesCommentary && chunk) {
-      // Keep cumulative end events monotonic without feeding commentary into reply buffers.
       ctx.state.deltaBuffer += chunk;
       ctx.state.deltaBufferIsCommentary = true;
       ctx.state.commentaryDelta = (ctx.state.commentaryDelta ?? "") + chunk;
@@ -356,9 +339,6 @@ export function handleMessageUpdate(
   if (isPhasePendingResponsesTextItem) {
     return undefined;
   }
-  // Subagents have no live consumer; their final result is delivered from
-  // message_end. Keep accumulating deltaBuffer, but skip per-chunk visible-text
-  // parsing so long parallel subagent streams do not monopolize the event loop.
   const skipLiveStream = ctx.params.suppressLiveStreamOutput === true;
   const shouldUsePhaseAwareBlockReply = Boolean(deliveryPhase);
   const reprojectBlockReply =
@@ -377,9 +357,6 @@ export function handleMessageUpdate(
     return undefined;
   }
 
-  // Handle partial <think> tags: stream whatever reasoning is visible so far.
-  // Emit-always: emitReasoningStream reaches the bus/archive; rendering +
-  // message_tool_only suppression are gated downstream.
   ctx.emitReasoningStream(
     extractThinkingFromTaggedStream(ctx.state.deltaBuffer, ctx.state.thinkingTagStream, chunk),
   );
@@ -388,8 +365,6 @@ export function handleMessageUpdate(
   let textIsAppend = false;
   let appendDelta: string | null = null;
   let previousText = ctx.state.assistantStream?.raw ?? "";
-  // A text_start partial may already contain text that the following text_delta replays.
-  // Use starts only for lifecycle boundaries; consume their text from delta/end events.
   const shouldReadPartialText =
     streamItemChanged ||
     (evtType === "text_end" && assistantRecord?.partial !== undefined) ||
@@ -397,7 +372,6 @@ export function handleMessageUpdate(
   const isTerminalSnapshot = evtType === "text_end" && shouldReadPartialText;
   let selectedAssistant =
     shouldUsePhaseAwareBlockReply || isResponsesTextEvent ? streamAssistant : partialAssistant;
-  // Capture the following native call before the text checkpoint drops later blocks.
   const nativeToolMarkerBlocks = isTerminalSnapshot
     ? findNativeToolMarkerTextBlocks(selectedAssistant)
     : undefined;
@@ -408,8 +382,6 @@ export function handleMessageUpdate(
     Array.isArray(partialAssistant.content) &&
     streamContentIndex + 1 < partialAssistant.content.length
   ) {
-    // Queued provider events can share a mutable partial already containing
-    // later blocks. This checkpoint owns only the prefix through its index.
     selectedAssistant = {
       ...partialAssistant,
       content: partialAssistant.content.slice(0, streamContentIndex + 1),
@@ -429,7 +401,6 @@ export function handleMessageUpdate(
     final: finalText,
   });
   const preparedSource = ctx.getPartialReplySourceText();
-  // The protocol can hold or release a split prefix inside a final envelope.
   chunk = snapshot
     ? preparedSource
     : (ctx.getPartialReplySourceAppend() ?? preparedSource.slice(previousPreparedSource.length));
@@ -441,7 +412,6 @@ export function handleMessageUpdate(
     ctx.state.thinkingTagStream = createThinkingTagStreamState();
     ctx.state.partialBlockState = snapshot.state;
   }
-  // Empty intermediate snapshots carry no new text; an end snapshot can retract it.
   if (!next && evtType !== "text_end") {
     next = undefined;
   }
@@ -451,7 +421,6 @@ export function handleMessageUpdate(
   let blockProjected: TextProjection | undefined;
   let rawDirectiveDelta: string | undefined;
   if (next === undefined && deliveryPhase === "final_answer" && (reprojectBlockReply || chunk)) {
-    // A late phase can reveal inline examples; retain already scoped snapshots above.
     visibleDelta = reprojectBlockReply
       ? preparedSource
       : ctx.params.enforceFinalTag
@@ -501,7 +470,6 @@ export function handleMessageUpdate(
     });
   }
   if (next !== undefined) {
-    // A prior projection can hold bytes that this append must restore through a snapshot.
     const unchangedBlockAppend =
       textIsAppend &&
       visibleDelta === chunk &&
@@ -547,8 +515,6 @@ export function handleMessageUpdate(
         : projection.blockProjector?.replace(nextRawStreamText);
       next = projected.text;
       appendDelta = projected.delta;
-      // Generic directives retain their raw chunk coordinates: restored trim whitespace
-      // could otherwise make an inline tag look like an indented code block.
       if (kind !== "raw" || !projection.projector.matchesTrimmedSource) {
         visibleDelta = projected.delta ?? (previousText.startsWith(next) ? "" : next);
       }
@@ -608,7 +574,6 @@ export function handleMessageUpdate(
       (previousText.length > 0 || appendDelta === chunk) &&
       ((previousText === previousCleaned && next === cleanedText) ||
         (appendDelta !== null && replyDelta === appendDelta));
-    // Block snapshots only serve the optional block-delivery consumer.
     if (ctx.params.onBlockReply && plainAppend) {
       if (projection) {
         projection.blockProjector = undefined;
@@ -667,7 +632,6 @@ export function handleMessageUpdate(
       ctx.state.streamBlockText = content;
     }
 
-    // Snapshot recovery discards incremental state; its scoped source seeds the next append.
     ctx.state.assistantStream = { raw: nextRawStreamText, text: cleanedText, projection };
 
     if (
@@ -709,8 +673,6 @@ export function handleMessageUpdate(
     return undefined;
   }
   if (ctx.params.onBlockReply && ctx.blockChunking) {
-    // Delivered messages cannot retract mutable Markdown or tool-call prefixes. The
-    // projection owns settlement after activation; the raw grammar covers short prefixes.
     const projector = projection?.projector;
     const unsettled =
       deliveryPhase === "final_answer" &&

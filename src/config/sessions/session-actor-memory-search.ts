@@ -25,7 +25,6 @@ type SearchRow = SessionTranscriptSearchResult["hits"][number] & {
   order: number;
 };
 
-/** BM25 uses the whole owner's searchable corpus, before role/window/result filtering. */
 function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
   const averageLength = rows.reduce((sum, row) => sum + row.tokens.length, 0) / rows.length;
   const inverseFrequency = phrases.map((_, index) => {
@@ -77,7 +76,6 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   if (!includeMatchLines) {
     return boundSessionTranscriptSearchSnippet(excerpt);
   }
-  // At most one span per token in the selected window, even when query phrases repeat.
   const ends = new Map<number, number>();
   for (const [i, matches] of row.matches.entries()) {
     for (const offset of matches) {
@@ -101,7 +99,6 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   );
 }
 
-/** A committed actor snapshot has no stale index or asynchronous rebuild window. */
 export function readSessionActorMemorySearch(
   context: SessionActorMemoryStorageContext,
   input: SearchInput,
@@ -160,7 +157,6 @@ export function readSessionActorMemorySearch(
   );
   const limit = sessionTranscriptSearchLimit(input.limit);
   const hits = selected.slice(0, limit).map((row) => {
-    // The actor authorizes each selected session once immediately before disclosure.
     context.get(row.sessionKey);
     return Object.assign(snippet(row, phrases, input.includeMatchLines), {
       sessionKey: row.sessionKey,

@@ -8,9 +8,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 
-// Restart sentinels can resume a channel turn after the gateway comes back.
-// Keep only routable delivery fields plus a normalized thread id so malformed
-// UI/tool payloads do not leak arbitrary data into the sentinel file.
 export function parseRestartRequestParams(params: unknown) {
   const raw = params as Record<string, unknown>;
   const sessionKey = normalizeOptionalString(raw.sessionKey);
@@ -63,7 +60,6 @@ export function parseTargetedGatewayRestartIntent(
   }
   const raw = value ?? {};
   const force = raw.force === true;
-  // Older Gateways ignore this optional field instead of rejecting force + waitMs.
   const budget = force ? raw.drainBudgetMs : raw.waitMs;
   const waitMs = asSafeIntegerInRange(budget, { min: 0, max: MAX_TIMER_TIMEOUT_MS });
   if (
@@ -81,11 +77,6 @@ export function parseTargetedGatewayRestartIntent(
   };
 }
 
-/**
- * Only the predecessor-bound restart may cross a prepared suspension lease.
- * The live lock target is sufficient: restart drain becomes the stronger owner
- * and explicitly retires the reversible suspension token after delivery.
- */
 export function isTargetedNonSafeGatewayRestartRequest(params: unknown): boolean {
   if (!isRecord(params) || (params.safe !== undefined && params.safe !== false)) {
     return false;

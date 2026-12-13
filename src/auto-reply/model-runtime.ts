@@ -18,7 +18,6 @@ function normalizeModelRef(
   if (parsed) {
     return { ...parsed, label: `${parsed.provider}/${parsed.model}` };
   }
-  // With a separate provider, the model ID is already provider-local; its prefix is literal.
   const provider = normalizeOptionalString(fallbackProvider) ?? "";
   return {
     provider,
@@ -27,7 +26,6 @@ function normalizeModelRef(
   };
 }
 
-/** Compare configured selected model with the active model stored on a session. */
 export function resolveSelectedAndActiveModel(params: {
   selectedProvider: string;
   selectedModel: string;

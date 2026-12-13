@@ -67,6 +67,14 @@ final class ChatPRReader {
         /// The PR as the reader describes it, for a link to a PR the chat doesn't link.
         let pullRequest: ChatActivityPullRequest?
         let received: ContinuousClock.Instant
+
+        init?(_ data: Data, for pr: ChatActivityPullRequest) {
+            guard let overview = ChatPRReaderOverview.decode(data, for: pr.url) else { return nil }
+            self.overview = overview
+            self.details = pr.details
+            self.pullRequest = ChatPRReaderPullRequest.decode(data, for: pr.url)?.pullRequest(for: pr)
+            self.received = .now
+        }
     }
 
     private(set) var entries: [String: Entry] = [:]
@@ -94,29 +102,30 @@ final class ChatPRReader {
         self.failures.remove(pr.url)
         let task = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            var data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
-            // A PR the chat doesn't link has no pushed checks, so an open or draft one reads them from GitHub.
-            if pr.details == nil, let overview = data,
-               let state = ChatPRReaderPullRequest.decode(overview, for: pr.url)?.state,
-               state == "open" || state == "draft",
-               let checks = try? await transport.pullRequestChecks(url: pr.url, sessionKey: sessionKey)
-            {
-                data = ChatPRReaderPullRequest.merging(checks: checks, into: overview, url: pr.url) ?? overview
-            }
-            guard !Task.isCancelled, let self else { return }
-            self.reads[pr.url] = nil
-            guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else {
-                self.failures.insert(pr.url)
+            defer { if !Task.isCancelled { self?.reads[pr.url] = nil } }
+            let data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
+            guard !Task.isCancelled else { return }
+            guard let data, let entry = Entry(data, for: pr) else {
+                self?.failures.insert(pr.url)
                 return
             }
-            if self.entries[pr.url] == nil, self.entries.count >= 16,
-               let oldest = self.entries.min(by: { $0.value.received < $1.value.received })?.key
-            { self.entries[oldest] = nil }
-            self.entries[pr.url] = Entry(
-                overview: overview,
-                details: pr.details,
-                pullRequest: ChatPRReaderPullRequest.decode(data, for: pr.url)?.pullRequest(for: pr),
-                received: .now)
+            if let self {
+                if self.entries[pr.url] == nil, self.entries.count >= 16,
+                   let oldest = self.entries.min(by: { $0.value.received < $1.value.received })?.key
+                { self.entries[oldest] = nil }
+                self.entries[pr.url] = entry
+            } else {
+                return
+            }
+
+            guard pr.details == nil, let state = entry.pullRequest?.details?.state,
+                  state == "open" || state == "draft",
+                  let checks = try? await transport.pullRequestChecks(url: pr.url, sessionKey: sessionKey),
+                  !Task.isCancelled, let self, self.entries[pr.url] != nil,
+                  let merged = ChatPRReaderPullRequest.merging(checks: checks, into: data, url: pr.url),
+                  let updated = Entry(merged, for: pr), updated.pullRequest != nil
+            else { return }
+            self.entries[pr.url] = updated
         }
         self.reads[pr.url] = (pr.details, task)
         return task

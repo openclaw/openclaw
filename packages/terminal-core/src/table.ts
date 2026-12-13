@@ -47,9 +47,6 @@ function repeat(ch: string, n: number): string {
 }
 
 function padCell(text: string, width: number, align: Align): string {
-  // A single grapheme wider than the cell (e.g. a width-2 CJK/emoji glyph in a
-  // width-1 column) survives wrapLine intact, so clamp here to keep every cell
-  // exactly `width` columns and preserve the border-alignment invariant.
   const textWidth = visibleWidth(text);
   const content = textWidth > width ? truncateToVisibleWidth(text, width) : text;
   const w = content === text ? textWidth : visibleWidth(content);
@@ -70,7 +67,6 @@ const OSC8_SEQUENCE_RE = /^(?:\u001b\]|\u009d)8;([^;]*);([\s\S]*)(?:\u001b\\|\u0
 
 type AnsiToken = { kind: "ansi" | "char"; value: string; width: number };
 
-// Keep this order when closing and reopening styles at cell wrap boundaries.
 const SGR_CATEGORIES = [
   { category: "font", reset: 10, codes: [11, 12, 13, 14, 15, 16, 17, 18, 19] },
   { category: "intensity", reset: 22, codes: [1, 2] },
@@ -126,7 +122,6 @@ function parseSgrSequence(value: string): { introducer: string; parameters: stri
   } else {
     return undefined;
   }
-  // C0 and DEL execute separately inside CSI; exclude them only from stored SGR parameters.
   const parameters = value.slice(introducer.length, -1).replace(SGR_CONTROL_CHARS_REGEX, "");
   if (/[^0-9;:]/u.test(parameters)) {
     return undefined;
@@ -194,8 +189,6 @@ function applySgrSequence(active: Map<SgrCategory, string>, value: string): void
 type Osc8Link = { params: string; uri: string };
 
 function wrapLine(text: string, width: number): string[] {
-  // Fitting edge-trimmed ASCII is one column per code unit and needs no ANSI/grapheme scan.
-  // Keep edge whitespace on the full path, where wrapping preserves its trimming semantics.
   if (text.length <= width && /^[!-~](?:[ -~]*[!-~])?$/u.test(text)) {
     return [text];
   }
@@ -211,14 +204,9 @@ function wrapLine(text: string, width: number): string[] {
   let bufVisible = 0;
   let lastBreakIndex: number | null = null;
 
-  // A soft wrap can empty the buffer before a newline without creating a blank logical line.
   const flushAt = (breakAt: number | null) => {
-    // Keep the suffix in its buffer: long zero-width runs can exceed the argument
-    // limit of a spread-based copy even when their visible width is small.
     const keepsSuffix = breakAt != null && breakAt > 0;
     const left = keepsSuffix ? buf.splice(0, breakAt) : buf;
-    // Only the emitted prefix determines continuation state; the buffered suffix
-    // belongs to the next line.
     const content: string[] = [];
     const sgr = new Map<SgrCategory, string>();
     let activeOsc8: Osc8Link | undefined;
@@ -272,21 +260,18 @@ function wrapLine(text: string, width: number): string[] {
   const acceptToken = (token: AnsiToken) => {
     if (token.kind === "char") {
       hasChar = true;
-      // Emit the one-cell space used by layout instead of following terminal tab stops.
       token.value = token.value.replaceAll("\t", " ");
       const ch = token.value;
       if (skipNextLf && ch === "\n") {
         skipNextLf = false;
         return;
       }
-      // CRLF is one grapheme; separated CR/LF may retain intervening ANSI controls.
       if (ch === "\n" || ch === "\r" || ch === "\r\n") {
         skipNextLf = ch === "\r";
         flushAt(buf.length);
         logicalLineHasOutput = false;
         return;
       }
-      // Soft-wrap remainders reuse the width measured when each token entered the buffer.
       token.width = visibleWidth(ch);
     }
     if (bufVisible + token.width > width && bufVisible > 0) {
@@ -302,7 +287,6 @@ function wrapLine(text: string, width: number): string[] {
     buf.push(token);
     bufVisible += token.width;
     if (token.kind === "char") {
-      // Discarded leading spacing must not interrupt a separated CR/LF pair.
       skipNextLf = false;
       if (isBreakChar(token.value)) {
         lastBreakIndex = buf.length;
@@ -310,13 +294,10 @@ function wrapLine(text: string, width: number): string[] {
     }
   };
 
-  // Consume tokens as they arrive; only the current wrap buffer owns them.
-  // SGR/OSC-8 remain atomic and close before padding, then reopen on continuation.
   for (const segment of iterateAnsiSegments(text)) {
     let value = segment.value;
     if (segment.kind === "ansi") {
       if (segment.controls.includes("\t")) {
-        // Reset with the CSI introducer before printable controls can enter pending escape parsing.
         acceptToken({
           kind: "ansi",
           value: value.slice(0, value[0] === ESC ? 2 : 1) + "\x18",
@@ -342,7 +323,6 @@ function wrapLine(text: string, width: number): string[] {
     return [text];
   }
 
-  // A trailing newline or reopened style is not another physical row.
   if (bufVisible > 0) {
     flushAt(buf.length);
   }
@@ -353,7 +333,6 @@ function naturalCellWidth(text: string): number {
   if (!text.includes("\n") && !text.includes("\r")) {
     return visibleWidth(text);
   }
-  // Use the renderer's logical lines so newlines inside ANSI payloads stay atomic.
   return wrapLine(text, Number.POSITIVE_INFINITY).reduce(
     (max, line) => Math.max(max, visibleWidth(line)),
     0,
@@ -364,7 +343,6 @@ export function getTerminalTableWidth(): number {
   return Math.max(60, process.stdout.columns ?? 120);
 }
 
-/** Render untrusted single-line values without changing renderTable's trusted ANSI contract. */
 export function renderTerminalSafeTable(opts: RenderTableOptions): string {
   return renderTable({
     ...opts,
@@ -380,11 +358,8 @@ export function renderTerminalSafeTable(opts: RenderTableOptions): string {
   });
 }
 
-/** Find a case-insensitive Windows path without changing offsets in the original string. */
 function indexOfWindowsPath(input: string, home: string, cursor: number): number {
   const foldedHome = lowercasePreservingWhitespace(home);
-  // Resolved Windows homes begin with a drive or UNC prefix. Their first backslash
-  // anchors candidates without folding the input and shifting Unicode offsets.
   const separatorOffset = home.indexOf("\\");
   for (
     let separator = input.indexOf("\\", cursor + separatorOffset);
@@ -403,7 +378,6 @@ function indexOfWindowsPath(input: string, home: string, cursor: number): number
 }
 
 export function renderTable(opts: RenderTableOptions): string {
-  // One home snapshot per synchronous render; the next render observes environment changes.
   const home = resolveEffectiveHomeDir(process.env, os.homedir, {
     preserveUnresolvedTilde: true,
   });
@@ -414,7 +388,6 @@ export function renderTable(opts: RenderTableOptions): string {
     }
     let output = "";
     let cursor = 0;
-    // Keep the token-aware table scan local; core owns application path rendering.
     while (cursor < input.length) {
       const index =
         process.platform === "win32"
@@ -494,8 +467,6 @@ export function renderTable(opts: RenderTableOptions): string {
           if ((widths[i] ?? 0) <= (minWidths[i] ?? 0)) {
             continue;
           }
-          // Water-fill from the widest eligible column. Strict comparison makes
-          // equal-width ties deterministic: the leftmost column shrinks first.
           if (widest === undefined || (widths[i] ?? 0) > (widths[widest] ?? 0)) {
             widest = i;
           }
@@ -508,17 +479,12 @@ export function renderTable(opts: RenderTableOptions): string {
       }
     };
 
-    // Prefer shrinking flex columns; only shrink non-flex if necessary.
-    // If required to fit, allow flex columns to shrink below user minWidth
-    // down to their absolute minimum (header + padding).
     shrink(flexColumns, preferredMinWidths);
     shrink(flexColumns, absoluteMinWidths);
     shrink(nonFlexColumns, preferredMinWidths);
     shrink(nonFlexColumns, absoluteMinWidths);
   }
 
-  // If we have room and any flex columns, expand them to fill the available width.
-  // This keeps tables from looking "clipped" and reduces wrapping in wide terminals.
   if (maxWidth) {
     const currentTotal = widths.reduce((a, b) => a + b, 0) + sepCount;
     const extra = maxWidth - currentTotal;

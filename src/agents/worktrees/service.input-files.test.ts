@@ -79,7 +79,6 @@ it.each(["writable sandbox", "cloud"])(
         await fs.mkdir(temporaryRoot);
         return await prepareNodeWorkspaceTransferSnapshot({ localPath, temporaryRoot });
       };
-      // Cloud attachments arrive after dispatch: their manifest is not the workspace base.
       const dispatched = mode === "cloud" ? await snapshot(cwd, "dispatch") : undefined;
       const remote = path.join(home, "remote");
       await requireGit(home, ["clone", "--quiet", "--no-hardlinks", cwd, remote]);
@@ -206,7 +205,6 @@ it.each(["writable sandbox", "cloud"])(
           await fs.copyFile(path.join(cwd, entry.path), path.join(remote, entry.path));
         }
       }
-      // Download registers the received inventory before later captures reference it.
       expect(
         (
           await runWorkspaceCommand({

@@ -166,11 +166,11 @@ describe("nested compaction attempts", () => {
     const { operation, cancel } = running();
     operation.watchdog.attachAttempt({ assertCurrent() {} });
     const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    compaction.setExecutionDeadline(10 * 60_000); // compaction.timeoutSeconds: 600
+    compaction.setExecutionDeadline(10 * 60_000);
     const summaryAt = 7 * 60_000;
     await tickAt(operation.watchdog, summaryAt);
     expect(cancel).not.toHaveBeenCalled();
-    compaction.close(); // The summary arrived; the turn resumes from here.
+    compaction.close();
     await tickAt(operation.watchdog, summaryAt + abortMs - 1);
     expect(cancel).not.toHaveBeenCalled();
 
@@ -468,7 +468,7 @@ describe("operation-owned watchdog through controller admission", () => {
   it("runs its timer without diagnostics and ignores non-semantic inbound activity", async () => {
     const { operation, cancel } = running();
     await vi.advanceTimersByTimeAsync(abortMs - 1);
-    operation.recordActivity(); // A source arrival is not semantic progress.
+    operation.recordActivity();
     expect(operation.watchdog.decide().action).toBe("observe");
     await vi.advanceTimersByTimeAsync(1_001);
     expectStalled(operation, cancel);
@@ -500,7 +500,7 @@ describe("operation-owned watchdog through controller admission", () => {
     const releasedAt = abortMs * 4;
     await tickAt(operation.watchdog, releasedAt);
     expect(cancel).not.toHaveBeenCalled();
-    live = false; // The native turn completed and released liveness.
+    live = false;
     await operation.watchdog.tick();
     expect(cancel).not.toHaveBeenCalled();
     expect(operation.watchdog.decide().action).toBe("observe");
@@ -508,7 +508,6 @@ describe("operation-owned watchdog through controller admission", () => {
     expect(operation.watchdog.decide().action).toBe("observe");
     await tickAt(operation.watchdog, releasedAt + abortMs - 1);
     expect(cancel).not.toHaveBeenCalled();
-    // A finalization that then makes no semantic progress is still stopped.
     await tickAt(operation.watchdog, releasedAt + abortMs);
     expectStalled(operation, cancel);
   });
@@ -764,7 +763,6 @@ describe("operation-owned watchdog through controller admission", () => {
     await tickAt(operation.watchdog, SESSION_WATCHDOG_CLEANUP_MS + 1);
     expect(operation.result).toEqual({ kind: "completed" });
     expect(rawSettled).toBe(false);
-    // Moving wall time does not expire the delivery barrier timer.
     expect(createSuccessor).toThrow("Reply follow-up admission is blocked");
     delivery.resolve();
     await operation.ownerSettlement;
@@ -1004,7 +1002,6 @@ describe("bounded pre-stop assessment", () => {
     if (change === "backend" || change === "revocation" || change === "attempt") {
       await operation.watchdog.tick();
     }
-    // Observe invalidation before the late response or final cleanup can abort anything.
     expect(originalSignal?.aborted).toBe(true);
     response.resolve({ state: "closed", basis: "transport_closed" });
     await vi.advanceTimersByTimeAsync(0);

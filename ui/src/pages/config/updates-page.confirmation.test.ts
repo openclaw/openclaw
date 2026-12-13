@@ -13,21 +13,12 @@ import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
 import { UpdatesPage } from "./updates-page.tsx";
 import { createUpdatesViewProps } from "./updates.test-support.ts";
 
-it("uses the connected Gateway version to keep a previous failure read-only", async () => {
-  const run = createUpdateRunFixture({
-    phase: "finished",
-    status: "failed",
-    reason: "global-install-failed",
-    verification: { serviceRunning: true, runningVersion: "1.0.0" },
-    finishedAtMs: Date.now(),
-  });
-  const harness = updateRunHarness(async (method) =>
-    method === "update.status" ? { lastRun: run } : {},
-  );
+function mountUpdates(request: RequestFn, version: string, overrides: { nowMs?: number } = {}) {
+  const harness = updateRunHarness(request);
   harness.update({
     hello: {
       ...harness.gateway.snapshot.hello!,
-      server: { version: "2.0.0" },
+      server: { version },
       features: { methods: ["update.run", "update.status"] },
     },
   });
@@ -42,8 +33,24 @@ it("uses the connected Gateway version to keep a previous failure read-only", as
     createComponent(UpdatesPage, {
       ...createUpdatesViewProps({ configObject: {} }),
       context,
+      ...overrides,
       onCheckStatus: () => overlays.refreshUpdateStatus(),
     }),
+  );
+  return { harness, mounted, overlays };
+}
+
+it("uses the connected Gateway version to keep a previous failure read-only", async () => {
+  const run = createUpdateRunFixture({
+    phase: "finished",
+    status: "failed",
+    reason: "global-install-failed",
+    verification: { serviceRunning: true, runningVersion: "1.0.0" },
+    finishedAtMs: Date.now(),
+  });
+  const { mounted, overlays } = mountUpdates(
+    async (method) => (method === "update.status" ? { lastRun: run } : {}),
+    "2.0.0",
   );
   try {
     await overlays.refreshUpdateStatus();
@@ -74,28 +81,7 @@ it.each(["loading", "open"] as const)(
       );
     const requestA = request();
     const requestB = request();
-    const harness = updateRunHarness(requestA);
-    harness.update({
-      hello: {
-        ...harness.gateway.snapshot.hello!,
-        features: { methods: ["update.run", "update.status"] },
-      },
-    });
-    const overlays = createApplicationOverlays(harness.gateway);
-    const context = {
-      gateway: harness.gateway,
-      overlays,
-      config: { current: { serverVersion: "1.0.0" }, subscribe: () => () => undefined },
-      nativeDeviceSettings: null,
-    } as unknown as ApplicationContext;
-    const mounted = mountSolid(() =>
-      createComponent(UpdatesPage, {
-        ...createUpdatesViewProps({ configObject: {} }),
-        context,
-        nowMs: undefined,
-        onCheckStatus: () => overlays.refreshUpdateStatus(),
-      }),
-    );
+    const { harness, mounted, overlays } = mountUpdates(requestA, "1.0.0", { nowMs: undefined });
     const updateButton = () =>
       mounted.getByRole<HTMLButtonElement>("button", { name: "Update and restart" });
     const confirmButton = () =>
@@ -112,7 +98,6 @@ it.each(["loading", "open"] as const)(
         await dialog.waitFor(() => expect(confirmButton()).not.toBeNull());
         expect(updateButton().disabled).toBe(true);
       }
-      // No await in the loading case: retire A before the lazy import can resume.
       harness.gateway.connection.gatewayUrl = "ws://other-gateway.test";
       harness.update({ client: client(requestB) });
       await vi.dynamicImportSettled();

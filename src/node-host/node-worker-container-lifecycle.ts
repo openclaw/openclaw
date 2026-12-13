@@ -17,7 +17,6 @@ type NodeWorkerContainerOwner = { gatewayNamespace: string; launchId: string };
 
 export class NodeWorkerContainerContextMismatchError extends Error {}
 
-/** Owns exact container authority and startup cleanup independently of client PIDs. */
 export class NodeWorkerContainerLifecycle {
   constructor(
     private readonly engine: NodeWorkerContainerEngine,
@@ -38,8 +37,6 @@ export class NodeWorkerContainerLifecycle {
       }
     }
 
-    // Pending claims can already own a created container. Sweep before capacity
-    // finalizes stale claims, but preserve another live supervisor's startup.
     for (const container of await listNodeWorkerContainers(this.engine, {
       bundleRoot: this.bundleRoot,
     })) {

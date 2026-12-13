@@ -82,7 +82,6 @@ it.each(["access", "read", "stat"] as const)(
       });
       expect(retryFinished).toBe(false);
       controller.abort();
-      // Observer cancellation alone is insufficient: the container command must settle.
       expect(commandAborted).toHaveBeenCalledOnce();
       await rejected;
       await expect(retry).resolves.toMatchObject({

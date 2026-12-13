@@ -80,7 +80,6 @@ function heldTurn(physical: ReturnType<typeof captureTarget>) {
 }
 afterEach(async () => {
   const receipts: Promise<void>[] = [];
-  // Capture owners before cleanup can mutate the registry or publish a successor.
   const capturedOwners = Array.from(sessionControllers.values());
   for (const entry of capturedOwners) {
     if (!entry.aliases.has(key)) {

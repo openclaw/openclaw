@@ -95,8 +95,6 @@ export function useManagedWorktreeTestRepository(
     await prepare?.(repo);
   });
 
-  // Copy the initial push too. Each case owns independent Git metadata and a
-  // real remote; later fetches, pushes, locks, and state cannot reach the template.
   return async (root) => {
     const repo = path.join(root, "repo");
     await fs.cp(templateRoot, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
@@ -144,8 +142,6 @@ export async function materializeManagedWorktreeFixtures(
     "HEAD",
   ]);
   if (records.length > 1) {
-    // Fork Git from a small process instead of the resident Vitest runtime.
-    // Every fixture still has a real, independently registered Git worktree.
     const creation = execFileAsync(process.execPath, [
       "-e",
       `const { execFileSync } = require("node:child_process");

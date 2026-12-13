@@ -9,7 +9,6 @@ import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 
 type PendingState = Pick<DB, "context_engine_turn_outbox">;
 
-/** A retired store must have no independent owner still settling work against it. */
 export function readRelativeStorePreservationState(
   database: Pick<OpenClawAgentDatabase, "db">,
   keys: readonly string[],
