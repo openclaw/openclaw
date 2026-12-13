@@ -65,6 +65,8 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     "idx_agent_session_nodes_entry_not_valid",
     "idx_agent_session_input_completions_session_key",
     "idx_agent_conversation_deliveries_source_session",
+    // Same-version additive transcript metadata index; admission repairs it.
+    "idx_agent_transcript_events_session_metadata",
   ],
   optionalCanonicalTriggerGroups: [
     {

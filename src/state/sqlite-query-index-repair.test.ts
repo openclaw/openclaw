@@ -98,6 +98,19 @@ const cases = [
         primaryKey: "key",
         query: `${voiceQuery} AND updated_at <= 2`,
       },
+      {
+        name: "idx_agent_transcript_events_session_metadata",
+        table: "transcript_events",
+        primaryKey: "created_at",
+        query: `SELECT session_id AS id
+          FROM transcript_events
+          WHERE session_id IN ('a', 'b')
+            AND created_at = (
+              SELECT MAX(created_at) FROM transcript_events AS recent
+              WHERE recent.session_id = transcript_events.session_id
+            )
+          ORDER BY session_id`,
+      },
     ],
     seed(db: EngineConnection) {
       const insert = db.prepare(`INSERT INTO session_nodes
@@ -129,6 +142,8 @@ const cases = [
         INSERT INTO conversation_deliveries
           (operation_id, operation_kind, conversation_id, source_session_key, message_hash, status, created_at, updated_at)
           SELECT current_session_id, 'turn', 'conversation', session_key, 'hash', 'created', 1, 1 FROM session_nodes;
+        INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+          VALUES ('a', 1, '{"type":"a"}', 10), ('b', 1, '{"type":"b"}', 20);
       `);
     },
   },
@@ -321,3 +336,27 @@ it.each(cases)(
     expect(snapshot(after, testCase)).toEqual(expected);
   },
 );
+
+it("keeps transcript stats and reclaim probes on the metadata index", () => {
+  const testCase = cases[1];
+  const { database } = createFixture(testCase);
+  const statsQuery = `
+    SELECT session_id, COUNT(*), MAX(seq),
+      SUM(COALESCE(event_utf8_bytes, octet_length(event_json)))
+    FROM transcript_events
+    WHERE session_id IN ('a', 'b')
+    GROUP BY session_id
+    ORDER BY session_id`;
+  const reclaimQuery = "SELECT MAX(created_at) FROM transcript_events WHERE session_id = 'a'";
+  for (const query of [statsQuery, reclaimQuery]) {
+    const plan = rows(database.db, `EXPLAIN QUERY PLAN ${query}`);
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining("idx_agent_transcript_events_session_metadata"),
+      }),
+    );
+    expect(plan).not.toContainEqual(
+      expect.objectContaining({ detail: expect.stringMatching(/^SCAN transcript_events/) }),
+    );
+  }
+});

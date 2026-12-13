@@ -90,6 +90,27 @@ remain supported.
 
 The migration creates empty archive metadata tables and indexes. It does not scan or rewrite trajectory events. Opting in to the SQLite archive guard starts a paced, resumable backfill. Existing readers keep their schema floor, but a build without the guard does not honor the archive watermark. Do not downgrade during an export you still need to protect.
 
+### Transcript metadata index (same-version additive index)
+
+Agent schema 48 also adds a nonunique expression index,
+`idx_agent_transcript_events_session_metadata`, on
+`transcript_events(session_id, created_at, coalesce(event_utf8_bytes, octet_length(event_json)), seq)`.
+It lets transcript statistics and orphan-reclaim probes read metadata without
+walking `event_json` / `event_zstd` overflow pages. Stored rows, constraints,
+retention, and transaction ownership are unchanged; the schema marker does not advance.
+
+Fresh SQLite stores declare the index in the canonical schema. Existing SQLite
+stores install or repair it through the writable admission owner's canonical
+index repair. The index is listed in
+`AGENT_SCHEMA_COMPATIBILITY.allowedMissingIndexes` so migration assertions accept
+the pre-repair shape until that owner runs. Older same-version SQLite readers and
+writers accept the extra index, and SQLite maintains it transparently.
+
+PostgreSQL v48 keeps its exact sealed catalog: the generator records this as a
+same-version SQLite index and defers PostgreSQL adoption to the next natural agent
+migration. Historical SQLite catalogs below v48 remain byte-identical because the
+canonical block is stripped before historical schemas are generated.
+
 ### Agent schema 46
 
 If PostgreSQL cannot fit a message into its full-text search index, OpenClaw now saves
