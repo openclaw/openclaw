@@ -335,7 +335,7 @@ extension OpenClawChatView {
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 self.composer
                     .chatBehaviorProbe(.composer)
-                    .chatColumn(column, inset: inset)
+                    .chatColumn(margin: column.composerMargin, inset: inset)
                     .padding(.bottom, bottom)
                     #if os(iOS)
                     .background {
@@ -684,6 +684,7 @@ extension OpenClawChatView {
             // displayed rows if they still belong to this reader and timeline revision.
             let stillDisplayed = snapshot == self.readerHistorySnapshot && revision == self.viewModel.timelineRevision
             self.handleTimelineChange(rows: stillDisplayed ? transcript.rows : self.transcriptPresentation.rows)
+            self.scroll.readingPosition.timelineDidChange()
         })
         #else
         .onChange(of: self.viewModel.timelineRevision) { _, _ in
