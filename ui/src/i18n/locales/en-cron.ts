@@ -15,9 +15,9 @@ const enCron = {
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
     resumeSignInRequired:
-      "The automation remains paused because its sign-in cannot be confirmed. Use the original device connection and authorizing account, then choose Edit. On a replacement or reconnected device, review and change what runs before saving to authorize it again.",
+      "The automation remains paused because its sign-in cannot be confirmed; choose Edit with the account and device that authorized it, or follow the recovery steps for another device.",
     editSignInRequired:
-      "The automation was not changed because its sign-in cannot be confirmed. Use the original device connection and authorizing account, then choose Edit. On a replacement or reconnected device, review and change what runs before saving to authorize it again.",
+      "The automation was not changed because its sign-in cannot be confirmed; choose Edit with the account and device that authorized it, or follow the recovery steps for another device.",
     changedOnGateway:
       "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
     changedOnGatewayLoadFailed:
