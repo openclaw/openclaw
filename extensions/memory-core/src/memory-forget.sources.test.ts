@@ -237,8 +237,10 @@ describe("memory forget source removal", () => {
     }
     const preview = await forget({ sessionIds: ["target"], dryRun: true });
     expect(preview.artifacts.indexChunks).toBe(total);
+    expect(tombstones()).toEqual([]);
     const result = await forget({ sessionIds: ["target"] });
     expect(result.dryRun).toBe(false);
+    expect(tombstones()).toMatchObject([{ sessionId: "target", reason: "forgotten" }]);
     expect(db.prepare("SELECT id FROM memory_index_chunks ORDER BY id").all()).toEqual([
       { id: "keeper" },
     ]);
