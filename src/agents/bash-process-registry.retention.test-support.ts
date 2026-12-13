@@ -24,13 +24,11 @@ function retain(index: number) {
   switch (index % 4) {
     case 0:
     case 1:
-      // Exec splits one decoded callback into chunks before appending it.
       for (const chunk of chunkString(donor)) {
         appendOutput(session, "stdout", chunk);
       }
       break;
     case 2:
-      // Even a value below the cap may borrow a much larger parent's storage.
       appendOutput(session, "stderr", donor.slice(64, 964));
       break;
     case 3:
@@ -65,7 +63,6 @@ assert.ok(
   `bounded process output retained ${externalBytes} external bytes`,
 );
 
-// Assertions run after GC measurements so they cannot flatten the retained strings.
 for (let index = 0; index < 8; index++) {
   const id = `retention-${index}`;
   const session = getSession(id) ?? getFinishedSession(id);
@@ -92,7 +89,6 @@ const sparse = createProcessSessionFixture({ id: "sparse", maxOutputChars: 4_000
 addSession(sparse);
 const churn = "x".repeat(Buffer.poolSize / 2 - 8);
 const references = Array.from({ length: 32 }, () => {
-  // Separate callbacks with unrelated allocation, as happens for sparse process output.
   for (let index = 0; index < 3; index++) {
     Buffer.from(churn);
   }

@@ -305,7 +305,6 @@ function publicationView(view: GitHubPublicationView): PillView {
       attention: true,
     };
   }
-  // A failed verification must stay visible over the retained request/result.
   if (view.error || (view.locked && !view.result)) {
     return {
       label: t("chat.activityPills.publication.unconfirmed"),
@@ -319,7 +318,6 @@ function publicationView(view: GitHubPublicationView): PillView {
     };
   }
   if (view.result?.status === "published") {
-    // Bridges the receipt until the PR snapshot lists it and the PR pill takes over.
     const target = publicationPullRequestTarget(view);
     return {
       label: target
@@ -458,7 +456,6 @@ function ActivityPill(props: {
   );
 }
 
-// Identity determines artwork colors, not current position or execution status.
 const avatarPalette = [
   ["#34383b", "#bdc3c7"],
   ["#34414b", "#afc4d4"],
@@ -475,7 +472,6 @@ function avatarColors(key: string) {
   return avatarPalette[hash % avatarPalette.length]!;
 }
 
-/** Controlled mobile leaf. No navigation, queries, mutations, timers or persisted state. */
 export function ChatActivityPills(props: ChatActivityPillsProps) {
   let strip!: HTMLDivElement;
   let row!: HTMLDivElement;
@@ -560,7 +556,6 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
       return;
     }
     target.focus({ preventScroll: true });
-    // Reveal only this strip; opening a pill must not move the transcript underneath it.
     const bounds = strip.getBoundingClientRect();
     const item = target.getBoundingClientRect();
     if (item.left < bounds.left + 20) {

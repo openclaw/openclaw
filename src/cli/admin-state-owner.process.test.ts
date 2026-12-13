@@ -34,6 +34,7 @@ import {
   resolveGatewayLockPaths,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { readRemoteModelCatalog } from "../model-catalog/remote-store.test-support.js";
@@ -117,8 +118,19 @@ describe("administrative CLI state owner routing", () => {
     runCliProcessChild({ nodeArgs: [...entrypoint, ...args], env, input });
   const readObservation = async () =>
     JSON.parse(await fs.readFile(path.join(root, "control", "sql-observation.json"), "utf8"));
-  const acquireOwner = () =>
-    acquireGatewayLock({ env, port: claim.port, allowInTests: true, timeoutMs: 0 });
+  let stateOwner: ReturnType<typeof captureGatewayStateOwner>;
+  const acquireOwner = async () => {
+    const lock = await acquireGatewayLock({
+      env,
+      port: claim.port,
+      allowInTests: true,
+      timeoutMs: 0,
+    });
+    stateOwner = lock
+      ? captureGatewayStateOwner(path.join(lock.stateDir, "state", "openclaw.sqlite"))
+      : undefined;
+    return lock;
+  };
   const releaseOwner = async () => {
     await closeOpenClawStateDatabaseAsync();
     await owner?.release();
@@ -196,6 +208,7 @@ describe("administrative CLI state owner routing", () => {
       ...channelPairingHandlers,
       ...execApprovalsHandlers,
       ...createSecretsHandlers({
+        getSecretsStoreOwnerId: () => stateOwner?.currentOwnerId(),
         reloadSecrets,
         storeWriteService: createSecretStoreWriteService({ reloadSecrets }),
         resolveSecrets: async () => ({ assignments: [], diagnostics: [], inactiveRefPaths: [] }),

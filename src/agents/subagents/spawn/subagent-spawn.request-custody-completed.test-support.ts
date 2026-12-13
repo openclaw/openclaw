@@ -393,12 +393,10 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             completion: { resultText: "Completed child result" },
           });
           await withinTest(waitForExecSession(runningCommand), signal);
-          // Process exit can precede retirement of the native request owner.
           await withinTest(
             expectDefined(nativeCompletion, "native child completion"),
             signal,
           ).catch(reportNativeFailure);
-          // Native completion can precede its detached requester-settlement wake.
           await withinTest(options.settleRootWork(true), signal);
           expect(runningCommand.exited).toBe(true);
           expect(
@@ -411,7 +409,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         expect(captureExecRequestCancellation(original).owners).toEqual(owners);
         const stop = createCustodyStop(bound, original);
         if (mode !== "retained-exact") {
-          // Retire the occurrence through prompt adoption, bypassed by this parent fixture.
           const admittedContext = await drainFormattedSystemEvents({
             cfg: bound.cfg,
             agentId: original.agentId,
@@ -525,11 +522,8 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           expect(subagentRuns.get(childRunId)?.killIntent).toBeDefined();
           releaseCleanup.resolve();
           const stopped = await withinTest(activeStop, signal);
-          // The requester was revoked after this Stop was admitted; it finishes and reports ok.
           expect(stopped).toMatchObject({ status: "ok", killed: 1 });
         } else if (replacedGeneration) {
-          // Session Stop prepares no storage for the finished child; replace the
-          // requester generation once Stop has read the requester session.
           let replaced = false;
           const replaceGeneration = async () => {
             if (!replaced) {
@@ -604,7 +598,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             },
             true,
           );
-          // The consumed request left nothing to stop, as the channel fast path reports.
           expect(stopped).toMatchObject({
             shouldContinue: false,
             reply: { text: "⚙️ Nothing was running." },
@@ -635,7 +628,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           const stopped = requireLastRespondCall(
             await stop(original.ownerConnId, mode === "retained-exact"),
           );
-          // An exact Stop cancels the retained commands and names the run they belong to.
           expect(stopped.slice(0, 2)).toEqual([
             true,
             mode === "retained-exact"

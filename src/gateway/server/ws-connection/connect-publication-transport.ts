@@ -39,7 +39,6 @@ export function rejectPublicationTransportAdmission(
   context.handler.close(1008, message);
 }
 
-/** Closed device lane: no human fallback, presence, UI capabilities, or session snapshot. */
 export async function attachPublicationTransport(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,

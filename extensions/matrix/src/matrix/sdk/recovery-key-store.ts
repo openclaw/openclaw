@@ -26,9 +26,6 @@ export function isRepairableSecretStorageAccessError(err: unknown): boolean {
   if (message.includes("getsecretstoragekey callback returned falsey")) {
     return true;
   }
-  // The homeserver still has secret storage, but the local recovery key cannot
-  // authenticate/decrypt a required secret. During explicit bootstrap we can
-  // recreate secret storage and continue with a new local baseline.
   if (message.includes("decrypting secret") && message.includes("bad mac")) {
     return true;
   }
@@ -143,7 +140,6 @@ export class MatrixRecoveryKeyStore {
         };
         this.rememberSecretStorageKey(keyId, privateKey);
 
-        // The SDK's void callback admits a write; getters and dispatch join it.
         void this.saveRecoveryKeyToDisk({ keyId, keyInfo: normalizedKeyInfo, privateKey }, true);
       },
     } satisfies CryptoCallbacks;
@@ -166,7 +162,6 @@ export class MatrixRecoveryKeyStore {
   }
 
   getSecretStorageKeyCandidate(keyId: string): Promise<Uint8Array<ArrayBuffer> | null> {
-    // Reset validation needs staged or durable material, never an ephemeral SDK cache hit.
     return this.readSecretStorageKey(() => {
       const normalizedKeyId = keyId.trim();
       return normalizedKeyId ? [normalizedKeyId] : [];
@@ -318,7 +313,6 @@ export class MatrixRecoveryKeyStore {
       hasKnownInvalidSecrets;
 
     if (hasKnownInvalidSecrets) {
-      // Existing secret storage keys can't decrypt required secrets. Generate a fresh recovery key.
       recoveryKey = null;
     }
 

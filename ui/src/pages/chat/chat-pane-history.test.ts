@@ -493,8 +493,6 @@ it("starts exactly one load per upward reader intent on a short page", () => {
   pane.transcriptScrollTop = 300;
   scroll(200);
   expect(load).toHaveBeenCalledExactlyOnceWith(true);
-  // The whole page sits inside the prefetch edge. Offsets keep publishing (layout corrections,
-  // the prepend anchor, a commit) without new reader input; none of them is another intent.
   const maintenance = vi.spyOn(pane.transcript, "isMaintenanceScroll", "get");
   maintenance.mockReturnValue(true);
   for (const top of [260, 180, 220]) {
@@ -555,7 +553,6 @@ it.each([
       const initial = new Event("scroll");
       Object.defineProperty(initial, "target", { value: thread });
       pane.handleTranscriptScroll(initial);
-      // End placement can move the root without delivering another native scroll.
       thread.scrollTop = 5500;
     }
     if (readerInput) {
@@ -596,10 +593,8 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   });
   const scroll = scrollTo(pane, thread);
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
-  // The native smooth scroll skips the prefetch band between two frames.
   scroll(1_250);
   expect(request).not.toHaveBeenCalled();
-  // A held row correction writes the rest of the way to the top.
   vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
   scroll(0);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());

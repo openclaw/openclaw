@@ -231,7 +231,6 @@ export function createHookRunner(
   const stickyTrue = (prev?: boolean, next?: boolean): true | undefined =>
     prev === true || next === true ? true : undefined;
 
-  // Hook list overrides restrict what the run may use, so a malformed list closes it.
   const normalizeHookList = (value: unknown): string[] | undefined => {
     if (value === undefined) {
       return undefined;
@@ -294,7 +293,6 @@ export function createHookRunner(
             toolRestrictions,
           );
     return {
-      // Keep the first defined system prompt so higher-priority hooks win.
       systemPrompt: acc?.systemPrompt ?? next.systemPrompt,
       ...mergeAgentTurnPrepare(acc, next),
       ...(toolsAllow !== undefined ? { toolsAllow } : {}),
@@ -353,7 +351,6 @@ export function createHookRunner(
       ) => { message?: SyncHookMessage; block?: boolean } | PromiseLike<unknown> | void;
       const result = handler({ ...event, message }, ctx);
       if (isPromiseLike(result)) {
-        // Sync-only hooks ignore async results; observe rejections so the global fatal handler cannot crash.
         void Promise.resolve(result).catch(() => undefined);
         const msg =
           `[hooks] ${hookName} handler from ${hook.pluginId} returned a Promise; ` +
@@ -374,7 +371,6 @@ export function createHookRunner(
       if (!nextMessage) {
         return undefined;
       }
-      // Reject non-messages without traversing payloads; the transcript owner validates content.
       if (typeof nextMessage !== "object" || typeof nextMessage.role !== "string") {
         throw new Error("the replacement is not a session message; the original message was kept");
       }
@@ -412,9 +408,6 @@ export function createHookRunner(
     return { message: current };
   };
 
-  /**
-   * All handlers are executed in parallel for performance.
-   */
   async function runVoidHook<K extends PluginHookName>(
     hookName: K,
     event: HookEvent<K>,
@@ -435,8 +428,6 @@ export function createHookRunner(
       getHooksForName(registry, hookName, undefined, matcherToolName),
     );
     const promises = hooks.map(async (hook) => {
-      // A handler a reload refused runs once more as its replacement, with context
-      // projected for that registration rather than the retired one.
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
@@ -466,7 +457,6 @@ export function createHookRunner(
       }
     });
 
-    // Strict lifecycle callers settle every handler's bounded outcome before advancing.
     const failures = (await Promise.allSettled(promises)).flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
@@ -487,15 +477,11 @@ export function createHookRunner(
     (event: HookEvent<K>, ctx: HookContext<K>) =>
       runModifyingHook(hookName, event, ctx, policy);
 
-  // Keep the optional handler scope in host arguments, never in the plugin context.
   const bindClaimingHook = <K extends ClaimingHookName>(
     hookName: K,
     stopOnError?: (ctx: HookContext<K>) => boolean,
   ) => (runClaimingHook<K, HookResult<K>>).bind(undefined, hookName, stopOnError);
 
-  /**
-   * Handlers are executed sequentially in priority order, and results are merged.
-   */
   async function runModifyingHook<K extends PluginHookName>(
     hookName: K,
     event: HookEvent<K>,
@@ -512,8 +498,6 @@ export function createHookRunner(
       return undefined;
     }
 
-    // Snapshot only after registration/authority filtering. Handlers in this dispatch
-    // intentionally share its event, while later dispatches and the caller stay isolated.
     const dispatchEvent =
       (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
       "messages" in event &&
@@ -531,8 +515,6 @@ export function createHookRunner(
     });
     for (const hook of selectedHooks) {
       let shouldStop = false;
-      // A handler a reload refused runs once more as its replacement, after the
-      // same boundary and admission checks as any other handler.
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
@@ -584,7 +566,6 @@ export function createHookRunner(
                   })
                 : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
-            // Expiry closes this handler even while its work or a later handler continues.
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
           if (outcome === HOOK_REPLACED) {
@@ -629,9 +610,6 @@ export function createHookRunner(
     return result;
   }
 
-  /**
-   * Run a sequential claim hook where the first `{ handled: true }` result wins.
-   */
   async function runClaimingHook<K extends PluginHookName, TResult extends { handled: boolean }>(
     hookName: K,
     stopOnError: ((ctx: HookContext<K>) => boolean) | undefined,
@@ -674,12 +652,9 @@ export function createHookRunner(
     );
     let firstError: string | undefined;
     for (const hook of hooks) {
-      // A handler a reload refused runs once more as its replacement, only after
-      // host admission (including binding ownership) is prepared and checked again.
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
-        // Host admission failures end dispatch; plugin fail-open policy cannot swallow them.
         if (admission?.prepare) {
           await admission.prepare();
         }
@@ -702,8 +677,6 @@ export function createHookRunner(
         } catch (err) {
           firstError ??= sanitizeHookError(err);
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
-          // An invoked ACP handler may already have started work, including after a timeout.
-          // Only a decline or a reload refusal before invocation permits another runtime.
           if (stopOnError) {
             throw err;
           }
@@ -733,7 +706,6 @@ export function createHookRunner(
     });
   }
 
-  /** Runs context enrichment only after the host has finalized the turn's tool surface. */
   async function runAuthorizedPromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
@@ -877,7 +849,6 @@ export function createHookRunner(
     );
   }
 
-  /** After session preparation, the first block wins; void handlers allow inference. */
   async function runBeforeAgentRun(
     event: PluginHookBeforeAgentRunEvent,
     ctx: PluginHookAgentContext,
@@ -922,8 +893,6 @@ export function createHookRunner(
       event,
       ctx,
       {
-        // A plugin may mutate its local event, but direct writes must not alter
-        // the caller's params or the event observed by another plugin.
         isolateEventPerHandler: true,
         mergeResults: (acc, next, reg) => {
           if (acc?.block === true) {
@@ -934,8 +903,6 @@ export function createHookRunner(
           if (approvalAlreadyRequested) {
             params = acc?.params;
           } else if (next.requireApproval && params !== undefined) {
-            // Approval covers one detached snapshot. Later hooks may still
-            // block, but they cannot change what the operator reviewed.
             params = cloneHookIsolationValue("before_tool_call", params);
           }
           return {
@@ -976,7 +943,6 @@ export function createHookRunner(
     );
   }
 
-  /** Transcript hooks stay synchronous and pass each replacement to the next handler. */
   function runToolResultPersist(
     event: PluginHookToolResultPersistEvent,
     ctx: PluginHookToolResultPersistContext,
@@ -985,7 +951,6 @@ export function createHookRunner(
     return result ? { message: result.message } : undefined;
   }
 
-  /** A blocked transcript write stops the chain; otherwise publish only a changed message. */
   function runBeforeMessageWrite(
     event: PluginHookBeforeMessageWriteEvent,
     ctx: { agentId?: string; sessionKey?: string },
@@ -1010,7 +975,6 @@ export function createHookRunner(
   return {
     runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
       mergeResults: (acc, next) => ({
-        // Keep the first defined override so higher-priority hooks win, including [].
         modelOverride: acc?.modelOverride ?? next.modelOverride,
         providerOverride: acc?.providerOverride ?? next.providerOverride,
         fallbacksOverride: acc?.fallbacksOverride ?? normalizeHookList(next.fallbacksOverride),
@@ -1063,7 +1027,6 @@ export function createHookRunner(
     runBeforeDispatch,
     runReplyDispatch: bindClaimingHook("reply_dispatch", (ctx) => ctx.dispatchKind === "acp"),
     runReplyPayloadSending: bindModifyingHook("reply_payload_sending", {
-      // Handlers see the latest payload without inheriting host-only media trust.
       eventForHandler: (event, result) => ({
         ...event,
         payload: toPluginReplyPayload(result?.payload ?? event.payload),

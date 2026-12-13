@@ -8,8 +8,6 @@ import { t } from "../../i18n/index.ts";
 import type { CronFieldErrors, CronFormState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
-// mcp.events.list emits these fixed recovery messages, never its upstream error body.
-// Leave other UNAVAILABLE messages out of the disclosure.
 const catalogRecoveryMessages = new Set([
   "Enable the MCP Events plugin to browse event sources.",
   "MCP event catalog unavailable. Check the server's Events support, your account connection, and current access.",
@@ -53,10 +51,7 @@ type Scope = {
   isCurrent: () => boolean;
 };
 
-// Discovery is editor-owned. Retiring an editor or changing its agent/server
-// invalidates both catalog pages and diagnostics before any late response publishes.
 export function createCronEventSource(notify: () => void) {
-  // Submission reads discovery synchronously, including the loading admission flag.
   const state: Pick<
     CronEventSourceView,
     "loading" | "error" | "events" | "subscriptions" | "statusError"

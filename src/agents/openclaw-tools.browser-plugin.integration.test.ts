@@ -122,7 +122,6 @@ function authConfig(envName: string): OpenClawConfig {
 }
 
 beforeEach(() => {
-  // Exercise auth-source preparation even on hosts with configured search providers.
   for (const name of listKnownProviderAuthEnvVarNamesCore({ config: {} })) {
     vi.stubEnv(name, undefined);
   }

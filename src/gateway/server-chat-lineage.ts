@@ -4,7 +4,6 @@ import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-u
 import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** Enrich chat publications from the existing projection's current prepared lineage. */
 export function resolveChatSessionSpawnedBy(
   sessionKey: string,
   getSessionRowProjection: (() => SessionRowProjection | undefined) | undefined,

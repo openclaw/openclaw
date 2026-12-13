@@ -181,7 +181,6 @@ describe("committed human mentions", () => {
 
   async function createGuestMentionFixture() {
     const fixture = await createMentionFixture({ active: false, guest: true });
-    // Mention authority tests do not own background model calls for session naming.
     await patchSessionEntryCore(fixture.scope, () => ({ displayName: "Guest mentions" }));
     const cfg = getRuntimeConfig();
     setRuntimeConfigSnapshot({
@@ -287,7 +286,6 @@ describe("committed human mentions", () => {
     for (const method of ["users.list", "cron.list"]) {
       rejected(await fixture.request(method, {}));
     }
-    // Presence now has its own access-scoped operator.sessions.read projection.
     expect(await fixture.request("system-presence", {})).toHaveBeenCalledWith(
       true,
       expect.any(Array),
@@ -423,7 +421,6 @@ describe("committed human mentions", () => {
       throw new Error("Expected a prepared invitation");
     }
     const writerEntry = prepared.invitation.expectedEntry.sessionId;
-    // Caller metadata is descriptive; the store retains the original writer precondition.
     target.entry.sessionId = "refreshed-caller-description";
     expect(() => prepared.assertCurrent()).not.toThrow();
     expect(prepared.invitation.expectedEntry.sessionId).toBe(writerEntry);
@@ -604,7 +601,6 @@ describe("committed human mentions", () => {
         isRecord(publication) &&
         publication.kind === "session-turn"
       ) {
-        // Staff can still post here, but only the creator or an admin can invite.
         revoked = true;
         setUserProfileRole(fixture.aliceId, "staff");
       }
@@ -929,7 +925,6 @@ describe("committed human mentions", () => {
     async (change) => {
       testState.agentsConfig = { entries: { main: { identity: { name: "Robo" } } } };
       await using fixture = await createMentionFixture({ preserveContent: true });
-      // This case needs an agent-owned pending input to cancel before its original commit.
       fixture.params.message += " Robo, please review too.";
       const { recorder, original } = await admitPending(fixture);
       if (change === "cancelled") {

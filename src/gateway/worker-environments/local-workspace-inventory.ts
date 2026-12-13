@@ -59,7 +59,6 @@ export function createLocalWorkspaceManifestReader(params: {
     ) {
       return undefined;
     }
-    // Bind the row before observation; acceptance retains the same lease and live authority.
     params.current();
     let omissions: LocalWorkspaceStore["omissions"];
     for (const target of targets) {
@@ -76,7 +75,6 @@ export function createLocalWorkspaceManifestReader(params: {
               canonicalRoot: params.owner.worktree.path,
             });
           } catch {
-            // Live writers can interrupt discovery; retry under the existing pause owner.
             params.store.signal.throwIfAborted();
             params.store.assertCurrent();
             return undefined;
@@ -90,7 +88,6 @@ export function createLocalWorkspaceManifestReader(params: {
       if (target === "canonical") {
         omissions = snapshot.oversizedFiles;
       }
-      // Acceptance failures must propagate, never retry an uncertain write.
       if (snapshot.observation) {
         row = await params.accept(snapshot.observation);
       }
@@ -111,8 +108,6 @@ export function createLocalWorkspaceManifestReader(params: {
         ) {
           throw error;
         }
-        // Repair older missing packs only from a verified baseline or checkpoint;
-        // divergent files must never replace the merge base.
         await repair();
         return await params.store.manifest(params.current(), action);
       }
@@ -158,7 +153,6 @@ export async function readLocalWorkspaceGitExclusions(
   return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
 }
 
-/** Admit untracked source once, before any guest can change canonical ignore rules. */
 export async function admitLocalWorkspaceSourcePaths(params: {
   root: string;
   signal: AbortSignal;
@@ -173,11 +167,9 @@ export async function admitLocalWorkspaceSourcePaths(params: {
   return JSON.stringify([...new Set(decodeLocalWorkspaceGitPaths(listed))]);
 }
 
-/** Ignore changes are source edits, not authority to enroll canonical-only bytes. */
 export async function selectLocalWorkspaceCanonicalPaths(params: {
   root: string;
   admittedPaths?: readonly string[];
-  // Reuse authoritative host inputs read earlier in this operation.
   preparedPaths?: ReadonlySet<string>;
   baselinePaths?: ReadonlySet<string>;
   signal?: AbortSignal;
@@ -194,8 +186,6 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
       beforeRun: params.assertCurrent,
     });
     params.assertCurrent();
-    // Only the host owns this index; the guest has independent Git metadata. A
-    // host can deliberately admit a new path with git add, even if it is ignored.
     paths = new Set(params.admittedPaths);
     for (const entryPath of decodeLocalWorkspaceGitPaths(listed)) {
       paths.add(entryPath);
@@ -206,8 +196,6 @@ export async function selectLocalWorkspaceCanonicalPaths(params: {
       paths.add(entryPath);
     }
   }
-  // Set iteration visits added parents too, so each path needs only its immediate
-  // parent to include every ancestor omitted by Git or accepted from the guest.
   for (const entryPath of paths) {
     const separator = entryPath.lastIndexOf("/");
     if (separator !== -1) {
@@ -243,14 +231,11 @@ export async function prepareLocalWorkspaceBuildInputs(params: {
       { signal, beforeRun: assertCurrent },
     );
     assertCurrent();
-    // Older archives lost later index membership. The snapshot owns these exact
-    // inputs, including derived-looking names, but not future directory contents.
     for (const entryPath of buildCacheInputPaths(decodeLocalWorkspaceGitPaths(archived))) {
       retained.add(entryPath);
       paths.add(entryPath);
     }
   }
-  // Keep acquired input custody when later recovery no longer has the checkout or archive.
   if (retained.size) {
     const admittedCount = admitted.length;
     const known = new Set(admitted);
@@ -277,7 +262,6 @@ type ArchiveBaselineInput = {
   assertCurrent: () => void;
 };
 
-/** Git archives omit accepted ignored leaves and empty directories; retain that overlay separately. */
 async function selectArchiveManifest(params: ArchiveBaselineInput) {
   const { signal, assertCurrent } = params;
   if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(params.snapshotCommit)) {
@@ -355,7 +339,6 @@ export async function captureLocalWorkspaceArchiveBaseline(params: ArchiveBaseli
   return archiveDocument(await selectArchiveManifest(params));
 }
 
-/** The worker consumes admitted nodes; full receipt bytes are needed only for an overlay. */
 export async function prepareLocalWorkspaceArchive(params: {
   root: string;
   snapshotCommit: string;

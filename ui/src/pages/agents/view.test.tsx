@@ -280,7 +280,6 @@ describe("renderAgents", () => {
             "openai/gpt-5.4": {},
           },
         },
-        // Even the default agent can explicitly pin the same model a sibling inherits.
         entries: { alpha: { model: "openai/gpt-5.4" }, beta: {} },
       },
     };
@@ -435,8 +434,6 @@ describe("renderAgentFiles", () => {
     expect(onSelectFile).not.toHaveBeenCalled();
   });
 
-  // A missing SOUL.md is a normal workspace state, so it belongs in the add picker
-  // instead of a permanently-badged MISSING tab; a missing AGENTS.md is a real fault.
   it("offers normally-absent files in the add picker and badges only real faults", () => {
     const container = document.createElement("div");
     const onSelectFile = vi.fn();
@@ -495,8 +492,6 @@ describe("renderAgentFiles", () => {
     picker.value = "SOUL.md";
     picker.dispatchEvent(new Event("change"));
     expect(onSelectFile).toHaveBeenCalledWith("SOUL.md");
-    // The picker is an action, not a selection: it resets so the same file can be
-    // re-picked after the operator switches tabs.
     expect(picker.value).toBe("");
   });
 

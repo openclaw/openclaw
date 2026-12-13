@@ -174,7 +174,6 @@ it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as cons
     });
     setRuntimeConfigSnapshot(cfg);
     if (unreadableSchema) {
-      // Plugin admission accepts this schema object; MCP cannot serialize it.
       const tool = makeTool("unreadable_plugin", vi.fn(emptyResult));
       Object.defineProperty(tool.parameters, "properties", {
         enumerable: true,
@@ -264,7 +263,6 @@ it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as cons
         capturesNativeExec ? { version: 1, host: "gateway" } : undefined,
       );
       if (capturesNativeExec) {
-        // Ordinary sandbox availability must not replace the captured target.
         expect(
           resolveExecTarget({
             configuredTarget: policy?.execTarget?.host ?? cfg.tools?.exec?.host,

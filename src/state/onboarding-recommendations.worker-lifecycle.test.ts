@@ -41,7 +41,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 it("reads independently while writable actor admission is closed", async () => {
   const root = tempDirs.make("onboarding-read-lifecycle-");
   const pathname = path.join(root, "state.sqlite");
-  // The real source owner selects this file; the synthetic transport never opens SQLite.
   fs.writeFileSync(pathname, "synthetic reader source");
   const record = {
     inventoryHash: "synthetic-inventory",

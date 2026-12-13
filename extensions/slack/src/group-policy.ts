@@ -57,7 +57,6 @@ export function buildSlackChannelIdCandidates(
   const exactTeamId = teamId || undefined;
   const lowercaseTeamId = exactTeamId?.toLowerCase();
   const uppercaseTeamId = exactTeamId?.toUpperCase();
-  // Inbound Slack IDs are uppercase, but persisted session group IDs are lowercase.
   const scopedCandidates = buildChannelKeyCandidates(
     exactTeamId ? `team:${exactTeamId}:channel:${trimmedId}` : undefined,
     lowercaseTeamId ? `team:${lowercaseTeamId}:channel:${lowercaseId}` : undefined,
@@ -81,8 +80,6 @@ export function buildSlackChannelPolicyScope<T extends ScopeNode>(params: {
   channels?: Record<string, T>;
   candidates: readonly string[];
 }) {
-  // Whole-entry selection: an exact channel hides every wildcard field.
-  // The wildcard is a normal scope selected only after all candidates miss.
   const channels: Record<string, T> = params.channels ?? {};
   const tree: ScopeTree = { scopes: channels };
   const matchKey =
@@ -119,13 +116,10 @@ function resolveSlackGroupPolicyScope(params: ChannelGroupContext) {
     try {
       const target = parseSlackTarget(groupId);
       if (target?.kind === "channel" && target.teamId) {
-        // The session-derived workspace takes precedence over caller-supplied facts.
         channelId = target.id;
         teamId = target.teamId;
       }
-    } catch {
-      // Preserve the existing lookup behavior for malformed persisted targets.
-    }
+    } catch {}
   }
   const candidates = buildChannelKeyCandidates(
     ...buildSlackChannelIdCandidates(channelId, teamId, { allowUnscoped }),
@@ -138,7 +132,6 @@ function resolveSlackGroupPolicyScope(params: ChannelGroupContext) {
 }
 
 export function resolveSlackGroupRequireMention(params: ChannelGroupContext): boolean {
-  // The adapter intentionally ignores root requireMention; the monitor resolves that default.
   return resolveScopeRequireMention(resolveSlackGroupPolicyScope(params));
 }
 
@@ -146,7 +139,6 @@ export function resolveSlackGroupToolPolicy(
   params: ChannelGroupContext,
 ): GroupToolPolicyConfig | undefined {
   const scope = resolveSlackGroupPolicyScope(params);
-  // No messageProvider: this path historically never matched channel-prefixed sender keys.
   return resolveScopeToolsPolicy({
     ...scope,
     senderPolicyMode: params.senderPolicyMode,

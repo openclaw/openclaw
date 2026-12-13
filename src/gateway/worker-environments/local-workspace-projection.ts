@@ -50,7 +50,6 @@ const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
 const pendingPreparations = new Map<string, PendingWorkspaceOperation<string>>();
 const pendingDurableNotices = new Set<string>();
 
-/** Queued preparations share observation, while each caller retains its own run authority. */
 export function withLocalWorkspacePreparation(
   owner: LocalWorkspaceOwner,
   options: { sandbox: SandboxConfig; acceleration: boolean; signal?: AbortSignal },
@@ -115,8 +114,6 @@ async function joinLocalWorkspaceOperation<T>(
       );
     } catch (error) {
       assertCurrent();
-      // Retry a stopped producer only after settlement, never an uncertain write
-      // or storage failure that happened to coincide with its cancellation.
       if (
         pending.signal?.aborted &&
         (error === pending.signal.reason ||
@@ -134,8 +131,6 @@ async function joinLocalWorkspaceOperation<T>(
         pendingOperations.delete(key);
       }
     };
-    // Guest writes do not advance a database generation. Requests arriving after
-    // capture starts need their own observation, even while this one is in flight.
     const resultPromise = run(forget).finally(forget);
     pendingOperations.set(key, { result: resultPromise, signal: options.signal });
     result = await resultPromise;
@@ -144,7 +139,6 @@ async function joinLocalWorkspaceOperation<T>(
   return result;
 }
 
-/** Checkpoint callers keep their own session authority while sharing queued capture. */
 export function checkpointLocalWorkspace(
   owner: LocalWorkspaceOwner,
   options: { knownMutation?: true } = {},
@@ -184,7 +178,6 @@ export function checkpointLocalWorkspace(
   );
 }
 
-/** Publication and lifecycle callers retain their own authority while joining local settlement. */
 export async function withSettledLocalWorkspace<T>(
   params: {
     worktree: ManagedWorktreeRecord;
@@ -205,8 +198,6 @@ export async function withSettledLocalWorkspace<T>(
   const env = { ...(params.env ?? process.env), ...context.environment };
   const persistentRetirements: Array<{ finish: () => Promise<void> }> = [];
   if (params.retireRuntime) {
-    // Stream finalization checkpoints acquire the projection lease themselves.
-    // Settle them before taking that lease; its quiescence owner rechecks custody below.
     const reply = await executeExistingOpenClawStateRead(
       { path: context.admission.databasePath, env },
       { type: "localWorkspace.get", input: { id: params.worktree.id } },
@@ -221,7 +212,6 @@ export async function withSettledLocalWorkspace<T>(
       if (params.sessionOwner) {
         const expectedOwner: LocalWorkspaceOwner = {
           ...params.sessionOwner,
-          // The existing same-id reset repair below owns lifecycle-revision adoption.
           lifecycleRevision: reply.row.lifecycle_revision,
           worktree: params.worktree,
           env,
@@ -315,7 +305,6 @@ export async function withSettledLocalWorkspace<T>(
             await state.restoreSnapshot();
           } else if (state.current().baseline_ref) {
             await state.synchronize("canonical");
-            // Archive one accepted namespace, including canonical edits and deletions.
             if (params.retireRuntime) {
               await state.synchronize("projection");
             }
@@ -382,7 +371,6 @@ export async function withSettledLocalWorkspacePath<T>(
     : await operation();
 }
 
-/** An unchanged turn needs no filesystem effects and can leave its runtimes running. */
 export function reuseLocalWorkspaceProjection(
   owner: LocalWorkspaceOwner,
   signal?: AbortSignal,
@@ -440,7 +428,6 @@ async function liveProjectionOperations(owner: LocalWorkspaceOwner, store: Local
   return projectionOperations(owner, store, row, await localWorkspaceProjectionPath(owner));
 }
 
-/** Every operation owns the same renewable, cross-process reconciliation lease. */
 export async function withLocalWorkspaceProjection<T>(
   owner: LocalWorkspaceOwner,
   run: Parameters<typeof runLocalWorkspaceProjection<T>>[2],
@@ -452,7 +439,6 @@ export async function withLocalWorkspaceProjection<T>(
   );
 }
 
-/** Expiry belongs to the existing worktree retention owner, never sandbox pruning. */
 export async function expireLocalWorkspaceProjection(params: {
   worktree: ManagedWorktreeRecord;
   env: NodeJS.ProcessEnv;
@@ -504,7 +490,6 @@ export async function expireLocalWorkspaceProjection(params: {
   );
 }
 
-/** Bind only a live session-owned managed checkout, never an arbitrary host path. */
 export async function resolveLocalWorkspaceOwner(params: {
   cfg: OpenClawConfig;
   agentId: string;
