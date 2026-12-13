@@ -1540,7 +1540,10 @@ struct ChatViewModelOutboxTests {
         let model = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
         defer { model.detachTransport() }
         model.applyTransportHealth(true)
-        await transport.state.waitForState { $0.branchListCalls > 0 }
+        while await transport.state.branchListCalls == 0 {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
         while model.outboxRetryTask == nil, await transport.state.branchListCalls == 1 {
             try Task.checkCancellation()
             await Task.yield()
@@ -1557,7 +1560,10 @@ struct ChatViewModelOutboxTests {
 
         await transport.state.update { $0.branchListingBehavior = .unsupportedTransport }
         model.applyTransportHealth(true)
-        await transport.state.waitForState { !$0.sentMessages.isEmpty }
+        while await transport.state.sentMessages.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
         await model.outboxFlushTask?.value
         #expect(await transport.state.sentMessages == [command.text])
     }
