@@ -241,6 +241,8 @@ describe("runCli environment and passive startup", () => {
 
   it("applies --profile before dotenv loading", async () => {
     const stateDir = tempDirs.make("cli-profile-env-");
+    const workDir = tempDirs.make("cli-profile-work-");
+    using _ = vi.spyOn(process, "cwd").mockReturnValue(workDir);
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     writeFileSync(path.join(stateDir, ".env"), "");
     await runCli(["node", "openclaw", "--profile", "rawdog", "status"]);
