@@ -363,6 +363,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               try {
                 await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
                   params.runId,
+                  runOptions.route.kind === "cli" ? "admission" : undefined,
                 );
                 params.runAbortSignal?.throwIfAborted();
                 turn.followupRun.run.internalEventExecution?.assertCurrent?.();

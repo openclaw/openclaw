@@ -339,12 +339,15 @@ export async function executeCliProcess(params: {
     }
   };
 
-  runParams.onExecutionPhase?.({
-    phase: "process_spawned",
-    provider: runParams.provider,
-    model: context.modelId,
-    backend: context.backendResolved.id,
-  });
+  const beforePrompt = async () => {
+    await runParams.beforePrompt?.();
+    runParams.onExecutionPhase?.({
+      phase: "process_spawned",
+      provider: runParams.provider,
+      model: context.modelId,
+      backend: context.backendResolved.id,
+    });
+  };
   const interruptedOutput = () => {
     streamingParser?.finish();
     const output = streamingParser?.getOutput();
@@ -375,6 +378,7 @@ export async function executeCliProcess(params: {
   try {
     if (params.nodePlacement) {
       await context.preparedBackend.prepareCredentialUse?.();
+      await beforePrompt();
       const nodeRun = await executeNodeClaudeRun({
         context,
         nodePlacement: params.nodePlacement,
@@ -488,8 +492,18 @@ export async function executeCliProcess(params: {
         );
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
-            prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
-            prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
+            prepareTargetSpawn: async () => {
+              await context.preparedBackend.prepareCredentialUse?.();
+              if (!params.stdin) {
+                await beforePrompt();
+              }
+            },
+            prepareInput: params.stdin
+              ? async () => {
+                  await context.preparedBackend.prepareCredentialUse?.();
+                  await beforePrompt();
+                }
+              : undefined,
             runId: runParams.runId,
             scopeKey,
             replaceExistingScope: Boolean(params.useResume && scopeKey),

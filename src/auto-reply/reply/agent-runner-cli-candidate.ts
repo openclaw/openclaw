@@ -416,6 +416,13 @@ export async function runCliFallbackCandidate(
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
+            beforePrompt: turn.followupRun.run.scheduledAutomation?.beforeNoticeExposure
+              ? async () => {
+                  await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
+                    params.runId,
+                  );
+                }
+              : undefined,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:

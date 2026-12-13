@@ -199,6 +199,7 @@ export async function executePreparedCliRun(
     };
   }
   if (context.beforeModelRequest) {
+    await params.beforePrompt?.();
     const request = await context.beforeModelRequest(
       toCliModelRequestPayload(prompt, promptContext),
     );
@@ -279,6 +280,9 @@ export async function executePreparedCliRun(
       }
     : backend;
   const inputImages = promptContext?.forkInputImages ?? imagePayload.images ?? [];
+  if (!nodePlacement && !manualCompaction && backendResolved.encodeInput) {
+    await params.beforePrompt?.();
+  }
   const encodedInput =
     !nodePlacement && !manualCompaction
       ? backendResolved.encodeInput?.({ prompt, images: inputImages })

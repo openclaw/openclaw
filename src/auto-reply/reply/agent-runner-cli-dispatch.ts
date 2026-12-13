@@ -465,8 +465,20 @@ async function runCliAgentWithLifecycleInternal(
               await params.runParams.onExecutionStarted?.();
               params.runParams.abortSignal?.throwIfAborted();
               params.runParams.assertCurrent?.();
-              startLifecycle();
+              if (!params.runParams.beforePrompt) {
+                startLifecycle();
+              }
             },
+            ...(params.runParams.beforePrompt
+              ? {
+                  beforePrompt: async () => {
+                    await params.runParams.beforePrompt?.();
+                    params.runParams.abortSignal?.throwIfAborted();
+                    params.runParams.assertCurrent?.();
+                    startLifecycle();
+                  },
+                }
+              : {}),
           }
         : {}),
       emitCommentaryText: params.runParams.emitCommentaryText ?? Boolean(params.onCommentaryText),

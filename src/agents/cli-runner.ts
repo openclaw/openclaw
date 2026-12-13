@@ -332,12 +332,15 @@ async function runPreparedCliAgentOwned(
       ],
     });
 
-  const finishAgentEndHook = (
+  const finishAgentEndHook = async (
     messages: unknown[],
     error?: string,
     completedTurn?: AgentHarnessHookContext["completedTurn"],
-  ) =>
-    runCliAgentEndHook(params, {
+  ) => {
+    if (hasAgentEndHooks) {
+      await params.beforePrompt?.();
+    }
+    return runCliAgentEndHook(params, {
       event: {
         messages,
         success: error === undefined,
@@ -347,6 +350,7 @@ async function runPreparedCliAgentOwned(
       ctx: { ...hookContext, completedTurn },
       hookRunner,
     });
+  };
   const finishFailedAgentEndHook = (error: unknown) =>
     finishAgentEndHook(buildAgentEndMessages(), formatErrorMessage(error));
 
@@ -777,6 +781,9 @@ async function runPreparedCliAgentOwned(
     const gateImages = inspectedForkImages?.length
       ? [...inspectedForkImages, ...(promptImages ?? [])]
       : promptImages;
+    if (hasBeforeAgentRunHooks) {
+      await params.beforePrompt?.();
+    }
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {
@@ -796,6 +803,9 @@ async function runPreparedCliAgentOwned(
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    if (hasLlmInputHooks) {
+      await params.beforePrompt?.();
+    }
     runAgentHarnessLlmInputHook({
       event: {
         runId: params.runId,

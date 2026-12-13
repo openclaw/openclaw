@@ -24,6 +24,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
@@ -621,14 +622,28 @@ async function prepareCliRunContextWithinReadFence(
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
   if (!skipsTurnPreparation) {
     try {
-      promptBuildHookResult = await resolvePromptBuildHookResult({
-        config: runConfig,
-        prompt: params.prompt,
-        messages: (openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params)),
-        hookCtx: promptBuildHookContext,
-        hookRunner: promptBuildHookRunner,
-        projectMemoryBudget,
-      });
+      openClawHistoryMessages ??= await loadCliSessionHistoryMessages(params);
+    } catch (error) {
+      cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
+    }
+    if (
+      openClawHistoryMessages &&
+      (promptBuildHookRunner?.hasHooks("before_prompt_build") ||
+        promptBuildHookRunner?.hasHooks("agent_turn_prepare"))
+    ) {
+      await params.beforePrompt?.();
+    }
+    try {
+      promptBuildHookResult = openClawHistoryMessages
+        ? await resolvePromptBuildHookResult({
+            config: runConfig,
+            prompt: params.prompt,
+            messages: openClawHistoryMessages,
+            hookCtx: promptBuildHookContext,
+            hookRunner: promptBuildHookRunner,
+            projectMemoryBudget,
+          })
+        : undefined;
     } catch (error) {
       cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
     }
@@ -656,6 +671,9 @@ async function prepareCliRunContextWithinReadFence(
     { ...params, ...workspaceResolution, sessionRoot: params.sessionEntry?.sessionRoot },
     params.bootstrapWorkspaceDir ?? canonicalWorkspace,
   );
+  if (!skipsTurnPrefix && hasInternalHookListeners("agent", "bootstrap")) {
+    await params.beforePrompt?.();
+  }
   const { bootstrapFiles, contextFiles: resolvedContextFiles } = skipsTurnPrefix
     ? { bootstrapFiles: [], contextFiles: [] }
     : await resolveBootstrapContextForRunImpl({

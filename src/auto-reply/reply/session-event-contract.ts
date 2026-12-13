@@ -193,7 +193,7 @@ export type SessionEventExecution = {
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;
-  beforeScheduledStart?: (runId: string) => Promise<void>;
+  beforeScheduledStart?: (runId: string, phase?: "admission") => Promise<void>;
   onFailed?: (error: unknown) => void;
   onSuppressed?: (
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",

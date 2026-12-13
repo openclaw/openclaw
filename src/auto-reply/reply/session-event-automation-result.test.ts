@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
@@ -15,6 +16,8 @@ import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import * as cliPreparation from "../../agents/cli-runner/prepare.runtime.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import {
   createAgentRunDirectAbortError,
@@ -240,13 +243,71 @@ it.for(["closed window", "cancelled mailbox"] as const)(
     }),
 );
 
-it.for(["before staging", "snapshot failure, next webhook during retry", "hook read"])(
+const noticeExposureCases = [
+  "before staging",
+  "snapshot failure, next webhook during retry",
+  "hook read",
+  "CLI preparation failure",
+  "CLI handoff failure",
+  "CLI process handoff failure",
+  "CLI reply hook read",
+  "CLI prompt hook read",
+  "CLI model hook read",
+  "CLI dispatch read",
+  "CLI process read",
+] as const;
+it.for(noticeExposureCases)(
   "recovers an edited one-shot notice only if unread (%s)",
   (phase, { signal, onTestFinished }) =>
     runEventFixture("edited-notice", onTestFinished, async (state) => {
-      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const config = completionConfig(state.workspaceDir);
+      const cli = phase.startsWith("CLI");
+      const readers: string[] = [];
+      const nativeProcess = phase === "CLI process read" || phase === "CLI process handoff failure";
+      const handoffFails = phase.endsWith("handoff failure");
+      const processInput = state.statePath("cli-input.txt");
+      if (cli) {
+        config.agents!.defaults!.model = { primary: "notice-cli/test" };
+        config.agents!.defaults!.models = {};
+        cliBackendsTesting.setDepsForTest({
+          resolvePluginSetupCliBackend: () => undefined,
+          resolveRuntimeCliBackends: () => [
+            {
+              id: "notice-cli",
+              pluginId: "notice-fixture",
+              config: {
+                command: process.execPath,
+                input: "stdin",
+                output: "jsonl",
+                sessionMode: "none",
+                args: [
+                  "-e",
+                  "let input=''; process.stdin.on('data', c => input+=c); process.stdin.on('end', () => {require('node:fs').writeFileSync(process.argv[1], input); process.exitCode=1;});",
+                  processInput,
+                ],
+              },
+              nativeToolMode: "none",
+              prepareExecution: nativeProcess
+                ? undefined
+                : () => ({
+                    async *execute(input) {
+                      readers.push(input.prompt);
+                      yield { type: "result", result: "NO_REPLY" };
+                      throw new Error("Interrupted after CLI dispatch");
+                    },
+                  }),
+            },
+          ],
+        });
+        onTestFinished(cliBackendsTesting.resetDepsForTest);
+      }
+      const cfg = await configureEventState(state, config);
       const scope = { agentId: "main", sessionKey: "agent:main:notice" };
-      await replaceSessionEntry(scope, { sessionId: "notice", updatedAt: Date.now() });
+      await replaceSessionEntry(scope, {
+        sessionId: "notice",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+      });
       const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
       let now = Date.now();
       const deps = cronTestDeps({
@@ -272,11 +333,25 @@ it.for(["before staging", "snapshot failure, next webhook during retry", "hook r
       now = edited.state.nextRunAtMs!;
       edited.state.runningAtMs = now;
       await adapter.restoreDeferredSessionEvents(edited);
-      const read = phase === "hook read";
+      const read = phase.endsWith("read");
       if (phase !== "before staging") {
+        using exposure = vi.spyOn(pluginState, "patchCorePluginStateEntries");
+        if (handoffFails) {
+          exposure.mockRejectedValue(
+            new PluginStateStoreError("Notice inbox is busy", {
+              code: "PLUGIN_STATE_WRITE_FAILED",
+              operation: "register",
+              cause: Object.assign(new Error("database is locked"), { errcode: 5 }),
+            }),
+          );
+        }
+        using preparation = vi.spyOn(cliPreparation, "prepareCliRunContext");
+        if (phase === "CLI preparation failure") {
+          preparation.mockRejectedValueOnce(new Error("Interrupted CLI preparation"));
+        }
         const prepare = pendingInputs.preparePendingInputStore;
         using store = vi.spyOn(pendingInputs, "preparePendingInputStore");
-        if (!read) {
+        if (!read && !cli) {
           store.mockImplementationOnce(async (...args) => {
             const input = await prepare(...args);
             vi.spyOn(input, "read").mockRejectedValueOnce(new Error("Interrupted snapshot"));
@@ -284,8 +359,30 @@ it.for(["before staging", "snapshot failure, next webhook during retry", "hook r
           });
         }
         const block = vi.fn((_event: unknown) => ({ block: true }));
+        const hookName =
+          phase === "CLI reply hook read"
+            ? "before_agent_reply"
+            : phase === "CLI prompt hook read"
+              ? "before_prompt_build"
+              : phase === "CLI model hook read"
+                ? "before_model_request"
+                : undefined;
         globalHooks.initializeGlobalHookRunner(
-          createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
+          createMockPluginRegistry(
+            cli
+              ? hookName
+                ? [
+                    {
+                      hookName,
+                      handler: (event: unknown) => {
+                        readers.push(JSON.stringify(event));
+                        return hookName === "before_agent_reply" ? { handled: true } : undefined;
+                      },
+                    },
+                  ]
+                : []
+              : [{ hookName: "before_message_write", handler: block }],
+          ),
         );
         onTestFinished(globalHooks.resetGlobalHookRunner);
         const outcome = await runCronSessionTurn({
@@ -297,13 +394,33 @@ it.for(["before staging", "snapshot failure, next webhook during retry", "hook r
           deliveryAttemptFence: null,
           abortSignal: signal,
         });
-        if (read) {
-          expect(JSON.stringify(block.mock.calls)).toContain(text);
+        if (cli) {
+          if (phase === "CLI process read") {
+            readers.push(await fs.readFile(processInput, "utf8"));
+          }
+          if (read) {
+            expect(readers.join("\n")).toContain(text);
+          } else {
+            expect(outcome.error).toContain(
+              handoffFails ? "Notice inbox is busy" : "Interrupted CLI preparation",
+            );
+            expect(outcome.executionStarted).toBe(false);
+            expect(readers).toEqual([]);
+            if (nativeProcess) {
+              await expect(fs.readFile(processInput, "utf8")).rejects.toMatchObject({
+                code: "ENOENT",
+              });
+            }
+          }
         } else {
-          expect(outcome.error).toContain("Interrupted snapshot");
-          expect(block).not.toHaveBeenCalled();
+          if (read) {
+            expect(JSON.stringify(block.mock.calls)).toContain(text);
+          } else {
+            expect(outcome.error).toContain("Interrupted snapshot");
+            expect(block).not.toHaveBeenCalled();
+          }
+          expect(outcome.executionStarted).toBe(false);
         }
-        expect(outcome.executionStarted).toBe(false);
       }
       resetSystemEventsForTest();
       markInterruptedStartupRun({

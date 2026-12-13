@@ -46,7 +46,7 @@ export function runBeforeAgentReplyForTurn(params: {
   context: PluginHookAgentContext;
   assertCurrent?: () => void;
   awaitSessionDiffBaseline?: () => Promise<void>;
-  onDispatch?: () => void;
+  onDispatch?: () => void | Promise<void>;
   onDeclined?: () => void;
 }): Promise<PluginHookBeforeAgentReplyResult | undefined> {
   const trigger = params.trigger;
@@ -81,7 +81,7 @@ export function runBeforeAgentReplyForTurn(params: {
         return undefined;
       }
       assertCurrent?.();
-      params.onDispatch?.();
+      await params.onDispatch?.();
       assertCurrent?.();
       let result = await hookRunner.runBeforeAgentReply(params.event, context);
       assertCurrent?.();
