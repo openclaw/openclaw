@@ -4,7 +4,11 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
-import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
+import {
+  assertCallerAutomationFailureAlertAllowed,
+  assertCronModelJobAllowed,
+  resolveCronMutationCommitGuard,
+} from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
 import {
@@ -30,11 +34,23 @@ export const cronRunHandler = scopedCronJobHandler(
     const cfg = context.getRuntimeConfig();
     try {
       assertCronModelJobAllowed(client, cfg, job);
+      assertCallerAutomationFailureAlertAllowed(job, callerScope);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
         { callerScope, jobId },
         {
           modelJobPolicy: { config: cfg, jobId },
+          ...(callerScope?.personalReminder
+            ? {
+                assertCurrent: () => {
+                  const current = context.cron.getJob(jobId);
+                  if (!current) {
+                    throw new TypeError("Automation no longer exists.");
+                  }
+                  assertCallerAutomationFailureAlertAllowed(current, callerScope);
+                },
+              }
+            : {}),
         },
       );
       result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });

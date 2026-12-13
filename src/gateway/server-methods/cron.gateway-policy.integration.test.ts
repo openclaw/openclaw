@@ -29,6 +29,7 @@ import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.j
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { loadCronStore } from "../../cron/store.js";
 import type { CronJobCreate, CronJobPatch } from "../../cron/types.js";
 import {
@@ -949,10 +950,95 @@ it("limits personal reminder reads and removal to the originating human in one t
         const created = await call("cron.add", reminder, "alice");
         expect(created[0], created[2]?.message).toBe(true);
         const createdId = (created[1] as { id: string }).id;
-        expect(cron.getJob(createdId)).toMatchObject({
+        const storedReminder = expectDefined(cron.getJob(createdId), "stored caller reminder");
+        expect(storedReminder).toMatchObject({
           ownerProfileId: "alice",
           createdActor: { type: "human", source: "profile", id: "alice" },
+          failureAlert: false,
         });
+        const externalDefaults = {
+          deps: {
+            defaultAgentId: "main",
+            cronConfig: {
+              failureAlert: { enabled: true, after: 1, channel: "telegram", to: "other-group" },
+            },
+          },
+        };
+        expect(
+          resolveFailureAlert(externalDefaults, { ...storedReminder, failureAlert: undefined }),
+        ).toMatchObject({ channel: "telegram", to: "other-group" });
+        expect(resolveFailureAlert(externalDefaults, storedReminder)).toBeNull();
+        expect((await cron.readJob(createdId))?.failureAlert).toBe(false);
+        for (const failureAlert of [
+          null,
+          {},
+          { after: 1, channel: "telegram", to: "other-group" },
+        ]) {
+          expectDenied(
+            await call("cron.update", { id: createdId, patch: { failureAlert } }, "alice"),
+            "Caller automations require",
+          );
+          expect(cron.getJob(createdId)?.failureAlert).toBe(false);
+        }
+        const safeEnqueue = vi
+          .spyOn(cron, "enqueueRun")
+          .mockImplementationOnce(async (_id, _mode, opts) => {
+            opts?.commitGuard?.();
+            return { ok: true, enqueued: true, runId: "safe-reminder-run" };
+          });
+        expect((await call("cron.run", { id: createdId }, "alice"))[0]).toBe(true);
+        expect(safeEnqueue).toHaveBeenCalledOnce();
+        safeEnqueue.mockRestore();
+        const racedEnqueue = vi
+          .spyOn(cron, "enqueueRun")
+          .mockImplementationOnce(async (_id, _mode, opts) => {
+            const reread = vi.spyOn(cron, "getJob").mockReturnValue({
+              ...storedReminder,
+              failureAlert: undefined,
+            });
+            try {
+              opts?.commitGuard?.();
+              throw new Error("Expected the commit guard to reject inherited alerts");
+            } finally {
+              reread.mockRestore();
+            }
+          });
+        expectDenied(await call("cron.run", { id: createdId }, "alice"), "failure alerts");
+        expect(racedEnqueue).toHaveBeenCalledOnce();
+        racedEnqueue.mockRestore();
+        const legacy = await cron.add(
+          {
+            ...jobInput,
+            sessionTarget: "current",
+            sessionKey,
+            owner: { sessionKey, agentId: "main", accountId: "default" },
+            delivery: {
+              mode: "announce",
+              channel: "telegram",
+              to: "group-1",
+              accountId: "default",
+              threadId: "topic-1",
+            },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: "alice" },
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "default",
+            }),
+          },
+        );
+        expect(legacy.failureAlert).toBeUndefined();
+        const enqueue = vi.spyOn(cron, "enqueueRun");
+        expectDenied(await call("cron.run", { id: legacy.id }, "alice"), "failure alerts");
+        expect(enqueue).not.toHaveBeenCalled();
+        enqueue.mockRestore();
+        expectDenied(
+          await call("cron.update", { id: legacy.id, patch: { enabled: false } }, "alice"),
+          "Caller automations require",
+        );
+        expect(cron.getJob(legacy.id)?.failureAlert).toBeUndefined();
+        await cron.remove(legacy.id);
         const recurring = await call(
           "cron.add",
           {
@@ -1021,12 +1107,20 @@ it.each([
       { agentId: "main", sessionKey },
       { sessionId, updatedAt: 1, visibility: "shared" },
     );
+    const otherSessionKey = "agent:main:telegram:group:-1001234567890:topic:100";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: otherSessionKey },
+      { sessionId: "other-topic-session", updatedAt: 1, visibility: "shared" },
+    );
     let sequence = 0;
     const turn = async (
       profileId: string,
       args: Record<string, unknown>,
-      route: { threadId?: string; accountId?: string } = {},
+      route: { threadId?: string; accountId?: string; sessionKey?: string } = {},
+      personalProfileId?: string,
     ) => {
+      const turnSessionKey = route.sessionKey ?? sessionKey;
+      const turnSessionId = route.sessionKey ? "other-topic-session" : sessionId;
       const runId = "reminder-turn-" + ++sequence;
       const { operationalRunInstance } = createTestAdmittedRunContext(runId);
       const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
@@ -1042,8 +1136,8 @@ it.each([
         messageProvider: "telegram",
         operator,
         requesterProfileId: profileId,
-        sessionKey,
-        sessionId,
+        sessionKey: turnSessionKey,
+        sessionId: turnSessionId,
         replyRoute,
       });
       const factory = expectDefined(
@@ -1057,6 +1151,7 @@ it.each([
           isCurrentChannelOwner: () => false,
           isCurrentPersonalRequester: () => true,
           personalReminder,
+          personalProfileId,
           operator,
         }),
         "reminder authority factory",
@@ -1065,7 +1160,7 @@ it.each([
       const identity: AgentRuntimeIdentity = {
         kind: "agentRuntime",
         agentId: "main",
-        sessionKey,
+        sessionKey: turnSessionKey,
         operationalRunInstance,
         delegatedAuthority: { kind: "local", ...authority },
         turnSourceChannel: "telegram",
@@ -1127,6 +1222,61 @@ it.each([
         await expect(turn(profileId, { action, jobId: id }, route)).rejects.toThrow(/not found/);
       }
     }
+    // A verified personal editor keeps its released management surface across
+    // topics, without acquiring a new route or a manual-run capability there.
+    const otherTopic = { threadId: "100", sessionKey: otherSessionKey };
+    const beforePersonalEdit = expectDefined(cron.getJob(id), "personal job before edit");
+    expect(
+      (await turn("alice", { action: "list", includeDisabled: true }, otherTopic, "alice")).details,
+    ).toMatchObject({ jobs: [expect.objectContaining({ id })], total: 1 });
+    expect(
+      (await turn("alice", { action: "get", jobId: id }, otherTopic, "alice")).details,
+    ).toMatchObject({ id });
+    await turn(
+      "alice",
+      { action: "update", jobId: id, job: { enabled: true } },
+      otherTopic,
+      "alice",
+    );
+    expect(cron.getJob(id)).toMatchObject({
+      enabled: true,
+      owner: beforePersonalEdit.owner,
+      delivery: beforePersonalEdit.delivery,
+      sourceConversation: beforePersonalEdit.sourceConversation,
+      operatorSource: beforePersonalEdit.operatorSource,
+    });
+    await expect(
+      turn(
+        "alice",
+        {
+          action: "update",
+          jobId: id,
+          job: { delivery: { mode: "announce", channel: "telegram", to: "telegram:elsewhere" } },
+        },
+        otherTopic,
+        "alice",
+      ),
+    ).rejects.toThrow();
+    expect(cron.getJob(id)?.delivery).toEqual(beforePersonalEdit.delivery);
+    await expect(
+      turn(
+        "alice",
+        {
+          action: "update",
+          jobId: id,
+          job: { payload: { toolsAllow: ["write"] } },
+        },
+        otherTopic,
+        "alice",
+      ),
+    ).rejects.toThrow();
+    expect(cron.getJob(id)?.payload).toEqual(beforePersonalEdit.payload);
+    for (const action of ["run", "remove"]) {
+      await expect(turn("alice", { action, jobId: id }, otherTopic, "alice")).rejects.toThrow();
+    }
+    expect(
+      (await turn("bob", { action: "list", includeDisabled: true }, otherTopic, "alice")).details,
+    ).toMatchObject({ jobs: [], total: 0 });
     expect((await turn("alice", { action: "remove", jobId: id })).details).toMatchObject({
       removed: true,
     });

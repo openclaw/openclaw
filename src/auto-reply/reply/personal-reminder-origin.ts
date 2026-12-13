@@ -63,6 +63,7 @@ export function createChannelReminderAuthorityFactory(params: {
   isCurrentChannelOwner: () => boolean;
   isCurrentPersonalRequester?: () => boolean;
   personalReminder?: PersonalReminderOrigin;
+  personalProfileId?: string;
   operator?: AdmittedRunOperatorAuthority;
 }) {
   const { messageProvider, personalReminder, operator } = params;
@@ -101,6 +102,15 @@ export function createChannelReminderAuthorityFactory(params: {
       personalReminder ? isCurrentPersonalRequester : isCurrentOwner,
       channelRequester,
       personalReminder ? true : undefined,
-      personalReminder ? { personalReminder } : undefined,
+      personalReminder
+        ? {
+            personalReminder,
+            // The pre-existing personal-management identity comes only from
+            // verified ingress, and must match the admitted reminder requester.
+            ...(params.personalProfileId === personalReminder.profileId
+              ? { personalProfileId: params.personalProfileId }
+              : {}),
+          }
+        : undefined,
     );
 }

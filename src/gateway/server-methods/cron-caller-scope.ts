@@ -63,6 +63,16 @@ export function assertCronModelJobAllowed(
   }
 }
 
+/** Caller reminders cannot inherit a configured failure route outside their topic. */
+export function assertCallerAutomationFailureAlertAllowed(
+  job: Pick<CronJobCreate, "failureAlert">,
+  scope: CronCallerScope | undefined,
+): void {
+  if (scope?.personalReminder && job.failureAlert !== false) {
+    throw new TypeError("Caller automations require failure alerts to be disabled.");
+  }
+}
+
 /** Scheduling rights do not permit retargeting or host-command jobs. */
 export function assertCallerAutomationJobAllowed(
   job: CronJobCreate,
@@ -71,6 +81,7 @@ export function assertCallerAutomationJobAllowed(
   if (!scope?.personalReminder) {
     return;
   }
+  assertCallerAutomationFailureAlertAllowed(job, scope);
   const origin = scope.personalReminderOrigin;
   const delivery = job.delivery;
   if (
@@ -85,7 +96,6 @@ export function assertCallerAutomationJobAllowed(
     !Array.isArray(job.payload.toolsAllow) ||
     job.payload.toolsAllow.includes("*") ||
     job.trigger !== undefined ||
-    (job.failureAlert !== undefined && job.failureAlert !== false) ||
     (delivery?.mode !== "announce" && delivery?.mode !== "none") ||
     delivery.channel !== "telegram" ||
     delivery.to !== origin.to ||

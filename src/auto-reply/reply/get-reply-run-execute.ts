@@ -473,6 +473,7 @@ export async function executePreparedReplyRun(
             ? personalRequester.operatorIsCurrent
             : undefined,
         personalReminder,
+        personalProfileId,
         operator: personalOperator,
       })
     : undefined;

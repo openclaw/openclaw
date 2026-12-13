@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
 import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
+import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "./cron-operator-source.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
@@ -66,8 +67,9 @@ it.each([false, true])(
       createdAtMs: 1,
       updatedAtMs: 1,
       state: {},
-      operatorSource: { source, executionRevision: "original" },
+      operatorSource: { source, executionRevision: "" },
     };
+    job.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(job);
     const context = createDirectChatContext({
       cron: createReadService({
         storePath: "/synthetic/participant-control",
@@ -92,8 +94,23 @@ it.each([false, true])(
           context,
           capture: { operatorSource: fresh ? { ...source, snapshot: fresh } : undefined },
         });
+        expect.soft(control.operatorSource).toEqual(source);
         expect.soft(control.operatorSource?.snapshot.participationCeiling).toEqual(ceiling);
+        control.assertOperatorSourceCurrent?.();
       }
+      const stale = {
+        ...job,
+        operatorSource: { source, executionRevision: "stale" },
+      };
+      expect(() =>
+        retainCronControlSource({
+          job: stale,
+          patch: { enabled: true },
+          context,
+          capture: { operatorSource: source },
+        }),
+      ).toThrow("authenticated source no longer matches its definition");
+      expect(stale.operatorSource).toEqual({ source, executionRevision: "stale" });
     } finally {
       read.mockRestore();
     }

@@ -5,6 +5,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../conf
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { decideTurnGrant } from "../../gateway/operator-admission.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { bindRequesterProfile } from "../requester-profile.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import {
@@ -61,6 +62,7 @@ export function registerQueuedPersonalReminderCase({
     const queuedSources: FollowupRun[] = [];
     const observed: Array<{
       profileId: string;
+      personalProfileId?: string;
       sessionKey: string;
       to: string;
       threadId?: string | number;
@@ -95,6 +97,7 @@ export function registerQueuedPersonalReminderCase({
       );
       observed.push({
         profileId: reminder.profileId,
+        personalProfileId: params.opts?.cronCreatorAuthorityCapability?.personalProfileId,
         sessionKey: reminder.sessionKey,
         to: reminder.to,
         threadId: reminder.threadId,
@@ -105,8 +108,15 @@ export function registerQueuedPersonalReminderCase({
       };
     });
     try {
-      for (const human of ["alice", "bob"]) {
-        const profileId = `profile-${human}`;
+      // Queue admission resolves the current profile again. Synthetic profile
+      // IDs alone would be rejected before either reminder could be checked.
+      const alice = ensureProfileForEmail("reminder-alice@example.test").id;
+      const bob = ensureProfileForEmail("reminder-bob@example.test").id;
+      expect(alice).not.toBe(bob);
+      for (const [human, profileId] of [
+        ["alice", alice],
+        ["bob", bob],
+      ] as const) {
         const params = createOwnerIngress(
           "non-owner",
           "telegram",
@@ -175,8 +185,20 @@ export function registerQueuedPersonalReminderCase({
       });
       expect(errors).toEqual([]);
       expect(observed).toEqual([
-        { profileId: "profile-alice", sessionKey: key, to: "shared", threadId: 7 },
-        { profileId: "profile-bob", sessionKey: key, to: "shared", threadId: 7 },
+        {
+          profileId: alice,
+          personalProfileId: alice,
+          sessionKey: key,
+          to: "shared",
+          threadId: 7,
+        },
+        {
+          profileId: bob,
+          personalProfileId: bob,
+          sessionKey: key,
+          to: "shared",
+          threadId: 7,
+        },
       ]);
     } finally {
       if (previousRunReplyAgent) {

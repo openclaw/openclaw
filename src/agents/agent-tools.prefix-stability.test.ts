@@ -115,6 +115,16 @@ it("keeps a personal child tool surface stable when its human authority is revok
     revoked = createOpenClawCodingTools(options);
   });
   const absent = createOpenClawCodingTools(options);
+  const withoutSurface = createOpenClawCodingTools({
+    ...options,
+    preparedSessionCapabilityStore: {
+      [childSession]: {
+        ...options.preparedSessionCapabilityStore[childSession],
+        personalReminderSurface: undefined,
+      },
+    },
+  });
+  expect(withoutSurface.some((tool) => tool.name === "automations")).toBe(false);
   expect(before.some((entry) => JSON.parse(entry).name === "automations")).toBe(true);
   expect(surface(revoked)).toEqual(before);
   expect(surface(absent)).toEqual(before);

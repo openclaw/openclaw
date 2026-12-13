@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -349,7 +350,50 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         clearCronOwnerAccountPins(nextJob);
       }
-      assertCallerAutomationJobAllowed(nextJob, callerScope);
+      const otherPersonalRoute =
+        callerScope?.personalReminder &&
+        cronPersonalJobMatches(jobToUpdate, callerScope) &&
+        !cronJobMatchesCallerScope({
+          job: jobToUpdate,
+          callerScope,
+          defaultAgentId: context.cron.getDefaultAgentId(),
+        });
+      if (otherPersonalRoute) {
+        // Personal management may edit an existing job in another conversation,
+        // but this turn cannot change that job's route or failure destinations.
+        if (
+          nextJob.payload.kind !== jobToUpdate.payload.kind ||
+          (nextJob.schedule.kind !== jobToUpdate.schedule.kind &&
+            !["at", "every", "cron"].includes(nextJob.schedule.kind)) ||
+          (nextJob.payload.kind === "agentTurn" &&
+            jobToUpdate.payload.kind === "agentTurn" &&
+            (!isDeepStrictEqual(nextJob.payload.toolsAllow, jobToUpdate.payload.toolsAllow) ||
+              nextJob.payload.toolsAllowIsDefault !== jobToUpdate.payload.toolsAllowIsDefault))
+        ) {
+          throw new TypeError("Personal automation edits cannot expand execution authority.");
+        }
+        for (const key of [
+          "agentId",
+          "sessionKey",
+          "sessionTarget",
+          "owner",
+          "ownerProfileId",
+          "sourceConversation",
+          "delivery",
+          "failureAlert",
+          "trigger",
+          "declarationKey",
+          "scheduledToolPolicy",
+        ] as const) {
+          if (!isDeepStrictEqual(jobToUpdate[key], nextJob[key])) {
+            throw new TypeError(
+              "Personal automation edits cannot change another conversation's route or authority.",
+            );
+          }
+        }
+      } else {
+        assertCallerAutomationJobAllowed(nextJob, callerScope);
+      }
       await assertHumanCronTargetAccess(
         client,
         cfg,
@@ -432,7 +476,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
-      if (transferredCreator || callerScope?.personalEditsOnly) {
+      if (
+        transferredCreator ||
+        callerScope?.personalEditsOnly ||
+        (callerScope?.personalReminder &&
+          personalEdit &&
+          !cronJobMatchesCallerScope({
+            job: currentJob,
+            callerScope,
+            defaultAgentId: context.cron.getDefaultAgentId(),
+          }))
+      ) {
         // Editing a schedule from a guest or private chat must not replace the authority
         // already running it. A creator changing a transferee’s executable still needs consent.
         const changesExecution =

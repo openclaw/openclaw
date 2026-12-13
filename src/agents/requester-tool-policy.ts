@@ -33,6 +33,7 @@ import { resolveRequesterStoreKey } from "./subagents/announce/subagent-requeste
 import {
   isSubagentEnvelopeSession,
   resolvePersistedSubagentToolPolicyEnvelope,
+  resolveSessionCapabilityEntry,
   resolveSubagentCapabilityStore,
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
@@ -404,7 +405,15 @@ export function resolveRequesterToolPolicies(
     })
       ? resolveSubagentToolPolicyForSession(params.config, subagentSessionKey, {
           store: subagentStore,
-          personalAutomations: Boolean(readPersonalCronGrant(params.runId)),
+          // The persisted fact controls discovery only. Tool execution still
+          // requires the current run's live authority and its execution gate.
+          personalAutomations:
+            Boolean(readPersonalCronGrant(params.runId)) ||
+            resolveSessionCapabilityEntry({
+              sessionKey: subagentSessionKey,
+              cfg: params.config,
+              store: subagentStore,
+            })?.personalReminderSurface === true,
         })
       : undefined;
   // Preserved origin supplies requester facts for a new admission without
