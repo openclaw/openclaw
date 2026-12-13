@@ -1,4 +1,3 @@
-// SQLite fixtures for Doctor lint read-only state checks.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

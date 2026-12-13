@@ -64,8 +64,6 @@ vi.mock("../secrets/store/secret-store.js", async (importOriginal) => {
     },
     writeSecretStoreEntries: withDb(actual.writeSecretStoreEntries),
     readSecretStoreValue: withDb(actual.readSecretStoreValue),
-    // Same kernel the state worker runs, applied directly so the write needs no
-    // host-broker worker thread (the CLI test pool runs files off the main thread).
     purgeExpiredSecretStoreEntries: () =>
       purgeExpiredSecretStoreEntriesInDatabase(captureSecretStoreExpiryCutoffs(), mocks.database)
         .removed,
@@ -180,7 +178,6 @@ describe("secrets store kind inheritance", () => {
         initialKind,
         ...(initialKind === "secret" ? ["--allow-host", "previous.example.com"] : []),
       );
-      // The competing writer commits after CLI metadata preflight, before the rotating write.
       mocks.beforeWrite.run = async () => {
         await store.writeSecretStoreEntry({
           scope,
@@ -279,7 +276,6 @@ describe("secrets store kind inheritance", () => {
   it.each([false, true])("revalidates literal kind (explicit env: %s)", async (explicitEnv) => {
     const name = "MY_APP_CRED";
     await run("set", name, "--value", "initial-value");
-    // Models another process committing after metadata preflight, before this writer enters SQLite.
     mocks.beforeWrite.run = async () => {
       await store.writeSecretStoreEntry({
         scope,

@@ -17,7 +17,6 @@ export async function removeAgentSessionStores(
     await import("../config/sessions/session-store-target-runtime.js");
   const { listConfiguredSessionStoreAgentIds } =
     await import("../config/sessions/targets-configured-agents.js");
-  // Recovery discovery pairs each selected store with the physical owner resolved by the worker.
   const request = prepareSessionStoreTargetInventory(
     cfg,
     listConfiguredSessionStoreAgentIds(cfg),
@@ -38,7 +37,6 @@ export async function removeAgentSessionStores(
           : [],
       ),
   );
-  // Discovery skips stores held for recovery. Reset must report their pending history.
   const held = request.recoveryExclusions;
   const failures = (held?.agentIds ?? []).map(
     (id) => `Session store for ${id} is unavailable for reset`,
@@ -68,7 +66,6 @@ export async function removeAgentSessionStores(
         if (preview.unverifiedSibling) {
           throw new Error(preview.unverifiedSibling);
         }
-        // In a batch, the last selected owner releases a file shared by multiple stores.
         previouslyReset.push(preview.databasePath);
       } else {
         await resetSessionStore(target, { configured });

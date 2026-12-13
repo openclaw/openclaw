@@ -1,5 +1,3 @@
-// It routes all/json/deep modes, collects scan/runtime state, and delegates formatting to report builders.
-
 import {
   normalizePairingConnectRequestId,
   readConnectPairingRequiredMessage,
@@ -52,7 +50,6 @@ export async function statusCommand(
     );
   }
   if (opts.all && !opts.json) {
-    // Human `--all` has a dedicated report path; JSON `--all` stays on the JSON schema.
     await import("./status-all.js").then(({ statusAllCommand }) =>
       statusAllCommand(runtime, { ...opts, ...probeBudget }),
     );
@@ -125,7 +122,6 @@ export async function statusCommand(
     nodeService: nodeDaemon,
   } = snapshot;
 
-  // Structured probe failures belong to nonthrowing JSON; text status keeps failures loud.
   if (health && "error" in health) {
     throw new Error(health.error);
   }
@@ -147,7 +143,6 @@ export async function statusCommand(
   });
 
   if (opts.verbose) {
-    // Verbose status prints the raw gateway target resolution before the report tables.
     const { buildGatewayConnectionDetails } = await import("../gateway/call.js");
     const details = buildGatewayConnectionDetails({ config: scan.cfg });
     logGatewayConnectionDetails({
@@ -199,7 +194,6 @@ export async function statusCommand(
       }),
   );
   const structured = readPairingConnectErrorDetails(gatewayProbe?.connectErrorDetails);
-  // Older gateways only exposed pairing details in close/error text; keep status recovery helpful there.
   const pairing =
     structured ??
     readConnectPairingRequiredMessage(
