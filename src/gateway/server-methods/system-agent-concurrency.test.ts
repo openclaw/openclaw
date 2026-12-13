@@ -1,5 +1,3 @@
-// System-agent concurrency tests cover the shared execution lane.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { getCommandLaneSnapshot } from "../../process/command-queue.js";
