@@ -931,7 +931,7 @@
     {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.61a7250960f7b691","source":"Copy full build timestamp"},
     {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.e9a44c20e8be81a6","source":"Git commit %1$s"},
     {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.d290ea075b936750","source":"Git commit copied"},
-    {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.dcefbfe055efe4b9","source":"New chat in worktree"},
+    {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.a742feb85dc8797b","source":"New chat in agent worktree"},
     {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.feacca3bfe9d9964","source":"OpenClaw Git commit"},
     {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.0a1ecdc52d5777b0","source":"OpenClaw Node"},
     {"path":"apps/android/app/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.37ca0160a9368a86","source":"OpenClaw build timestamp"},
