@@ -23,12 +23,10 @@ import { revokeCredential, updateRow } from "./store-mutations.js";
 import { findWorkerEnvironment, json, listRows } from "./store-row-codec.js";
 import { createWorkerEnvironmentStoreKernel } from "./store.kernel.js";
 
-/** Parsed current-schema facts from one sealed source; never credentials or pairing records. */
 export type RetainedWorkerOwnerRecoverySource = {
   environment: WorkerEnvironmentRecord;
   placement: Extract<WorkerSessionPlacementRecord, { state: "active" }>;
   workspace: SessionRepositoryWorkspaceRecord;
-  /** Read for this session from the same sealed source, not from the destination. */
   hasPendingWorkspaceResult: boolean;
   hasPlacementMove: boolean;
   hasRunningToolOperation: boolean;
@@ -98,12 +96,6 @@ function assertNoUnsettledWork(
   }
 }
 
-/**
- * Offline repair only: caller owns exclusive custody, the existing shared-state transaction,
- * source sealing and session identity admission. Recheck assertCurrent before committing.
- * Node/build IDs are historical identity facts, not restored device authorization. Only the
- * ordinary retained wake path can admit a currently paired node and a new worker credential.
- */
 export function restoreRetainedWorkerOwnerInDatabase(
   database: OpenClawStateDatabase,
   input: RetainedWorkerOwnerRecoveryInput,
@@ -211,8 +203,6 @@ export function restoreRetainedWorkerOwnerInDatabase(
   ) {
     throw new Error("Retained owner recovery conflicts with another environment owner");
   }
-  // The epoch names the retained node's workspace directory. A fresh placement generation,
-  // absent credentials and closed runtime admission fence every previous turn claim.
   const generation = nextGeneration(
     Math.max(placement.generation, currentPlacement?.generation ?? 0),
   );

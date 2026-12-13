@@ -1,4 +1,3 @@
-// Gateway cron integration tests cover RPC projection, authority, runs, and webhook delivery.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -351,7 +350,6 @@ describe("gateway server cron", () => {
   });
 
   beforeEach(async () => {
-    // Keep polling helpers deterministic even if other tests left fake timers enabled.
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
@@ -701,7 +699,6 @@ describe("gateway server cron", () => {
       storePath: expect.stringContaining("openclaw.sqlite"),
     });
 
-    // Exercise live dispatch; overdue work at startup intentionally waits for recovery pacing.
     await cronState.cron.start();
     const autoRes = await cronState.addJob("auto run test", {
       schedule: { kind: "at", at: new Date(Date.now() - 1).toISOString() },
@@ -827,7 +824,6 @@ describe("gateway server cron", () => {
 
     const { request, add, waitForJob } = await startCronClient();
 
-    // Minimal Gateway startup skips cron recovery; finish it before the timed requests.
     const { getGatewayLifecycleRuntime } = await import("./server-lifecycle-runtime-context.js");
     const runtime = expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime");
     const resolveContext = expectDefined(getGatewayContextResolver(runtime), "Gateway context");
@@ -956,7 +952,6 @@ describe("gateway server cron", () => {
   }, 45_000);
 
   test("persists settled failure-alert outcomes for cron get and list", async ({ signal }) => {
-    // Delivery persistence is independent of cold fallback-session creation and runtime preparation.
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     await writeSessionStore({
       entries: { main: { sessionId: "cron-failure-alert-session", updatedAt: Date.now() } },
@@ -1146,8 +1141,6 @@ describe("gateway server cron", () => {
         },
       });
       const { request, run } = await startCronClient();
-      // The retired heartbeat is an ordinary automation; its window and target must
-      // not constrain an independent repair turn in the owner's conversation.
       const proactive = await request(
         "cron.add",
         makeCronJob("Independent periodic check", {
@@ -1167,7 +1160,6 @@ describe("gateway server cron", () => {
       await prepareGatewayReplyRuntimeForTest({ force: true });
       const repairTurnStarted = createDeferred();
       const finishRepairTurn = createDeferred();
-      // A repair's runtime error stays out of the owner chat; the next alert escalates.
       const chatDelivery = vi.spyOn(routedReplies, "routePreparedReply");
       const repairTurn = installCronRepairTurn(async () => {
         repairTurnStarted.resolve();
@@ -1193,7 +1185,6 @@ describe("gateway server cron", () => {
 
         await withinTest(repairTurnStarted.promise, signal);
         expect(gatewayReplyMock).toHaveBeenCalledOnce();
-        // The owner topic's own session and route, as a host system turn: no periodic-job session.
         expect(repairTurn.context()).toMatchObject({
           SessionKey: ownerSessionKey,
           InternalTurnSource: "event",
@@ -1205,8 +1196,6 @@ describe("gateway server cron", () => {
         });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
 
-        // The next failure means the repair did not work: the user hears once, even while the
-        // repair turn still works (accepted edge for jobs that run faster than their repair).
         await run(jobId);
         await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
         expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
@@ -1215,7 +1204,6 @@ describe("gateway server cron", () => {
       }
       expect(chatDelivery).not.toHaveBeenCalled();
       chatDelivery.mockRestore();
-      // Then the same failure stays quiet until its daily reminder.
       await run(jobId);
       expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();

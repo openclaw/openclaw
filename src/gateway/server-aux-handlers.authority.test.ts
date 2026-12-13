@@ -1,4 +1,3 @@
-// Exercises the Gateway-owned authority observer, without loading lazy RPC handlers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   claimAgentRunApprovalAuthority,
@@ -250,7 +249,6 @@ describe("gateway auxiliary authority lifecycle", () => {
         expect.objectContaining({ id: records[0]!.record.id }),
       );
       await expectApproval(records[1]!.record.id, { status: "pending" });
-      // Scoped approval notifications do not retire whole-run capabilities.
       expect(
         onAgentRunAuthorityClosed.mock.calls.filter(
           ([, approvalReason]) => approvalReason === undefined,
@@ -300,7 +298,6 @@ describe("gateway auxiliary authority lifecycle", () => {
         } else {
           rotateAgentRunRegistryLifecycleGeneration();
         }
-        // get/list also check liveness, so assert push delivery before either read.
         expectQuestionCancelled(onResolved, question);
         await expect(answer).resolves.toEqual({ status: "cancelled" });
       } finally {
@@ -365,8 +362,6 @@ describe("gateway auxiliary authority lifecycle", () => {
       await vi.advanceTimersByTimeAsync(2_000);
 
       await expect(decision).resolves.toBeNull();
-      // The gateway clock owns expiry: reviewer surfaces must receive the
-      // terminal event instead of pruning on their own (skewed) clocks.
       await vi.waitFor(() => expect(publishResolved).toHaveBeenCalledTimes(1));
       expect(handleWebPushExpired).toHaveBeenCalledWith(expect.objectContaining({ id: record.id }));
       expect(broadcast).toHaveBeenCalledWith(

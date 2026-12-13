@@ -1,7 +1,3 @@
-/**
- * Gateway request context construction tests.
- */
-
 import { writeFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {

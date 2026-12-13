@@ -1,14 +1,8 @@
-/**
- * Deterministic session-title fallback when LLM labeling is unavailable.
- * Prefers a task-bearing sentence from already-sanitized user text; never
- * requires a model or local runtime.
- */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSessionTitleSource } from "../sessions/session-title-source.js";
 
 const DERIVED_GOAL_TITLE_MAX_LEN = 60;
 
-/** Leading host wrappers that are not recoverable user intent (Tang-aligned). */
 const HOST_ENVELOPE_PREFIXES = [
   "# agents.md instructions for ",
   "<environment_context>",
@@ -93,10 +87,6 @@ function pickGoalSentence(normalized: string): string {
   return normalized;
 }
 
-/**
- * Build a compact topic label from a first user message without calling a model.
- * Returns undefined when no usable user task remains after stripping envelopes.
- */
 export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
   if (!firstUserMessage) {
     return undefined;

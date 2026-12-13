@@ -68,7 +68,6 @@ export async function sendSystemRunDenied(
   });
   await opts.sendInvokeResult({
     ok: false,
-    // A missing or late companion reply can follow execution; it is not a policy denial.
     error: {
       code: permissionDetails
         ? "PERMISSION_MISSING"

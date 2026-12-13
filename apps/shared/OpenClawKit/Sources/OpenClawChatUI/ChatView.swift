@@ -676,7 +676,7 @@ extension OpenClawChatView {
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
         }
-        .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
+        .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
         .modifier(ChatTimelineChange(viewModel: self.viewModel) { [snapshot = self.readerHistorySnapshot] _, revision in
@@ -807,7 +807,7 @@ extension OpenClawChatView {
             rows: transcript.rows,
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
+            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let ungroupedLiveCell = cells.last.flatMap { cell in
@@ -1029,7 +1029,11 @@ extension OpenClawChatView {
 
     private func rowPassInputs(_ transcript: TranscriptPresentation) -> ChatRowPassInputs {
         // Hidden tool activity never draws, so live tool updates must not reach the rows.
+        #if os(iOS)
+        let calls = self.displayOptions.contains(.toolActivity) ? self.viewModel.transcriptTools : []
+        #else
         let calls = self.displayOptions.contains(.toolActivity) ? self.viewModel.toolActivities : []
+        #endif
         #if os(iOS)
         let contextWindowTokens: Int? = nil
         #else
@@ -1100,7 +1104,7 @@ extension OpenClawChatView {
         #endif
         let bubble = self.attachingUserAccessories(to: ChatMessageBubble(
             message: msg,
-            liveToolCalls: msg.workRunID.flatMap { inputs.liveToolCalls[$0] } ?? [],
+            liveToolCalls: inputs.tools(for: msg, model: self.viewModel),
             metadata: metadata,
             sourcePreviews: sourcePreviews,
             style: self.style,

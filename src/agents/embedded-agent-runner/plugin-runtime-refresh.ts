@@ -47,14 +47,12 @@ type ContinuationInput = Pick<
 > &
   Partial<Pick<AttemptNormalizationInput, "dispatchedAttempt">>;
 
-// A reload from outside the run is not a change the model asked for, so it is not asked to verify one.
 function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
   return source === "reload"
     ? "A plugin was reloaded while you were working. Continue the current task from the transcript; do not repeat completed actions or the original user request."
     : "The plugin runtime has been refreshed. Continue the current task from the transcript using the updated tools. Verify the requested change; do not repeat completed actions or the original user request.";
 }
 
-/** The embedded runner owns continuation data; tool controls never import its graph. */
 export function createEmbeddedAgentPluginRuntimeRefresh(
   callbacks: RunEmbeddedAgentParamsWithSessionFile,
 ) {
@@ -85,7 +83,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       input.dispatchedAttempt &&
       normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     if (attempt) {
-      // Refresh ends before terminal preparation; keep settled successes with the logical run.
       for (const name of resolveSuccessfulToolNames(attempt)) {
         successfulToolNames.add(name);
       }
@@ -139,7 +136,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     };
   }
 
-  /** Called only after the attempt has persisted its completed tool results and released its tools. */
   function continueAfterAttempt(
     input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
     assertActive: () => void,
@@ -157,10 +153,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     });
   }
 
-  /**
-   * Hands a turn whose prepared model runtime was superseded to a freshly acquired generation.
-   * An attempt superseded during preparation sent no provider request and has no result.
-   */
   function continueAfterSupersededRuntime(
     input: ContinuationInput,
     assertActive: () => void,
@@ -206,7 +198,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       if (!delivered) {
         return params;
       }
-      // Prior generations retain send facts; each runtime records only its own attempt.
       const delivery = delivered;
       const route = {
         config: params.config,
@@ -270,7 +261,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
               if (resolved.hold && !payload.mediaUrls?.length) {
                 return false;
               }
-              // A withheld prefix never reached the receiver; divergence releases a full snapshot.
               const next = {
                 ...payload,
                 text: resolved.hold ? undefined : resolved.text,

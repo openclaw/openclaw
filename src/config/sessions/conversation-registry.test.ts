@@ -400,7 +400,6 @@ describe("conversation registry", () => {
       parentPeerId: "parent-a",
       memberRoleIds: ["support", "admin"],
     };
-    // Keep observation times explicit; bookkeeping clamps future activity to its wall clock.
     await commitInitialization(scope, { routeContext, entry: { updatedAt: 100 } });
     const canonicalConversation = (await list()).find(
       (conversation) => conversation.peerId === "canonical-ops",
@@ -667,7 +666,6 @@ describe("conversation registry", () => {
   it("publishes binding facts without transporting large catalogue metadata", async () => {
     const scope = registryScope();
     const identity = address("large-catalogue", undefined, { channel: "fixture" })!;
-    // The request fits IPC; JSON's six-byte escape expands the stored postimage beyond it.
     identity.metadata = {
       payload: "\0".repeat(Math.floor(SQLITE_WORKER_MAX_MESSAGE_BYTES / 6) + 1),
     };

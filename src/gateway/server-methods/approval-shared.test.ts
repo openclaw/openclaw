@@ -1,6 +1,3 @@
-/**
- * Tests shared approval helpers used by gateway method handlers.
- */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

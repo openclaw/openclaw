@@ -60,7 +60,6 @@ function write<Input, Result>(apply: Mutation<Input, Result>, claim = false) {
           admitTransaction();
           return transitionClock?.[0] ?? Date.now();
         });
-        // A changed claim snapshot returns without entering its transition.
         if (!admitted) {
           admitTransaction();
         }
@@ -79,7 +78,6 @@ export const channelIngressOperations = {
   ) => {
     const read = ({ db }: Pick<OpenClawStateDatabase, "db">) => {
       const select = () => kernel.listChannelIngressRowsInDatabase(db, input);
-      // Pending listings paginate past corrupt payloads; other statuses use one SELECT.
       return input.status === "pending" ? runSqliteReadSnapshotSync(db, select) : select();
     };
     return input.readOnly

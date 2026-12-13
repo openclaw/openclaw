@@ -1,4 +1,3 @@
-// Keep provider/model dependencies controlled while exercising the real config reloader.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "../agents/prepared-model-runtime.test-harness.js";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -129,7 +128,6 @@ it("the real reloader restores the working connection after failed credential ac
   type Application = NonNullable<ReturnType<typeof getRuntimeConfigWriteApplication>>;
   const applied = createDeferred<Application>();
   let recoveryApplication: Application | undefined;
-  // Recovery can read auth before the failed config write returns to its rollback caller.
   const prepareRows = runtimeAuthProfileRowsCache.prepare.bind(runtimeAuthProfileRowsCache);
   vi.spyOn(runtimeAuthProfileRowsCache, "prepare").mockImplementation((...args) => {
     const reader = prepareRows(...args);

@@ -1,4 +1,3 @@
-// Doctor auth profile-health tests cover stale profile detection, repair notes, and store health.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -427,13 +426,11 @@ describe("inspectAuthProfileHealth", () => {
       checkAuthProfileRefreshPending({ cfg, env, inspectProfiles });
     useLocalStore(expiredStore("openai-codex:default", now - 60_000));
     await expect(pending()).resolves.toBe("work");
-    // The check reads the store as lint does and never refreshes.
     expect(authProfileMocks.resolveApiKeyForProfile).not.toHaveBeenCalled();
     expect(authProfileMocks.loadAuthProfileStoreForRuntimeAsync).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ readOnly: true, allowKeychainPrompt: false }),
     );
-    // Doctor skips the profile inspection when auth migration left the stores unready.
     await expect(pending({}, false)).resolves.toBe("none");
 
     useLocalStore(
@@ -450,7 +447,6 @@ describe("inspectAuthProfileHealth", () => {
   });
 
   it("cannot decide the profile inspection while its own state database is unheld", async () => {
-    // Doctor's env names another state root; the inspection, like the repair, reads this one.
     openOpenClawStateDatabase();
     closeOpenClawStateDatabaseForTest();
     const sidecars = () =>
@@ -471,7 +467,6 @@ describe("inspectAuthProfileHealth", () => {
 
   it("cannot decide the ambient-token notice while a legacy shared auth store is unheld", async () => {
     const env = { OPENCLAW_STATE_DIR: tempDir, GH_TOKEN: "synthetic-ambient-token" };
-    // The shared store is still the legacy main agent database, and main is not configured.
     updateConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, () => ({ location: "legacy-main" }), {
       env,
     });

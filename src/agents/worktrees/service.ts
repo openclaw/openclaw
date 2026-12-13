@@ -113,7 +113,7 @@ export {
   type WorktreeRemovalFailureReason,
 } from "./removal-errors.js";
 
-export const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // Snapshot refs expire with their registry affordance.
+export const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const WORKTREE_GC_INTERVAL_MS = 60 * 60 * 1000;
 
 export { WorktreeRepositoryError } from "./errors.js";
@@ -147,7 +147,6 @@ export class ManagedWorktreeService {
   }
 
   private get env(): NodeJS.ProcessEnv {
-    // Workers can replace process.env; only explicit overrides retain their identity.
     return this.envOverride ?? process.env;
   }
 
@@ -155,7 +154,6 @@ export class ManagedWorktreeService {
     return onWorktreeWarmPoolNeeded(this.env, listener);
   }
 
-  /** Maintenance reacquires source and disk custody; request authority never escapes. */
   async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<void> {
     if (this.getConfig?.().worktreeAcceleration === false) {
       return;
@@ -312,7 +310,6 @@ export class ManagedWorktreeService {
     withRollback?: CreateManagedWorktreeParams["withRollback"],
   ): Promise<void> {
     return withWorktreeRunEnd(this.env, async () => {
-      // Registered rollback changes only its checkout, like ordinary removal.
       await withWorktreeMutationLease({ id: prepared.id, env: this.env }, async (allocation) => {
         const remove = async (assertCheckoutCurrent?: () => void) => {
           const commitGuard = () => {
@@ -340,12 +337,10 @@ export class ManagedWorktreeService {
           ) {
             throw new Error("Worktree changed before preparation rollback; checkout preserved.");
           }
-          // The existing removal claim owns later changes, including its recovery snapshot.
           await removeManagedWorktreeWithAllocation(
             {
               id: prepared.id,
               reason: "session-create-failed",
-              // Restored data requires a fresh recovery snapshot before checkout deletion.
               allowSnapshotLoss: prepared.snapshotRef === undefined,
               signal: allocation.signal,
               commitGuard,
@@ -400,17 +395,12 @@ export class ManagedWorktreeService {
       );
     }
     const suppliedName = params.name === undefined ? undefined : validateName(params.name);
-    // Names belong to the repository across storage roots. Reuse and restore must
-    // keep their recorded paths even when the new allocation volume is unavailable.
     const existing = suppliedName
       ? await findWorktreeByName(this.env, repository.fingerprint, suppliedName)
       : undefined;
     if (existing && params.profiles?.length) {
       throw new Error("Source profiles require a new worktree; choose an unused --name.");
     }
-    // Name reuse only ever adopts the caller's own record. Without this guard a
-    // caller-chosen name could bind a new owner to another session's or a
-    // manual checkout and run inside it.
     if (
       existing &&
       (!existing.removedAt || existing.snapshotRef) &&
@@ -525,7 +515,6 @@ export class ManagedWorktreeService {
       const provisionedPaths = await timeWorktreePreparationPhase("provision", () =>
         completeRepositoryWorktreeSetup(params, this.env, repository, materialized),
       );
-      // Pending → live preserves the slot count; retained checkout custody owns publication.
       const result = await timeWorktreePreparationPhase("publication", () =>
         withWorktreeSource(params, async (current) => {
           current.signal?.throwIfAborted();
@@ -603,7 +592,6 @@ export class ManagedWorktreeService {
     );
   }
 
-  /** Returns persisted worktree facts without probing paths or mutating lifecycle state. */
   listRegistryRecords = (): Promise<ManagedWorktreeRecord[]> => readRegistryWorktrees(this.env);
 
   async findLiveByOwner(
@@ -617,7 +605,6 @@ export class ManagedWorktreeService {
     );
   }
 
-  /** Resolves the repository facts shared by managed worktrees and project discovery. */
   async resolveRepositoryIdentity(repoRoot: string) {
     return await resolveRepositoryIdentity(repoRoot);
   }
@@ -626,11 +613,6 @@ export class ManagedWorktreeService {
     return await runGitReadOperation({ type: "repository.identities", input: { roots } });
   }
 
-  /**
-   * Lists selectable base refs for a repository without touching the network.
-   * Base-ref pickers must stay snappy; resolveWorktreeBase() still fetches on create
-   * when no explicit ref is chosen.
-   */
   async listRepositoryBranches(
     repoRoot: string,
     options: { includeRepositoryStatus?: boolean } = {},
@@ -688,11 +670,8 @@ export class ManagedWorktreeService {
           outcome = "returned";
           return { removed: false, preserved: record.cleanup };
         }
-        // A session mutation must not wait on a remover that needs its final publication fence.
         assertWorktreeRemovalAvailable(this.env, record.id, params.claimToken);
         if (params.withOwnerMutation && !params.claimToken) {
-          // Publish custody before taking the checkout lease: a session delete/restore
-          // must reject this claim instead of holding the lifecycle while awaiting us.
           params = { ...params, claimToken: await claimManagedRemoval(this.env, record, params) };
         }
         const result = await withWorktreeMutationLease(
@@ -837,7 +816,6 @@ export class ManagedWorktreeService {
       }
       assertCurrent();
       if (params.retryDeferred) {
-        // Repair before cleanup can defer the repository for those same missing objects.
         await this.maintainGit({ ...params, progress });
         assertCurrent();
         this.orphanCleanupFailures.clear();
@@ -908,7 +886,6 @@ export class ManagedWorktreeService {
         progress.error("templates", error);
         log.warn(`worktree template cleanup deferred: ${String(error)}`);
       }
-      // The last template removal has settled; let the caller stop before orphan cleanup.
       await params.checkpoint?.(progress.result);
       assertCurrent();
       const { orphansDeleted, snapshotsPruned } = await collectRetiredWorktreeArtifacts({
@@ -932,7 +909,6 @@ export class ManagedWorktreeService {
       progress.result.snapshotsPruned = snapshotsPruned;
       assertCurrent();
       if (!params.retryDeferred) {
-        // Cleanup has released allocation ownership and retired its refs before maintenance.
         await this.maintainGit({ ...params, progress });
       }
       assertCurrent();

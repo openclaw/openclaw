@@ -90,8 +90,6 @@ export function selectSessionEntries(
       : 0;
   const pageEnd =
     limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
-  // Person-reference resolution and people truncation require the whole visible roster.
-  // Temporal queries are not retained by the presentation owner.
   const incremental =
     params.partitions &&
     params.retained &&
@@ -203,10 +201,6 @@ function buildSessionsListResult(
   client?: GatewayClient | null,
 ): SessionsListResult {
   const { cfg, opts, modelCatalog } = params;
-  // The defaults projection uses the same agent identity as getSessionDefaults:
-  // the requested agent when scoped, otherwise the legacy compatibility agent.
-  // Legacy plain-array catalogs (direct list callers) pass through
-  // unchanged; per-agent maps resolve by the same identity.
   const defaultsAgentId = normalizeAgentId(
     opts.agentId || (tryResolveLegacyCompatibilityAgentId(cfg) ?? LEGACY_IMPLICIT_AGENT_ID),
   );
@@ -264,7 +258,6 @@ function buildSessionsListResult(
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
 
-/** Preserve federation before caller visibility and activity filters. */
 export function prepareSessionRowSelection(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -288,14 +281,12 @@ export function prepareSessionRowSelection(
     prepared?.key !== undefined ||
     prepared?.sessionIdOrKey !== undefined ||
     prepared?.candidateKeys !== undefined;
-  // Person references resolve against the full visible roster before child filtering.
   const parentSessionKey = !keyed && !opts.involvingProfileId ? opts.spawnedBy : undefined;
   const broad = !keyed && !parentSessionKey;
   const activeOnly = opts.activeOnly === true;
   const scopes = sessionRowSelectionScopes(projection);
   const retained = broad && selectedScope.paths.size > 0;
   let selection = retained ? scopes.get(selectedScope)?.get(activeOnly) : undefined;
-  // Unordered readers keep the resident owner's order, including replacement and federation.
   const rows =
     !selection || !prepared?.ordered
       ? (prepared?.candidateKeys
@@ -383,7 +374,6 @@ export function filterAndSortSessionEntries(params: SessionListFilterParams): Se
   ).entries;
 }
 
-/** Acquire mutable workspace names before entering synchronous visibility and selection. */
 export async function prepareSessionSearchIdentityNames(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -404,7 +394,6 @@ export async function prepareSessionSearchIdentityNames(
   };
 }
 
-/** Shared synchronous membership policy for list pages and full-roster transcript search. */
 export function prepareProjectedSessionList(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
@@ -416,7 +405,6 @@ export function prepareProjectedSessionList(params: {
   metadataPrepared?: boolean;
   searchIdentities?: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>>;
   personalPins?: ReadonlyMap<string, number> | null;
-  /** Reused only within one admitted caller/configuration/profile authority epoch. */
   visibility?: WeakMap<object, boolean>;
 }) {
   const { projection, opts, key: exactKey, context, client, now } = params;
@@ -473,7 +461,6 @@ export function prepareProjectedSessionList(params: {
           };
           const working = state.status === "queued" || isUnfinishedSubagent(state);
           if (working && (!includeDisplayDeadline || directActive)) {
-            // Until this worker's own state changes, descendant deadlines cannot change its group.
             return {
               view: "working",
               expiresAt: presentation.rowContext.subagentRuns.nextChangeAt(target.key, true),
@@ -492,7 +479,6 @@ export function prepareProjectedSessionList(params: {
     identityNames: params.searchIdentities?.names,
     entriesSorted:
       params.personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt",
-    // Undefined preserves historical ordering; null has neither a shared rank nor a personal fact.
     personalPins: params.personalPins ?? undefined,
     personalPinRank: createPersonalSessionPinRank(params.personalPins, now),
     involvingActorId: opts.involvingMe ? identity : undefined,
@@ -549,7 +535,6 @@ export function prepareProjectedSessionList(params: {
   };
 }
 
-/** Prepare selected rows, then authorize and present them in one synchronous boundary. */
 export async function listProjectedSessions(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
@@ -563,7 +548,6 @@ export async function listProjectedSessions(params: {
 }): Promise<SessionsListResult> {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
   const search = opts.search?.trim();
-  // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
   const metadataOnly = !search && opts.hasBoard === undefined;
   const selectionPreparation = {
     metadataOnly,
@@ -585,8 +569,6 @@ export async function listProjectedSessions(params: {
     const waitStarted = performance.now();
     let yieldCount = 0;
     let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
-    // Join the in-flight preparation, then at most one covering this request's start, and
-    // serve what is published; writes made meanwhile reach the next request.
     do {
       yieldCount++;
       await awaitSessionProjectionPreparation(
@@ -729,7 +711,6 @@ export async function listProjectedSessions(params: {
                 sharedRow.status === "queued" ||
                 sharedRow.hasActiveRun)
             ) {
-              // This displayed row can stay Working while its visible descendant activity expires.
               activityExpiresAt = Math.min(
                 activityExpiresAt,
                 page.filters.subagentViewFor?.(key, true)?.expiresAt ?? Infinity,
@@ -762,7 +743,6 @@ export async function listProjectedSessions(params: {
             client,
           );
           if (!params.acceptsSerializedJson) {
-            // Object readers own response containers and person counts, not the frozen selection.
             result.owners = result.owners?.slice();
             if (result.ownerSessionCounts) {
               result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({ ...count }));

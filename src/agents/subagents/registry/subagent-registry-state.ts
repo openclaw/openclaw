@@ -74,7 +74,6 @@ const persistedSubagentMaintenanceReadCache: SubagentRunsCache<SubagentRunMainte
   project: projectSubagentRunForMaintenance,
 };
 
-// Notification facts advance only with acknowledged row publications.
 const committedSwarmNotifications = new Map<
   string,
   { event: SessionLifecycleEvent; signature: string }
@@ -98,7 +97,6 @@ function swarmNotification(
       reason: "swarm",
       scope: "runtime",
     },
-    // Compare the summary's raw inputs, never child results, labels or error text.
     signature: JSON.stringify([
       entry.swarmRequesterSessionKey,
       entry.requesterAgentId,
@@ -168,7 +166,6 @@ function rememberPersistedSubagentRunsSnapshot(
   return keys;
 }
 
-/** Publishes registry rows already committed by a cross-owner shared-state transaction. */
 export function publishSubagentRunsAfterAtomicStore(
   runs: Map<string, SubagentRunRecord>,
   changedRunIds: readonly string[] | undefined,
@@ -183,7 +180,6 @@ export function publishSubagentRunsAfterAtomicStore(
   };
 }
 
-/** Hydration establishes a notification baseline before synchronous ownership observers run. */
 export function rememberRestoredSubagentRunNotification(entry: SubagentRunRecord): void {
   const notification = swarmNotification(entry);
   if (notification) {
@@ -193,7 +189,6 @@ export function rememberRestoredSubagentRunNotification(entry: SubagentRunRecord
   }
 }
 
-/** Existing resident facts, fenced by the physical source rather than a publisher's scope. */
 export function getSubagentSessionListReadSnapshotIdentity(): object | undefined {
   if (!shouldReadPersistedSubagentRuns()) {
     return subagentRuns;
@@ -207,7 +202,6 @@ export type SubagentSessionListReadView = {
   prepare(this: void): Promise<void>;
 };
 
-/** A long-lived projection retains its source; registry publications still own the facts. */
 export function createSubagentSessionListReadView(options: {
   env: NodeJS.ProcessEnv;
 }): SubagentSessionListReadView {
@@ -270,7 +264,6 @@ export async function prepareSubagentSessionListReadCache(): Promise<void> {
   );
 }
 
-/** History can omit retained child hints only after a failed query has settled cleanly. */
 export async function prepareOptionalSubagentSessionListReadCache(): Promise<boolean> {
   if (!shouldReadPersistedSubagentRuns()) {
     return true;
@@ -293,7 +286,6 @@ export function clearSubagentRunsReadCacheForTest(): void {
   persistedSubagentMaintenanceReadCache.state = {};
 }
 
-/** Consume a canonical worker read without crossing a cache-publication invalidation. */
 export function consumeFreshSubagentRegistryRows<T>(
   context: OpenClawStateWorkerContext,
   consume: (runs: ReadonlyMap<string, SubagentRunRecord>) => T,
@@ -301,7 +293,6 @@ export function consumeFreshSubagentRegistryRows<T>(
   return consumeFreshSubagentRuns(persistedSubagentRunsReadCache, context, consume);
 }
 
-/** Registration shares the loaded registry; committed receipts keep retained generations current. */
 export async function prepareSubagentRegistrationRows(
   childSessionKey: string,
   selectedRunIds: readonly string[],
@@ -341,7 +332,6 @@ export function getSubagentRunsSnapshotForRead(
   return getSubagentRunsSnapshot(inMemoryRuns, persistedSubagentRunsReadCache);
 }
 
-/** All generations of exact children, sharing the existing snapshot and its publication-owned lookup. */
 export function getSubagentSessionListRunsSnapshotForChildSessions(
   childSessionKeys: readonly string[],
 ): Map<string, SubagentRunReadRecord> {
@@ -369,7 +359,6 @@ export function prepareSubagentMaintenanceRunsSnapshotForRead(
   );
 }
 
-/** Hydrate selected payloads, then capture their current graph and raw owners in one frame. */
 export async function withSubagentRunReadSnapshot<S extends SubagentRunReadSelection, T>(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   select: (snapshot: Map<string, SubagentRunReadRecord>) => S,
@@ -439,7 +428,6 @@ export async function prepareSubagentRunsSnapshotForRunIds(
             selected.set(runId, entry);
           }
         }
-        // Announced children of selected yielded runs ride along for observation only.
         const owners = new Set(selection.sessionKeys);
         for (const [runId, entry] of runs) {
           if (owners.has(entry.requesterSessionKey) && !selected.has(runId)) {
@@ -452,7 +440,6 @@ export async function prepareSubagentRunsSnapshotForRunIds(
   };
 }
 
-/** Admission needs current raw owners, not newly projected session-list rows. */
 export function countActiveSubagentRunsForSession(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   requesterSessionKey: string,
@@ -468,7 +455,6 @@ export function countActiveSubagentRunsForSession(
     : undefined;
   const live = getSubagentSessionReadLookup(inMemoryRuns);
   const durable = persisted && getSessionListLookup(cache, persisted);
-  // Select from both memberships; raw live rows veto stale persisted ownership.
   function* rows(select: (lookup: SubagentSessionReadLookup) => Iterable<string>) {
     for (const id of durable ? select(durable) : []) {
       yield (inMemoryRuns.get(id) ?? persisted!.get(id))!;
@@ -503,7 +489,6 @@ export function countActiveSubagentRunsForSession(
             rows((source) => source.selectChildren(keys)),
             (row) => row.childSessionKey.trim() === child,
           );
-          // A newer generation or live move can retire this requester's old edge.
           if (!entry || entry.requesterSessionKey !== requester) {
             continue;
           }
@@ -561,7 +546,6 @@ export function getSubagentSessionListRunsSnapshotForRead(
   return getSubagentRunsSnapshot(inMemoryRuns, persistedSubagentSessionListRunsReadCache);
 }
 
-/** Current control facts reuse the same membership owner as asynchronous payload reads. */
 export function getSubagentControlRunsSnapshotForRead(
   sessionKey: string,
 ): Map<string, SubagentRunReadRecord> {
@@ -575,7 +559,6 @@ export function getSubagentControlRunsSnapshotForRead(
   });
 }
 
-/** Exact rows share the owner snapshot while projecting only their complete requester trees. */
 export function getSubagentSessionListRunsSnapshotForSessions(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   sessionKeys: readonly string[],
@@ -590,14 +573,12 @@ export function getSubagentSessionListRunsSnapshotForSessions(
   const indexed = lookup.selectSessions(sessionKeys, live);
   const persisted = cached ? indexedSnapshotRows(cached, indexed.cacheKeys) : [];
   return getSubagentRunsSnapshot(inMemoryRuns, cache, {
-    // The loader owns cache selection so topology and metadata use the same source.
     load: () => {
       if (cached) {
         return persisted;
       }
       throw new Error("Subagent session-list facts must be prepared before synchronous reads");
     },
-    // A live replacement can have moved out of a selected durable child bucket.
     liveRunIds: new Set([
       ...live.selectChildren(indexed.sessionKeys),
       ...persisted.map((entry) => entry.runId),

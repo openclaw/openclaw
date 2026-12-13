@@ -639,7 +639,6 @@ describe("lost terminal results", () => {
     keepWizardTerminalResult(session);
     runnerSettled.resolve();
 
-    // This reply is the one a closed socket would lose.
     const terminal = await finish(context, start.sessionId, owner);
     expect(terminal).toMatchObject({
       done: true,

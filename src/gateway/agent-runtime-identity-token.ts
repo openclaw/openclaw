@@ -52,13 +52,10 @@ export type AgentRuntimeIdentity = {
   operationalRunInstance: OperationalRunInstanceRef;
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   approvalOwnerPluginId?: string;
-  /** A single host-issued node invocation. This is attribution only. */
   nodeInvokeToolCallId?: string;
-  /** Signed host-admission provenance for approval visibility, never public request input. */
   approvalRequesterProfileId?: string;
   executionIdentity?: ExecutionIdentityAdmissionToken;
   turnSourceChannel?: string;
-  /** Explicit admission fact; omission is unknown, never inferred from session routing. */
   turnSourceLocal?: true;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
@@ -537,8 +534,6 @@ function prepareAgentRuntimeIdentityTokenPayload(
   const messageActionContext = params.messageActionContext
     ? {
         ...params.messageActionContext,
-        // The process-local turn capability may live for the whole run, but a
-        // copied bearer must expire shortly after its individual tool action.
         expiresAtMs: Math.min(
           params.messageActionContext.expiresAtMs,
           Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
@@ -608,7 +603,6 @@ function prepareAgentRuntimeIdentityTokenPayload(
   };
 }
 
-/** Measure the exact ASCII token size without reading signing credentials or minting a bearer. */
 export function measureAgentRuntimeIdentityTokenBytes(
   params: AgentRuntimeIdentityTokenParams,
 ): number {
@@ -616,14 +610,12 @@ export function measureAgentRuntimeIdentityTokenBytes(
   return Buffer.byteLength(`${payload}.${signPayload("", payload)}`, "utf8");
 }
 
-/** Mint an opaque token that lets trusted local agent-tool clients identify their agent. */
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
   return (await prepareAgentRuntimeIdentityTokenSigner())(params);
 }
 
-/** Prepare the signing credential early; validate and mint each bearer only when requested. */
 export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
   (params: AgentRuntimeIdentityTokenParams) => string
 > {
@@ -634,7 +626,6 @@ export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
   };
 }
 
-/** Validate a presented agent runtime token and return the internal caller identity. */
 export async function verifyAgentRuntimeIdentityToken(
   value: string | null | undefined,
   nowMs?: number,
@@ -658,7 +649,6 @@ export async function verifyAgentRuntimeIdentityToken(
   return resolveAgentRuntimeIdentityPayload(payload);
 }
 
-/** Build a host-owned caller identity without minting or reading transport credentials. */
 export async function createAgentRuntimeIdentity(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<AgentRuntimeIdentity | undefined> {

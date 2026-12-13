@@ -62,7 +62,6 @@ function buildApprovalSnapshot(
   if (!snapshot || snapshot.status === "pending") {
     return snapshot;
   }
-  // Terminal attribution belongs to RPC readers; session events omit it.
   return {
     ...snapshot,
     source: {
@@ -280,8 +279,6 @@ export function createApprovalHandlers(
         respondApprovalNotFound(respond);
         return;
       }
-      // The visible canonical ID owns both the pending callback and this immutable
-      // evidence. Keep it out of durable snapshots and all broad approval reads.
       const reviewEvidence =
         rawParams.includeReviewEvidence &&
         approval.status === "pending" &&
@@ -367,8 +364,6 @@ export function createApprovalHandlers(
         return;
       }
       if (record.status !== "pending") {
-        // Durable terminal state outlives the process-local waiter. Every later
-        // surface receives the same winner without re-opening execution rights.
         const controlUiBasePath = normalizeControlUiBasePath(
           context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
         );
@@ -418,8 +413,6 @@ export function createApprovalHandlers(
               : record.kind === "plugin"
                 ? params.pluginApprovalManager
                 : params.systemAgentApprovalManager!,
-          // Grant terms freeze at resolve; an explicit per-resolve
-          // override (custom operator UIs, CLI) beats the config default.
           ...(record.kind === "exec" &&
           requestedDecision === "allow-always" &&
           typeof resolveParams?.grantExpiresInDays === "number"
@@ -456,8 +449,6 @@ export function createApprovalHandlers(
       }
       respond(true, { applied: resolution.applied, approval }, undefined);
       if (resolution.applied && resolution.liveRecord) {
-        // SQLite CAS is canonical. Never make the winning surface wait for
-        // best-effort channel, push, or legacy-event reconciliation.
         void publishAppliedApprovalResolution({
           ...params,
           record: terminalRecord,

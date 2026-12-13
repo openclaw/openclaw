@@ -162,7 +162,6 @@ describe("MCP App sandbox HTTP origin", () => {
         "sandbox bootstrap script",
       );
       const { posted, frames, receive } = bootSandbox(bootstrap, origin);
-      // WebKit navigates an already attached iframe without the referrer the host requested.
       expect(posted).toEqual([
         [
           expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
@@ -215,7 +214,6 @@ describe("MCP App sandbox HTTP origin", () => {
           ],
         ]);
         expect(inner.postMessage).not.toHaveBeenCalled();
-        // Widget code cannot answer for the proxy through its relay.
         dispatch({
           source: inner,
           origin: "null",

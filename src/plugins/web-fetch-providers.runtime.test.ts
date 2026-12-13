@@ -1,4 +1,3 @@
-// Covers web fetch provider runtime hooks supplied by plugins.
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -103,7 +102,6 @@ describe("resolvePluginWebFetchProviders", () => {
         }),
       };
     });
-    // The snapshot-backed fixture must load after the discovery mock is registered.
     ({ createPluginManifestRecordFixture } = await import("./plugin-metadata.test-support.js"));
     loaderModule = await import("./loader.js");
     manifestRegistryModule = await import("./manifest-registry.js");

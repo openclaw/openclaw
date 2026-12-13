@@ -92,7 +92,6 @@ it("loads, selects, and refreshes a v2026.11.2 template without staging fields",
   const { DatabaseSync } = requireNodeSqlite();
   const released = new DatabaseSync(databasePath);
   try {
-    // Released schema at v2026.11.2 (b556fdf457b0), independent of today's writer.
     released.exec(`
       DROP TABLE worktree_templates;
       CREATE TABLE worktree_templates (
@@ -197,7 +196,6 @@ it.each(["cold", "idle"])("shares %s preparation and reader custody", async (sta
   assert(rebuilt, "Invalid idle templates must be rebuilt");
   expect(rebuilt.id).not.toBe(left.id);
   expect(await source(rebuilt)).toBe("source");
-  // Replacement must not wait for filesystem retirement; GC owns the old generation.
   expect(await source(left)).toBe("changed");
   await collect();
   expect(await list()).toMatchObject([{ id: rebuilt.id }]);

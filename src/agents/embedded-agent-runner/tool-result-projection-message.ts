@@ -39,8 +39,6 @@ function mergeProjectedToolResultMessage(
     return message;
   }
   let textIndex = 0;
-  // Ordinary truncation can persist a shorter text prefix, ending in its
-  // notice. Canonical non-text blocks are never stored in the checkpoint.
   const mergedContent = currentContent.flatMap((block) => {
     if (!isRecord(block) || block.type !== "text") {
       return [block];
@@ -51,8 +49,6 @@ function mergeProjectedToolResultMessage(
   return { ...message, content: mergedContent };
 }
 
-// Source and replacement content are both weak identities. A policy change selects
-// different content; key/hash/mode still guard the envelope's exact replay identity.
 const projectedToolResults = new WeakMap<
   AgentMessage,
   WeakMap<
@@ -66,7 +62,6 @@ const projectedToolResults = new WeakMap<
   >
 >();
 
-/** Merge admitted result bytes with canonical metadata without retaining mutable inputs. */
 export function projectToolResultMessage(
   source: AgentMessage,
   projected: ToolResultPromptProjection,
@@ -94,7 +89,6 @@ export function projectToolResultMessage(
     projected.cacheTtl,
   );
   if (key && projected.cacheTtl && message !== source) {
-    // Carry canonical identity through content edits, including duplicate or absent tool ids.
     message = Object.assign({}, message, { [TOOL_RESULT_PROJECTION_KEY]: key });
   }
   if (immutable) {
