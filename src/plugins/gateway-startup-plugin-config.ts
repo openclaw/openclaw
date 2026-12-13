@@ -40,8 +40,6 @@ export function readStartupBundledDiscoveryMode(
   if (stateMode) {
     return stateMode;
   }
-  // Bootstrap Doctor with the raw legacy marker before it has been imported
-  // into SQLite; steady-state runtime consumers use machine state only.
   const legacyMode = (config.plugins as { bundledDiscovery?: unknown } | undefined)
     ?.bundledDiscovery;
   if (legacyMode === "compat" || legacyMode === "allowlist") {
@@ -112,7 +110,6 @@ export function shouldConsiderForGatewayStartup(params: {
   plugin: InstalledPluginIndexRecord;
   manifest: PluginManifestRecord | undefined;
   memorySlotStartupPluginId?: string;
-  /** Policy ids of opted-in memory backends that start beside the slot owner. */
   memoryBackendStartupPolicyIds?: ReadonlySet<string>;
   contextEngineSlotStartupPluginId?: string;
 }): boolean {
@@ -268,7 +265,6 @@ export function collectValidationConfiguredRefs(config: OpenClawConfig) {
   }
   const shorthandModelRefs: string[] = [];
   for (const ref of collectConfiguredModelRefs(config)) {
-    // Startup resolves Decision providers through their capability contract instead.
     if (ref.capability === "decision") {
       continue;
     }
