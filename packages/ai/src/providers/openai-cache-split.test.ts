@@ -39,6 +39,14 @@ function completions({ prompt, read, write }: Wire, writeField = "cache_write_to
   );
 }
 
+function mappedResponses(wire: Wire) {
+  const usage = responses(wire);
+  if (!usage) {
+    throw new Error("Responses usage was not mapped");
+  }
+  return usage;
+}
+
 const expectNumericBuckets = (
   usage: Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "totalTokens"> | undefined,
 ) => {
@@ -125,7 +133,7 @@ describe("OpenAI cache split", () => {
 
   it("prices Responses writes from the sanitized count", () => {
     const usage = {
-      ...responses({ prompt: 6050, read: 0, write: 6000 })!,
+      ...mappedResponses({ prompt: 6050, read: 0, write: 6000 }),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0.003, total: 0.003 },
     };
     applyResponsesCacheWritePricing(usage, {
@@ -134,7 +142,7 @@ describe("OpenAI cache split", () => {
     expect(usage.cacheWrite).toBe(6000);
     expect(usage.cost.cacheWrite).toBeCloseTo(0.003, 12);
     const invalid = {
-      ...responses({ prompt: 6050, read: 6000, write: "0" })!,
+      ...mappedResponses({ prompt: 6050, read: 6000, write: "0" }),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     };
     applyResponsesCacheWritePricing(invalid, {
