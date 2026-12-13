@@ -144,7 +144,6 @@ describe("openclaw tool", () => {
       expect.objectContaining({ approved: false }),
     );
 
-    // `health` remains discoverable in the schema.
     const actionEnum = (
       tool.parameters as {
         properties: { action: { enum: string[] } };

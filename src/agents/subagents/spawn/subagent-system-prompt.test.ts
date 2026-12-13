@@ -27,7 +27,7 @@ it("tells the requester how to collect and keeps the child's collector contract 
   expect(stripInternalRuntimeContext(message)).toBe(task);
   expect(`${systemPrompt}\n${message}`.match(/UNIQUE_TASK/g)).toHaveLength(1);
   expect(systemPrompt).toMatch(/\[Subagent Task\].*current child session/);
-  expect(systemPrompt).toMatch(/inherited task envelopes.*background reference/);
+  expect(systemPrompt).toMatch(/Inherited task envelopes.*background reference/);
   expect(buildEnvelope({ completionMode: "collector", soleCollectorChild: true })).toEqual({
     systemPrompt,
     message,
@@ -37,12 +37,12 @@ it("tells the requester how to collect and keeps the child's collector contract 
 
 it("preserves leaf worker ownership at depth 2/2", () => {
   const { systemPrompt } = buildEnvelope({ childDepth: 2, maxSpawnDepth: 2 });
-  expect(systemPrompt).toContain("spawned by parent orchestrator");
-  expect(systemPrompt).not.toContain("May delegate descendants");
-  expect(systemPrompt).toContain("Leaf worker: cannot spawn");
-  expect(systemPrompt).toContain("Truncation notice");
+  expect(systemPrompt).toContain("The parent orchestrator spawned you as a subagent");
+  expect(systemPrompt).not.toContain("You may delegate");
+  expect(systemPrompt).toContain("You are a leaf worker and cannot spawn children.");
+  expect(systemPrompt).toContain("After a truncation notice");
   expect(systemPrompt).toContain("offset/limit");
-  expect(systemPrompt).toContain("no full cat");
+  expect(systemPrompt).toContain("not a full cat");
 });
 
 it("describes private completion consistently for child and parent", () => {

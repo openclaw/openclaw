@@ -1,4 +1,3 @@
-// Install genuine T; its updater prepares T+1 and its resident owns rollback.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

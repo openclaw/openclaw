@@ -11,7 +11,6 @@ const execFileMock = vi.hoisted(() => vi.fn());
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
-  // Production consumes execFile's promisified, two-stream result.
   execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: execFileMock }),
   execFileSync: execFileSyncMock,
 }));

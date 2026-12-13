@@ -58,6 +58,7 @@ it.each(["light", "dark"] as const)("keeps Allow once readable in %s mode", asyn
         read: () => ({
           resolutionOrigin: "observed",
           requestError: null,
+          pluginReviewEvidence: null,
           systemAgentEvidence: null,
           systemAgentEvidenceUnavailable: false,
         }),

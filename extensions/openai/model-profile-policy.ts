@@ -5,14 +5,17 @@ import type {
 
 const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
 const OPENAI_GPT5_CLASS = "openclaw:openai-gpt-5";
+const OPENAI_CLASS = "openclaw:openai";
 
 export function resolveModelProfileClasses(ctx: ProviderModelProfileClassesContext) {
-  // Generation defaults have always used the bare, untrimmed selected id. The
-  // shared prompt class also matches namespaced ids and must remain distinct.
-  if (ctx.provider !== "openai" || !/^gpt-5(?:[.-]|$)/i.test(ctx.modelId)) {
+  const major = ctx.provider === "openai" && /^gpt-(\d+)(?:[.-]|$)/i.exec(ctx.modelId)?.[1];
+  if (!major || Number(major) < 5) {
     return undefined;
   }
-  return [...ctx.classes.filter((value) => value !== GPT5_PROMPT_CLASS), OPENAI_GPT5_CLASS];
+  return [
+    ...ctx.classes.filter((value) => value !== GPT5_PROMPT_CLASS),
+    major === "5" ? OPENAI_GPT5_CLASS : OPENAI_CLASS,
+  ];
 }
 
 export function prepareModelProfileExtraParams(ctx: ProviderModelProfileExtraParamsContext) {

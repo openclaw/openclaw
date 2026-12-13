@@ -72,8 +72,6 @@ it(
 
     const manifests = await import("../plugins/manifest-registry-installed.js");
     const readManifests = manifests.loadPluginManifestRegistryForInstalledIndex;
-    // Host trust is explicit fixture input. Paths/origin and subsequent immutable
-    // metadata production, artifact loading and policy invocation remain real.
     const trust = vi
       .spyOn(manifests, "loadPluginManifestRegistryForInstalledIndex")
       .mockImplementation((params) => {
@@ -196,7 +194,6 @@ it(
       expect(shutdownError.message).toBe("prepared model runtime process lifetime closed");
       expect(warmOwner.lifecycle.signal.aborted).toBe(false);
       expect(readPolicy(warmEntry)?.defaultLevel).toBe("high");
-      // The admitted lease and raw build retain their captured inventory until they finish.
       await warmA[Symbol.asyncDispose]();
       expect(warmOwner.lifecycle.signal.aborted).toBe(false);
       releaseBuild.resolve();

@@ -6,12 +6,10 @@ const PERSONAL_AUTH_PROFILE_PATTERN = new RegExp(
   "u",
 );
 
-// Reserve only generated locators; shared profile names such as personal:work remain valid.
 export function isUserModelAuthProfileId(authProfileId: string): boolean {
   return parseUserModelAuthProfileId(authProfileId) !== undefined;
 }
 
-/** A storage locator only; the live owner and exact credential still need to exist. */
 export function parseUserModelAuthProfileId(
   authProfileId: string,
 ): { ownerProfileId: string } | undefined {

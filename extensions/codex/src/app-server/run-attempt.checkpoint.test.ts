@@ -40,7 +40,6 @@ async function checkpointParams() {
 }
 
 async function startCheckpointAttempt(params: ReturnType<typeof createParams>) {
-  // Keep the attempt budget controlled while the real SQLite workers progress.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const waitForProjection = observeAttemptProjectionReady();
   const harness = createStartedThreadHarness();
@@ -51,8 +50,6 @@ async function startCheckpointAttempt(params: ReturnType<typeof createParams>) {
       throw new Error("Codex attempt ended before projection activation");
     }),
   ]);
-  // A turn/start request precedes the prompt mirror and notification binding.
-  // Once ready, awaited notifications include their canonical checkpoint work.
   return {
     harness,
     run,
@@ -65,8 +62,6 @@ describe("runCodexAppServerAttempt", () => {
   it("persists completed commentary and final once when native item IDs change after streaming", async () => {
     const params = await checkpointParams();
     const { harness, run, completed } = await startCheckpointAttempt(params);
-    // Captured from pinned rust-v0.154.0: deltas retain the started ID,
-    // item/completed has a new ID, and the terminal summary repeats that new ID.
     for (const phase of ["commentary", "final_answer"] as const) {
       const text = phase === "commentary" ? "Checking the workspace." : "The work is complete.";
       await harness.notify(
@@ -125,8 +120,6 @@ describe("runCodexAppServerAttempt", () => {
       content: [{ type: "thinking", thinking: "Checking the boundaries." }],
       __openclaw: { mirrorIdentity: "turn-1:reasoning:reason-1" },
     });
-    // Native stream recovery can leave an earlier reasoning item unfinished.
-    // Optional reasoning must never block completed work from reaching disk.
     await harness.notify(itemNotification("item/started", reasoning("orphan", "")));
     await harness.notify({
       method: "item/reasoning/summaryTextDelta",
@@ -156,8 +149,6 @@ describe("runCodexAppServerAttempt", () => {
     });
     await completed(commandExecution("check", "OK"));
     await raw({ type: "function_call_output", call_id: "check", output: "OK" });
-    // Equal text belongs to distinct native occurrences; completion-only text
-    // must use the same live/history handoff as streamed text.
     await completed(reasoning("reason-2", "Checking the boundaries."));
     const checkpoint = await readTranscriptMessagesByIdentity(params);
     expect(checkpoint.map((message) => message.role)).toEqual([
@@ -194,7 +185,6 @@ describe("runCodexAppServerAttempt", () => {
 
   it("checkpoints the complete native response, not the earlier execution preview", async () => {
     const params = await checkpointParams();
-    // Prepare the history reader before the attempt budget starts.
     await readCodexMirroredSessionHistoryMessages(params);
     const { harness, run, raw, completed } = await startCheckpointAttempt(params);
     await raw({
@@ -229,8 +219,6 @@ describe("runCodexAppServerAttempt", () => {
       input: "text(await tools.exec_command({cmd: 'transcript'}))",
     });
     await completed(commandExecution("nested-command", "nested stdout"));
-    // Nested native execution has no model-response ID of its own. It must
-    // checkpoint without waiting for the outer Code Mode response.
     expect(await readTranscriptMessagesByIdentity(params)).toContainEqual(
       expect.objectContaining({
         role: "toolResult",
@@ -251,8 +239,6 @@ describe("runCodexAppServerAttempt", () => {
     );
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
-    // A fresh canonical SQLite read must retain the enriched checkpoint. The
-    // terminal mirror's idempotency hit must not resurrect the earlier stdout.
     expect((await readTranscriptMessagesByIdentity(params))[2]).toEqual(checkpoint[2]);
   });
 

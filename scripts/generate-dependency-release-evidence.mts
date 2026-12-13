@@ -151,7 +151,6 @@ export function resolvePreviousReleaseTag({
       rootDir,
       execFileSyncImpl,
     );
-    // Describe needs complete target ancestry; unrelated branches and tooling tags do not.
     runCommand(
       "git",
       [
@@ -372,8 +371,6 @@ function runEvidenceReports(
   execFileSyncImpl: ExecFileSyncLike,
 ) {
   const toolingRoot = path.resolve(import.meta.dirname, "..");
-  // Report implementations belong to this tooling checkout; --root selects only the source data.
-  // Release branches can keep frozen product bytes while trusted release tooling is repaired.
   for (const report of DEPENDENCY_EVIDENCE_REPORTS) {
     runCommand(
       "pnpm",
@@ -421,7 +418,6 @@ export async function generateDependencyReleaseEvidence({
   const outputDir = path.resolve(requestedOutputDir);
   await rm(outputDir, { recursive: true, force: true });
   await mkdir(outputDir, { recursive: true });
-  // Publish the artifact location before a malware finding fails the gate so CI retains its evidence.
   if (githubOutput) {
     await appendFile(githubOutput, `dir=${outputDir}\n`, "utf8");
   }

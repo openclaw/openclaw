@@ -1,5 +1,5 @@
 #!/bin/bash
-# Reset OpenClaw like Trimmy: kill running instances, rebuild, repackage, relaunch, verify.
+
 
 set -euo pipefail
 
@@ -34,7 +34,7 @@ STAGED_APP_BUNDLE="${STAGED_APP_DIR}/OpenClaw.app"
 log()  { printf '%s\n' "$*"; }
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-# Ensure local node binaries (rolldown, pnpm) are discoverable for the steps below.
+
 export PATH="${ROOT_DIR}/node_modules/.bin:${PATH}"
 
 run_step() {
@@ -180,8 +180,8 @@ acquire_lock
 kill_all_openclaw() {
   local max_attempts=20
   local poll_seconds=0.3
-  # The app's signal watcher forces exit after 3s. Keep a scheduling margin, then
-  # fail closed if a truly stuck process still survives the bounded grace period.
+
+
   for ((attempt=0; attempt<max_attempts; attempt++)); do
     local pids=""
     pids="$(openclaw_process_pids)"
@@ -290,9 +290,9 @@ launch_job_snapshot() {
   /bin/launchctl print "${domain}/${label}" 2>/dev/null
 }
 
-# A launchd-owned app will immediately respawn after target-only cleanup. Find
-# exact managed executables before the expensive Swift build so the operator
-# can stop the owning job instead of waiting for an inevitable switch failure.
+
+
+
 print_managed_openclaw_supervisor_label() {
   local domain="$1"
   local label="$2"
@@ -342,8 +342,8 @@ kill_managed_openclaw() {
     done <<< "${pids}"
     sleep 0.3
   done
-  # The app can keep handling SIGTERM while shutting down. Escalate only for
-  # the two exact executables target-only mode has already classified as safe.
+
+
   local remaining_pids=""
   remaining_pids="$(managed_openclaw_process_pids)"
   while IFS= read -r pid; do
@@ -358,8 +358,8 @@ stop_launch_agent() {
   launchctl bootout gui/"$UID"/ai.openclaw.mac 2>/dev/null || true
 }
 
-# 1) Validate the process set selected by the requested mode. Target-only keeps
-# the current managed app alive while the replacement builds and signs.
+
+
 if [[ "$TARGET_ONLY" -eq 1 ]]; then
   if ! managed_supervisors="$(managed_openclaw_supervisor_labels | sort -u | /usr/bin/paste -sd, -)"; then
     fail "Unable to inspect loaded launchd jobs before target-only restart"
@@ -375,7 +375,7 @@ else
   log "==> Keeping existing OpenClaw instances running while the replacement builds"
 fi
 
-# Bundle Gateway-hosted plugin assets.
+
 if [[ "${OPENCLAW_MAC_REUSE_BUILD:-0}" != "1" ]]; then
   run_step "bundle plugin assets" /bin/bash -c "cd '${ROOT_DIR}' && pnpm plugins:assets:build"
 fi
@@ -402,8 +402,8 @@ elif [ "$SIGN" -eq 1 ]; then
   unset ALLOW_ADHOC_SIGNING
 fi
 
-# 3) Package and sign outside the live bundle. A failed package/sign operation
-# must leave the currently running and on-disk app untouched.
+
+
 run_step "package app" env \
   OPENCLAW_PACKAGE_APP_ROOT="${STAGED_APP_BUNDLE}" \
   "${ROOT_DIR}/scripts/package-mac-app.sh"
@@ -431,13 +431,13 @@ choose_app_bundle() {
   fail "App bundle not found. Set OPENCLAW_APP_BUNDLE to your installed OpenClaw.app"
 }
 
-# When signed, clear any previous launchagent override marker.
+
 if [[ "$NO_SIGN" -ne 1 && "$ATTACH_ONLY" -ne 1 && -f "${LAUNCHAGENT_DISABLE_MARKER}" ]]; then
   run_step "clear launchagent disable marker" /bin/rm -f "${LAUNCHAGENT_DISABLE_MARKER}"
 fi
 
-# When unsigned, ensure the gateway LaunchAgent targets the repo CLI (before the app launches).
-# This reduces noisy "could not connect" errors during app startup.
+
+
 if [ "$NO_SIGN" -eq 1 ] && [ "$ATTACH_ONLY" -ne 1 ]; then
   run_step "install gateway launch agent (unsigned)" /bin/bash -c "cd '${ROOT_DIR}' && node openclaw.mjs daemon install --force --runtime node"
   run_step "restart gateway daemon (unsigned)" /bin/bash -c "cd '${ROOT_DIR}' && node openclaw.mjs daemon restart"
@@ -492,9 +492,9 @@ if [[ "$ATTACH_ONLY" -eq 1 || "$BACKGROUND_ONLY" -eq 1 ]]; then
   OPEN_ARGS+=(--args "${APP_LAUNCH_ARGS[@]}")
 fi
 
-# 4) Launch the installed app in the foreground so the menu bar extra appears.
-# LaunchServices can inherit a huge environment from this shell (secrets, prompt vars, etc.).
-# That can cause launchd spawn failures and is undesirable for a GUI app anyway.
+
+
+
 LAUNCH_ENV=(
   "HOME=${HOME}"
   "USER=${USER:-$(id -un)}"
@@ -505,7 +505,7 @@ LAUNCH_ENV=(
 )
 run_step "launch app" env -i "${LAUNCH_ENV[@]}" /usr/bin/open "${OPEN_ARGS[@]}"
 
-# 5) Verify the app is alive.
+
 sleep 1.5
 if [[ -n "$(process_pids_matching "${APP_BUNDLE}/${APP_EXECUTABLE_RELATIVE_PATH}")" ]]; then
   log "OK: OpenClaw is running."

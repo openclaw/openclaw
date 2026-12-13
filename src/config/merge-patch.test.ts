@@ -1,4 +1,3 @@
-// Covers JSON merge-patch behavior for config mutations.
 import { describe, expect, it } from "vitest";
 import { applyMergePatch, createMergePatch } from "./merge-patch.js";
 

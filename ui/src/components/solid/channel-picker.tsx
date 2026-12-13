@@ -3,7 +3,6 @@ import { Picker, type PickerOption, type PickerParams } from "../select-picker.t
 import { ChannelIcon } from "./channel-icon.tsx";
 
 export type ChannelPickerOption = PickerOption & {
-  /** Neutral choices such as "last" or "all" are routing policy, not transports. */
   kind?: "channel" | "neutral";
 };
 

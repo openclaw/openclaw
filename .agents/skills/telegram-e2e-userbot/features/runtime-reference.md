@@ -267,10 +267,7 @@ reacting to its own message produces no user-visible reaction update.
 
 ### Message identity
 
-Bind IDs to the authorized account, selected chat, and API that returned them.
-The recorder retains the historical field `botApiMessageId` for existing artifact
-consumers, but its value is the observing account's compact TDLib ID, not a
-cross-account Bot API receipt. Use raw `messageId` for this user's operations.
+Bind IDs to the authorized account, selected chat and API. Use raw `messageId` for this user’s operations; see [runtime facts](#runtime-facts) for the historical `botApiMessageId` projection.
 
 For Bot API cleanup, use the original bot send receipt's chat and message IDs
 with that leased bot. For TDLib cleanup, use the user's actual send receipt or
@@ -389,10 +386,7 @@ Raw CLI output may contain secrets; retain only the sanitized status publicly.
 The runner must own the gateway under test. A gateway from another checkout can
 use the wrong token, config, or code.
 
-A scenario send whose confirmation fails records a failed action without a sent
-receipt, then observes the remainder of the recording window. Keep that NDJSON;
-the server may have accepted the send. Do not retry the send or later actions
-until the observed state is reconciled.
+For failed send confirmation, preserve the full recording and [reconcile the uncertain send](#persistent-fixtures-and-topics) before any retry or later action.
 
 If no SUT reply appears, inspect these boundaries in order:
 

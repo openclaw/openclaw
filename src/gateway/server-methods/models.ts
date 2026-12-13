@@ -33,8 +33,6 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { preparePersonalModelAccountSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
-// Ordinary reads serve published rows while the catalog owner relists aged provider listings and
-// acquires native inventory in the background.
 export const modelsHandlers: GatewayRequestHandlers = {
   "models.list": createPreparedReadHandler(
     async (options) => {
@@ -110,7 +108,6 @@ export const modelsHandlers: GatewayRequestHandlers = {
           await import("../../agents/prepared-model-runtime.js");
         assertCurrent();
         const recovery = ensureGatewayPreparedModelRuntimeReady({ agentId: resolved.agentId });
-        // Shared and cached responses skip run, so every reader renews in the background here.
         void recovery
           .then(() => {
             if (params.refresh === true) {
@@ -148,7 +145,6 @@ export const modelsHandlers: GatewayRequestHandlers = {
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
             });
-            // A warm picker serves validated rows while the shared recovery continues.
             let prepared =
               params.refresh !== true
                 ? await context.readPreparedModelsList?.(listParams(), { retainedOnly: true })
@@ -212,8 +208,6 @@ export const modelsHandlers: GatewayRequestHandlers = {
                     client,
                   ),
                   currentConfig,
-                  // Settings reads the configured catalog; only unrestricted whole-catalog
-                  // reads may also disclose configured providers with no model rows.
                   params.view !== "all" && !params.provider && !scope && !policy,
                 ),
                 undefined,

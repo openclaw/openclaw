@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-/** Isolated native modules; bundled Workboard supplies the production static-asset route. */
 export function seedWarmReloadPlugins(stateDir: string) {
   const plugins = [
     {

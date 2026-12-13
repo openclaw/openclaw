@@ -7,8 +7,6 @@ import UIKit
 import XCTest
 @testable import OpenClawChatUI
 
-/// An image in the transcript holds one box from the first frame: the bytes arriving never change
-/// the row's height, and an image seen once draws again without a second download.
 @MainActor
 struct ChatMediaImageBoxTests {
     @MainActor private final class Counter {
@@ -80,14 +78,13 @@ struct ChatMediaImageBoxTests {
     }
 
     @Test(arguments: ["assistant", "user"], [393, 667, 1024])
-    func `landscape photos leave the same room opposite their speaker`(role: String, paneWidth: Int) throws {
+    func `landscape photos leave the same room opposite their speaker`(role: String, paneWidth: Int) async throws {
         let column = ChatColumnLayout(paneWidth: CGFloat(paneWidth))
         let expectedWidth: CGFloat = paneWidth == 393 ? 296.02 : 400
         let isUser = role == "user"
         let id = (isUser ? "media://inbound/" : "artifact_managed_image_") + UUID().uuidString
         let attachment = OpenClawChatMessageContent(
             type: "image", artifactId: isUser ? nil : id, url: isUser ? id : nil, width: 1600, height: 900)
-        try ChatMediaImageMemory.store(#require(UIImage(data: Self.png)), for: id)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: paneWidth, height: 852))
         let row = ChatMessageBubble(
             message: .init(role: role, content: [attachment], timestamp: nil),
@@ -99,6 +96,15 @@ struct ChatMediaImageBoxTests {
                     sessionKey: "main",
                     agentID: nil),
                 sessionGeneration: 0), mediaPlaybackAllowed: { true })
+            .environment(\.openClawChatGateway, ChatGatewayResources(
+                owner: ObjectIdentifier(window),
+                isResolverReady: { true },
+                faviconContext: { nil },
+                loadFavicon: { _ in nil },
+                resolveWidgetResource: { _, _ in nil },
+                loadMedia: { _, _, _ in .data(.init(
+                    data: Self.png,
+                    mimeType: "image/png")) }))
             .environment(\.openClawChatColumn, column)
             .frame(width: column.columnWidth)
         let host = UIHostingController(rootView: row)
@@ -107,6 +113,11 @@ struct ChatMediaImageBoxTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
+        for _ in 0..<100
+            where ChatImageViewerSources.view(for: id)?.image == nil
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let thumbnail = try #require(ChatImageViewerSources.view(for: id))
         let frame = thumbnail.convert(thumbnail.bounds, to: host.view)
         let columnStart = (host.view.bounds.width - column.columnWidth) / 2
@@ -370,6 +381,80 @@ struct ChatMediaImageBoxTests {
         #expect(viewer.chrome.stripIndex == 4)
     }
 
+    @Test func `each gallery page keeps its title and pixels when previews arrive late`() async throws {
+        let colors: [UIColor] = [.red, .purple, .blue, .green, .orange]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func pictures(size: CGSize) -> [UIImage] {
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            return colors.map { color in
+                renderer.image { context in
+                    color.setFill()
+                    context.fill(CGRect(origin: .zero, size: size))
+                }
+            }
+        }
+        let originalSize = CGSize(width: 240, height: 160)
+        let previews = pictures(size: CGSize(width: 24, height: 16))
+        let originals = pictures(size: originalSize)
+        let items = colors.indices.map { index in
+            ChatImageViewerItem(
+                artifactId: "album-fixture-\(index)",
+                label: "Photo \(index)",
+                title: "photo-\(index).png",
+                pixelSize: originalSize)
+        }
+        let pending = colors.map { _ in AsyncStream<Void>.makeStream() }
+        defer { pending.forEach { $0.continuation.finish() } }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: previews[0],
+            thumbnails: Dictionary(uniqueKeysWithValues: zip(items.prefix(3).map(\.artifactId), previews.prefix(3))),
+            usesReducedThumbnails: true,
+            stripLoad: { id in items.firstIndex { $0.artifactId == id }.map { previews[$0] } },
+            load: { id in
+                guard let index = items.firstIndex(where: { $0.artifactId == id }) else { return nil }
+                var iterator = pending[index].stream.makeAsyncIterator()
+                guard await iterator.next() != nil, let bytes = originals[index].pngData() else { return nil }
+                return .data(.init(data: bytes, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        func page(_ index: Int) throws -> ChatImageViewerPageController {
+            viewer.showPage(index)
+            let page = try #require(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+            page.loadViewIfNeeded()
+            #expect(viewer.chrome.title == items[index].title)
+            return page
+        }
+
+        for index in 0..<3 {
+            let controller = try page(index)
+            #expect(controller.image?.pngData() == previews[index].pngData())
+        }
+        let fourth = try page(3)
+        #expect(fourth.image == nil)
+        await viewer.loadStripThumbnails(visible: Array(items.indices))
+        #expect(fourth.image?.pngData() == previews[3].pngData())
+        let fifth = try page(4)
+        #expect(fifth.image?.pngData() == previews[4].pngData())
+        #expect(viewer.chrome.shareImage == nil)
+
+        pending[3].continuation.yield(())
+        let deadline = ContinuousClock.now + .seconds(2)
+        while fourth.shareImage == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(fourth.shareImage?.pngData() == originals[3].pngData())
+        #expect(viewer.chrome.title == items[4].title)
+        #expect(viewer.chrome.shareImage == nil)
+        pending[4].continuation.yield(())
+        let shown = try await Self.loadedImage(in: viewer)
+        #expect(shown.size == originalSize)
+        #expect(shown.pngData() == originals[4].pngData())
+        #expect(viewer.chrome.strip.map { $0?.pngData() } == previews.map { $0.pngData() })
+    }
+
     @Test func `a draft's photos fill the row from the pictures the composer holds`() throws {
         let picture = try #require(UIImage(data: Self.png))
         let viewer = Self.viewer(count: 3, thumbnails: [
@@ -380,7 +465,7 @@ struct ChatMediaImageBoxTests {
         #expect(viewer.chrome.strip.allSatisfy { $0 != nil })
     }
 
-    @Test func `arriving bytes keep the row height and a second appearance does not load again`() async throws {
+    @Test func `arriving bytes keep the row height`() async throws {
         let artifactId = "artifact_managed_image_\(UUID().uuidString.lowercased())"
         let release = AsyncStream<Void>.makeStream()
         let counter = Counter()
@@ -397,35 +482,28 @@ struct ChatMediaImageBoxTests {
                 return .data(OpenClawChatMediaData(data: Self.png, mimeType: "image/png"))
             })
         let controller = UIHostingController(rootView: view)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        defer { window.isHidden = true }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
 
         let waiting = Self.height(of: controller)
         release.continuation.yield()
-        for _ in 0..<200 where ChatMediaImageMemory.image(for: artifactId) == nil {
+        for _ in 0..<200 where ChatImageViewerSources.view(for: artifactId)?.image == nil {
             try await Task.sleep(for: .milliseconds(25))
         }
-        #expect(ChatMediaImageMemory.image(for: artifactId) != nil)
+        #expect(ChatImageViewerSources.view(for: artifactId)?.image != nil)
         try await Task.sleep(for: .milliseconds(300))
         let loaded = Self.height(of: controller)
         #expect(abs(waiting - 360) < 0.5)
         #expect(waiting == loaded)
 
-        let again = UIHostingController(rootView: ChatMediaImageAttachment(
-            artifactId: artifactId,
-            label: "Preview",
-            width: 1179,
-            height: 2556,
-            resolverReady: true,
-            load: { _ in
-                counter.loads += 1
-                return nil
-            }))
-        window.rootViewController = again
-        _ = Self.height(of: again)
-        try await Task.sleep(for: .milliseconds(300))
         #expect(counter.loads == 1)
         release.continuation.finish()
     }
@@ -433,6 +511,261 @@ struct ChatMediaImageBoxTests {
 
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
+    func testReadingLineStaysStillWhenClippedPhotoGrows() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            release.continuation.finish()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let id = UUID().uuidString
+        let ids = (0..<24).map { _ in UUID() }
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 150, height: 450)).pngData { _ in }
+        let photo = ChatMediaImageAttachment(
+            artifactId: id,
+            label: "Portrait",
+            width: nil,
+            height: nil,
+            resolverReady: true,
+            load: { _ in
+                var iterator = release.stream.makeAsyncIterator()
+                _ = await iterator.next()
+                return .data(.init(data: bytes, mimeType: "image/png"))
+            })
+        let host = UIHostingController(rootView: List(0..<ids.count, id: \.self) { index in
+            Group {
+                if index == 2 {
+                    photo
+                } else {
+                    Color.clear.frame(height: 74)
+                }
+            }
+            .background(ChatReadingRowMarker(key: .cell(.row(ids[index])), owner: position))
+        }.listStyle(.plain).environment(\.openClawReadingPosition, position))
+        host.safeAreaRegions = []
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            return view.subviews.lazy.compactMap { collection(in: $0) }.first
+        }
+        let list = try XCTUnwrap(collection(in: host.view))
+        func row(_ index: Int) throws -> CGRect {
+            try XCTUnwrap(list.layoutAttributesForItem(at: IndexPath(item: index, section: 0))).frame
+        }
+        let placeholder = try row(2)
+        list.setContentOffset(CGPoint(x: 0, y: placeholder.midY), animated: false)
+        list.layoutIfNeeded()
+        position.readerSettled()
+        let before = try row(3).minY - list.contentOffset.y
+        XCTAssertGreaterThan(before, 0)
+        release.continuation.yield()
+        for _ in 0..<100 where try row(2).height <= placeholder.height + 20 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        list.layoutIfNeeded()
+        XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
+    }
+
+    func testManagedPortraitKeepsItsDimensionsOnRemountBeforeBytesArrive() async throws {
+        let id = "portrait-\(UUID().uuidString)"
+        let size = CGSize(width: 120, height: 240)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in }
+        let handled = expectation(description: "Cached portrait delivered")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func portrait() -> ChatMediaImageAttachment {
+            ChatMediaImageAttachment(
+                artifactId: id,
+                label: "Portrait",
+                width: nil,
+                height: nil,
+                resolverReady: false,
+                load: { _ in nil })
+        }
+        let first = UIHostingController(rootView: portrait().environment(\.openClawChatGateway, ChatGatewayResources(
+            owner: ObjectIdentifier(window),
+            isResolverReady: { false },
+            faviconContext: { nil },
+            loadFavicon: { _ in nil },
+            resolveWidgetResource: { _, _ in nil },
+            loadMedia: { _, _, _ in nil },
+            displayImage: { _, _, receive in
+                await receive(.decoded(.init(data: data, mimeType: "image/png"), for: .intermediate))
+                handled.fulfill()
+                return true
+            })))
+        first.safeAreaRegions = []
+        window.rootViewController = first
+        window.makeKeyAndVisible()
+        first.view.layoutIfNeeded()
+        await fulfillment(of: [handled], timeout: 3)
+        let proposal = CGSize(width: 360, height: 852)
+        XCTAssertEqual(first.sizeThatFits(in: proposal).height, 320, accuracy: 0.5, "Initial portrait is displayed")
+        let reopened = UIHostingController(rootView: portrait())
+        reopened.safeAreaRegions = []
+        window.rootViewController = reopened
+        reopened.view.layoutIfNeeded()
+        let height = reopened.sizeThatFits(in: proposal).height
+        XCTAssertEqual(height, 320, accuracy: 0.5, "Remounted portrait before bytes arrive")
+    }
+
+    func testUndecodableManagedOriginalShowsTheViewerFailure() async throws {
+        let handled = expectation(description: "Managed response delivered")
+        let viewer = ChatImageViewerController(
+            items: [.init(artifactId: "undecodable", label: "Photo", title: nil, pixelSize: nil)],
+            index: 0,
+            thumbnail: nil,
+            display: { _, _, receive in
+                await receive(.decoded(.init(data: Data([0, 1, 2]), mimeType: "image/png"), for: .original))
+                handled.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [handled], timeout: 2)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
+        XCTAssertTrue(
+            page.view.subviews.compactMap { $0 as? UILabel }
+                .contains { $0.text == String(localized: "Couldn’t load image.") },
+            "Undecodable original must show an error")
+        XCTAssertNil(viewer.chrome.shareImage)
+    }
+
+    func testCachedStripDisplaysOtherThumbnailsWhileFirstRevalidationWaits() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = OpenClawChatMediaCache(directoryURL: directory)
+        defer { try? cache.close() }
+        let items = ["first", "second"].map {
+            ChatImageViewerItem(artifactId: $0, label: "Photo", title: nil, pixelSize: nil)
+        }
+        func key(_ id: String) -> OpenClawChatMediaCacheKey {
+            OpenClawChatMediaCacheKey(
+                gatewayID: "gateway",
+                credentialBinding: "binding",
+                sessionKey: "chat",
+                agentID: nil,
+                artifactID: id,
+                variant: .thumbnail)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for (index, item) in items.enumerated() {
+            let size = CGSize(width: 4 * (index + 1), height: 3)
+            let data = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in }
+            try await cache.storeMedia(.init(data: data, mimeType: "image/png"), for: key(item.artifactId))
+        }
+        let release = AsyncStream<Void>.makeStream()
+        var waiting = false
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            stripLoad: { _ in XCTFail("Expected cached thumbnails")
+                return nil
+            },
+            display: { id, variant, receive in
+                guard variant == .thumbnail, let cached = try? await cache.cachedMedia(key(id)) else { return false }
+                await receive(.decoded(cached, for: variant))
+                if id == "first" {
+                    waiting = true
+                    for await _ in release.stream {
+                        break
+                    }
+                }
+                return true
+            },
+            load: { _ in nil })
+        let load = Task { await viewer.loadStripThumbnails(visible: [0, 1]) }
+        for _ in 0..<150 where !waiting || viewer.chrome.strip.count != 2 || viewer.chrome.strip[1] == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(viewer.chrome.strip.map { $0?.cgImage?.width }, [4, 8], "Both cached tiles before the reply")
+        release.continuation.finish()
+        await load.value
+    }
+
+    func testRevalidationPreservesZoomAndReleasesRemovedPixels() async throws {
+        let updates = AsyncStream<OpenClawChatImageUpdate>.makeStream()
+        defer { updates.continuation.finish() }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 1024, height: 768)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        func rendition(_ color: UIColor) async -> OpenClawChatImageUpdate {
+            await .decoded(.init(data: renderer.pngData { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }, mimeType: "image/png"), for: .original)
+        }
+        let items = (0..<5).map { ChatImageViewerItem(
+            artifactId: "photo-\($0)",
+            label: "Photo",
+            title: nil,
+            pixelSize: size) }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            display: { _, variant, receive in
+                guard variant == .original else { return false }
+                for await update in updates.stream {
+                    await receive(update)
+                }
+                return true
+            },
+            load: { _ in nil })
+        viewer.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        viewer.view.layoutIfNeeded()
+        await updates.continuation.yield(rendition(.red))
+        for _ in 0..<150 where viewer.chrome.shareImage == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let first = try XCTUnwrap(viewer.chrome.shareImage)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
+        let scroll = try XCTUnwrap(page.view.subviews.compactMap { $0 as? UIScrollView }.first)
+        scroll.layoutIfNeeded()
+        scroll.setZoomScale(min(scroll.maximumZoomScale, scroll.minimumZoomScale * 2), animated: false)
+        let scale = scroll.zoomScale
+        XCTAssertGreaterThan(scale, scroll.minimumZoomScale)
+        let offset = scroll.contentOffset
+        await updates.continuation.yield(rendition(.green))
+        for _ in 0..<150 where viewer.chrome.shareImage === first {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let next = try XCTUnwrap(viewer.chrome.shareImage)
+        XCTAssertTrue(next !== first)
+        XCTAssertTrue(viewer.pager.viewControllers?.first === page)
+        XCTAssertTrue(scroll.zoomScale == scale && scroll.contentOffset == offset)
+        updates.continuation.yield(.removed)
+        for _ in 0..<150 where viewer.chrome.shareImage != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(viewer.chrome.shareImage)
+        XCTAssertEqual(viewer.chrome.strip.count, items.count)
+        XCTAssertNil(viewer.chrome.strip[0])
+        XCTAssertTrue(page.view.subviews.compactMap { $0 as? UILabel }
+            .contains { $0.text == String(localized: "Image removed.") })
+    }
+
     func testReducedPreviewIsNotOfferedForSharingWhileOriginalLoads() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

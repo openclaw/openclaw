@@ -73,7 +73,6 @@ export async function setSessionReactionAsync(
   assertCurrent();
   const env = cloneEnvWithPlatformSemantics(scope.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  // Resolve the logical key without consulting a custom store's native registry.
   const logical = resolveSqliteScope({ ...scope, storePath: undefined, env });
   const storePath =
     logical.path ?? scope.storePath ?? resolveOpenClawAgentSqlitePath(toDatabaseOptions(logical));

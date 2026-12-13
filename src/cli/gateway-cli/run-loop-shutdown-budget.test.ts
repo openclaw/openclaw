@@ -84,7 +84,6 @@ describe("Gateway stop deadline independent of restart ownership", () => {
 });
 
 describe("Gateway stop deadline follows the launchd stop that is actually running", () => {
-  // A future acceptance stamp pins elapsed time to zero except in the debit cases.
   const stoppingNow = {
     previous: { timeoutMs: 325_000, nativeStopBudget: false },
     acceptedAtMs: Number.MAX_SAFE_INTEGER,

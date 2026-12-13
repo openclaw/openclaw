@@ -20,9 +20,7 @@ export function formatReefReconcileError(error: unknown): string {
           return `${message} (${code})`;
         }
       }
-    } catch {
-      // An unreadable fetch cause must not interrupt reconciliation.
-    }
+    } catch {}
   }
   return message;
 }
