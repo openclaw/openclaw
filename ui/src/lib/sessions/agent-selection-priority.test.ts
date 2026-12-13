@@ -55,9 +55,7 @@ it.each([false, true])(
     try {
       publish(true);
       await vi.advanceTimersByTimeAsync(0);
-      // Automatic connection hydration retains the selected-history priority.
       expect(reads).toEqual([]);
-      // Initial route binding changes agent ownership but keeps automatic lists queued.
       selection.set("writer", { background: true });
       await vi.advanceTimersByTimeAsync(0);
       expect(reads).toEqual([]);
