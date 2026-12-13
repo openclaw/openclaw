@@ -4,7 +4,6 @@ const MIN_TRUNCATED_FINAL_PREFIX_CHARS = 48;
 const MIN_TRUNCATED_FINAL_CONTINUATION_CHARS = 24;
 
 function stripTrailingEllipsis(text: string): string {
-  // Start at a whitespace-run boundary instead of retrying every blank line.
   return text.replace(/(?<!\s)(?:\s*(?:\.{3}|\u2026))+$/u, "").trimEnd();
 }
 
@@ -46,7 +45,6 @@ export function selectLongerFinalText(params: {
 }
 
 export async function resolveTranscriptBackedChannelFinalText(params: {
-  // Optional: shipped plugin callers pass only text; an answer to a preceding input keeps its own text.
   payload?: ReplyPayload;
   finalText: string;
   resolveCandidateText: () => Promise<string | undefined>;

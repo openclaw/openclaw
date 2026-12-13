@@ -1,8 +1,4 @@
 import { resolveNonNegativeIntegerOption } from "@openclaw/normalization-core/number-coercion";
-/**
- * Channel-neutral thread-binding message builders shared by plugins, ACP, and subagent flows.
- * Keep text system-prefixed and compact because callers post it directly into user-visible threads.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
