@@ -878,7 +878,6 @@
   "ui/src/lib/sessions/index.ts",
   "ui/src/lib/sessions/navigation-handoff.ts",
   "ui/src/lib/sessions/navigation.ts",
-  "ui/src/lib/sessions/paged-session-rows.ts",
   "ui/src/lib/sessions/patch.ts",
   "ui/src/lib/sessions/reconcile.ts",
   "ui/src/lib/sessions/route-navigation.ts",
