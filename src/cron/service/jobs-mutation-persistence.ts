@@ -34,6 +34,17 @@ import {
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
 import { resolveDeferredReceiverRunAt } from "./wake.js";
 
+function isDirectGatewaySource(source: NonNullable<CronStoredJob["operatorSource"]>["source"]) {
+  const { snapshot } = source;
+  return (
+    source.kind === "gateway" &&
+    snapshot.sourceIngress !== "principal" &&
+    !snapshot.grant &&
+    !snapshot.openclawIdPrincipal &&
+    !snapshot.participationCeiling
+  );
+}
+
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
   previousJob: CronStoredJob;
@@ -139,11 +150,20 @@ export async function persistUpdatedJob(params: {
           ? newSource !== undefined &&
             isDeepStrictEqual(oldSource, { ...newSource, sourceRunId: oldSource.sourceRunId })
           : !newSource || cadenceEdit;
+        const sameOperatorAcrossClients =
+          cadenceEdit &&
+          oldSource &&
+          newSource &&
+          isDirectGatewaySource(oldSource) &&
+          isDirectGatewaySource(newSource) &&
+          oldSource.snapshot.sourceIngress !== newSource.snapshot.sourceIngress &&
+          oldSource.snapshot.profileId === newSource.snapshot.profileId &&
+          oldSource.agentId === newSource.agentId;
         const sameWatcher =
           runningOnce &&
           !ownerChanged &&
           (!scheduleChanged || cadenceEdit) &&
-          sameSource &&
+          (sameSource || sameOperatorAcrossClients) &&
           resolveCronJobRunRevision({
             ...committedJob,
             name: previousJob.name,

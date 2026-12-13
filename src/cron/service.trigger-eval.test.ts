@@ -642,6 +642,41 @@ describe("cron trigger evaluation", () => {
     });
   });
 
+  it.each(["owner", "other"])("saves a cron edit across clients as %s", async (profile) => {
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "create",
+      snapshot: operatorRecoverySnapshotFixture("owner", "cli"),
+    } as const;
+    const pending = await pendingWatcher({ schedule: originalCron }, { operatorSource });
+    const { h, jobId } = pending;
+    const current = h.cron.getJob(jobId)!;
+    await h.cron.update(
+      jobId,
+      { schedule: editedCron },
+      {
+        operatorSource: {
+          ...operatorSource,
+          sourceRunId: "save",
+          snapshot: operatorRecoverySnapshotFixture(profile, "browser", {
+            sourceIngress: "control-ui",
+          }),
+        },
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...current,
+          schedule: editedCron,
+        }),
+      },
+    );
+    await finishWatcherRun({ ...pending, recover: false });
+    const saved = h.cron.getJob(jobId)!;
+    expect(saved.operatorSource?.source.snapshot.profileId).toBe(profile);
+    expect(saved.enabled).toBe(profile !== "owner");
+    expect(saved.state.nextRunAtMs).toEqual(saved.enabled ? expect.any(Number) : undefined);
+  });
+
   it.each([
     { save: "attach with edit", session: false, grants: ["device"], armed: false },
     { save: "attach separately", session: false, grants: [undefined, "device"], armed: true },
