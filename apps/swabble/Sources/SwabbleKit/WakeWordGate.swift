@@ -136,6 +136,19 @@ public enum WakeWordGate {
         return out.trimmingCharacters(in: self.whitespaceAndPunctuation)
     }
 
+    public static func commandAfterLeadingTrigger(transcript: String, triggers: [String]) -> String? {
+        let words = transcript.split(whereSeparator: { $0.isWhitespace })
+            .filter { !self.normalizeToken(String($0)).isEmpty }
+        let tokens = words.map { self.normalizeToken(String($0)) }
+        guard let trigger = self.normalizeTriggers(triggers)
+            .filter({ tokens.starts(with: $0.tokens) })
+            .max(by: { $0.tokens.count < $1.tokens.count })
+        else { return nil }
+        return words.dropFirst(trigger.tokens.count)
+            .joined(separator: " ")
+            .trimmingCharacters(in: self.whitespaceAndPunctuation)
+    }
+
     private static func normalizeTriggers(_ triggers: [String]) -> [TriggerTokens] {
         triggers.compactMap { trigger in
             let tokens = trigger
