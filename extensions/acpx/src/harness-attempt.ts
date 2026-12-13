@@ -118,6 +118,8 @@ const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
+// Native tool kinds that cannot change state; any other or missing kind may have.
+const ACP_READ_ONLY_TOOL_KINDS = new Set(["read", "search", "think", "fetch", "switch_mode"]);
 
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
@@ -598,6 +600,7 @@ export async function runAcpHarnessAttempt(params: {
   let lastActivityAtMs = 0;
   let userWaits = 0;
   const runningTools = new Set<string>();
+  const toolIdentities = new Map<string | symbol, { kind?: string; title?: string }>();
   const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
     userWaits += 1;
     try {
@@ -795,6 +798,16 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const hookRunner = getAgentHarnessHookRunner();
+  const maxRevisionAttempts = input.maxBeforeAgentFinalizeRevisions ?? 0;
+  const finalizeHookRunner =
+    hookRunner?.hasHooks("before_agent_finalize") &&
+    !(
+      maxRevisionAttempts > 0 &&
+      (input.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts
+    )
+      ? hookRunner
+      : undefined;
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
@@ -1708,12 +1721,19 @@ export async function runAcpHarnessAttempt(params: {
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
                 isSilentReplyText(segmentText);
             }
-            if (!segmentMayBeSilent) {
+            // A reviewed answer is delivered only after the hook accepts it.
+            if (!segmentMayBeSilent && !finalizeHookRunner) {
               await publishText(visibleText());
             }
           }
         } else {
           fallbackBoundary = true;
+          const identityKey = event.toolCallId ?? Symbol("untracked-tool-call");
+          const identity = toolIdentities.get(identityKey);
+          toolIdentities.set(identityKey, {
+            kind: event.kind ?? identity?.kind,
+            title: event.title ?? identity?.title,
+          });
           if (event.toolCallId) {
             if (event.status === "completed" || event.status === "failed") {
               runningTools.delete(event.toolCallId);
@@ -1814,7 +1834,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
-    } else {
+    } else if (!finalizeHookRunner) {
       await publishText(text);
     }
     if (approvalFailure) {
@@ -1985,18 +2005,7 @@ export async function runAcpHarnessAttempt(params: {
     )) {
       toolMessages.push((await append(message, idempotencyKey, "tool")).message);
     }
-    const finalizeHookRunner = getAgentHarnessHookRunner();
-    const maxRevisionAttempts = input.maxBeforeAgentFinalizeRevisions ?? 0;
-    if (
-      finalizeHookRunner?.hasHooks("before_agent_finalize") &&
-      !(
-        maxRevisionAttempts > 0 &&
-        (input.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts
-      ) &&
-      !cancelled &&
-      answer.trim() &&
-      !isSilentReplyText(answer)
-    ) {
+    if (finalizeHookRunner && !cancelled && answer.trim() && !isSilentReplyText(answer)) {
       const finalizeOutcome = await runAgentHarnessBeforeAgentFinalizeHook({
         event: {
           runId: input.runId,
@@ -2022,15 +2031,23 @@ export async function runAcpHarnessAttempt(params: {
           // A new pass could repeat a committed effect, so keep this reply instead.
           !toolFacts?.didSendViaMessagingTool &&
           !toolFacts?.acceptedSessionSpawns.length &&
-          !toolFacts?.successfulCronAdds
+          !toolFacts?.successfulCronAdds &&
+          !toolFacts?.hadPotentialSideEffects &&
+          // Host tools titled by their loopback name are covered by the facts above.
+          ![...toolIdentities.values()].some(
+            ({ kind, title }) =>
+              !ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "") &&
+              !((kind ?? "other") === "other" && openclawToolTitles.has(title ?? "")),
+          )
         ) {
           beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
-          // The streamed draft was rejected; retract it so the final chat event omits it.
-          await publishText("");
         }
       }
     }
     if (!beforeAgentFinalizeRevisionReason) {
+      if (finalizeHookRunner && answer !== SILENT_REPLY_TOKEN) {
+        await publishText(answer);
+      }
       const written = await append(
         handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
         assistantItemId,
@@ -2069,7 +2086,7 @@ export async function runAcpHarnessAttempt(params: {
     }
   }
 
-  const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
+  const { toolCallCount = 0, hadPotentialSideEffects: _, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
