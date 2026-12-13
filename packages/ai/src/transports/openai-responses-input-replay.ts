@@ -113,11 +113,65 @@ export type CompletedReplyRequirement = {
   minCount: number;
 };
 
-const compactedDeadlineWaivedContexts = new WeakSet<Context>();
+const compactedDeadlineWaivedBoundary = new WeakMap<Context, number>();
 const completedReplyRequirementsByInput = new WeakMap<ResponseInput, CompletedReplyRequirement[]>();
 
+export function getCompactedDeadlineWaiverBoundary(context: Context): number | undefined {
+  return compactedDeadlineWaivedBoundary.get(context);
+}
+
 export function isCompactedDeadlineWaived(context: Context): boolean {
-  return compactedDeadlineWaivedContexts.has(context);
+  return compactedDeadlineWaivedBoundary.has(context);
+}
+
+export function createWaivedReplyTracker(route: ProviderReplayContext, waivedBoundary: number) {
+  const ineligibleReplyCounts = new Map<string, number>();
+  const eligibleReplyFingerprints = new Set<string>();
+  let enteredTimedContinuation = false;
+  return {
+    record(
+      output: readonly ResponseInput[number][],
+      message: AssistantHistoryMessage,
+      sourceIndex: number,
+    ) {
+      if (enteredTimedContinuation) {
+        return;
+      }
+      const timing = readResponsesInputReplayState(message)?.timing;
+      const hasTiming = Boolean(
+        replayTimingItems(timing, route)?.some(
+          (entry) => isRecord(entry) && isTimingItem(entry.item),
+        ),
+      );
+      if (sourceIndex >= waivedBoundary && hasTiming) {
+        enteredTimedContinuation = true;
+        return;
+      }
+      const isEligibleCompletedReply =
+        sourceIndex < waivedBoundary && message.stopReason === "stop" && !hasTiming;
+      for (const item of output) {
+        if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+          const canonical = canonicalResponsesInputFingerprint(item);
+          if (isEligibleCompletedReply) {
+            eligibleReplyFingerprints.add(canonical);
+          } else {
+            ineligibleReplyCounts.set(canonical, (ineligibleReplyCounts.get(canonical) ?? 0) + 1);
+          }
+        }
+      }
+    },
+    finalize(input: ResponseInput) {
+      if (eligibleReplyFingerprints.size > 0) {
+        completedReplyRequirementsByInput.set(
+          input,
+          Array.from(eligibleReplyFingerprints, (fp) => ({
+            fingerprint: fp,
+            minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,
+          })),
+        );
+      }
+    },
+  };
 }
 
 export function readCompletedReplyRequirements(
@@ -246,7 +300,7 @@ export function restoreCompactedResponsesDeadline(
       return next;
     }
     const marked = next === context ? { ...context } : next;
-    compactedDeadlineWaivedContexts.add(marked);
+    compactedDeadlineWaivedBoundary.set(marked, start);
     return marked;
   };
   const firstIndex = context.messages.findIndex(
@@ -350,38 +404,11 @@ export function createResponsesInputReplay(context: ProviderReplayContext) {
     fingerprints.set(item, value);
     return value;
   };
-  const ineligibleReplyCounts = new Map<string, number>();
-  const eligibleReplyFingerprints = new Set<string>();
   return (input: ResponseInput, output: ResponseInput, message: AssistantHistoryMessage) => {
     const key = message.turnId || message.responseId;
     const offset = input.length;
     input.push(...output);
     const timing = readResponsesInputReplayState(message)?.timing;
-    const hasTiming = Boolean(
-      replayTimingItems(timing, context)?.some(
-        (entry) => isRecord(entry) && isTimingItem(entry.item),
-      ),
-    );
-    const isEligibleCompletedReply = message.stopReason === "stop" && !hasTiming;
-    for (const item of output) {
-      if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-        const canonical = canonicalResponsesInputFingerprint(item);
-        if (isEligibleCompletedReply) {
-          eligibleReplyFingerprints.add(canonical);
-        } else {
-          ineligibleReplyCounts.set(canonical, (ineligibleReplyCounts.get(canonical) ?? 0) + 1);
-        }
-      }
-    }
-    if (eligibleReplyFingerprints.size > 0) {
-      completedReplyRequirementsByInput.set(
-        input,
-        Array.from(eligibleReplyFingerprints, (fp) => ({
-          fingerprint: fp,
-          minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,
-        })),
-      );
-    }
     if (timing) {
       restoreTiming(input, offset, timing, context);
     }

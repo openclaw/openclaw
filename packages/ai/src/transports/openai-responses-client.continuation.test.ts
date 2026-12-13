@@ -582,6 +582,8 @@ describe("native OpenAI Responses SSE continuation", () => {
     "completed fixed-effort reply",
     "completed fixed-effort reply with runtime-context carrier",
     "completed fixed-effort reply with JSON round-trip onPayload",
+    "subsequent timed Persistent turn with identical reply text",
+    "transformPayload redacts text in completed fixed-effort reply",
     "ordinary uncompacted switch after length reply",
     "onPayload strips fixed-effort reply",
     "onPayload strips completed reply after truncated reply",
@@ -729,6 +731,8 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "completed fixed-effort reply" ||
           scenario === "completed fixed-effort reply with runtime-context carrier" ||
           scenario === "completed fixed-effort reply with JSON round-trip onPayload" ||
+          scenario === "subsequent timed Persistent turn with identical reply text" ||
+          scenario === "transformPayload redacts text in completed fixed-effort reply" ||
           scenario === "onPayload strips fixed-effort reply" ||
           scenario === "onPayload strips completed reply after truncated reply" ||
           scenario ===
@@ -816,6 +820,46 @@ describe("native OpenAI Responses SSE continuation", () => {
           });
         }
         messages.push(userMessage("switch back to persistent", 5));
+        if (scenario === "subsequent timed Persistent turn with identical reply text") {
+          messages.push(
+            {
+              role: "assistant",
+              responseId: "resp_persistent_same_text",
+              provider: requestModel.provider,
+              api: requestModel.api,
+              model: requestModel.id,
+              stopReason: "stop",
+              timestamp: 6,
+              usage,
+              content: [{ type: "text", text: "Fixed reply." }],
+              openclawResponsesInputReplay: {
+                timing: {
+                  ...buildProviderReplayContext(requestModel, { sessionId: "session-1" }),
+                  items: [
+                    {
+                      index: 0,
+                      item: {
+                        type: "reasoning_deadline",
+                        id: "rd_new",
+                        deadline: "2026-12-13T12:00:00Z",
+                        reason: "activated",
+                      },
+                    },
+                    {
+                      index: 1,
+                      item: {
+                        type: "current_time_reminder",
+                        id: "ctr_new",
+                        current_time: "2026-12-12T12:01:00Z",
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+            userMessage("follow-up in active persistent run", 7),
+          );
+        }
       }
     }
     sseState.outcomes.push(sdkUncitedCompletion("resp_fresh", "fresh persistent answer"));
@@ -851,7 +895,7 @@ describe("native OpenAI Responses SSE continuation", () => {
               return { ...payload, input: reordered };
             },
           }
-        : scenario === "transformPayload drops clock tool from configuration_update"
+        : scenario === "transformPayload redacts text in completed fixed-effort reply"
           ? {
               transformPayload: (payload: unknown) => {
                 if (!payload || typeof payload !== "object" || !("input" in payload)) {
@@ -866,15 +910,41 @@ describe("native OpenAI Responses SSE continuation", () => {
                   input: input.map((item) =>
                     item &&
                     typeof item === "object" &&
-                    "type" in item &&
-                    item.type === "configuration_update"
-                      ? Object.assign({}, item, { tools: { add: [] } })
+                    "role" in item &&
+                    item.role === "assistant" &&
+                    JSON.stringify(item).includes("Fixed reply.")
+                      ? Object.assign({}, item, {
+                          content: [{ type: "output_text", text: "[REDACTED]", annotations: [] }],
+                        })
                       : item,
                   ),
                 };
               },
             }
-          : {}),
+          : scenario === "transformPayload drops clock tool from configuration_update"
+            ? {
+                transformPayload: (payload: unknown) => {
+                  if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                    return payload;
+                  }
+                  const input = (payload as { input?: unknown }).input;
+                  if (!Array.isArray(input)) {
+                    return payload;
+                  }
+                  return {
+                    ...payload,
+                    input: input.map((item) =>
+                      item &&
+                      typeof item === "object" &&
+                      "type" in item &&
+                      item.type === "configuration_update"
+                        ? Object.assign({}, item, { tools: { add: [] } })
+                        : item,
+                    ),
+                  };
+                },
+              }
+            : {}),
     });
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
@@ -950,6 +1020,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       scenario !== "completed fixed-effort reply" &&
       scenario !== "completed fixed-effort reply with runtime-context carrier" &&
       scenario !== "completed fixed-effort reply with JSON round-trip onPayload" &&
+      scenario !== "subsequent timed Persistent turn with identical reply text" &&
+      scenario !== "transformPayload redacts text in completed fixed-effort reply" &&
       scenario !== "ordinary uncompacted switch after length reply"
     ) {
       await expect(send()).rejects.toThrow("Persistent lost the response chain");
@@ -962,6 +1034,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     const input = sseState.requests[0]?.input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
+    }
+    if (scenario === "subsequent timed Persistent turn with identical reply text") {
+      expect(input.some((item) => item.type === "configuration_update")).toBe(true);
+      expect(input.some((item) => item.id === "ctr_old")).toBe(false);
+      expect(input.some((item) => item.id === "rd_new")).toBe(true);
+      return;
     }
     expect(input.slice(-2)).toMatchObject([
       {

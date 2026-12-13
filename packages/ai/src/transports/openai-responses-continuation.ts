@@ -791,11 +791,16 @@ export class PersistentResponsesTurn {
     const hasUserAfterUpdate =
       updateIndex >= 0 &&
       input.slice(updateIndex + 1).some((item) => isRecord(item) && item.role === "user");
-    if (
-      updateIndex < 0 ||
-      !hasUserAfterUpdate ||
-      !hasSurvivingCompletedReply(input.slice(0, updateIndex), this.#waiverRequirements)
-    ) {
+    const hasReplyBeforeUpdate =
+      updateIndex >= 0 &&
+      input
+        .slice(0, updateIndex)
+        .some(
+          (item) =>
+            isRecord(item) &&
+            (("role" in item && item.role === "assistant") || item.type === "function_call"),
+        );
+    if (updateIndex < 0 || !hasUserAfterUpdate || !hasReplyBeforeUpdate) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );

@@ -37,7 +37,11 @@ import {
   type ReplayableResponseReasoningItem,
 } from "./openai-responses-contracts.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { createResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  createResponsesInputReplay,
+  createWaivedReplyTracker,
+  getCompactedDeadlineWaiverBoundary,
+} from "./openai-responses-input-replay.js";
 import {
   readOpenAIResponsesItemRecoveryAnchor,
   resolveOpenAIResponsesItemRecovery,
@@ -588,6 +592,12 @@ function convertResponsesMessagesWithStyle(
     instructionRole,
     model.input.includes("image"),
   ]);
+  const waivedBoundary = getCompactedDeadlineWaiverBoundary(context);
+  const waivedTracker =
+    waivedBoundary !== undefined
+      ? createWaivedReplyTracker(replayContext, waivedBoundary)
+      : undefined;
+  let sourceIndex = 0;
   for (const msg of replayMessages) {
     if (
       msg.role === "assistant" &&
@@ -629,14 +639,19 @@ function convertResponsesMessagesWithStyle(
       output = cloneResponsesInputForPayloadHook(output);
     }
     if (msg.role === "assistant") {
+      if (waivedTracker) {
+        waivedTracker.record(output, msg, sourceIndex);
+      }
       appendAssistant(messages, output, msg);
     } else {
       messages.push(...output);
     }
+    sourceIndex += 1;
     if (output.length > 0 || !providerStyle) {
       msgIndex += 1;
     }
   }
+  waivedTracker?.finalize(messages);
   return messages;
 }
 
