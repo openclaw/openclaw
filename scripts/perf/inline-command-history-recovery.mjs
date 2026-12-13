@@ -77,10 +77,191 @@ export function inlineCommandFailureDetails(privateInput, details) {
     : details;
 }
 
+const metricKeys = [
+  "Timestamp",
+  "Documents",
+  "Frames",
+  "JSEventListeners",
+  "Nodes",
+  "LayoutCount",
+  "RecalcStyleCount",
+  "LayoutDuration",
+  "RecalcStyleDuration",
+  "ScriptDuration",
+  "TaskDuration",
+  "TaskOtherDuration",
+  "V8CompileDuration",
+  "ThreadTime",
+  "ProcessTime",
+  "JSHeapUsedSize",
+  "JSHeapTotalSize",
+];
+const counterKeys = [
+  "runPublications",
+  "runAnimationFramesScheduled",
+  "paneRenderCalls",
+  "paneInvalidations",
+  "paneCommits",
+  "paneDomMutationRecords",
+  "composerDomMutationRecords",
+  "commandRowDomMutationRecords",
+  "previewDomMutationRecords",
+];
+const number = (value) => (Number.isFinite(value) ? value : null);
+const numbers = (value, keys) => Object.fromEntries(keys.map((key) => [key, number(value?.[key])]));
+const digest = (value, length = 40) =>
+  typeof value === "string" && new RegExp(`^[a-f0-9]{${length}}$`, "u").test(value) ? value : null;
+const shareableCounters = (value) =>
+  value
+    ? {
+        counts: numbers(value.counts, counterKeys),
+        paneOwners: number(value.paneOwners),
+        runOwners: number(value.runOwners),
+        outputOnly: value.outputOnly
+          ? {
+              startAt: number(value.outputOnly.startAt),
+              endAt: number(value.outputOnly.endAt),
+              counts: numbers(value.outputOnly.counts, counterKeys),
+              definiteNativeWrites: number(value.outputOnly.definiteNativeWrites),
+            }
+          : null,
+      }
+    : null;
+
+function shareableRecoverySample(sample) {
+  assert(["upstream-inline", "candidate-inline"].includes(sample.label));
+  if (sample.status === "complete") {
+    assert.deepEqual(
+      sample.historyRecovery?.map((row) => row.phase),
+      ["cold", "warm"],
+    );
+    for (const row of sample.historyRecovery) {
+      assert(row.receipt.marker.startsWith(`inline-recovery-${row.phase}-`));
+      const measurement = historyRecoveryMeasurement(
+        row.receipt,
+        sample.label === "candidate-inline",
+      );
+      for (const key of ["visibleMs", "readyMs", "publishedMs"]) {
+        assert.equal(row[key], measurement[key]);
+      }
+      assert.equal(
+        row.producer.sha256,
+        createHash("sha256").update(`${row.receipt.marker}\n`).digest("hex"),
+      );
+      assert.equal(row.producer.bytes, Buffer.byteLength(`${row.receipt.marker}\n`));
+      assert(Number.isFinite(row.producer.gatewayReceivedAt));
+    }
+  }
+  return {
+    label: sample.label,
+    pair: number(sample.pair),
+    status: sample.status === "complete" ? "complete" : "provisional",
+    attribution: sample.attribution === true,
+    commit: digest(sample.commit),
+    sourceCommit: digest(sample.sourceCommit),
+    tree: digest(sample.tree),
+    before: numbers(sample.before, metricKeys),
+    after: numbers(sample.after, metricKeys),
+    retained: numbers(sample.retained, metricKeys),
+    renderCounters: shareableCounters(sample.renderCounters),
+    producerReceipt: {
+      chunks: number(sample.producerReceipt?.chunks),
+      chunkBytes: number(sample.producerReceipt?.chunkBytes),
+      intervalMs: number(sample.producerReceipt?.intervalMs),
+      sha256: digest(sample.producerReceipt?.sha256, 64),
+    },
+    browserReceipt: {
+      startAt: number(sample.browserReceipt?.startAt),
+      endAt: number(sample.browserReceipt?.endAt),
+      previewFinalAt: number(sample.browserReceipt?.previewFinalAt),
+      startup: {
+        sendAt: number(sample.browserReceipt?.startup?.sendAt),
+        ready: { at: number(sample.browserReceipt?.startup?.ready?.at) },
+      },
+    },
+    resources: {
+      cpus: number(sample.resources?.cpus),
+      load: (sample.resources?.load ?? []).slice(0, 3).map(number),
+    },
+    diagnostics: {
+      providerRequestCount: sample.providerRequests?.length ?? 0,
+      providerErrorCount: sample.providerErrors?.length ?? 0,
+      browserErrorCount: sample.errors?.length ?? 0,
+    },
+    historyRecovery: (sample.historyRecovery ?? []).map((row) => {
+      assert(["cold", "warm"].includes(row.phase));
+      return {
+        phase: row.phase,
+        producer: {
+          bytes: number(row.producer?.bytes),
+          sha256: digest(row.producer?.sha256, 64),
+          gatewayReceivedAt: number(row.producer?.gatewayReceivedAt),
+          gatewaySeq: number(row.producer?.gatewaySeq),
+        },
+        releasedAt: number(row.releasedAt),
+        visibleMs: number(row.visibleMs),
+        readyMs: number(row.readyMs),
+        publishedMs: number(row.publishedMs),
+        before: numbers(row.before, metricKeys),
+        after: numbers(row.after, metricKeys),
+        counters: shareableCounters(row.counters),
+        receipt: {
+          startAt: number(row.receipt?.startAt),
+          endAt: number(row.receipt?.endAt),
+          releasedAt: number(row.receipt?.releasedAt),
+          visibleAt: number(row.receipt?.visibleAt),
+          readyAt: number(row.receipt?.readyAt),
+          actual: row.receipt?.actual === true,
+          published: row.receipt?.published === true,
+          visibleBeforeRelease: row.receipt?.visibleBeforeRelease === true,
+          repeatedTrue: number(row.receipt?.repeatedTrue),
+          repeatedFalse: number(row.receipt?.repeatedFalse),
+          response: {
+            method: "chat.history",
+            ok: row.receipt?.response?.ok === true,
+            hasFinalMarker: row.receipt?.response?.hasFinalMarker === true,
+            receivedAt: number(row.receipt?.response?.receivedAt),
+          },
+          changes: (row.receipt?.changes ?? []).map((entry) => ({
+            at: number(entry.at),
+            settled: entry.settled === true,
+          })),
+        },
+      };
+    }),
+  };
+}
+
+export function projectInlineCommandArtifact(privateInput, kind, value) {
+  if (!privateInput) {
+    return value;
+  }
+  if (kind === "sample") {
+    return shareableRecoverySample(value);
+  }
+  if (kind === "samples") {
+    return value.map(shareableRecoverySample);
+  }
+  if (kind === "summary") {
+    return summarizeHistoryRecovery(value.map(shareableRecoverySample));
+  }
+  if (kind === "failure") {
+    return inlineCommandFailureDetails(true, value);
+  }
+  throw new Error("Unknown private-input artifact kind");
+}
+
 export function historyRecoveryMeasurement(receipt, candidate) {
+  assert.match(receipt.marker ?? "", /^inline-recovery-(?:cold|warm)-[a-f0-9]{32}:$/u);
+  assert.equal(
+    receipt.response?.marker,
+    receipt.marker,
+    "held response must match the phase marker",
+  );
   assert.equal(receipt.response?.method, "chat.history");
   assert.equal(receipt.response?.ok, true, "held history response must succeed");
   assert.equal(receipt.response?.hasFinalMarker, true, "held history must contain final stdout");
+  assert.equal(receipt.visibleBeforeRelease, false, "previsible stdout is not recovery latency");
   assert(Number.isFinite(receipt.releasedAt));
   assert(
     Number.isFinite(receipt.visibleAt) && receipt.visibleAt >= receipt.releasedAt,
@@ -117,7 +298,15 @@ async function toggleInline(page, pane) {
   }
 }
 
-export async function measureHistoryRecovery({ page, pane, key, metric, workCounters, candidate }) {
+export async function measureHistoryRecovery({
+  page,
+  pane,
+  key,
+  metric,
+  workCounters,
+  candidate,
+  produceMarker,
+}) {
   await page.evaluate(() => {
     window.inlineNativeProbe.recoveryActive = true;
   });
@@ -145,6 +334,19 @@ export async function measureHistoryRecovery({ page, pane, key, metric, workCoun
   }
   const samples = [];
   for (const phase of ["cold", "warm"]) {
+    await page.waitForFunction((sessionKey) => {
+      const state = window.inlineNativeProbe;
+      const latest = state.recoveryRequests.findLast(
+        (request) => request.key === sessionKey && request.method === "sessions.messages.subscribe",
+      );
+      return (
+        latest &&
+        !latest.includeLiveToolOutput &&
+        state.recoveryResponses.some((response) => response.id === latest.id && response.ok)
+      );
+    }, key);
+    const native = await produceMarker(phase);
+    const marker = native.marker;
     await page.waitForFunction(
       (sessionKey) => window.inlineCommandRenderCounters.isSettled(sessionKey),
       key,
@@ -152,17 +354,22 @@ export async function measureHistoryRecovery({ page, pane, key, metric, workCoun
     if (workCounters) {
       await page.evaluate(() => window.inlineCommandRenderCounters.start());
     }
-    await page.evaluate((sessionKey) => {
-      const state = window.inlineNativeProbe;
-      state.historyHeldAt = null;
-      state.heldHistory = null;
-      state.holdHistoryFor = sessionKey;
-      window.inlineCommandRenderCounters.beginRecovery(sessionKey);
-    }, key);
+    await page.evaluate(
+      ({ sessionKey, marker: phaseMarker }) => {
+        const state = window.inlineNativeProbe;
+        state.recoveryMarker = phaseMarker;
+        state.historyHeldAt = null;
+        state.heldHistory = null;
+        state.holdHistoryFor = sessionKey;
+        window.inlineCommandRenderCounters.beginRecovery(sessionKey, phaseMarker);
+      },
+      { sessionKey: key, marker },
+    );
     await disclosure.click();
     await page.waitForFunction(() => window.inlineNativeProbe.historyHeldAt !== null);
     const held = await page.evaluate(() => window.inlineNativeProbe.heldHistory);
     assert.equal(held?.ok, true, "held history response must succeed");
+    assert.equal(held?.marker, marker, "held history must match this recovery phase");
     assert.equal(held?.hasFinalMarker, true, "held history must contain final stdout");
     await page.waitForFunction(
       () => window.inlineCommandRenderCounters.recovery()?.published === false,
@@ -204,6 +411,14 @@ export async function measureHistoryRecovery({ page, pane, key, metric, workCoun
     const measurement = historyRecoveryMeasurement(receipt, candidate);
     samples.push({
       phase,
+      producer: {
+        bytes: native.receipt.bytes,
+        sha256: native.receipt.sha256,
+        beforeNs: native.receipt.beforeNs,
+        afterNs: native.receipt.afterNs,
+        gatewayReceivedAt: native.gateway.receivedAt,
+        gatewaySeq: native.gateway.seq,
+      },
       releasedAt,
       ...measurement,
       before,
@@ -251,7 +466,10 @@ export function summarizeHistoryRecovery(samples) {
       const selected = samples.filter(
         (sample) => sample.label === label && sample.status === "complete",
       );
-      const delta = (sample, key) => (sample.after[key] - sample.before[key]) * 1000;
+      const delta = (sample, key) =>
+        Number.isFinite(sample.after?.[key]) && Number.isFinite(sample.before?.[key])
+          ? (sample.after[key] - sample.before[key]) * 1000
+          : Number.NaN;
       const phases = Object.fromEntries(
         ["cold", "warm"].map((phase) => {
           const rows = selected.flatMap(
@@ -281,9 +499,11 @@ export function summarizeHistoryRecovery(samples) {
         {
           samples: selected.length,
           startupReadyMs: summarize(
-            selected.map(
-              (sample) =>
-                sample.browserReceipt.startup.ready.at - sample.browserReceipt.startup.sendAt,
+            selected.map((sample) =>
+              Number.isFinite(sample.browserReceipt.startup.ready.at) &&
+              Number.isFinite(sample.browserReceipt.startup.sendAt)
+                ? sample.browserReceipt.startup.ready.at - sample.browserReceipt.startup.sendAt
+                : Number.NaN,
             ),
           ),
           stdoutScriptMs: summarize(selected.map((sample) => delta(sample, "ScriptDuration"))),

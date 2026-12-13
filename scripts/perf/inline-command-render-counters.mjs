@@ -94,7 +94,7 @@ export function installInlineCommandRenderCounters() {
       }
       await owner.awaitDomCommit();
     },
-    beginRecovery(sessionKey) {
+    beginRecovery(sessionKey, marker) {
       stopRecovery?.();
       recoveryObserver?.disconnect();
       cancelAnimationFrame(recoveryFrame);
@@ -102,7 +102,11 @@ export function installInlineCommandRenderCounters() {
       if (!owner || !owner.transcript.isPositionSettled) {
         throw new Error("Expected a settled retained transcript before recovery");
       }
+      if (!/^inline-recovery-(?:cold|warm)-[a-f0-9]{32}:$/u.test(marker)) {
+        throw new Error("Expected a phase-specific recovery marker");
+      }
       recovery = {
+        marker,
         startAt: performance.now(),
         published: true,
         changes: [],
@@ -129,7 +133,7 @@ export function installInlineCommandRenderCounters() {
             card.querySelector('.chat-tool-row--running[aria-expanded="true"]') &&
             [...card.querySelectorAll(".chat-tool-term__out code")].some(
               (output) =>
-                output.textContent.includes("output-000511:") &&
+                output.textContent.includes(marker) &&
                 output.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
             ),
         );
@@ -141,17 +145,22 @@ export function installInlineCommandRenderCounters() {
         response?.method !== "chat.history" ||
         response.ok !== true ||
         response.hasFinalMarker !== true ||
+        response.marker !== recovery.marker ||
         typeof release !== "function"
       ) {
         throw new Error("Expected a successful held history response with final stdout");
       }
       recovery.response = {
+        marker: response.marker,
         method: response.method,
         ok: true,
         hasFinalMarker: true,
         receivedAt: response.receivedAt,
       };
       recovery.visibleBeforeRelease = recovery.readVisible();
+      if (recovery.visibleBeforeRelease) {
+        throw new Error("Previsible stdout cannot qualify as recovery latency");
+      }
       const sample = () => {
         if (!recovery || recovery.releasedAt === null) {
           return;

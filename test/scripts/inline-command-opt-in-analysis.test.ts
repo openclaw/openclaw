@@ -8,6 +8,7 @@ import {
   captureInlineCommandScreenshot,
   historyRecoveryMeasurement,
   inlineCommandFailureDetails,
+  projectInlineCommandArtifact,
   readRecoveryTranscript,
   summarizeHistoryRecovery,
 } from "../../scripts/perf/inline-command-history-recovery.mjs";
@@ -119,8 +120,11 @@ describe("inline command benchmark facts", () => {
     await expect(verifyInlineCommandSource(cell)).rejects.toThrow("installed dependencies differ");
   });
   it("accepts only real successful history and browser-visible output endpoints", () => {
+    const marker = `inline-recovery-cold-${"1".repeat(32)}:`;
     const receipt = {
-      response: { method: "chat.history", ok: true, hasFinalMarker: true },
+      marker,
+      response: { method: "chat.history", marker, ok: true, hasFinalMarker: true },
+      visibleBeforeRelease: false,
       releasedAt: 100,
       visibleAt: 103,
       readyAt: 107,
@@ -137,6 +141,11 @@ describe("inline command benchmark facts", () => {
     for (const invalid of [
       { ...receipt, response: { ...receipt.response, ok: false } },
       { ...receipt, response: { ...receipt.response, hasFinalMarker: false } },
+      {
+        ...receipt,
+        response: { ...receipt.response, marker: `inline-recovery-warm-${"2".repeat(32)}:` },
+      },
+      { ...receipt, visibleBeforeRelease: true },
       { ...receipt, visibleAt: null },
       { ...receipt, readyAt: 99 },
     ]) {
@@ -145,6 +154,39 @@ describe("inline command benchmark facts", () => {
     expect(
       historyRecoveryMeasurement({ ...receipt, published: false, changes: [] }, false).publishedMs,
     ).toBeNull();
+  });
+  it("projects provisional samples and summaries before any private diagnostics escape", () => {
+    const sample = {
+      label: "candidate-inline",
+      pair: 0,
+      providerErrors: ["private-provider-error"],
+      errors: ["private-browser-error"],
+      providerRequests: [{ body: "private-request" }],
+      unknown: "private-extra",
+      browserReceipt: {
+        startup: {
+          sendAt: 1,
+          ready: { at: 3 },
+          consumerObservations: { sources: ["private-source"] },
+        },
+      },
+      resources: { load: [1, 2, 3] },
+      before: { ScriptDuration: 1 },
+      after: { ScriptDuration: 2 },
+    };
+    const projected = projectInlineCommandArtifact(true, "sample", sample);
+    expect(projected).toMatchObject({
+      status: "provisional",
+      diagnostics: { providerRequestCount: 1, providerErrorCount: 1, browserErrorCount: 1 },
+    });
+    expect(JSON.stringify(projected)).not.toContain("private-");
+    expect(JSON.stringify(projectInlineCommandArtifact(true, "samples", [sample]))).not.toContain(
+      "private-",
+    );
+    expect(
+      projectInlineCommandArtifact(true, "summary", [sample])["candidate-inline"].samples,
+    ).toBe(0);
+    expect(projectInlineCommandArtifact(false, "sample", sample)).toBe(sample);
   });
   it("keeps missing readiness publications out of latency samples", () => {
     const metrics = {

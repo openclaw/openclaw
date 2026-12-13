@@ -498,9 +498,12 @@ try {
     await page.goto(`http://127.0.0.1:${reservation.claim.port}`);
     await page.evaluate(installInlineCommandRenderCounters);
     results.recovery = await page.evaluate(async () => {
+      const oldMarker = `inline-recovery-cold-${"1".repeat(32)}:`;
+      const marker = `inline-recovery-warm-${"2".repeat(32)}:`;
       const host = document.body.appendChild(document.createElement("openclaw-chat-pane"));
       host.innerHTML =
-        '<openclaw-chat-tool-card><button class="chat-tool-row--running" aria-expanded="false">command</button><pre class="chat-tool-term__out" style="display:none"><code>output-000511:</code></pre></openclaw-chat-tool-card>';
+        '<openclaw-chat-tool-card><button class="chat-tool-row--running" aria-expanded="true">command</button><pre class="chat-tool-term__out"><code></code></pre></openclaw-chat-tool-card>';
+      host.querySelector("code").textContent = oldMarker;
       let settled = true;
       const listeners = new Set();
       const owner = {
@@ -520,15 +523,32 @@ try {
       };
       new WeakMap().set(host, owner);
       const probe = window.inlineCommandRenderCounters;
-      probe.beginRecovery("recovery-probe");
+      probe.beginRecovery("recovery-probe", oldMarker);
+      let previsibleRejected = false;
+      let previsibleReleaseCalls = 0;
+      try {
+        probe.releaseRecovery(
+          { method: "chat.history", marker: oldMarker, ok: true, hasFinalMarker: true },
+          () => {
+            previsibleReleaseCalls++;
+          },
+        );
+      } catch {
+        previsibleRejected = true;
+      }
+      probe.finishRecovery();
+      host.querySelector("button").setAttribute("aria-expanded", "false");
+      host.querySelector("pre").style.display = "none";
+      probe.beginRecovery("recovery-probe", marker);
       settled = false;
       for (const listener of listeners) {
         listener();
       }
       let rejected = 0;
       for (const response of [
-        { method: "chat.history", ok: false, hasFinalMarker: true },
-        { method: "chat.history", ok: true, hasFinalMarker: false },
+        { method: "chat.history", marker, ok: false, hasFinalMarker: true },
+        { method: "chat.history", marker, ok: true, hasFinalMarker: false },
+        { method: "chat.history", marker: oldMarker, ok: true, hasFinalMarker: true },
       ]) {
         try {
           probe.releaseRecovery(response, () => {});
@@ -537,8 +557,15 @@ try {
         }
       }
       const releasedAt = probe.releaseRecovery(
-        { method: "chat.history", ok: true, hasFinalMarker: true, receivedAt: performance.now() },
+        {
+          method: "chat.history",
+          marker,
+          ok: true,
+          hasFinalMarker: true,
+          receivedAt: performance.now(),
+        },
         () => {
+          host.querySelector("code").textContent = marker;
           settled = true;
           for (const listener of listeners) {
             listener();
@@ -557,9 +584,20 @@ try {
       await new Promise(requestAnimationFrame);
       const receipt = probe.finishRecovery();
       host.remove();
-      return { rejected, collapsed, hidden, visibleAt, releasedAt, receipt };
+      return {
+        previsibleRejected,
+        previsibleReleaseCalls,
+        rejected,
+        collapsed,
+        hidden,
+        visibleAt,
+        releasedAt,
+        receipt,
+      };
     });
-    assert.equal(results.recovery.rejected, 2);
+    assert.equal(results.recovery.previsibleRejected, true);
+    assert.equal(results.recovery.previsibleReleaseCalls, 0);
+    assert.equal(results.recovery.rejected, 3);
     assert.equal(results.recovery.collapsed, null);
     assert.equal(results.recovery.hidden, null);
     assert(Number.isFinite(results.recovery.visibleAt));

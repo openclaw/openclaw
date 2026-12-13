@@ -3,7 +3,7 @@
 // Required: --comparison-plan <json> --candidate-source <commit> --candidate-tree <tree>.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -32,10 +32,9 @@ import { verifyInlineCommandBuilds } from "./inline-command-build-verification.m
 import {
   importRecoveryTranscript,
   captureInlineCommandScreenshot,
-  inlineCommandFailureDetails,
   measureHistoryRecovery,
+  projectInlineCommandArtifact,
   readRecoveryTranscript,
-  summarizeHistoryRecovery,
 } from "./inline-command-history-recovery.mjs";
 import { createNativeCommandProvider } from "./inline-command-native-provider.mjs";
 import { installInlineCommandOptInProbe } from "./inline-command-opt-in-probe.mjs";
@@ -72,6 +71,10 @@ const workCounters = values["work-counters"];
 const startupTrace = values["startup-trace"];
 const gatewayProfile = values["gateway-profile"];
 assert(
+  !historyRecovery || (!startupTrace && !gatewayProfile),
+  "private-input runs do not export raw profiles or traces",
+);
+assert(
   !(gatewayProfile && workCounters),
   "Gateway profiles and render counters are separate diagnostics",
 );
@@ -90,6 +93,11 @@ const traceCategories =
 const attribution = workCounters || gatewayProfile;
 const root = createControlUiE2eArtifactDir("inline-gateway", values.output);
 const json = (name, value) => writeFile(path.join(root, name), JSON.stringify(value, null, 2));
+const artifactJson = (filename, kind, value) =>
+  writeFile(
+    filename,
+    JSON.stringify(projectInlineCommandArtifact(historyRecovery, kind, value), null, 2),
+  );
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const providerId = "inline-native-fixture";
@@ -349,8 +357,17 @@ try {
       const name = `${cell.label}-${pair}`;
       const cellDir = path.join(root, name);
       await mkdir(cellDir);
-      const command = [process.execPath, producer, cellDir].map(shellQuote).join(" ");
+      const command = [
+        process.execPath,
+        producer,
+        cellDir,
+        ...(historyRecovery ? ["history-recovery"] : []),
+      ]
+        .map(shellQuote)
+        .join(" ");
       const provider = await createNativeCommandProvider(command);
+      const key = "agent:main:dashboard:inline-native-comparison";
+      const recoveryMarkers = new Map();
       let instance, client, context, page, gatewayHello, disposeTrace;
       const errors = [];
       const prewarmOperations = [];
@@ -508,6 +525,24 @@ try {
                   onHelloOk: (hello) => {
                     gatewayHello = hello;
                   },
+                  onEvent: (event) => {
+                    const payload = event.payload;
+                    if (
+                      recoveryMarkers.size === 0 ||
+                      event.event !== "agent" ||
+                      payload?.sessionKey !== key ||
+                      payload.stream !== "tool" ||
+                      payload.data?.toolCallId !== "inline-native-output"
+                    ) {
+                      return;
+                    }
+                    const output = JSON.stringify(payload.data.partialResult ?? null);
+                    for (const [marker, observed] of recoveryMarkers) {
+                      if (output.includes(marker)) {
+                        observed.resolve({ receivedAt: performance.now(), seq: payload.seq });
+                      }
+                    }
+                  },
                   deviceIdentity: null,
                   deviceAuthScope: instance.url,
                   sharedStateMode: "read-only",
@@ -537,7 +572,6 @@ try {
                   hello: gatewayHello.server,
                 }),
               );
-              const key = "agent:main:dashboard:inline-native-comparison";
               await client.request("sessions.create", {
                 key,
                 agentId: "main",
@@ -573,6 +607,7 @@ try {
                     recoveryActive: false,
                     recoveryRequests: [],
                     recoveryResponses: [],
+                    recoveryMarker: "output-000511:",
                     holdHistoryFor: null,
                     historyHeldAt: null,
                     heldHistory: null,
@@ -612,8 +647,9 @@ try {
                           id: envelope.id,
                           method: request.method,
                           ok: envelope.ok === true,
+                          marker: state.recoveryMarker,
                           hasFinalMarker: JSON.stringify(envelope.payload ?? null).includes(
-                            "output-000511:",
+                            state.recoveryMarker,
                           ),
                           receivedAt: state.historyHeldAt,
                         };
@@ -647,7 +683,7 @@ try {
                               ok: envelope.ok,
                               at: performance.now(),
                               hasFinalMarker: JSON.stringify(envelope.payload ?? null).includes(
-                                "output-000511:",
+                                state.recoveryMarker,
                               ),
                             });
                           }
@@ -1247,9 +1283,9 @@ try {
                 providerErrors: provider.errors,
                 errors,
               };
-              await writeFile(path.join(cellDir, "sample.json"), JSON.stringify(sample, null, 2));
+              await artifactJson(path.join(cellDir, "sample.json"), "sample", sample);
               samples.push(sample);
-              await json("samples.json", samples);
+              await artifactJson(path.join(root, "samples.json"), "samples", samples);
               // A composed draft replaces Stop with Send. Clear it outside every
               // measurement interval before asserting the still-running turn.
               await composer.fill("");
@@ -1258,14 +1294,59 @@ try {
                 "turn must remain active before releasing producer-finish",
               );
               if (historyRecovery) {
-                sample.historyRecovery = await measureHistoryRecovery({
-                  page,
-                  pane,
+                const subscriptionId = "inline-recovery-observer";
+                await client.request("sessions.messages.subscribe", {
                   key,
-                  metric: () => metric(cdp),
-                  workCounters,
-                  candidate: cell.role === "candidate",
+                  subscriptionId,
+                  includeLiveToolOutput: true,
                 });
+                try {
+                  sample.historyRecovery = await measureHistoryRecovery({
+                    page,
+                    pane,
+                    key,
+                    metric: () => metric(cdp),
+                    workCounters,
+                    candidate: cell.role === "candidate",
+                    produceMarker: async (phase) => {
+                      const nonce = randomUUID().replaceAll("-", "");
+                      const marker = `inline-recovery-${phase}-${nonce}:`;
+                      const observed = Promise.withResolvers();
+                      recoveryMarkers.set(marker, observed);
+                      const timer = setTimeout(
+                        () =>
+                          observed.reject(
+                            new Error("Gateway did not observe the recovery stdout marker"),
+                          ),
+                        30_000,
+                      );
+                      try {
+                        await writeFile(
+                          path.join(cellDir, `producer-recovery-${phase}`),
+                          `${nonce}\n`,
+                        );
+                        const [, gateway] = await Promise.all([
+                          waitForFile(path.join(cellDir, `producer-recovery-${phase}.json`)),
+                          observed.promise,
+                        ]);
+                        const receipt = JSON.parse(
+                          await readFile(
+                            path.join(cellDir, `producer-recovery-${phase}.json`),
+                            "utf8",
+                          ),
+                        );
+                        assert.equal(receipt.phase, phase);
+                        assert.equal(receipt.sha256, sha(`${marker}\n`));
+                        return { marker, receipt, gateway };
+                      } finally {
+                        clearTimeout(timer);
+                        recoveryMarkers.delete(marker);
+                      }
+                    },
+                  });
+                } finally {
+                  await client.request("sessions.messages.unsubscribe", { key, subscriptionId });
+                }
               }
               // Attribution turn only, after every measurement window. This pane
               // declined stdout throughout the writes, so a retained inline row
@@ -1498,8 +1579,8 @@ try {
                 );
               }
               sample.status = "complete";
-              await writeFile(path.join(cellDir, "sample.json"), JSON.stringify(sample, null, 2));
-              await json("samples.json", samples);
+              await artifactJson(path.join(cellDir, "sample.json"), "sample", sample);
+              await artifactJson(path.join(root, "samples.json"), "samples", samples);
               console.log(
                 JSON.stringify({
                   name,
@@ -1512,22 +1593,15 @@ try {
                 }),
               );
             } catch (error) {
-              await writeFile(
-                path.join(cellDir, "failure.json"),
-                JSON.stringify(
-                  inlineCommandFailureDetails(historyRecovery, {
-                    message: String(error),
-                    errors,
-                    providerErrors: provider.errors,
-                    requests: provider.requests,
-                    readiness: instance?.readiness,
-                    prewarmOperations,
-                    prewarmClockProbes,
-                  }),
-                  null,
-                  2,
-                ),
-              );
+              await artifactJson(path.join(cellDir, "failure.json"), "failure", {
+                message: String(error),
+                errors,
+                providerErrors: provider.errors,
+                requests: provider.requests,
+                readiness: instance?.readiness,
+                prewarmOperations,
+                prewarmClockProbes,
+              });
               if (page && !page.isClosed()) {
                 await captureInlineCommandScreenshot(
                   page,
@@ -1579,7 +1653,7 @@ try {
     finalResources: resources(),
   });
   if (historyRecovery) {
-    await json("recovery-summary.json", summarizeHistoryRecovery(samples));
+    await artifactJson(path.join(root, "recovery-summary.json"), "summary", samples);
   }
 } finally {
   await json("resource-final.json", { initial: afterIdle, final: resources() });
