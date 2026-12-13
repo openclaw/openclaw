@@ -3,13 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
-import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
+import {
+  createWhatsAppDurableInboundQueue,
+  type WhatsAppDurableInboundQueue,
+} from "../../inbound/durable-receive.js";
 import {
   buildNotifyMessageUpsert,
   installWebMonitorInboxUnitTestHooks,
@@ -17,6 +19,7 @@ import {
   startInboxMonitor,
   waitForInboundWorkDrained,
 } from "../../monitor-inbox.test-harness.js";
+import { getWhatsAppRuntime } from "../../runtime.js";
 import { createWebOnMessageHandler } from "./on-message.js";
 
 installWebMonitorInboxUnitTestHooks();
@@ -56,11 +59,9 @@ type Monitor = Awaited<ReturnType<typeof startMonitor>>;
 type Recovered = { body: string; history?: string[] };
 
 function createTestDurableInboundQueue(): WhatsAppDurableInboundQueue {
-  return createChannelIngressQueueForTests({
-    channelId: "whatsapp",
-    accountId: randomUUID(),
-    stateDir: tempStateDir!,
-  });
+  using resolveStateDir = vi.spyOn(getWhatsAppRuntime().state, "resolveStateDir");
+  resolveStateDir.mockReturnValue(tempStateDir!);
+  return createWhatsAppDurableInboundQueue(randomUUID());
 }
 
 let connectionCount = 0;
@@ -840,52 +841,63 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.history).toBeUndefined();
   });
 
-  it("checkpoints carried history transferred via onCarried across restart", async () => {
-    const cfg = makeGroupConfig();
-    const queue = createTestDurableInboundQueue();
-    const carriedEntries: HistoryEntry[] = [];
-    let deferredCount = 0;
-    let triggerCarry: (() => void | Promise<unknown>) | undefined;
-    const first = await startMonitor(cfg, queue, async ({ ctx, replyOptions }) => {
-      const lifecycle = replyOptions?.turnAdoptionLifecycle;
-      lifecycle?.onDeferred?.();
-      lifecycle?.abortSignal?.addEventListener("abort", () => void lifecycle.onAbandoned?.(), {
-        once: true,
+  it.each(["new", "waiting"])(
+    "checkpoints the %s target window before failure and restores only its note",
+    async (target) => {
+      const cfg = makeGroupConfig();
+      const queue = createTestDurableInboundQueue();
+      const seen: Array<string[] | undefined> = [];
+      const defer = deferTurns(seen);
+      const windows: HistoryEntry[][] = [];
+      let drop: (() => void | Promise<void>) | undefined;
+      const first = await startMonitor(cfg, queue, async (params) => {
+        await defer(params);
+        const { ctx, replyOptions } = params;
+        const life = replyOptions!.turnAdoptionLifecycle!;
+        const pending = [...(ctx.InboundHistory ?? [])];
+        windows.push(pending);
+        replyOptions?.pendingGroupHistory?.retainQueuedRows?.(() => pending, life.abortSignal!);
+        if (windows.length === 1) {
+          drop = () => life.onDropped?.("queue-cap-old");
+        }
+        if (windows.length === (target === "new" ? 2 : 3)) {
+          windows[1]!.push(...windows[0]!.splice(0));
+          await drop?.();
+        }
+        return NO_REPLY;
       });
-      const pendingHistory = replyOptions?.pendingGroupHistory;
-      if (deferredCount === 0) {
-        carriedEntries.push(...(ctx.InboundHistory ?? []));
-      } else {
-        triggerCarry = () => pendingHistory?.onCarried?.(carriedEntries);
+      const dispatches = target === "new" ? 1 : 2;
+      try {
+        await sendNote(first, "msg-quiet", "Delivery: Thursday", 1_700_000_080);
+        sendQuestion(first, "msg-a", "@123 Question A?", 1_700_000_081);
+        await vi.waitFor(
+          async () =>
+            expect((await queue.listClaims())[0]?.metadata?.admittedGroupHistory).toHaveLength(1),
+          { timeout: 5_000 },
+        );
+        sendQuestion(first, "msg-b", "@123 Question B?", 1_700_000_082);
+        await vi.waitFor(() => expect(windows.length).toBe(2), { timeout: 5_000 });
+        if (target === "waiting") {
+          sendQuestion(first, "msg-c", "@123 Question C?", 1_700_000_083);
+        }
+        await vi.waitFor(async () => expect(await queue.listFailed?.()).toHaveLength(1), {
+          timeout: 5_000,
+        });
+        await settle();
+      } finally {
+        await first.listener.close();
       }
-      deferredCount += 1;
-      return NO_REPLY;
-    });
-    try {
-      await sendNote(first, "msg-evict-note-1", "Delivery: Thursday", 1_700_000_050);
-      sendQuestion(first, "msg-evict-q-a", "@123 Question A?", 1_700_000_051);
-      await vi.waitFor(() => expect(deferredCount).toBe(1), { timeout: 5_000 });
-      sendQuestion(first, "msg-evict-q-b", "@123 Question B?", 1_700_000_052);
-      await vi.waitFor(() => expect(deferredCount).toBe(2), { timeout: 5_000 });
-      await settle();
-      expect(carriedEntries).toHaveLength(1);
-      await triggerCarry?.();
-    } finally {
-      await first.listener.close();
-    }
-
-    const pending = await queue.listPending({ limit: "all" });
-    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.map((e) => e.body))).toEqual([
-      ["Delivery: Thursday"],
-      ["Delivery: Thursday"],
-    ]);
-    const { recovered } = await restartAndRecover(cfg, queue, 2);
-    expect(recovered.map((entry) => entry.history)).toEqual([
-      ["Delivery: Thursday"],
-      ["Delivery: Thursday"],
-    ]);
-    expect(recovered[1]?.body).toContain("@123 Question B?");
-  });
+      const failed = await queue.listFailed?.();
+      expect(failed?.[0]?.reason).toBe("queue-cap-old");
+      expect(failed?.[0]?.metadata).toBeUndefined();
+      const { pending, recovered } = await restartAndRecover(cfg, queue, dispatches);
+      expect(pending.filter((row) => row.metadata)).toHaveLength(1);
+      expect(recovered.map((row) => row.history)).toEqual(
+        target === "new" ? [["Delivery: Thursday"]] : [["Delivery: Thursday"], undefined],
+      );
+      expect(recovered[0]?.body).toContain("@123 Question B?");
+    },
+  );
 
   it.each(["split", "sole", "independent"])(
     "keeps history for the next mention after a blocked %s replay",
@@ -1066,54 +1078,5 @@ describe("WhatsApp queued followup group context across restart", () => {
       await stage3.listener.close();
     }
     expect(stage3Recovered[0]?.history).toBeUndefined();
-  });
-
-  it("clears recovery-only group history metadata when a deferred turn is dropped on overflow", async () => {
-    const cfg = makeGroupConfig();
-    const queue = createTestDurableInboundQueue();
-    const carriedEntries: HistoryEntry[] = [];
-    let deferredCount = 0;
-    let triggerCarry: (() => Promise<unknown> | void) | undefined;
-    let dropFirst: (() => Promise<void> | void) | undefined;
-    const first = await startMonitor(cfg, queue, async ({ ctx, replyOptions }) => {
-      const lifecycle = replyOptions?.turnAdoptionLifecycle;
-      lifecycle?.onDeferred?.();
-      lifecycle?.abortSignal?.addEventListener("abort", () => void lifecycle.onAbandoned?.(), {
-        once: true,
-      });
-      const pendingHistory = replyOptions?.pendingGroupHistory;
-      if (deferredCount === 0) {
-        carriedEntries.push(...(ctx.InboundHistory ?? []));
-        dropFirst = () => lifecycle?.onDropped?.("queue-cap-old");
-      } else {
-        triggerCarry = () => pendingHistory?.onCarried?.(carriedEntries);
-      }
-      deferredCount += 1;
-      return NO_REPLY;
-    });
-    try {
-      await sendNote(first, "msg-drop-note-1", "Sensitive note: Thursday", 1_700_000_080);
-      sendQuestion(first, "msg-drop-q-a", "@123 Evicted question?", 1_700_000_081);
-      await vi.waitFor(() => expect(deferredCount).toBe(1), { timeout: 5_000 });
-      sendQuestion(first, "msg-drop-q-b", "@123 Survivor question?", 1_700_000_082);
-      await vi.waitFor(() => expect(deferredCount).toBe(2), { timeout: 5_000 });
-      await settle();
-      await triggerCarry?.();
-      await dropFirst?.();
-      await settle();
-    } finally {
-      await first.listener.close();
-    }
-
-    const failed = (await queue.listFailed?.({ limit: "all" })) ?? [];
-    expect(failed).toHaveLength(1);
-    expect(failed[0]?.reason).toBe("queue-cap-old");
-    expect(failed[0]?.metadata).toBeUndefined();
-
-    const pending = await queue.listPending({ limit: "all" });
-    expect(pending).toHaveLength(1);
-    expect(pending[0]?.metadata?.admittedGroupHistory?.map((e) => e.body)).toEqual([
-      "Sensitive note: Thursday",
-    ]);
   });
 });

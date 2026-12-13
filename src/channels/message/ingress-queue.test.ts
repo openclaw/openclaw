@@ -40,6 +40,66 @@ function openIngressStateDatabase(stateDir: string) {
 }
 
 describe("channel ingress queue", () => {
+  it("keeps recovery metadata through release and stale recovery without renewing ownership", async () => {
+    await withIsolatedState(async (stateDir) => {
+      let now = 100;
+      const queue = createTestIngressQueue<{ text: string }>(stateDir, {
+        now: () => now,
+        clearMetadataOnTerminalFailure: true,
+      });
+      await queue.enqueue("question", { text: "when?" }, { receivedAt: 50 });
+      const update = { metadata: { note: "Thursday" } };
+      // @ts-expect-error JavaScript callers cannot update a pending event by ID alone.
+      expect(await queue.updateMetadata!("question", update)).toBe(false);
+      const first = expectDefined(await queue.claim("question"), "original claim");
+      now = 350;
+      expect(await queue.updateMetadata!(first, update)).toBe(true);
+      expect(await queue.listClaims()).toMatchObject([
+        {
+          claim: { claimedAt: 100 },
+          receivedAt: 50,
+          payload: { text: "when?" },
+          metadata: update.metadata,
+        },
+      ]);
+      expect(await queue.recoverStaleClaims({ staleMs: 200, now })).toBe(1);
+      const next = expectDefined(await queue.claim("question"), "recovered claim");
+      expect(next.metadata).toEqual(update.metadata);
+      expect(await queue.updateMetadata!(first, { metadata: undefined })).toBe(false);
+      expect(await queue.release(next, { recordAttempt: false })).toBe(true);
+      const replay = expectDefined(await queue.claim("question"), "replayed claim");
+      expect(replay.metadata).toEqual(update.metadata);
+      expect(await queue.complete(replay)).toBe(true);
+      expect(await queue.updateMetadata!(replay, update)).toBe(false);
+    });
+  });
+
+  it.each([false, true])(
+    "uses the settling queue's metadata policy only for the current claim (clear=%s)",
+    async (clear) => {
+      await withIsolatedState(async (stateDir) => {
+        const writer = createTestIngressQueue<{ text: string }>(stateDir, {
+          clearMetadataOnTerminalFailure: true,
+        });
+        const metadata = { note: "Thursday" };
+        await writer.enqueue("question", { text: "when?" }, { metadata });
+        const first = expectDefined(await writer.claim("question"), "initial claim");
+        await writer.release(first);
+        const reopened = createTestIngressQueue<{ text: string }>(stateDir, {
+          clearMetadataOnTerminalFailure: clear,
+        });
+        const next = expectDefined(await reopened.claim("question"), "new claim");
+        const options = { reason: "queue-cap-old" };
+        expect(await reopened.fail(first, options)).toBe(false);
+        expect((await reopened.listClaims())[0]?.metadata).toEqual(metadata);
+        expect(await reopened.fail(next, options)).toBe(true);
+        const failed = await reopened.listFailed!();
+        expect(failed[0]?.reason).toBe(options.reason);
+        expect(failed[0]?.metadata).toEqual(clear ? undefined : metadata);
+      });
+    },
+  );
+
   it("rejects empty claim IDs through its async result", async () => {
     const queue = createChannelIngressQueue({ channelId: "invalid-input" });
     const invalid = { id: " ", claim: { token: "fixture" } };
@@ -670,7 +730,9 @@ describe("channel ingress queue", () => {
     });
     it.each([false, true])("keeps malformed claims resubmittable (clear=%s)", async (clear) => {
       await withTempState(async (stateDir) => {
-        const queue = createTestIngressQueue<{ text: string }>(stateDir);
+        const queue = createTestIngressQueue<{ text: string }>(stateDir, {
+          clearMetadataOnTerminalFailure: clear,
+        });
         const payload = JSON.stringify({ text: "still valid" });
         // Valid payloads, but incomplete claim columns: no owner can ever
         // release these rows. A NULL claimed_at dodges cutoff-based scans, and
@@ -694,7 +756,6 @@ describe("channel ingress queue", () => {
             staleMs: 10,
             now: 20,
             shouldRecoverCorrupt,
-            clearCorruptClaimMetadata: clear,
           }),
         ).resolves.toBe(2);
         // No reachable owner exists, so ownership policy is not consulted.
@@ -728,6 +789,25 @@ describe("channel ingress queue", () => {
         expect(resubmitted?.kind).toBe("resubmitted");
         const replay = expectDefined(await queue.claim("claimless"), "resubmitted claim");
         expect(replay.metadata).toEqual(clear ? undefined : { note: "Thursday" });
+      });
+    });
+    it("applies the queue cleanup policy to recovery initiated by claimNext", async () => {
+      await withTempState(async (stateDir) => {
+        const queue = createTestIngressQueue<{ text: string }>(stateDir, {
+          clearMetadataOnTerminalFailure: true,
+        });
+        insertCorruptRow(stateDir, "implicit-recovery", {
+          payload_json: JSON.stringify({ text: "intact" }),
+          metadata_json: '{"note":"Thursday"}',
+          status: "claimed",
+        });
+        await queue.claimNext({ staleMs: 0 });
+        expect(
+          readStoredRow(stateDir, "implicit-recovery", ["failed_reason", "metadata_json"]),
+        ).toEqual({
+          failed_reason: "corrupt_claim",
+          metadata_json: null,
+        });
       });
     });
     it("does not bypass recovery policy for a corrupt stale claim", async () => {
@@ -1039,56 +1119,6 @@ describe("ingress listing access", () => {
             path: statePath("state", "openclaw.sqlite"),
             env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
           },
-        );
-      },
-    );
-  });
-
-  it("clears recovery metadata only when the owning claim fails with clearMetadata", async () => {
-    await withIsolatedState(async (stateDir) => {
-      const queue = createTestIngressQueue<{ text: string }>(stateDir);
-      await queue.enqueue("queued", { text: "question" }, { metadata: { note: "Thursday" } });
-      const claim = expectDefined(await queue.claim("queued"), "claimed event");
-      const options = { reason: "queue-cap-old", clearMetadata: true };
-      expect(await queue.fail({ id: claim.id, claim: { token: "stale" } }, options)).toBe(false);
-      expect((await queue.listClaims())[0]?.metadata).toEqual({ note: "Thursday" });
-      expect(await queue.fail(claim, options)).toBe(true);
-      const failed = await queue.listFailed?.();
-      expect(failed?.[0]?.reason).toBe("queue-cap-old");
-      expect(failed?.[0]?.metadata).toBeUndefined();
-    });
-  });
-
-  it("updates claim-fenced metadata across release and clears it on complete", async () => {
-    await withOpenClawTestState(
-      { layout: "state-only", prefix: "openclaw-ingress-update-meta-", applyEnv: false },
-      async ({ stateDir }) => {
-        const queue = createChannelIngressQueue<{ text: string }, { notes: string[] }>({
-          channelId: "whatsapp",
-          accountId: "default",
-          stateDir,
-        });
-        await queue.enqueue("evt-meta", { text: "question" }, { receivedAt: 100 });
-        const claim = await queue.claim("evt-meta");
-        expect(claim).not.toBeNull();
-
-        expect(
-          await queue.updateMetadata?.(
-            { id: claim!.id, claim: { token: "stale-token" } },
-            { metadata: { notes: ["ignored"] } },
-          ),
-        ).toBe(false);
-        expect(await queue.updateMetadata?.(claim!, { metadata: { notes: ["Thursday"] } })).toBe(
-          true,
-        );
-
-        expect(await queue.release(claim!, { recordAttempt: false })).toBe(true);
-        const replayed = await queue.claim("evt-meta");
-        expect(replayed?.metadata).toEqual({ notes: ["Thursday"] });
-
-        expect(await queue.complete(replayed!)).toBe(true);
-        expect(await queue.updateMetadata?.(replayed!, { metadata: { notes: ["late"] } })).toBe(
-          false,
         );
       },
     );

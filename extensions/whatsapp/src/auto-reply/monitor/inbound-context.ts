@@ -24,6 +24,7 @@ export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
 const restoredHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
+type RefreshTransfer = (source: Set<GroupHistoryEntry>) => Promise<boolean> | undefined;
 type GroupHistoryCheckpoint = {
   rows: () => readonly GroupHistoryEntry[];
   refresh: () => Promise<boolean>;
@@ -31,7 +32,7 @@ type GroupHistoryCheckpoint = {
 type GroupHistoryOwner = {
   id: symbol;
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
-  windows: Map<string, Set<PendingWindow>>;
+  windows: Map<string, Map<PendingWindow, RefreshTransfer>>;
   checkpoints: Map<string, Set<GroupHistoryCheckpoint>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
@@ -100,6 +101,34 @@ export function registerGroupHistoryCheckpoint(
   return unregister;
 }
 
+export async function checkpointTransferredHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  entries: readonly GroupHistoryEntry[],
+): Promise<void> {
+  if (!entries.length) {
+    return;
+  }
+  const windows = historyOwners.get(histories)?.windows.get(JSON.stringify([key, authDir]));
+  if (!windows) {
+    return;
+  }
+  const source = new Set(entries);
+  const pending: Promise<boolean>[] = [];
+  for (const refresh of windows.values()) {
+    const write = refresh(source);
+    if (write) {
+      pending.push(write);
+    }
+  }
+  const results = await Promise.allSettled(pending);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) {
+    throw failure.reason;
+  }
+}
+
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
@@ -107,7 +136,7 @@ export function groupHistoryScope(
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
   onRetained: () => void,
-  onCarried: (rows: GroupHistoryEntry[]) => Promise<boolean> | undefined,
+  saveTransfer: (rows: GroupHistoryEntry[]) => Promise<boolean> | undefined,
 ) {
   const scope = JSON.stringify([key, authDir]);
   const { id, sources, windows } = ensureGroupHistoryOwner(histories);
@@ -121,15 +150,20 @@ export function groupHistoryScope(
     owner: id,
     key: scope,
     senders,
-    onCarried(carried: readonly HistoryEntry[]) {
-      const rows = carried.flatMap((entry) => sources.get(entry) ?? []);
-      return onCarried(rows);
-    },
     retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
       onRetained();
-      const active = windows.get(scope) ?? new Set<PendingWindow>();
+      const active = windows.get(scope) ?? new Map<PendingWindow, RefreshTransfer>();
       windows.set(scope, active);
-      active.add(pending);
+      active.set(pending, (source) => {
+        // The host has already selected the recipient and bounded its visible history.
+        const carried = pending().flatMap((entry) =>
+          senders.has(entry) ? [] : (sources.get(entry) ?? []),
+        );
+        if (!carried.some((row) => source.has(row))) {
+          return undefined;
+        }
+        return saveTransfer(carried);
+      });
       until.addEventListener(
         "abort",
         () => {
@@ -182,7 +216,7 @@ export function editGroupHistory(
   }
   const scope = JSON.stringify([key, authDir]);
   const owner = historyOwners.get(histories);
-  for (const pending of owner?.windows.get(scope) ?? []) {
+  for (const pending of owner?.windows.get(scope)?.keys() ?? []) {
     for (const entry of pending()) {
       const row = owner?.sources.get(entry);
       if (row) {

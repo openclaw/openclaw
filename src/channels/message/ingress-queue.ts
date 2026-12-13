@@ -99,6 +99,7 @@ export function createChannelIngressQueue<
   const scope = { channelId, accountId, queueName };
   const env = resolveChannelIngressStateEnv(options.stateDir);
   const readOnly = options.access === "read-only";
+  const clearMetadata = options.clearMetadataOnTerminalFailure === true;
   const clock = options.now;
   const now = clock ?? Date.now;
   const assertQueueCurrent = (context: OpenClawStateWorkerContext) => {
@@ -243,7 +244,7 @@ export function createChannelIngressQueue<
       if (
         await execute(
           "channelIngress.recover",
-          { row, cutoff, now: current, clearMetadata: recoverOptions?.clearCorruptClaimMetadata },
+          { row, cutoff, now: current, clearMetadata },
           context,
         )
       ) {
@@ -510,11 +511,12 @@ export function createChannelIngressQueue<
         mutation(claim, refreshOptions?.refreshedAt ?? now()),
       ),
     updateMetadata: async (claim, updateOptions) =>
-      await execute("channelIngress.updateMetadata", {
+      Boolean(claim?.claim?.token) &&
+      (await execute("channelIngress.updateMetadata", {
         ...mutation(claim, now()),
         metadataJson:
           updateOptions.metadata === undefined ? null : JSON.stringify(updateOptions.metadata),
-      }),
+      })),
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,
@@ -533,7 +535,7 @@ export function createChannelIngressQueue<
         ...mutation(value, failOptions.failedAt ?? now()),
         reason: failOptions.reason,
         message: failOptions.message,
-        clearMetadata: failOptions.clearMetadata,
+        clearMetadata,
       }),
     async resubmit(id, resubmitOptions) {
       const result = await execute("channelIngress.resubmit", {

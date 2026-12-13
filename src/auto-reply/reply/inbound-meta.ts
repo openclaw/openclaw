@@ -576,7 +576,6 @@ export function buildInboundUserContext(
           key: pending.key,
           retainQueuedRows: pending.retainQueuedRows,
           includesSender: pending.includesSender,
-          ...(pending.onCarried ? { onCarried: pending.onCarried } : {}),
           own: [],
           carried: [],
           spare: Math.max(0, window - boundedHistory.length),

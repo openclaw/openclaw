@@ -31,11 +31,11 @@ function roomKey(source: InternalFollowupRun): string {
 export function carryPendingGroupHistory(
   source: InternalFollowupRun,
   candidates: InternalFollowupRun[],
-): Promise<unknown> | undefined {
+): void {
   const history = source.pendingGroupHistory;
   const input = source.controllerInput;
   if (!input || !history || !(history.own.length || history.carried.length)) {
-    return undefined;
+    return;
   }
   const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(input));
   const room = roomKey(source);
@@ -53,36 +53,24 @@ export function carryPendingGroupHistory(
       !isFollowupRunAborted(item),
   )?.pendingGroupHistory;
   if (!target) {
-    return undefined;
+    return;
   }
   try {
     const older = [...history.carried, ...history.own].filter(({ senderIds }) =>
       target.includesSender(senderIds),
     );
     if (!older.length) {
-      return undefined;
+      return;
     }
     const combined = [...older, ...target.carried];
     if (combined.length > target.spare) {
       target.truncated = true;
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
-    if (target.onCarried) {
-      const carriedEntries = target.carried.flatMap(({ editable }) =>
-        editable ? [editable.entry] : [],
-      );
-      if (carriedEntries.length > 0) {
-        const result = target.onCarried(carriedEntries);
-        if (result && typeof result.then === "function") {
-          return Promise.resolve(result);
-        }
-      }
-    }
   } catch {
     // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");
   }
-  return undefined;
 }
 
 function carriedHistoryBlock(history: QueuedGroupHistory) {

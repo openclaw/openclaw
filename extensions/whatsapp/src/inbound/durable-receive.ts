@@ -87,6 +87,7 @@ export function createWhatsAppDurableInboundQueue(accountId: string): WhatsAppDu
     WhatsAppDurableInboundMetadata
   >({
     accountId: sha256Hex(accountId).slice(0, 24),
+    clearMetadataOnTerminalFailure: true,
     stateDir: getWhatsAppRuntime().state.resolveStateDir(),
   });
 }
@@ -116,12 +117,7 @@ export function createWhatsAppIngressMonitor(params: {
     WhatsAppDurableInboundPayload,
     WhatsAppDurableInboundMetadata
   >({
-    queue: {
-      ...params.queue,
-      fail: (claim, options) => params.queue.fail(claim, { ...options, clearMetadata: true }),
-      recoverStaleClaims: (options) =>
-        params.queue.recoverStaleClaims({ ...options, clearCorruptClaimMetadata: true }),
-    },
+    queue: params.queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,

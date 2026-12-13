@@ -303,71 +303,68 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
   }
 });
 
-it.each([
-  ["resolves", false],
-  ["rejects", true],
-] as const)(
-  "waits for async onCarried checkpoint settlement before dropping the evicted run (%s)",
-  async (_label, shouldReject) => {
-    const key = `agent:main:whatsapp:group:carried-settle-${shouldReject}`;
-    const owner = Symbol("test-carry-settle-owner");
-    const firstEntry = { sender: "Alice", body: "Delivery: Thursday" };
-    const checkpoint = createDeferredCore();
-    const onCarried = vi.fn(() => checkpoint.promise);
-    const onDropped = vi.fn();
-    const makeQueuedRun = (
-      prompt: string,
-      entries: (typeof firstEntry)[],
-      withDrop = false,
-      withAsyncCarry = false,
-    ) => {
-      const senders = new WeakMap(entries.map((entry) => [entry, ["alice"] as const]));
+it.each([1, 2])(
+  "exposes the retained target before the source drop settles (cap=%i)",
+  async (cap) => {
+    const key = "agent:main:whatsapp:group:handoff-" + cap;
+    const owner = Symbol("history");
+    const note = { sender: "Alice", body: "Delivery: Thursday" };
+    const gate = createDeferredCore();
+    const views = new Map<string, () => readonly { body: string }[]>();
+    const register = vi.fn();
+    const onSettled = vi.fn();
+    const atDrop: unknown[] = [];
+    const makeRun = (prompt: string) => {
+      const entries = prompt === "A" ? [note] : [];
       const { text, pendingGroupHistory } = buildInboundUserContext(
         { ChatType: "group", InboundHistory: entries },
         undefined,
         undefined,
         {
           owner,
-          key: "group-1",
-          limit: 5,
+          key,
           rowCount: entries.length,
-          senders,
-          retainQueuedRows: () => (entry) => entry.body,
+          limit: 5,
+          senders: new WeakMap(entries.map((entry) => [entry, ["alice"]])),
           includesSender: () => true,
-          ...(withAsyncCarry ? { onCarried } : {}),
+          retainQueuedRows: (read) => {
+            views.set(prompt, read);
+            register(prompt);
+            return (entry) => entry.body;
+          },
         },
       );
-      const run = createRun({ prompt });
-      run.currentInboundContext = { text };
-      if (withDrop) {
-        run.turnAdoptionLifecycle = { onAdopted: vi.fn(), onDropped };
+      const run = createRun({ prompt, currentInboundContext: { text } });
+      if (prompt === "A") {
+        run.turnAdoptionLifecycle = {
+          onAdopted: vi.fn(),
+          onDropped: (reason) => {
+            atDrop.push([reason, views.get("A")?.(), views.get("B")?.()]);
+            return gate.promise;
+          },
+          onSettled,
+        };
       }
       bindQueuedGroupHistory(run, pendingGroupHistory);
       return run;
     };
-    clearFollowupQueue(key, "reset");
+    const original = makeRun("A");
+    const settings = { mode: "followup", dropPolicy: "old", cap, debounceMs: 0 } as const;
     try {
-      enqueueFollowupRun(key, makeQueuedRun("Question A?", [firstEntry], true, false), {
-        mode: "followup",
-        cap: 1,
-        dropPolicy: "old",
-        debounceMs: 0,
-      });
-      enqueueFollowupRun(key, makeQueuedRun("Question B?", [], false, true), {
-        mode: "followup",
-        cap: 1,
-        dropPolicy: "old",
-        debounceMs: 0,
-      });
-      expect(onCarried).toHaveBeenCalledExactlyOnceWith([firstEntry]);
-      expect(onDropped).not.toHaveBeenCalled();
-      if (shouldReject) {
-        checkpoint.reject(new Error("sqlite busy"));
-      } else {
-        checkpoint.resolve();
+      expect(enqueueFollowupRun(key, original, settings)).toBe(true);
+      const input = original.controllerInput!;
+      expect(enqueueFollowupRun(key, makeRun("B"), settings)).toBe(true);
+      if (cap === 2) {
+        expect(enqueueFollowupRun(key, makeRun("C"), settings)).toBe(true);
       }
-      await vi.waitFor(() => expect(onDropped).toHaveBeenCalledWith("queue-cap-old"));
+      expect(atDrop).toEqual([["queue-cap-old", [], [note]]]);
+      expect(register.mock.calls.filter(([id]) => id === "B")).toHaveLength(1);
+      expect(onSettled).not.toHaveBeenCalled();
+      gate.resolve();
+      await input.settlement.promise;
+      expect(onSettled).toHaveBeenCalledOnce();
     } finally {
+      gate.resolve();
       clearFollowupQueue(key, "reset");
     }
   },

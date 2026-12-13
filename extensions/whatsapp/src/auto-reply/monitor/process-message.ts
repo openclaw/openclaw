@@ -32,6 +32,7 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  checkpointTransferredHistory,
   groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
   registerGroupHistoryCheckpoint,
@@ -467,6 +468,18 @@ export async function processMessage(params: {
                 reason: Parameters<NonNullable<typeof baseTurnAdoptionLifecycle.onDropped>>[0],
               ) => {
                 closeCheckpointRegistration();
+                if (reason === "queue-cap-old") {
+                  try {
+                    await checkpointTransferredHistory(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                      checkpointRows(),
+                    );
+                  } catch {
+                    params.replyLogger.warn("could not persist transferred WhatsApp group history");
+                  }
+                }
                 return await baseTurnAdoptionLifecycle.onDropped?.(reason);
               },
             }
@@ -611,6 +624,12 @@ export async function processMessage(params: {
                       visibleRows,
                       registerCheckpoint,
                       (entries) => {
+                        if (
+                          carriedGroupHistory.length === entries.length &&
+                          entries.every((row, i) => row === carriedGroupHistory[i])
+                        ) {
+                          return checkpointWrite;
+                        }
                         carriedGroupHistory = entries;
                         return turnDeferred ? checkpointGroupHistory() : undefined;
                       },
@@ -633,7 +652,8 @@ export async function processMessage(params: {
     return false;
   }
   if (turnDeferred && historyAdmitted) {
-    await checkpointGroupHistory();
+    // Enqueue can already have saved the admitted rows during an overflow transfer.
+    await (checkpointWrite ?? checkpointGroupHistory());
   }
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
     params.onDirectDispatch?.();

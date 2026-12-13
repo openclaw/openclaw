@@ -205,6 +205,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     claim: ChannelIngressQueueClaimRef,
     options?: { refreshedAt?: number },
   ): Promise<boolean>;
+  /** Replace or clear metadata for the current claim without renewing its lease. */
   updateMetadata?(
     claim: ChannelIngressQueueClaimRef,
     options: { metadata: TMetadata | undefined },
@@ -219,7 +220,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   ): Promise<boolean>;
   fail(
     idOrClaim: string | ChannelIngressQueueClaimRef,
-    options: { reason: string; message?: string; failedAt?: number; clearMetadata?: boolean },
+    options: { reason: string; message?: string; failedAt?: number },
   ): Promise<boolean>;
   /** Additive SDK seam; actual runtime queues support operator resubmission. */
   resubmit?(
@@ -249,7 +250,6 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
       | ChannelIngressQueueClaimRef,
   ): Promise<boolean>;
   recoverStaleClaims(options?: {
-    clearCorruptClaimMetadata?: boolean;
     staleMs?: number;
     now?: number;
     shouldRecover?: (
@@ -268,6 +268,8 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
 
 export type CreateChannelIngressQueueOptions = {
   channelId: string;
+  /** Clear transient recovery metadata on terminal failure, including malformed claims. */
+  clearMetadataOnTerminalFailure?: boolean;
   accountId?: string;
   stateDir?: string;
   now?: () => number;

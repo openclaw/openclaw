@@ -338,7 +338,7 @@ function discardOverflowRoomEvent(
 
 function applyFollowupQueueOverflow(
   queue: ReturnType<typeof getFollowupQueue>,
-  run: FollowupRun,
+  run: InternalFollowupRun,
 ): boolean {
   const pendingCount = countPendingQueueItems(queue.items, queue.inFlight);
   if (queue.cap > 0 && pendingCount >= queue.cap) {
@@ -382,18 +382,16 @@ function applyFollowupQueueOverflow(
         return;
       }
       // Prepending newest victim first preserves order when a cap reduction drops several.
-      const carrySettlements = new Map<InternalFollowupRun, Promise<unknown>>();
       for (let i = dropped.length - 1; i >= 0; i--) {
         const item = dropped[i]!;
         if (item.pendingGroupHistory) {
-          const settlement = carryPendingGroupHistory(item, [
-            ...survivors.filter((s) => !queue.inFlight.has(s)),
-            run,
-          ]);
-          if (settlement) {
-            carrySettlements.set(item, settlement);
-          }
+          carryPendingGroupHistory(item, [...survivors.filter((s) => !queue.inFlight.has(s)), run]);
         }
+      }
+      // Make inherited rows visible to the existing drop lifecycle, including when
+      // the recipient is the newly admitted run. Retention is idempotent.
+      if (run.pendingGroupHistory?.carried.length) {
+        retainQueuedHistory(run);
       }
       for (const item of dropped) {
         // Remove pending visibility immediately, while the input retains its
@@ -403,19 +401,7 @@ function applyFollowupQueueOverflow(
         }
         item.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
         item.onQueueDisposition?.("queue-cap-old");
-        const settleDropped = () =>
-          completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
-        const settlement = carrySettlements.get(item);
-        if (settlement) {
-          void settlement.then(settleDropped, (error: unknown) => {
-            diagnosticLogger.warn(
-              `followup queue carried-history checkpoint failed: ${String(error)}`,
-            );
-            settleDropped();
-          });
-        } else {
-          settleDropped();
-        }
+        completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
       }
       // The operator chose to discard the text; tell the agent only that it happened.
       // Evictions before the next turn coalesce into one notice with a running count.
