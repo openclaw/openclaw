@@ -301,6 +301,40 @@ it("keeps changed session settings after a turn reattaches its tools", async () 
   );
 });
 
+it("forgets a oneshot record's turn tools once it closes", async () => {
+  await withProcessRuntime("acpx-turn-tools-close", async ({ create }) => {
+    const runtime = create({ openclawToolsMcpBridgeEnabled: true });
+    const attachments: ReadonlySet<string> = Reflect.get(runtime, "turnToolAttachments");
+    const handle = await runtime.ensureSession({
+      ...fixtureSession("turn-tools-close", "oneshot"),
+      agentId: "main",
+    });
+    const { result } = await runPrompt(runtime, {
+      handle,
+      text: "one",
+      mode: "prompt",
+      requestId: "one",
+      host: {
+        openToolLoopback: async () => ({
+          url: "http://127.0.0.1:9/mcp",
+          headers: { Authorization: "Bearer turn" },
+          stdio: {
+            command: process.execPath,
+            args: ["loopback-stdio-bridge.js"],
+            env: { OPENCLAW_MCP_TOKEN: "turn" },
+          },
+          toolNames: [],
+        }),
+      },
+    });
+    expect(result.status).toBe("completed");
+    expect(attachments.size).toBe(1);
+    // Each oneshot gets its own record, so a closed one must not leave its marker behind.
+    await runtime.close({ handle, reason: "oneshot-complete", discardPersistentState: true });
+    expect(attachments.size).toBe(0);
+  });
+});
+
 it("finishes an admitted discard after reset retires its pending snapshot", async () => {
   await withProcessRuntime("acpx-discard-snapshot", async ({ runtime, store }) => {
     const target = { sessionKey: "discard-snapshot", agentId: "main" };

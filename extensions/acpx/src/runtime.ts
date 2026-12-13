@@ -1346,10 +1346,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       bridgeSession: turnBridge,
     });
     Object.assign(input.handle, { ...reattached, bridgeSession: persisted });
+    this.turnToolAttachments.delete(attachment);
     if (mcpServers.length > 0) {
-      this.turnToolAttachments.add(attachment);
-    } else {
-      this.turnToolAttachments.delete(attachment);
+      // A oneshot reattach can move the handle to a new record; close reads the current one.
+      this.turnToolAttachments.add(input.handle.acpxRecordId ?? input.handle.sessionKey);
     }
     return turnBridge;
   }
@@ -1682,6 +1682,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         } finally {
           await cleanup();
         }
+        this.turnToolAttachments.delete(input.handle.acpxRecordId ?? input.handle.sessionKey);
         // Oneshot sessions can share the logical key without sharing physical
         // records. Closing one handle cannot retire another record's live lane.
         const recordId =

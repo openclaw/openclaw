@@ -560,7 +560,8 @@ What this does:
 - Gives each ACPX turn an MCP server named `openclaw-tools`, reached the same
   way as the plugin-tools server above.
 - Exposes selected built-in OpenClaw tools when the agent's tool policy allows
-  them. The server exposes the scheduler tool (`cron`).
+  them. The server exposes the scheduler tool as `automations`; `cron` stays an
+  accepted alias in tool allow and deny lists and in calls.
 - Keeps core-tool exposure explicit and default-off.
 
 With both settings on, the agent gets both servers, each with its own
