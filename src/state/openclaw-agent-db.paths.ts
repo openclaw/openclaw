@@ -163,11 +163,32 @@ function areMissingSuffixAliases(params: {
 // case. Otherwise they differ in segment count, or some segment pair differs in
 // more than ASCII case, where probePathSuffixAliasesSync answers false without
 // probing (shouldProbeUnicodeCaseVariants is false for two ASCII names). The
-// index buckets ASCII suffixes by this key so N missing siblings cost N
-// comparisons, not N*N/2; a suffix with a non-ASCII character has no key and
-// is compared with every group under its parent, as before.
-function missingSuffixAsciiKey(suffix: string): string | undefined {
-  return hasNonAscii(suffix) ? undefined : suffix.toLowerCase();
+// index buckets such suffixes by this key so N missing siblings cost N
+// comparisons, not N*N/2.
+//
+// A suffix gets no key, and is compared with every group under its parent as
+// before, when it has a non-ASCII character or when fs-safe would refuse it.
+// fs-safe validates both suffixes of every equal-depth pair before comparing
+// them (reserved Windows device names, ":" and dot-only segments on Windows,
+// NUL, over-long suffixes) and the comparison surfaces that error. Asking it
+// to compare the suffix with itself runs that same validator once, without
+// touching the disk, so an unsupported suffix is still rejected by its first
+// equal-depth comparison instead of being skipped by a bucket.
+function missingSuffixAsciiKey(suffix: string, parentRealPath: string): string | undefined {
+  if (hasNonAscii(suffix)) {
+    return undefined;
+  }
+  try {
+    probePathSuffixAliasesSync({
+      directory: parentRealPath,
+      left: suffix,
+      right: suffix,
+      maxDepth: suffix.split(path.sep).length,
+    });
+  } catch {
+    return undefined;
+  }
+  return suffix.toLowerCase();
 }
 
 type MissingParentGroups = {
@@ -338,7 +359,10 @@ export function createOpenClawAgentDatabasePathMatcher(
               parent = { all: [], nonAscii: [], byAsciiKey: new Map() };
               missingParentGroups.set(parentKey, parent);
             }
-            const asciiKey = missingSuffixAsciiKey(identity.unresolvedSuffix);
+            const asciiKey = missingSuffixAsciiKey(
+              identity.unresolvedSuffix,
+              identity.parentRealPath,
+            );
             const candidates =
               asciiKey === undefined
                 ? parent.all
