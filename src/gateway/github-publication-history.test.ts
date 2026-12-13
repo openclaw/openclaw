@@ -360,6 +360,23 @@ describe("GitHub publication branch history", () => {
     await f.unchanged(() => f.published("markdown-separator", { headCommit: valid }));
   });
 
+  it.each(["UTF-8", "ISO-8859-1"])(
+    "reuses a published Latin-1 marker with Git log output set to %s",
+    async (encoding) => {
+      await f.git("config", "i18n.logOutputEncoding", encoding);
+      await f.published("initial");
+      const credit = "Co-authored-by: José <jose@example.test>";
+      mocks.attribution.mockReturnValue({ trailers: [credit], logins: ["jose"], prompt: "" });
+      const file = path.join(root, "marker-message.txt");
+      await fs.writeFile(file, ["Reviewed change", "", credit, marker, ""].join("\n"), "latin1");
+      await f.git("-c", "i18n.commitEncoding=ISO-8859-1", "commit", "--allow-empty", "-F", file);
+      const head = await f.head();
+      await f.git("push", f.remote, `${head}:refs/heads/${BRANCH}`);
+      f.pr.headSha = head;
+      await f.unchanged(() => f.published("reuse-legacy-marker", { headCommit: head }));
+    },
+  );
+
   it("adds missing contributor credit instead of silently reusing an older attributed head", async () => {
     await f.published("initial");
     const previousHead = await f.remoteHead();

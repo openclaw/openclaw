@@ -294,7 +294,14 @@ export async function publishGitHubWorktree(params: {
       }
       return true;
     }
-    const headMessage = raw.slice(separator + 2);
+    const headMessage = await git([
+      "log",
+      "-1",
+      "--no-show-signature",
+      "--encoding=UTF-8",
+      "--format=%B",
+      headCommit,
+    ]);
     const headMarker = headMessage.trimEnd().split("\n").at(-1) ?? "";
     return (
       headMarker.startsWith("OpenClaw-Publication: ") &&
