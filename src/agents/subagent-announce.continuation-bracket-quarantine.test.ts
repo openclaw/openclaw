@@ -5141,7 +5141,6 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         await replaceSubagentRunAfterSteerCore({
           previousRunId: legacyRun.runId,
           nextRunId: successorRunId,
-          expected: legacyEntry,
           runTimeoutSeconds: 60,
         }),
       ).toBe(true);
