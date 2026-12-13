@@ -6,6 +6,17 @@ let loadedRuntime:
   | undefined;
 const readyListeners = new Set<() => void>();
 const renderedSources = new WeakMap<Node, { source: string; literal: string; text: string }>();
+let colorStyle: CSSStyleDeclaration | undefined;
+
+export function isTransparentMarkdownMathColor(color: string | null): boolean {
+  if (!color) {
+    return false;
+  }
+  const style = (colorStyle ??= document.createElement("span").style);
+  style.color = "";
+  style.color = color;
+  return style.color === "transparent" || /^rgba\([^)]*,\s*0\)$/u.test(style.color);
+}
 
 async function loadMath() {
   try {

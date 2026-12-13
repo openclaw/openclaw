@@ -1,4 +1,7 @@
-import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
+import {
+  getRenderedMarkdownMathSource,
+  isTransparentMarkdownMathColor,
+} from "../../../components/markdown-math-element.ts";
 
 type SearchTarget = Text | HTMLElement;
 type BlockText = {
@@ -269,7 +272,7 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
     const glyphs = readBlock(node, (child) => {
       if (
         child.nodeName === "math" ||
-        (child instanceof HTMLElement && child.style.color === "transparent")
+        (child instanceof HTMLElement && isTransparentMarkdownMathColor(child.style.color))
       ) {
         return NodeFilter.FILTER_REJECT;
       }

@@ -1,7 +1,10 @@
 import DOMPurify from "dompurify";
 import { renderToString } from "katex";
 import { LruCache } from "../../../src/infra/lru-cache.ts";
-import { rememberRenderedMarkdownMathSource } from "./markdown-math-element.ts";
+import {
+  isTransparentMarkdownMathColor,
+  rememberRenderedMarkdownMathSource,
+} from "./markdown-math-element.ts";
 import { markdownMathSanitizer } from "./markdown-math-sanitizer.ts";
 import mathStyles from "katex/dist/katex.min.css?raw";
 
@@ -165,7 +168,7 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
     if (
       !(node instanceof Element) ||
       node.localName === "mphantom" ||
-      node.getAttribute("mathcolor")?.trim().toLowerCase() === "transparent"
+      isTransparentMarkdownMathColor(node.getAttribute("mathcolor"))
     ) {
       return "";
     }
@@ -173,9 +176,9 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
       return Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
     const separator =
-      node.localName === "mfrac"
+      node.localName === "mfrac" || node.localName === "mtable"
         ? "￼"
-        : /^(?:mroot|msub|msup|msubsup|munder|mover|munderover|mtable|mtr)$/u.test(node.localName)
+        : /^(?:mroot|msub|msup|msubsup|munder|mover|munderover|mtr)$/u.test(node.localName)
           ? " "
           : "";
     const text = Array.from(node.childNodes, read).join(separator);

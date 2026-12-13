@@ -313,19 +313,70 @@ describe("Control UI lazy LaTeX rendering", () => {
     }
   });
 
-  it("ignores transparent equation phrases but keeps their TeX searchable", async () => {
+  it.each([
+    ["transparent", false],
+    ["#ff000000", false],
+    ["#f000", false],
+    ["#ff0000", true],
+    ["#ff000080", true],
+    ["#f008", true],
+  ] as const)("keeps visible text and literal TeX for color %s", async (color, visible) => {
     await loadMarkdownMath();
-    const content = String.raw`\(\textcolor{transparent}{25\text{ ms}}\)`;
+    const content = String.raw`\(\textcolor{${color}}{25\text{ ms}}\)`;
     const message = { role: "assistant", content };
-    expect(compileTranscriptSearch("25 ms").matches!(message)).toBe(false);
+    const search = compileTranscriptSearch("25 ms");
+    expect(search.matches!(message)).toBe(visible);
     const host = mount(content);
     await typeset(host);
-    expect(compileTranscriptSearch("25 ms").matches!({ ...message })).toBe(false);
-    expect(compileTranscriptSearch("25 ms").highlightMatcher!.firstMatch(host)).toBeNull();
+    expect(search.matches!({ ...message })).toBe(visible);
+    expect(Boolean(search.highlightMatcher!.firstMatch(host))).toBe(visible);
     const source = compileTranscriptSearch(String.raw`\textcolor`);
     expect(source.matches!(message)).toBe(true);
-    expect(source.highlightMatcher!.firstMatch(host)!.range.startContainer).toBe(
-      host.querySelector(leafTag),
+    expect(
+      source.highlightMatcher!.firstMatch(host)!.range.getBoundingClientRect().width,
+    ).toBeGreaterThan(0);
+    host.innerHTML = toSanitizedMarkdownHtml(content + "\n\n" + String.raw`\(25\text{ ms}\)`);
+    await typeset(host);
+    const range = search.highlightMatcher!.firstMatch(host)!.range;
+    expect(range.startContainer.parentElement?.closest(leafTag)).toBe(
+      host.querySelectorAll(leafTag)[visible ? 0 : 1],
+    );
+    host.innerHTML = toSanitizedMarkdownHtml(
+      String.raw`\(\textcolor{${color}}{25\text{ ms}}+25\text{ ms}\)`,
+    );
+    await typeset(host);
+    const mixed = search.highlightMatcher!.firstMatch(host)!.range;
+    expect(mixed.startContainer.parentElement?.closest('[style*="color"]') !== null).toBe(visible);
+  });
+
+  it("keeps matrix rows separate while preserving cells and literal TeX", async () => {
+    await loadMarkdownMath();
+    const content = String.raw`\(\begin{matrix}25\\\text{ms}\end{matrix}\)`;
+    const message = { role: "assistant", content };
+    const search = compileTranscriptSearch("25 ms");
+    expect(search.matches!(message)).toBe(false);
+    const host = mount(content);
+    await typeset(host);
+    expect(search.matches!({ ...message })).toBe(false);
+    expect(search.highlightMatcher!.firstMatch(host)).toBeNull();
+    for (const query of ["25", "ms", String.raw`\begin{matrix`]) {
+      const control = compileTranscriptSearch(query);
+      expect(control.matches!(message)).toBe(true);
+      expect(
+        control.highlightMatcher!.firstMatch(host)!.range.getBoundingClientRect().width,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      search.matches!({
+        role: "assistant",
+        content: String.raw`\(\begin{matrix}25&\text{ms}\end{matrix}\)`,
+      }),
+    ).toBe(true);
+    host.innerHTML = toSanitizedMarkdownHtml(content + "\n\n" + String.raw`\(25\text{ ms}\)`);
+    await typeset(host);
+    const range = search.highlightMatcher!.firstMatch(host)!.range;
+    expect(range.startContainer.parentElement?.closest(leafTag)).toBe(
+      host.querySelectorAll(leafTag)[1],
     );
   });
 
