@@ -794,17 +794,20 @@ user manager needs a system-level drop-in:
 Delegate=pids memory cpu io
 ```
 
-Keep the packaged controller list and add the missing controllers. Run
-`sudo systemctl daemon-reload`, then reboot: the reload makes the controller
-available to the running `user@<uid>.service`, but the user manager does not
-enable a newly delegated controller in its own `cgroup.subtree_control` or in
-`app.slice` until it restarts, so new `Delegate=yes` units still start without
-it. A reboot is the verified recovery. Once the running user manager lists the
-newly delegated controller, `systemctl --user daemon-reexec` followed by a
-Gateway restart also applies it without a reboot (verified on systemd 252, 255,
-and 259; Debian 13 / systemd 257 still needed the reboot). Without isolation,
-disk-heavy agent
-commands can still compete with the Gateway; shared sampled memory protection remains. If
+Keep the packaged controller list and add the missing controllers. After editing
+the drop-in, run `sudo systemctl daemon-reload`. A reboot applies the change.
+If the running user manager now lists the newly delegated controller, you can
+try `systemctl --user daemon-reexec` and then restart the Gateway instead. This
+worked on systemd 252, 255, and 259; on Debian 13 with systemd 257 the user
+manager still lacked the controller after the reload.
+
+If you haven't changed delegation, or the Gateway still lacks the controller,
+inspect the Gateway unit and its enclosing slices. For example,
+`DisableControllers=io` on `app.slice` prevents the Gateway from receiving
+`io` even if the user manager lists it. A restart won't change that policy.
+
+Without isolation, disk-heavy agent commands can still compete with the
+Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
 reason. Upgrade the host or adjust its delegation policy to enable it.

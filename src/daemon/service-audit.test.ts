@@ -511,7 +511,7 @@ describe("auditGatewayServiceConfig systemd", () => {
     },
   );
 
-  it("names the user-manager restart when the manager already lists the controller", async () => {
+  it("distinguishes recent delegation changes from persistent controller restrictions", async () => {
     await drainingUnit();
     const user = "/user.slice/user-1234.slice/user@1234.service";
     const group = `${user}/app.slice/openclaw-audit.service`;
@@ -535,8 +535,12 @@ describe("auditGatewayServiceConfig systemd", () => {
     const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
     expect(issue?.message).toContain("missing: io");
     expect(issue?.message).toContain("user@1234.service lists io");
-    expect(issue?.message).toContain("daemon-reexec");
+    expect(issue?.message).toContain(
+      "If you just changed delegation, run systemctl --user daemon-reexec",
+    );
     expect(issue?.message).toContain("restart the Gateway");
+    expect(issue?.message).toContain("enclosing slices");
+    expect(issue?.message).toContain("DisableControllers=");
     expect(issue?.repair).toBe("host");
   });
 

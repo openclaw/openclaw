@@ -351,7 +351,7 @@ export async function auditSystemdUnit(
     } else if (missing.length && !needsSettings) {
       advice.push(
         managerControllers
-          ? `${managerUnit} lists ${missing.join(", ")}, but the Gateway service does not. Restart the user manager (a reboot or \`systemctl --user daemon-reexec\` works), then restart the Gateway.`
+          ? `${managerUnit} lists ${missing.join(", ")}, but the Gateway service does not. If you just changed delegation, run systemctl --user daemon-reexec, then restart the Gateway. Otherwise, or if the controller is still missing, inspect the Gateway unit and enclosing slices for controller restrictions such as DisableControllers=.`
           : "Inspect controller delegation in the service, its enclosing slices, and the user manager rather than reinstalling the Gateway.",
       );
     }
