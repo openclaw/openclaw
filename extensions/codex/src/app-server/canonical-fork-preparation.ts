@@ -49,7 +49,6 @@ import { resolveCodexWebSearchPlan } from "./web-search.js";
 type Created = Awaited<ReturnType<PluginRuntime["agent"]["session"]["createSessionEntry"]>>;
 type Initialization = NonNullable<AgentHarnessSessionDeletionParams["initialization"]>;
 
-/** Creation preserves native declarations; admitted turns own all live executors. */
 export async function prepareCanonicalCodexFork(params: {
   created: Created;
   initialization: Initialization;
@@ -99,8 +98,6 @@ export async function prepareCanonicalCodexFork(params: {
       approvals: await loadExecApprovalsReadOnlyAsync(),
     }),
   });
-  // Creation cannot provision a role-required environment. For supported local
-  // children, the catalog owns the connection and run policy owns permissions.
   const appServer = { ...runtime, start: context.appServer.start };
   const { webSearchAllowed: hostWebSearchAllowed } = await initialization.prepareNativeToolPolicy({
     provider: params.modelProvider,
@@ -124,8 +121,6 @@ export async function prepareCanonicalCodexFork(params: {
     nativeProviderWebSearchSupport,
     webSearchAllowed,
   });
-  // Creation has native tools and no scheduled run, so only configured app policy
-  // needs preparation, including an explicit deny-all policy.
   const apps = shouldBuildCodexPluginThreadConfig(pluginConfig)
     ? await buildCodexPluginThreadConfig({
         pluginConfig,
@@ -140,8 +135,6 @@ export async function prepareCanonicalCodexFork(params: {
         }),
         request: async (method, requestParams) => {
           assertCurrent();
-          // Inventory reads may discover that setup is required; creation cannot
-          // install plugins or rewrite native account/approval configuration.
           if (
             ![
               "plugin/list",
@@ -200,7 +193,6 @@ export async function prepareCanonicalCodexFork(params: {
     await assertCodexNativeHookRelayAllowed(context.client);
     assertCurrent();
   }
-  // The fork's hook matchers follow its configured V2 tool namespace.
   const effectiveConfig =
     (await assertCodexModelBackedReviewerEffectiveConfig({
       client: context.client,

@@ -180,7 +180,6 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}usage`);
           await selectUsageTimeZone(page, timeZone);
-          // The page title stays with its subtitle instead of moving into the toolbar row.
           await page.locator(".content-header--stacked .page-title").waitFor();
           const content = page.locator("main.content");
           await expect
@@ -334,7 +333,6 @@ suite.define(() => {
           },
         });
 
-        // The chart draws the selected calendar range, so "today" must contain the mocked day.
         await page.clock.setFixedTime(new Date("2026-05-14T12:00:00.000Z"));
         await page.goto(`${suite.server.baseUrl}usage`);
         const pendingRow = page.locator(".session-bar-row").filter({ hasText: "Pending session" });
@@ -346,7 +344,6 @@ suite.define(() => {
           .poll(async () => (await gateway.getRequests("sessions.usage")).at(-1)?.params)
           .toMatchObject({ mode: "utc" });
         await expect.poll(() => cachedRow.count(), { timeout: 10_000 }).toBe(1);
-        // A refreshing report still draws the whole range; pick the recorded day.
         await page.locator(".daily-bar-wrapper:not(.daily-bar-wrapper--pending)").last().click();
 
         await expect.poll(() => cachedRow.count()).toBe(1);

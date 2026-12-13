@@ -7,7 +7,6 @@ import {
   type ProofViewport,
 } from "../../../scripts/lib/proof-annotations.ts";
 
-/** With an image, produces an annotated still; otherwise a transparent video overlay. */
 export async function rasterizeProofAnnotations(
   browser: Browser,
   options: {

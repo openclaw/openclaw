@@ -85,7 +85,6 @@ describe("Plugin link reader panel", () => {
     const loadedFiles = panel.querySelector(".lr-files");
     expect(scrollPorts.has(panel.querySelector(".lr-content")!)).toBe(true);
     expect(scrollPorts.has(panel.querySelector(".lr-diff")!)).toBe(true);
-    // The section keeps its place and heading; only its body was waiting.
     expect(loadedFiles).toBe(deferredFiles);
     filesButton.click();
     expect(document.activeElement).toBe(loadedFiles);
@@ -197,7 +196,6 @@ describe("Plugin link reader panel", () => {
     );
     expect(panel.querySelector(".lr-document-header time")).toBeNull();
     expect(panel.querySelector(".lr-document")).toBe(document);
-    // A changed identity or denied repository must never keep admitted pixels.
     request.mockRejectedValueOnce(
       new GatewayRequestError({ code: "UNAVAILABLE", message: "Access denied", retryable: false }),
     );
@@ -376,7 +374,6 @@ describe("Plugin link reader panel", () => {
     expect(panel.hostedTabs).toMatchObject([{ label: "Item 1", url: itemUrl(1) }]);
     expect(panel.hostedActions).toBeUndefined();
     const originalTabId = panel.activeHostedTabId;
-    // The region's header owns "+" here; the panel adds no second one.
     expect(panel.querySelector('button[aria-label="New reader tab"]')).toBeNull();
     open(panel, null);
     await panel.updateComplete;
@@ -471,7 +468,6 @@ describe("Plugin link reader panel", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
     await expectTitle(panel, "Item 2");
     expect(panel.hostedTabs).toHaveLength(2);
-    // The same item with another fragment stays in its tab.
     open(panel, itemUrl(1) + "#comment-1");
     await expectTitle(panel, "Item 1");
     expect(panel.hostedTabs.map((tab) => tab.url)).toEqual([itemUrl(1) + "#comment-1", itemUrl(2)]);

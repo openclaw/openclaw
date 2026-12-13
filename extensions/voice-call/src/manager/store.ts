@@ -14,19 +14,13 @@ import {
 const CALL_RECORD_EVENTS_NAMESPACE = "call-record-events";
 const CALL_RECORD_EVENT_CHUNKS_NAMESPACE = "call-record-event-chunks";
 export const MAX_CALL_RECORD_EVENTS = 1000;
-/** Extra metadata entries retained so pruning can safely trim oldest rows. */
 const CALL_RECORD_EVENT_META_MAX_ENTRIES = MAX_CALL_RECORD_EVENTS + 100;
 const MAX_CHUNKS_PER_CALL_RECORD_EVENT = 48;
 const CALL_RECORD_CHUNK_MAX_ENTRIES =
   MAX_CALL_RECORD_EVENTS * MAX_CHUNKS_PER_CALL_RECORD_EVENT + MAX_CHUNKS_PER_CALL_RECORD_EVENT;
-/** Raw UTF-8 bytes stored per call record chunk before base64 encoding. */
 const RAW_CALL_RECORD_CHUNK_BYTES = 47 * 1024;
 const CALL_RECORD_READ_BATCH_KEYS = 128;
 let callRecordEventSequence = 0;
-/**
- * Newest ordering stamp this process has produced or read. Host clocks can step backward (seen on
- * WSL2), so raw wall-clock stamps would let a later snapshot sort before an earlier one.
- */
 let lastCallRecordPersistedAt = 0;
 
 type CallRecordEventMeta = {
@@ -73,7 +67,6 @@ function createCallRecordStateStores(
   };
 }
 
-/** Open call stores and log failures instead of breaking restore paths. */
 function tryCreateCallRecordStateStores(
   storePath: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
@@ -90,12 +83,6 @@ function buildChunkKey(eventKey: string, index: number): string {
   return `${eventKey}:chunk:${String(index).padStart(4, "0")}`;
 }
 
-/**
- * Allocate monotonic ordering metadata for newly persisted call records.
- *
- * `persistedAt` must advance on every write even when the host clock steps backward, so restore
- * order keeps matching write order and an ended call cannot be resurrected by an older snapshot.
- */
 function nextCallRecordOrder(): { persistedAt: number; sequence: number } {
   const sequence = callRecordEventSequence;
   callRecordEventSequence = (callRecordEventSequence + 1) % 1_000_000;
@@ -113,7 +100,6 @@ function callRecordPersistedAt(row: CallRecordEventRow): number {
   return row.value?.persistedAt ?? row.createdAt;
 }
 
-/** Eviction must drop the same prefix that history and restore replay, including legacy rows. */
 function compareCallRecordOrder(a: CallRecordEventRow, b: CallRecordEventRow): number {
   return (
     callRecordPersistedAt(a) - callRecordPersistedAt(b) ||
@@ -123,7 +109,6 @@ function compareCallRecordOrder(a: CallRecordEventRow, b: CallRecordEventRow): n
   );
 }
 
-/** Truncate oversized call records to fit the bounded plugin state chunk budget. */
 function prepareVoiceCallRecordForStorage(call: CallRecord): string {
   let boundedCall = call;
   if (call.processedEventIds.length > MAX_CALL_REPLAY_KEYS) {
@@ -173,7 +158,6 @@ function prepareVoiceCallRecordForStorage(call: CallRecord): string {
   return serialized;
 }
 
-/** Encode one bounded record; chunks are produced only when requested by the writer. */
 function encodeCallRecordEvent(call: CallRecord) {
   const serialized = prepareVoiceCallRecordForStorage(call);
   const buffer = Buffer.from(serialized, "utf8");
@@ -251,9 +235,7 @@ function readCallRecordEvent(
   }
 }
 
-/** Read all persisted call records in stable persisted order. */
 async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
-  // Keep storage error precedence while decoding chunks; replay order applies to complete records.
   const entries = (await stores.events.entries()).toSorted(
     (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
   );
@@ -270,7 +252,6 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
           break;
         }
         const chunkCount = row.value?.chunkCount;
-        // Stop before malformed metadata so it cannot overtake an earlier chunk error.
         if (
           !isValidCallRecordChunkCount(chunkCount) ||
           keys.length + chunkCount > CALL_RECORD_READ_BATCH_KEYS
@@ -297,8 +278,6 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
   return sqliteCalls
     .toSorted((a, b) => compareCallRecordOrder(a.entry, b.entry))
     .map(({ call, entry }) => {
-      // Seed the monotonic stamp so a clock that stepped back before this restart still cannot
-      // persist a snapshot older than the newest one already on disk.
       lastCallRecordPersistedAt = Math.max(lastCallRecordPersistedAt, callRecordPersistedAt(entry));
       return call;
     });
@@ -314,19 +293,14 @@ export async function persistCallRecord(
     const stores = createCallRecordStateStores(storePath, stateRuntime);
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
-    // Capture the snapshot before chunk writes yield to later call mutations.
     const encoded = encodeCallRecordEvent(call);
     for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
       await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
     }
     if (options?.assertCurrent) {
-      // Keep guarded registration as the final await. Its caller can install the same snapshot in
-      // memory without an authority gap after durable write admission.
       await pruneCallRecordEvents(stores, 1);
       await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
     } else {
-      // Existing callers publish before pruning and surface pruning failures with that snapshot
-      // still readable. Preserve that recovery contract for ordinary call-state writes.
       await stores.events.register(eventKey, { ...encoded.meta, ...order });
       await pruneCallRecordEvents(stores);
     }
@@ -336,7 +310,6 @@ export async function persistCallRecord(
   }
 }
 
-/** Restore active calls, interrupted deliveries, and event indexes from persisted records. */
 export async function loadActiveCallsFromStore(
   storePath: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
@@ -350,7 +323,6 @@ export async function loadActiveCallsFromStore(
   }
   const callMap = new Map<CallId, CallRecord>();
   for (const call of calls) {
-    // Reinsert so iteration follows the latest retained snapshot for each call.
     callMap.delete(call.callId);
     callMap.set(call.callId, call);
   }
@@ -384,13 +356,11 @@ export async function loadActiveCallsFromStore(
   return { activeCalls, interruptedDeliveries, processedEventIds };
 }
 
-/** Resolve an internal ID or retained provider alias to its newest logical call snapshot. */
 export async function findCallInStore(
   storePath: string,
   callId: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
 ): Promise<CallRecord | undefined> {
-  // Admission and status must distinguish unavailable history from an absent call.
   const calls = await readCallRecordEvents(createCallRecordStateStores(storePath, stateRuntime));
   const match =
     calls.findLast((call) => call.callId === callId) ??

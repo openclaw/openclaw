@@ -1,4 +1,3 @@
-// Browser tests cover control-client timeoutMs forwarding into fetchWithSsrFGuard.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./client-fetch.auth.test-support.js";
 

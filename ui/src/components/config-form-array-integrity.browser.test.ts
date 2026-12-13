@@ -1,4 +1,3 @@
-// Control UI tests cover array draft recovery and repeated-item constraints.
 import { describe, expect, it, vi } from "vitest";
 import { expectElement, renderArrayFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { flush } from "../test-helpers/solid-settle.ts";
@@ -183,8 +182,6 @@ describe("config form array integrity", () => {
     const { host: draftHost } = submitDraft("first");
     expect(onPatch).toHaveBeenCalledWith(["codes"], ["first"]);
 
-    // An autosave ack clones the form: identity churn with identical content
-    // must not close an open draft mid-typing.
     enterDraft(draftHost, "in-progress");
     renderSchema({ minItems: 2, uniqueItems: true });
     flush();

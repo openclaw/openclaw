@@ -113,7 +113,6 @@ function DashboardGrid(props: {
   );
   const windowed = createMemo(() => rowCount() > 60 && view().available);
   const layout = createMemo(() => dashboardTrackLayout(props.groups, props.view, metrics()));
-  // Pin endpoints and neighboring dashboard tracks globally, including across group headings.
   const positioned = () => windowed() && view().measurements.length > 0;
   const pinned = createMemo(() => {
     const { indexes, tracks, groups } = layout();
@@ -242,7 +241,6 @@ function DashboardGrid(props: {
       for (const [key, element] of content) {
         const index = next.layout.indexes.get(key);
         if (index) {
-          // Measure intrinsic content so resizing can shrink a track as well as grow it.
           const height =
             element.getBoundingClientRect().height +
             (next.view === "grid" ? 2 : 0) +
@@ -328,7 +326,6 @@ function DashboardGrid(props: {
     }
     const visibleGroups: typeof groups = [];
     if (!view().tracks.length) {
-      // Before measurement, bound cards rather than tracks containing several cards.
       let remaining = 12;
       for (const group of groups) {
         const rows = group.rows.slice(0, remaining);
@@ -342,7 +339,6 @@ function DashboardGrid(props: {
     }
     const selected = new Set([...view().tracks.map((track) => track.index), ...pinned()]);
     for (const index of [...selected].toSorted((a, b) => a - b)) {
-      // The measured range may still refer to the previous, larger layout.
       const track = tracks[index];
       if (!track) {
         continue;
@@ -501,7 +497,6 @@ function DashboardGrid(props: {
   );
 }
 
-/** A sample dashboard drawn with the app's own surfaces and accent; decorative only. */
 function DashboardSample() {
   const tile = (value: string, change?: string) => (
     <div class="dashboards-sample__tile">

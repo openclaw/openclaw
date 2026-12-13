@@ -29,7 +29,6 @@ import {
 } from "./doctor-health-contribution-utils.js";
 import type { HealthCheckContext, HealthFinding } from "./health-checks.js";
 
-/** Removes queued retired profiles after any config references have been durably repaired. */
 export async function runRetiredAuthProfileCleanup(ctx: DoctorHealthFlowContext): Promise<void> {
   if (ctx.externalConfigRepairsPending) {
     return;
@@ -47,7 +46,6 @@ export async function runRetiredAuthProfileCleanup(ctx: DoctorHealthFlowContext)
   delete ctx.configResult.retiredAuthProfileCleanupPlans;
 }
 
-/** Returns false when persistence was refused or skipped, without authorizing dependent work. */
 export async function runWriteConfigHealth(
   ctx: DoctorHealthFlowContext,
   options: { runPostWriteRepairs?: boolean } = {},
@@ -56,8 +54,6 @@ export async function runWriteConfigHealth(
     throw ctx.configWriteError;
   }
   if (ctx.configWriteRefusal) {
-    // The initial write already reported the refusal; retrying the
-    // same candidate would fail identically and duplicate the warning.
     return false;
   }
   const { applyWizardMetadata } = await import("../commands/onboard-helpers.js");
@@ -92,7 +88,6 @@ export async function runWriteConfigHealth(
     return false;
   }
   if (providerRenamePending) {
-    // Static imports initialize session/runtime owners during config-only reads with no rename.
     const { maybeRepairCodexSessionRoutes } =
       await import("../commands/doctor/shared/codex-route-session-repair.js");
     const { maybeRepairProviderRenameCronJobs } =
@@ -187,7 +182,6 @@ export async function runWriteConfigHealth(
     try {
       while (stage && stageSnapshot) {
         const currentStage = stage;
-        // Each stage uses the same guarded writer; only full publication releases pending repairs.
         const stageContext: DoctorHealthFlowContext = {
           ...ctx,
           cfg: currentStage.config,
@@ -219,7 +213,6 @@ export async function runWriteConfigHealth(
             ctx.configWriteError = stageContext.configWriteError;
           }
           if (stageContext.configResultWriteCommitted) {
-            // Even a post-write diagnostic failure must retain the committed receipt.
             ctx.configResult.confirmedConfigSource =
               stageContext.configResult.confirmedConfigSource;
             ctx.cfgForPersistence = stageContext.cfgForPersistence;
@@ -248,7 +241,6 @@ export async function runWriteConfigHealth(
             },
           );
         }
-        // Retain writer metadata and rebase only the exact unpublished fields onto this revision.
         const { cloneConfigWithResolutionFacts } = await import("../config/resolution-facts.js");
         const { getConfigValueAtPath, setConfigValueAtPath } =
           await import("../config/config-paths.js");
@@ -334,8 +326,6 @@ export async function runWriteConfigHealth(
                 ? resolveIncludeBoundary(snapshot)
                 : null;
             if (includeBoundary) {
-              // baseHash fences authored bytes and include targets. Resolved values may
-              // legitimately change with the environment while this plan still owns the revision.
               if (!isDeepStrictEqual(currentBoundary, includeBoundary)) {
                 throw new ConfigMutationConflictError(
                   "included config changed after Doctor prepared its repairs",
@@ -425,10 +415,8 @@ export async function runWriteConfigHealth(
       }
     } catch (error) {
       if (error instanceof ConfigWritePostCommitError) {
-        // Preserve terminal publication failure before a diagnostic can replace it. No later contribution may replay this committed candidate.
         ctx.configWriteError = error;
         if (error.publication === "partial") {
-          // The saved baseline is historical; a partial write invalidates its active revision.
           delete ctx.configResult.confirmedConfigSource;
         }
         throw error;
@@ -453,18 +441,11 @@ export async function runWriteConfigHealth(
       }
       const { isConfigIncludeOwnershipError, isConfigValidationFailedError } =
         await import("../config/io.write-errors.js");
-      // A refused write persisted nothing. Queued "Doctor changes" panels stay
-      // unprinted: reporting them would claim repairs that never reached disk.
-      // An earlier pass through this shared runner may have already committed, so
-      // describe only the pending write as unpersisted, never the whole run.
       const unpersistedLine =
         ctx.configResultWriteCommitted === true || stagedWriteCommitted
           ? "Earlier config fixes were already saved; the remaining changes were not written."
           : "No config changes were written.";
       if (isConfigIncludeOwnershipError(error)) {
-        // The candidate mixed an include-owned repair with root-owned changes; the
-        // writer keeps every file intact and names the include boundary, plus its
-        // file when the root file authors the directive, to repair first.
         const targets = error.includeTargets ?? [];
         const includedFile =
           targets.length === 0
@@ -515,10 +496,7 @@ export async function runWriteConfigHealth(
       path: committed.path,
       hash: committed.persistedHash,
     };
-    // A later config commit needs cron repair against that newly durable config.
     ctx.postConfigWriteRepairsCommitted = false;
-    // The atomic write committed: repair panels queued by the config flow are now
-    // true statements about disk state, so print them exactly once.
     const pendingChangePanels = ctx.configResult.pendingChangePanels;
     if (pendingChangePanels?.length) {
       for (const panel of pendingChangePanels) {
@@ -529,8 +507,6 @@ export async function runWriteConfigHealth(
       }
       delete ctx.configResult.pendingChangePanels;
     }
-    // Preserve committed retained inputs in the runtime-shaped baseline so late
-    // migration completion still triggers the final cleanup write.
     ctx.cfgForPersistence = structuredClone(
       preserveDeferredPluginMigrationConfig({
         sourceConfig: committed.nextConfig,
@@ -599,8 +575,6 @@ export async function runWriteConfigHealth(
   if (!cron) {
     return true;
   }
-  // The config write above must finish before cron rows are rewritten against
-  // the now-durable model policy; otherwise a failed write could corrupt them.
   const { repairCronCodexModelRefsAfterConfigWrite } =
     await import("../commands/doctor/cron/legacy-repair.js");
   const result = await repairCronCodexModelRefsAfterConfigWrite(cron);
@@ -612,7 +586,6 @@ export async function runWriteConfigHealth(
   return true;
 }
 
-/** Commits the finalized config-flow candidate before fallible health diagnostics start. */
 export async function runInitialConfigWriteHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   if (!hasInitialConfigWrite(ctx)) {
     return;
