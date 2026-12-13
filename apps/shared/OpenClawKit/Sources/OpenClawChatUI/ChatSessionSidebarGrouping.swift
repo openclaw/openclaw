@@ -178,7 +178,7 @@ extension ChatSessionSidebarModel {
 
     /// Canonical grouping key, ordered by its displayed name and then its full identity.
     public struct ProjectIdentity: Hashable, Comparable {
-        let path: String
+        public let path: String
 
         public var name: String {
             self.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? self.path
@@ -205,7 +205,8 @@ extension ChatSessionSidebarModel {
         let repository = (row.repository?["url"]?.value as? String).map {
             $0.hasSuffix(".git") ? String($0.dropLast(4)) : $0
         }
-        let path = ChatPayloadDecoding.trimmedNonEmptyString(repository) ??
+        let path = ChatPayloadDecoding.trimmedNonEmptyString(row.deviceFolder?.path) ??
+            ChatPayloadDecoding.trimmedNonEmptyString(repository) ??
             (row.execNode == nil ? ChatPayloadDecoding.trimmedNonEmptyString(row.worktree?.repoRoot) : nil) ??
             (row.execNode != nil ? ChatPayloadDecoding.trimmedNonEmptyString(row.execCwd) :
                 ChatPayloadDecoding.trimmedNonEmptyString(row.spawnedWorkspaceDir) ??

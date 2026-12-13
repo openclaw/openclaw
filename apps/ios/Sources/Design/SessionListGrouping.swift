@@ -32,6 +32,15 @@ struct SessionListSection: Identifiable, Equatable {
     let id: ID
     /// Top-level sessions in order, each carrying its children.
     let nodes: [ChatSessionSidebarModel.Node]
+    var projectTitle: String?
+
+    var title: String {
+        switch self.id {
+        case let .group(group): group.title
+        case let .category(name): name
+        case let .project(project): self.projectTitle ?? project.name
+        }
+    }
 
     /// Every session the section lists, children included.
     var sessions: [OpenClawChatSessionEntry] {
@@ -136,6 +145,7 @@ enum SessionListGrouping {
             if case let .project(project) = id { return project }
             return nil
         }.sorted()
+        let projectTitles = self.disambiguatedProjectTitles(projects)
         let order: [SessionListSection.ID] = [.group(.needsYou), .group(.working), .group(.pinned)]
             + projects.map { .project($0) } + categories.map { .category($0) } + [.group(.recent)]
         return order.compactMap { id in
@@ -147,8 +157,25 @@ enum SessionListGrouping {
                     (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max)
                 })
             }
-            return SessionListSection(id: id, nodes: self.sortByFamilyActivity(nodes))
+            return SessionListSection(id: id, nodes: self.sortByFamilyActivity(nodes), projectTitle: projectTitles[id])
         }
+    }
+
+    private static func disambiguatedProjectTitles(
+        _ projects: [ChatSessionSidebarModel.ProjectIdentity]) -> [SessionListSection.ID: String]
+    {
+        var titles: [SessionListSection.ID: String] = [:]
+        for matches in Dictionary(grouping: projects, by: \.name).values where matches.count > 1 {
+            let candidates = Dictionary(grouping: matches) { project in
+                project.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).suffix(2).joined(separator: "/")
+            }
+            for (candidate, matchingPaths) in candidates {
+                for project in matchingPaths {
+                    titles[.project(project)] = matchingPaths.count == 1 ? candidate : project.path
+                }
+            }
+        }
+        return titles
     }
 
     private static func sortByFamilyActivity(

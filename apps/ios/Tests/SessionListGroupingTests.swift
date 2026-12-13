@@ -50,7 +50,7 @@ struct SessionListGroupingTests {
             let name = switch section.id {
             case let .group(group): group.rawValue
             case let .category(name): "#\(name)"
-            case let .project(project): "project \(project.name)"
+            case .project: "project \(section.title)"
             }
             let rows = SessionFamilyRows.rows(section.nodes, collapsed: []).map { row in
                 String(repeating: ">", count: row.depth) + row.id
@@ -104,8 +104,8 @@ struct SessionListGroupingTests {
         let grouped = SessionListGrouping.sections(
             sessions, knownCategories: ["Manual"], needsApproval: { _ in false }, groupByProject: true)
         #expect(Self.layout(grouped) == [
-            "project atlas: worktree,original",
-            "project atlas: other-project",
+            "project src/atlas: worktree,original",
+            "project vendor/atlas: other-project",
             "#Manual: ",
         ])
         #expect(Set(grouped.map(\.id)).count == 3)
@@ -145,6 +145,20 @@ struct SessionListGroupingTests {
             "#Manual: manual",
             "recent: recent",
         ])
+    }
+
+    @Test func `a linked device folder takes precedence over stale repository and workspace metadata`() throws {
+        let session = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(#"""
+        {
+          "key":"device-chat",
+          "deviceFolder":{"deviceId":"device-a","path":"/srv/existing"},
+          "repository":{"url":"https://example.test/old-repo"},
+          "spawnedWorkspaceDir":"/stale/workspace"
+        }
+        """#.utf8))
+        let sections = SessionListGrouping.sections(
+            [session], knownCategories: [], needsApproval: { _ in false }, groupByProject: true)
+        #expect(Self.layout(sections) == ["project existing: device-chat"])
     }
 
     private static func approval(_ preview: String) -> OpenClawChatAttentionRequest {

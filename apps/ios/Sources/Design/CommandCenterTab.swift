@@ -241,8 +241,8 @@ struct CommandSessionsScreen: View {
                     ForEach(items) { item in
                         VStack(alignment: .leading, spacing: 0) {
                             switch item {
-                            case let .header(id):
-                                self.sectionHeader(id)
+                            case let .header(id, title):
+                                self.sectionHeader(id, title: title)
                                     .padding(.top, id == sections.first?.id ? 8 : Self.interGroupSpacing)
                             case let .row(row):
                                 self.familyRow(row) { node in
@@ -264,12 +264,7 @@ struct CommandSessionsScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityRotor(.headings) {
             ForEach(sections) { section in
-                let title = switch section.id {
-                case let .group(group): group.title
-                case let .category(name): name
-                case let .project(project): project.name
-                }
-                AccessibilityRotorEntry(title, id: SessionListItem.ID.header(section.id))
+                AccessibilityRotorEntry(section.title, id: SessionListItem.ID.header(section.id))
             }
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
@@ -471,16 +466,16 @@ struct CommandSessionsScreen: View {
     }
 
     @ViewBuilder
-    private func sectionHeader(_ id: SessionListSection.ID) -> some View {
+    private func sectionHeader(_ id: SessionListSection.ID, title: String) -> some View {
         switch id {
         case let .group(group):
             SessionSectionHeader(
-                title: group.title,
+                title: title,
                 isCollapsed: self.collapsedBinding(group),
                 id: "Sessions.Group.\(group.rawValue)")
         case let .project(project):
             SessionSectionHeader(
-                title: project.name,
+                title: title,
                 isCollapsed: Binding(
                     get: { self.collapsedProjects.contains(project) },
                     set: { collapsed in
