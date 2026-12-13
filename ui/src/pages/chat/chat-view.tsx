@@ -190,24 +190,30 @@ function ChatFooterContent(
 
 function ChatComposerView(input: ChatViewInput) {
   const activities = createMemo((): ChatActivityPillsProps | undefined => {
-    if (!input.props.mobileComposer) {
+    const destinations = input.props.mobileActivities;
+    if (!destinations) {
       return undefined;
     }
-    const destinations = input.props.mobileActivities;
     const goal = input.props.selectedSession?.goal;
     const card = input.props.progressCard;
+    // The Home dock has no Details: its pills open Home full page like the dock header, and
+    // finished work (an achieved goal, a completed task, merged or closed PRs) stays there.
+    const dock = !input.props.mobileComposer && input.props.applicationContext?.assistantDock;
     return {
       presented: input.presented,
+      navigate: dock ? () => dock.openHomePage() : undefined,
       approvalPending: Boolean(input.props.inlineApproval),
       subagents: destinations?.onOpenSubagents
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
-        goal && destinations?.goal
+        goal && destinations?.goal && !(dock && goal.status === "complete")
           ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
           : undefined,
       progress:
-        card && destinations?.onOpenProgress
+        card &&
+        destinations?.onOpenProgress &&
+        !(dock && card.steps?.length && card.steps.every((step) => step.status === "completed"))
           ? {
               card,
               pane: input.props,
@@ -218,7 +224,9 @@ function ChatComposerView(input: ChatViewInput) {
           : undefined,
       pullRequests: destinations?.onOpenPullRequest
         ? {
-            items: orderSessionPullRequests(input.props.pullRequests ?? []),
+            items: orderSessionPullRequests(input.props.pullRequests ?? []).filter(
+              (pr) => !dock || pr.state === "open" || pr.state === "draft",
+            ),
             status: input.props.pullRequestsStatus ?? "ready",
             onOpen: destinations.onOpenPullRequest,
           }
