@@ -210,7 +210,8 @@ export async function resolveDeviceFolderWorkspaceAccess(
     };
     const openedRealPath = (identity: string) => {
       try {
-        const [realPath] = JSON.parse(identity) as unknown[];
+        const parsed: unknown = JSON.parse(identity);
+        const realPath: unknown = Array.isArray(parsed) ? parsed[0] : undefined;
         return typeof realPath === "string"
           ? devicePaths === path.win32
             ? realPath.replaceAll("\\", "/")
