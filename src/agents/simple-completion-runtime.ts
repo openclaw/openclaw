@@ -97,7 +97,6 @@ function resolveSimpleCompletionWorkerBlock(
   );
 }
 
-/** Prepares a model within the exact generation already held by its caller. */
 export async function prepareSimpleCompletionModel(
   params: PrepareSimpleCompletionModelParams & {
     preparedModelRuntime: PreparedModelRuntimeSnapshot;
@@ -119,10 +118,6 @@ export async function prepareSimpleCompletionModel(
   return prepared;
 }
 
-/**
- * Shares credential routing and materialization, not sessionless-helper admission. Image
- * operations retain their existing entry-point policy; completion helpers use the gate above.
- */
 export async function prepareModelWithCredentials(
   params: PrepareModelWithCredentialsParams & {
     preparedModelRuntime: PreparedModelRuntimeSnapshot;
@@ -218,7 +213,6 @@ async function prepareModelWithCredentialsCore(
         workspaceDir,
         pluginMetadataSnapshot: context.preparedModelRuntime.metadataSnapshot,
       }) === "plugin";
-    // Plugin-owned credentials must not depend on opening an agent store or its health state.
     authStore = await resolveSimpleCompletionAuthStore({
       ...params,
       pluginOwnedAuth,
@@ -440,7 +434,6 @@ async function prepareModelWithCredentialsCore(
   if (assertAgentAdmitted) {
     const assertCredentialCurrent = getProviderAuthAuthority(auth);
     const assertRuntimeCredentialCurrent = getProviderAuthAuthority(resolvedModel);
-    // Request-scoped copies retain live agent admission through every transport projection.
     resolvedAuth = attachProviderAuthAuthority(resolvedAuth, () => {
       assertAgentAdmitted();
       assertCredentialCurrent?.();
@@ -480,8 +473,6 @@ async function prepareModelWithCredentialsCore(
     pluginMetadataSnapshot: context.preparedModelRuntime.metadataSnapshot,
   });
   const preparedModel = attachModelProviderRuntimePluginHandle(model, providerRuntimeHandle);
-  // Direct completions retain this generation's transport. Embedded stream callers
-  // construct their own transport and must not run direct-completion factories.
   const completionTransport =
     params.transport === "provider-stream"
       ? undefined
@@ -527,7 +518,6 @@ type AcquiredSimpleCompletionModelForAgent =
       AsyncDisposable & { authProfiles?: SimpleCompletionAuthProfiles })
   | Extract<PreparedSimpleCompletionModelForAgent, { error: string }>;
 
-/** Keeps prepared facts in use until the internal completion owner releases its lease. */
 export async function acquireSimpleCompletionModelForAgent(
   params: PrepareSimpleCompletionModelForAgentParams &
     Pick<SimpleCompletionAcquisitionParams, "profileFailover" | "assertSelectionAllowed">,
@@ -550,11 +540,6 @@ type SimpleCompletionRequestResolver = (
   manifestPlugins?: PluginMetadataSnapshot,
 ) => ReturnType<typeof resolveSimpleCompletionSelectionRequest>;
 
-/**
- * Captures metadata before the caller selects the model to materialize.
- * Each acquisition is new work: retained callers, such as context engines that restore a
- * predecessor turn's context, select from the committed inventory instead of a retired one.
- */
 export async function acquireSimpleCompletionModelWithSelection(
   params: SimpleCompletionAcquisitionParams,
   resolveRequest: SimpleCompletionRequestResolver,
@@ -566,7 +551,6 @@ export async function acquireSimpleCompletionModelWithSelection(
   );
 }
 
-// Selection, metadata, and the prepared lease all come from the caller's current inventory.
 async function acquireCommittedSimpleCompletionModel(
   params: SimpleCompletionAcquisitionParams,
   resolveRequest: SimpleCompletionRequestResolver,
@@ -640,7 +624,6 @@ async function acquireCommittedSimpleCompletionModel(
     return releaseCompletion;
   };
   const acquired = await runWithAsyncWorkResources(async (onAcquired, captureWorkContext) => {
-    // Host work includes setup only; host close releases adopted model claims after drainage.
     onAcquired({
       release: () => {
         setupSettled = true;
@@ -738,7 +721,6 @@ async function acquireCommittedSimpleCompletionModel(
       ...(authProfiles ? { authProfiles } : {}),
       async [Symbol.asyncDispose]() {
         callerReleased = true;
-        // Caller disposal joins setup tails; setup drainage never waits for an unreleased caller.
         await setupCompletion.promise;
         await releaseWhenUnused();
       },
