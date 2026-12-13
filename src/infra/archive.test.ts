@@ -222,7 +222,6 @@ describe("archive utils", () => {
 
       await expectRejectedCode(extract(), /^(?:destination-symlink-traversal|hardlink)$/u);
 
-      // Reject without unlinking or truncating the now-shared published inode.
       await expect(fs.readFile(outsideAlias, "utf8")).resolves.toBe("owned");
       await expect(fs.readFile(extractedPath, "utf8")).resolves.toBe("owned");
       expect((await fs.stat(extractedPath)).nlink).toBe(2);
