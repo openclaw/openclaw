@@ -148,6 +148,11 @@ export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void
   return atomicJson(path.join(prefix, "releases", ".trial"), trial);
 }
 
+export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
+  await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
+  await syncDirectoryIfSupported(path.join(prefix, "releases"));
+}
+
 export async function createTrialPending(
   input: Pick<
     Trial,

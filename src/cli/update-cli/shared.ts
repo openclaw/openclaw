@@ -51,6 +51,7 @@ import { resolveCommandProcessSignal } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../shared/update-outcome.js";
+import type { Trial } from "../../update/store.js";
 import { pathExists } from "../../utils.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../completion-runtime.js";
 import { CliArgumentError, throwExpectedCliError } from "../expected-cli-error.js";
@@ -80,6 +81,7 @@ export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"
     requesterAuthority?: UpdateRequesterAuthority;
     executorFence?: UpdateRecoveryFence;
     interrupted?: true;
+    nodeOnlyTrial?: Trial;
   };
   acceptCapabilities?: boolean;
   fullIntegrityCheck?: boolean;
