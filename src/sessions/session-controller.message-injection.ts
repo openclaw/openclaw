@@ -245,8 +245,13 @@ function resolveReplyMessageInjectionRejection(params: {
     return true;
   };
   if (operationState?.turnKind === "direct") {
-    if (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) {
-      // Direct tool contexts cannot adopt the reply operation's dynamic audio fact.
+    // Prompt preparation drops transcribed audio from media, so only raw audio remains here.
+    // Transcribed voice is text; tools read accepted audio steering from this operation.
+    // CLI tools get a fixed MCP grant and cannot adopt it for automatic voice replies.
+    if (
+      hasInboundAudio({ media: params.options?.media }) ||
+      (params.inboundAudio && backend?.kind === "cli")
+    ) {
       return { reason: "audio_input_unsupported" };
     }
   }
