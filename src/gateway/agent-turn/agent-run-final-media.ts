@@ -226,7 +226,7 @@ export async function finalizeAgentRunMedia(
           return [
             {
               delivered,
-              complete: delivered === media.length && delivered >= entry.parts.mediaUrls.length,
+              complete: delivered === media.length,
             },
           ];
         });

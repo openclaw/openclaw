@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { finishAgentCommandCleanup } from "../../agents/command/cleanup.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-agent-runner/run/attempt-transcript-lifecycle.js";
+import { mergeAttemptToolMediaPayloads } from "../../agents/embedded-agent-runner/run/tool-media-payloads.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
@@ -100,6 +101,7 @@ async function runMediaOnlyTalkConsult(
     senderName?: string;
     caption?: string;
     abortSignal?: AbortSignal;
+    inspectedImageUrls?: string[];
   } = {},
 ) {
   const cfg: OpenClawConfig = {
@@ -155,12 +157,19 @@ async function runMediaOnlyTalkConsult(
     } finally {
       await lifecycle.dispose();
     }
-    const payloads = media.map((entry, index) => {
+    const built = media.map((entry, index) => {
       const payload = { text: index === 0 ? (caller.caption ?? "") : "", mediaUrls: [entry.path] };
       return entry.precedingInputAnswer
         ? setReplyPayloadMetadata(payload, { precedingInputAnswer: true })
         : payload;
     });
+    const payloads = caller.inspectedImageUrls
+      ? (mergeAttemptToolMediaPayloads({
+          payloads: built,
+          toolMediaUrls: caller.inspectedImageUrls,
+          inspectedImageUrls: caller.inspectedImageUrls,
+        }) ?? built)
+      : built;
     await options.beforeTerminalDelivery?.({
       payloads,
       sessionId,
@@ -497,6 +506,29 @@ it("fails the Talk consult when the transcript database is replaced while an own
         expect.objectContaining({ name: "SessionTranscriptWriterClaimReboundError" }),
       ]),
     });
+  }));
+
+it("reports a complete chat media delivery when an inspected copy of the sent image is dropped", () =>
+  withOpenClawTestState({ label: "talk-consult-media-inspection-copy" }, async (state) => {
+    const imagePath = path.join(state.workspaceDir, "chart.png");
+    const inspectedPath = path.join(state.workspaceDir, "inspected.png");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    const image = createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 });
+    await fs.writeFile(imagePath, image);
+    await fs.writeFile(inspectedPath, image);
+
+    const { result, chatMediaDelivery, displayContent, managedImages } =
+      await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
+        inspectedImageUrls: [inspectedPath],
+      });
+
+    expect(result.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
+      imagePath,
+      inspectedPath,
+    ]);
+    expect(managedImages).toHaveLength(1);
+    expect(displayContent).toEqual([expect.objectContaining({ type: "image" })]);
+    expect(chatMediaDelivery).toBe("complete");
   }));
 
 it("reports a partial chat media delivery when one current-input image cannot be prepared", () =>
