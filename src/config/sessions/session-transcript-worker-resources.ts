@@ -558,7 +558,6 @@ function waitForCapacityOrDeadline(
     },
     (error: unknown) => {
       finish();
-      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- Preserve the drain notification's rejection identity.
       reject(error);
     },
   );
