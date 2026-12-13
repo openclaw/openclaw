@@ -9,6 +9,15 @@ import { jsonResult, ToolInputError } from "./common.js";
 
 const states = new Map<string, SwarmStructuredOutputState>();
 const pendingExecutions = new KeyedAsyncQueue();
+const ROOT_TYPE_ERROR_MESSAGES = new Set([
+  "must be object",
+  "must be array",
+  "must be string",
+  "must be number",
+  "must be integer",
+  "must be boolean",
+  "must be null",
+]);
 
 export function peekSwarmStructuredOutput(runId: string): SwarmStructuredOutputState | undefined {
   return states.get(runId);
@@ -97,15 +106,18 @@ export function createStructuredOutputTool(params: {
               const decodedSchemaError = decoded.ok
                 ? undefined
                 : decoded.errors.map((error) => error.text).join("; ");
-              // A decoded field error is more useful than a root type mismatch, but
+              const rawIsRootTypeMismatch =
+                validation.errors.length > 0 &&
+                validation.errors.every(
+                  (error) =>
+                    error.path === "<root>" &&
+                    (ROOT_TYPE_ERROR_MESSAGES.has(error.message) ||
+                      error.message === "must match a schema in anyOf" ||
+                      error.message === "must match a schema in oneOf"),
+                );
+              // A decoded field error is more useful than root type/union mismatches, but
               // decoding a string to another JSON scalar must not hide its constraint error.
-              if (
-                decoded.ok ||
-                (/^<root>: must be (?:object|array|string|number|integer|boolean|null)$/.test(
-                  rawSchemaError,
-                ) &&
-                  decodedSchemaError !== rawSchemaError)
-              ) {
+              if (decoded.ok || (rawIsRootTypeMismatch && decodedSchemaError !== rawSchemaError)) {
                 validation = decoded;
               }
             } catch {

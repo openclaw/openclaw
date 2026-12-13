@@ -98,6 +98,32 @@ describe("structured_output", () => {
     expect(retry.details).toMatchObject({ schemaError: expected });
   });
 
+  it("matches the direct diagnostic for a JSON-encoded nullable object", async () => {
+    const schema = {
+      type: ["object", "null"],
+      properties: { summary: { type: "string", maxLength: 10 } },
+      required: ["summary"],
+    };
+    const result = { summary: "longer than ten characters" };
+    const direct = makeTool({ schema });
+    await expect(direct.submit(result)).rejects.toThrow(
+      "summary: must not have more than 10 characters",
+    );
+    const directRetry = await direct.submit(result);
+    expectRejected(directRetry);
+    const directSchemaError = (directRetry.details as { schemaError: unknown }).schemaError;
+    expect(typeof directSchemaError).toBe("string");
+    consume(runId);
+
+    const encoded = makeTool({ schema });
+    await expect(encoded.submit(JSON.stringify(result))).rejects.toThrow(
+      directSchemaError as string,
+    );
+    const encodedRetry = await encoded.submit(JSON.stringify(result));
+    expectRejected(encodedRetry);
+    expect(encodedRetry.details).toMatchObject({ schemaError: directSchemaError });
+  });
+
   it("keeps the root type error for a malformed string result", async () => {
     const schema = {
       type: "object",
