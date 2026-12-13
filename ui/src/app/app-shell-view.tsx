@@ -231,7 +231,6 @@ export function ApplicationShell(props: {
             "shell--navigation-rail": view().railAvailable,
             "shell--chat": view().chatLikeRoute,
             "shell--session": view().sessionRoute,
-            "shell--browser-restore": Boolean(view().browserRestoreWidth),
             "shell--nav-collapsed": view().navCollapsed,
             "shell--nav-page-hidden": view().navPageHidden,
             "shell--nav-page-shown": navPageShown().instant,
@@ -419,16 +418,7 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
-        <Show
-          when={
-            view().runtime.readOnlyConfig &&
-            view().uiSettings.dismissedReadOnlyConfigNotice !==
-              JSON.stringify(view().runtime.readOnlyConfig)
-              ? view().runtime.readOnlyConfig
-              : undefined
-          }
-          keyed
-        >
+        <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
             <InlineAlert
               tone="info"
@@ -459,6 +449,7 @@ export function ApplicationShell(props: {
         </Show>
         <main
           id="control-ui-main"
+          style={view().contentStyle}
           class={[
             "content",
             {

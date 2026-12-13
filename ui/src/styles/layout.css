@@ -3566,17 +3566,6 @@ openclaw-tooltip.sidebar-hover-tooltip {
     margin-right 0.16s ease;
 }
 
-.shell--mobile-nav:not(.shell--floating-header, [data-native-web-chrome])
-  > .content--new-session:not(.shell-config-read-only + main) {
-  grid-row: topbar-start / content-end;
-  border-top: var(--shell-topbar-height) solid transparent;
-}
-
-.shell--browser-restore .content,
-.shell--session .content {
-  transition-property: margin-bottom;
-}
-
 .content:focus {
   outline: none;
 }
