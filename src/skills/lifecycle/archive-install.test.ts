@@ -293,39 +293,37 @@ describe("skill archive install", () => {
   );
 
   it.each(["SKILL.MD", "skill.md", "Skill.md"])(
-    "preserves the tracked instructions when skills.md accompanies %s",
+    "uses %s beside skills.md without creating a second singular file",
     async (alias) => {
-      const { root, workspaceDir, extractedRoot, install } = await fixture("Singular");
+      const { workspaceDir, extractedRoot, install } = await fixture("Singular");
       await fs.unlink(path.join(extractedRoot, "SKILL.md"));
       await fs.writeFile(path.join(extractedRoot, alias), "Singular");
       await fs.writeFile(path.join(extractedRoot, "skills.md"), "Plural");
-      const sensitive = await isCaseSensitiveFileSystem(root);
-      const pluralFirst = sensitive && alias !== "skill.md";
       const result = await install("mixed", { rootMarkers: clawHubMarkers });
       expect(result.ok).toBe(true);
       const dir = path.join(workspaceDir, "skills/mixed");
-      expect(await fs.readdir(dir)).toContain("SKILL.md");
-      await expect(read(dir)).resolves.toBe(pluralFirst ? "Plural" : "Singular");
+      const files = await fs.readdir(dir);
+      expect(files.filter((name) => name.toLowerCase() === "skill.md")).toEqual(["SKILL.md"]);
+      await expect(read(dir)).resolves.toBe("Singular");
       await expect(read(dir, "skills.md")).resolves.toBe("Plural");
-      if (pluralFirst) {
-        await expect(read(dir, alias)).resolves.toBe("Singular");
-      }
     },
   );
 
-  it("preserves a resource folder beside a plural marker when both names fit", async (context) => {
-    const { root, workspaceDir, extractedRoot, install } = await fixture("Plural");
-    if (!(await isCaseSensitiveFileSystem(root))) {
-      context.skip();
-      return;
-    }
+  it("leaves a resource folder intact when it would collide with SKILL.md", async () => {
+    const { workspaceDir, extractedRoot, install } = await fixture("Plural");
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
     await fs.mkdir(path.join(extractedRoot, "SKILL.MD"));
     await fs.writeFile(path.join(extractedRoot, "SKILL.MD/resource.txt"), "resource");
-    expect((await install("files", { rootMarkers: clawHubMarkers })).ok).toBe(true);
-    const dir = path.join(workspaceDir, "skills/files");
-    await expect(read(dir)).resolves.toBe("Plural");
-    await expect(read(dir, "SKILL.MD/resource.txt")).resolves.toBe("resource");
+    expect(await install("files", { rootMarkers: clawHubMarkers })).toMatchObject({
+      ok: false,
+      error:
+        "A folder named SKILL.MD would conflict with SKILL.md in backups. Choose another version.",
+    });
+    await expect(fs.stat(path.join(workspaceDir, "skills/files"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(read(extractedRoot, "skills.md")).resolves.toBe("Plural");
+    await expect(read(extractedRoot, "SKILL.MD/resource.txt")).resolves.toBe("resource");
   });
 
   it.each(["skills.md", "skill.md"])(

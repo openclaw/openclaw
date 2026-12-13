@@ -125,7 +125,8 @@ describe("skills-clawhub", () => {
 
     expect(await install("agentreceipt")).toMatchObject({
       ok: false,
-      error: "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+      error:
+        "A folder named SKILL.md would conflict with SKILL.md in backups. Choose another version.",
     });
     expect(mocks.install).not.toHaveBeenCalled();
     expect(await fs.readFile(path.join(source, "SKILL.md/resource.txt"), "utf8")).toBe(

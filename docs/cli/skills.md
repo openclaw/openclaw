@@ -163,11 +163,15 @@ markers. Other spellings such as `Skill.md` or `SKILLS.md` are accepted only
 when the extraction filesystem resolves a supported name to that file.
 This also applies to pinned GitHub skill directories.
 
-ClawHub installs the instructions as `SKILL.md`. A lone singular variant is renamed.
-A separate `skills.md` stays in place. If the root contains both `skills.md`
-and `SKILL.MD`, a case-sensitive drive gets a canonical copy of `skills.md`
-and keeps both originals. A case-insensitive drive keeps using the instructions
-in `SKILL.MD`. Multiple singular variants are refused before replacement.
+ClawHub installs the instructions as `SKILL.md`. If a skill also includes
+`skills.md`, the singular file (for example, `SKILL.MD` or `Skill.md`) supplies
+the instructions and `skills.md` stays in place. With only a plural file,
+ClawHub copies it to `SKILL.md` and keeps the original.
+
+A folder named like `SKILL.md`, even with different capitalization, would
+conflict with the instructions in a backup. ClawHub refuses that install or
+update and leaves any installed version in place. Choose a version without
+the conflicting folder. Multiple singular files are also refused.
 
 Run `openclaw skills update <slug>` for an already-installed legacy skill. You can
 use `@owner/<slug>` when that owner matches the recorded install; add `--global`

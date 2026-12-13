@@ -87,9 +87,12 @@ async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly st
   if (singular.length > 1) {
     throw new Error("This skill has conflicting SKILL.md files. Choose another version.");
   }
-  if (entries.some((entry) => entry.name === "SKILL.md" && entry.isDirectory())) {
+  const folder = entries.find(
+    (entry) => entry.isDirectory() && entry.name.toLowerCase() === "skill.md",
+  );
+  if (folder) {
     throw new Error(
-      "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+      `A folder named ${folder.name} would conflict with SKILL.md in backups. Choose another version.`,
     );
   }
   let marker = rootMarkers.find((name) => files.includes(name));
@@ -110,12 +113,9 @@ async function resolveSkillArchiveRoot(rootDir: string, rootMarkers: readonly st
   const afterCopy = async (stageDir: string) => {
     const canonical = path.join(stageDir, "SKILL.md");
     const alias = singular[0];
-    if (marker.toLowerCase() === "skills.md" && !(await pathExists(canonical))) {
+    if (!alias) {
       await fs.copyFile(path.join(stageDir, marker), canonical, constants.COPYFILE_EXCL);
       return;
-    }
-    if (!alias) {
-      throw new Error("A folder conflicts with SKILL.md on this drive. Choose another version.");
     }
     const intermediate = path.join(stageDir, `.openclaw-skill-${randomUUID()}`);
     await fs.rename(path.join(stageDir, alias), intermediate);
